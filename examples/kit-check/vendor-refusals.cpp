@@ -63,6 +63,7 @@ void require(bool ok, const char* text) { if (!ok) throw std::runtime_error(text
 void check(HRESULT result, const char* text) { require(SUCCEEDED(result), text); }
 struct Bounds {
     HANDLE job = nullptr;
+    HANDLE notifications = nullptr;
     std::jthread watchdog;
     Bounds() {
         std::cout << "LIMITS seconds=280 privateCommitMiB=448 nativeResourceMiB=512 combinedMiB=960 frameWaitSeconds=5; driver transients are sampled, not hard capped\n";
@@ -71,6 +72,13 @@ struct Bounds {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
         limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
         limit.ProcessMemoryLimit = privateLimit;
+        // A WARP allocation can fail inside the driver and surface as device
+        // removal. Record an actual denial separately from the peak estimate.
+        notifications = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
+        JOBOBJECT_ASSOCIATE_COMPLETION_PORT port{this, notifications};
+        require(notifications && SetInformationJobObject(job, JobObjectAssociateCompletionPortInformation,
+                                                         &port, sizeof port),
+                "Cannot observe the transport private commit limit");
         require(SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit) &&
                 AssignProcessToJobObject(job, GetCurrentProcess()), "memoryRefused: cannot install private commit limit");
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(280);
@@ -90,7 +98,19 @@ struct Bounds {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION used{};
         if (QueryInformationJobObject(job, JobObjectExtendedLimitInformation, &used, sizeof used, nullptr))
             std::cout << "Peak private commit bytes=" << used.PeakProcessMemoryUsed << '\n';
+        DWORD message{};
+        ULONG_PTR key{};
+        OVERLAPPED* process{};
+        while (GetQueuedCompletionStatus(notifications, &message, &key, &process, 0)) {
+            if (message == JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT &&
+                reinterpret_cast<ULONG_PTR>(process) == GetCurrentProcessId()) {
+                std::cout << "JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT: Windows denied private commit at "
+                          << privateLimit << " bytes\n";
+                break;
+            }
+        }
         CloseHandle(job);
+        CloseHandle(notifications);
     }
 };
 struct Window {

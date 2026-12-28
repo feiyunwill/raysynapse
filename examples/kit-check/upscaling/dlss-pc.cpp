@@ -41,6 +41,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -114,6 +115,32 @@ class Watchdog {
   private:
     HANDLE event;
     std::thread worker;
+};
+
+// Keep the window responsive while the rendering thread initializes and
+// shuts down Streamline. Only this thread creates or destroys the HWND.
+class PresentationWindow {
+    std::promise<upscale_host::HiddenWindow*> ready;
+    std::jthread owner;
+  public:
+    PresentationWindow(unsigned width, unsigned height)
+        : owner([this, width, height](std::stop_token stop) {
+            try {
+                upscale_host::HiddenWindow window(width, height);
+                ready.set_value(&window);
+                while (!stop.stop_requested()) {
+                    MsgWaitForMultipleObjectsEx(0, nullptr, 16, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                    MSG msg{};
+                    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+            } catch (...) {
+                ready.set_exception(std::current_exception());
+            }
+        }) {}
+    upscale_host::HiddenWindow& get() { return *ready.get_future().get(); }
 };
 
 enum class ControlKind { none, wrongJitterSign, wrongMotionScale, wrongDepthDirection };
@@ -887,7 +914,8 @@ int wmain(int argc, wchar_t** argv) try {
                                      gpu::UpscaleTechnique tech,
                                      const std::vector<gpu::UpscaleMode>& modeList,
                                      bool includeAutoAndOff, bool allowFallbackMode) {
-        upscale_host::HiddenWindow window(opt.width, opt.height);
+        PresentationWindow presentation(opt.width, opt.height);
+        auto& window = presentation.get();
         upscale_host::WindowCapture capture;
         bool wantDebug = opt.debug;
         capture.observer = &DeviceObserve::attach;
@@ -997,7 +1025,7 @@ int wmain(int argc, wchar_t** argv) try {
             // Preserve the pictures and diagnostics if the driver stalls during teardown.
             // Only a clean exit produces run.json. A timeout always fails the proof.
             writeReport("captured.json");
-            shutdownWatch = std::make_unique<Watchdog>(3000u, true);
+            shutdownWatch = std::make_unique<Watchdog>(2000u, true);
         }
     };
 

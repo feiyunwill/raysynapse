@@ -114,7 +114,7 @@ DLSS can keep shared buffers after you switch to Off. Check `Pipeline::memory()`
 
 Windows vendor upscaling is experimental. DLSS drew real frames, but image quality and shutdown failed the [Windows check](engineering/upscaling.md#windows-dlss). Use built-in FSR for play. To try DLSS, use Direct3D 12 with a supported NVIDIA card and driver, signed release files and a game identity. Create the Pipeline before other D3D12 or DXGI use. At most four views can use DLSS. AMD’s signed runtime still needs hardware testing. Browsers cannot load either runtime.
 
-When the camera moves, DLSS Quality switches to FSR because moving edges differed more from native. This also applies to Automatic when it selects DLSS Quality. The view stays on the fallback until you change the request or resize. Check `upscaleState().active`, `reason` (`combinationUnsupported`) and `detail`.
+Camera motion keeps the same DLSS mode and history. Quality can still differ from native on moving edges. Check `upscaleState().active`, `reason` and `detail` after changing settings.
 
 If a runtime is unavailable (browser, another card, missing or rejected files, fifth view, or refused memory), the renderer tries AMD’s runtime if supplied, then built-in FSR 3.1.6, existing temporal reconstruction and finally spatial enlargement. It keeps the last completed picture while a change prepares.
 

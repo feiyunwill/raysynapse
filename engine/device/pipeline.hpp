@@ -1706,14 +1706,7 @@ class Pipeline final {
                 input.cut = true;
             }
 #endif
-            auto plan = upscaleInput(input, effects, field, *up, w, h);
-            if (up->previous.valid && !input.cut && !up->reset && !up->skipped) {
-                const auto& current = input.camera;
-                const auto& previous = output.camera;
-                plan.cameraMoved = current.eye != previous.eye || current.forward != previous.forward ||
-                                   current.up != previous.up || current.fovY != previous.fovY;
-            }
-            output.upscale = prepareUpscale(target, plan, up->state);
+            output.upscale = prepareUpscale(target, upscaleInput(input, effects, field, *up, w, h), up->state);
             output.upscale.sceneSamples = activeRaster.sceneSamples;
             if (up->requested.mode == UpscaleMode::off && upscaleRequestedSamples == 4 &&
                 activeRaster.sceneSamples == 1 &&

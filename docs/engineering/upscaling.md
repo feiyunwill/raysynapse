@@ -191,11 +191,11 @@ The correction reduced all three errors. It did not meet the moving or temporal 
 
 On moving frame 12, 43,145 surface samples matched the camera reprojection with a motion scale of 0.999714 and a 99th percentile error of 0.00853 render pixels or less. The projected jitter was (0.3125, −0.351852) pixels. Both exposure values were 1. Only the first frame requested a reset. Reading back these inputs left the captured pixels unchanged.
 
-Across 12,352 edge pixels the RMS errors were 13.507 for DLSS and 10.939 for FSR. The remaining difference has no confirmed input cause. Direct3D 12 keeps a moving Quality view on FSR after the first camera movement to avoid switching histories at each stop. A change of request or size allows another attempt.
+Across 12,352 edge pixels the RMS errors were 13.507 for DLSS and 10.939 for FSR. Camera movement now keeps the selected provider to avoid a visible change of history during a pan.
 
 ### Full Windows comparison
 
-The GeForce RTX 4090 run used driver 616.92, Streamline 2.14.16.0 and DLSS 310.9.16.0. It measured DLSS before the moving Quality fallback. In a separate check of that fallback the first frame used DLSS and frames 2 through 24 used built-in FSR without holding a picture.
+The GeForce RTX 4090 run used driver 616.92, Streamline 2.14.16.0 and DLSS 310.9.16.0 with the default presets.
 
 At 1080p only still Quality and moving Ultra Performance met all three image limits. Ten of twelve comparisons missed at least one. Moving Quality on frame 40 had RMS error 1.284 against 0.928 for FSR, worst 1% error 11.631 against 8.911 and temporal error 1.451 against 1.056. Wrong jitter, motion scale and depth direction all failed the image check. The unmodified inputs also failed, so these controls cannot establish the cause.
 
@@ -207,6 +207,31 @@ Median GPU frame times include the full frame with the debug layer enabled. The 
 |---|---:|---:|---:|---:|
 | 2560 × 1440 | 1.157 ms | 0.779 ms | 1.912 ms | 2.616 ms |
 | 3840 × 2160 | 2.501 ms | 1.514 ms | 4.013 ms | 5.069 ms |
+
+### Moving camera and DLSS presets
+
+The same card drew frames 11–12 and 39–40 at 1080p. Of all 16 sign combinations for the two jitter and two motion components, the original signs gave the lowest combined error. Delaying motion or depth, or marking motion as jittered, made the results worse. Disabling the bias mask or mip bias gave identical pictures. Automatic exposure improved Quality RMS from 1.284 to 1.265 on frame 40. Keeping the caller's exposure with preset F gave 0.998.
+
+The current native frame matched better than either neighbor. Sampling native at quarter-pixel steps in both axes gave the best match for K at x = −0.25 and for F at zero. Filtering the reference also softens edges, so this does not establish a uniform camera shift. F gave the lowest combined error from Native through Performance. Ultra Performance kept L. The pinned interface marks F deprecated. Recheck the selection when changing runtime.
+
+The extra reference averages 64 jittered native 4× pictures in display values at a fixed time with temporal feedback disabled. Both DLSS presets beat FSR against that reference on frames 12 and 40. The existing native 4× test still decides acceptance. The moving Quality result on frame 40 still misses it.
+
+| Reference and frame | FSR Quality RMS | DLSS K RMS | DLSS F RMS |
+|---|---:|---:|---:|
+| Native 4×, 12 | 0.925 | 1.144 | 0.876 |
+| Native 4×, 40 | 0.928 | 1.284 | 0.998 |
+| Fixed time, 12 | 1.083 | 0.976 | 0.943 |
+| Fixed time, 40 | 1.237 | 1.064 | 1.151 |
+
+### Shutdown and retained memory
+
+A standalone D3D12 application without the renderer submitted one DLSS evaluation, waited for the GPU fence and freed its viewport. It called `slShutdown` on the initialization thread and remained blocked at the two-second limit and the 52-second process deadline. A sample from the renderer showed a wait in NVIDIA telemetry 19.8.1.0 via NGX. The renderer also timed out after the final fence completed, all viewports were released and the live window responded on its own thread. The two-second exit requirement remains open.
+
+With preset F, Off used 258,605,056 bytes against 249,036,800 native. The signed runtime retained exactly the difference through its allocation callbacks. One upload buffer used 9,437,184 bytes. A 1,024-byte upload buffer and a 1,024-byte default-heap buffer with unordered access each occupied 65,536 bytes. The runtime released all three inside `slShutdown` before the stall. The application cannot reclaim them on a view edit.
+
+### Software adapter and vendor effects
+
+The Windows job reported a denied allocation at the 448 MiB private commit cap when the software adapter reported device removal. A separate diagnostic recorded the peak instead of denying that allocation. Both simulated providers submitted eight frames without removal. Private commit reached 831.22 MiB, which fails the existing cap. The AMD-only fixture then tried to capture a window with the offscreen capture API. The software check remains open.
 
 ## Measurements still needed
 

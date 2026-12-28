@@ -86,7 +86,6 @@ struct PlanInput {
     unsigned requestedSamples = 1, offSamples = 1; // Caller-normalized prepared profiles.
     bool photometric = true;
     bool jitterEnabled = true, temporalSampling = true;
-    bool cameraMoved = false; // Continuous motion, excluding jitter and cuts.
     bool allowSuperResolution = true, allowTemporal = true, requiresNativeSize = false;
     bool deviceLost = false, compositeSnapshot = true;
     UpscaleReason combinationReason = UpscaleReason::combinationUnsupported;
