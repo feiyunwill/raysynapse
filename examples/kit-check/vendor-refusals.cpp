@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Private transport fixture: no runtime DLL, config value or game can select it.
-#include "vendor-refusals.hpp"
-#include "upscaling/upscale-fallbacks.hpp"
-#include <engine/device/pipeline.hpp>
-#include <engine/device/d3d12/upscale/transport-owner.hpp>
-#include <engine/device/upscaling/plan.hpp>
-#include <engine/materials/environment.hpp>
-#include <engine/render/mesh.hpp>
-#include <engine/render/primitives.hpp>
-#include <engine/stage/stage.hpp>
-#include <glm/gtc/matrix_transform.hpp>
+// The headers of Windows come first: some still need its macro `far`, which ours take away.
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -22,6 +13,19 @@
 #include <d3dcompiler.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
+#undef near
+#undef far
+#undef small
+#include "vendor-refusals.hpp"
+#include "upscaling/upscale-fallbacks.hpp"
+#include <engine/device/pipeline.hpp>
+#include <engine/device/d3d12/upscale/transport-owner.hpp>
+#include <engine/device/upscaling/plan.hpp>
+#include <engine/materials/environment.hpp>
+#include <engine/render/mesh.hpp>
+#include <engine/render/primitives.hpp>
+#include <engine/stage/stage.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <array>
 #include <atomic>

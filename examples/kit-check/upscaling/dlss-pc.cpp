@@ -12,14 +12,15 @@
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
 #include <dxgi1_6.h>
+#include <wincodec.h> // Before `far` goes away below.
 #include <wrl/client.h>
-#undef near
-#undef far
-#undef small
 
 #ifdef ENGINE_ENABLE_STREAMLINE
 #include <sl.h>
 #endif
+#undef near
+#undef far
+#undef small
 
 #include "window-capture.hpp"
 #include "host/world.hpp"
