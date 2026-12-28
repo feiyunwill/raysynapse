@@ -39,6 +39,19 @@ const auto state = pipeline.upscaleState();
 
 Keep Stage alive longer than Pipeline. Settings and state are copies. Dimensions are output pixels; call `resize` when they change and set `view.cut` after a camera jump. Change settings between draws. `setUpscale({})` restores Off. Omitting `q.upscale` prepares nothing; recreate the Pipeline to enable it later.
 
+For experimental Windows vendor upscaling in a source build (`add_subdirectory(engine)`; unavailable in the installed C++ SDK, vcpkg or Conan), configure with `ENGINE_ENABLE_STREAMLINE=ON` for DLSS and/or `ENGINE_ENABLE_FSR_SIGNED=ON` for AMD, and call `engine_stage_upscale_notices(game)` to copy the MIT interface notices beside the executable. Those switches fetch only hash-pinned MIT headers, never DLLs; default builds download nothing. Before constructing Pipeline, supply your game's identity and the absolute packaged `vendor/nvidia` and/or `vendor/amd` folders:
+
+```cpp
+config.vendorUpscaling = {
+    .projectId = game.projectId,
+    .engineVersion = game.version,
+    .nvidiaRuntime = game.nvidiaRuntime,
+    .amdRuntime = game.amdRuntime,
+};
+```
+
+Each folder contains the [packaged runtime lock](#package-a-finished-windows-game). Empty paths load nothing. DLSS needs a stable nonzero UUID and engine version, or a nonzero assigned `applicationId`. Construct this Pipeline before any other D3D12 or DXGI use; its own startup order is automatic. The caller still owns the window and loop.
+
 ### In TypeScript
 
 ```ts
@@ -64,13 +77,13 @@ Mode chooses how much scene detail to draw; technique chooses how to rebuild it.
 | Mode | Picture |
 |---|---|
 | Off | The game’s saved image settings |
-| Native | Full-size temporal antialiasing |
+| Native | Full-size temporal antialiasing (DLAA with DLSS) |
 | Quality | Smaller scene, favouring detail |
 | Balanced | Less drawing work and less fine detail |
 | Performance | A smaller scene again |
 | Ultra Performance | The smallest scene and greatest detail loss |
 
-Automatic chooses a supported technique. Read `support` to fill the list; hide choices with `backendUnavailable` or `notBuilt`. The viewer requires Cinematic quality.
+Automatic chooses a supported technique. Read `support` to fill the list; hide choices with `backendUnavailable` or `notBuilt`, and hide `dlss` and `fsrRuntime` when their reason is `notPrepared` (vendor runtimes are configured only at Pipeline creation). The viewer requires Cinematic quality.
 
 Show what draws and its sizes first. Explain a fallback only for an explicit choice that could not draw. While Off, say “Off”. Keep `detail` in the developer console or JSON state, not in player messages.
 
@@ -78,17 +91,32 @@ Show what draws and its sizes first. Explain a fallback only for an explicit cho
 
 In the browser, a present `upscale` option starts program preparation in the background, including when its mode is Off. If you enable it before preparation finishes, the current technique keeps drawing: `preparing` is true, `heldLastPicture` is false and `reason` is `notPrepared`. A game that starts with upscaling uses prepared temporal reconstruction, otherwise Off, until FSR is ready.
 
+### Package a finished Windows game
+
+The stock starter does not enable `ENGINE_ENABLE_STREAMLINE`/`ENGINE_ENABLE_FSR_SIGNED` or set `Config::vendorUpscaling` by default. For a Windows game that enables those source-build switches in `CMakeLists.txt` and passes its identity and `vendor/<provider>/` folders in `Config::vendorUpscaling` (for example in `host/windows.cpp`), put your own complete signed release files (`bin/x64`, never unsigned files from `development`) and notices in `DIR/nvidia/` and/or `DIR/amd/`, then run `./dev package --windows --upscale-runtime DIR`. [The record](engineering/upscaling.md#game-runtime-lock) lists exact names. The first run checks signatures, creates `upscale-runtime.json` automatically and reports its path; later runs compare it and copy each set into `vendor/<provider>/`. No hashes need typing.
+
+A changed file stops packaging and names it. Restore the locked file, or check a trusted update, remove the lock and rerun. Failure keeps the last package. RaySynapse ships no vendor DLLs or headers; these files never enter the repository, SDK, npm package or browser build. This summary is not legal advice; read the linked terms before shipping.
+
+| Before shipping | Terms to check |
+|---|---|
+| NVIDIA DLSS | [NVIDIA DLSS licence](https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt). Distribute only inside a finished application, never alone or under an open source licence. [Notify NVIDIA](https://developer.nvidia.com/sw-notification) before commercial release. Name the use and show NVIDIA’s marks on splash screens, in the about box if present and in credits; provide player terms at least as protective. NVIDIA may name the game and its maker as a user. Ship signed `bin/x64` release files only (never `development`). |
+| Streamline and AMD | Include the MIT notices with their files: [Streamline licence](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/license.txt) and [AMD FidelityFX licence](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/docs/license.md). |
+
 ## Cost
 
 Rebuilding the image takes time and memory, even when the smaller scene costs less. Each active view keeps earlier pictures; read `gpuBytes` for memory use. Prepared Off keeps programs without FSR images or histories. Browser programs compile in the background; Windows creates them with the Pipeline. In the browser the old picture keeps moving until a new mode is ready, so a change of mode does not stop the game; see [the switch measurements](engineering/upscaling.md#preparation-and-live-switches). A change allocates new images.
 
 A browser downloads the extra shaders only when your game prepares upscaling. TypeScript fetches those for the cameras your game uses; `./dev package --web` stores them in one small file. See [download sizes](engineering/upscaling.md#shader-download-size).
 
-Speed on a PC graphics card, pauses on Windows and memory at 4K are [not measured yet](engineering/upscaling.md#measurements-still-needed), so compare the frame time of your own game with Off.
+Neither DLSS nor AMD’s runtime has been drawn or measured on a graphics card yet. Speed on a PC graphics card, pauses on Windows and memory at 4K are [not measured yet](engineering/upscaling.md#measurements-still-needed), so compare the frame time of your own game with Off.
 
 ## Limits
 
-On Windows and in the browser, FSR draws surfaces, glass, smoke, fire, particles, the sky with its clouds, weather, reflections, mirrors, bloom and lens blur. The renderer’s earlier reconstruction draws instead, and `detail` says why, with:
+Windows vendor upscaling (DLSS and AMD’s signed runtime) is experimental and has **not drawn or been measured on a graphics card yet** (FSR 4 has not been tried on a card that runs it). DLSS requires Windows Direct3D 12, a supported NVIDIA card and driver, game-supplied signed release files, game identity, Pipeline creation before other D3D12/DXGI use, and at most four views; browsers cannot run vendor runtimes.
+
+Wherever DLSS or AMD’s runtime is unavailable (browser, another card, missing or rejected files, fifth view, or refused memory), the renderer falls back automatically without a black frame or throwing for hardware reasons. It tries AMD’s runtime if supplied, then built-in FSR 3.1.6, then existing temporal reconstruction, then history-free spatial enlargement, keeping the last completed picture while a change prepares. Read `upscaleState()` to see what drew and why.
+
+On Windows and in the browser, built-in FSR draws surfaces, glass, smoke, fire, particles, the sky with its clouds, weather, reflections, mirrors, bloom and lens blur. The renderer’s earlier reconstruction draws instead, and `detail` says why, with:
 
 - an orthographic camera, path tracing, or a resolve shader or distance field of your own;
 - clouds in a scene drawn less than 256 pixels wide;
@@ -102,6 +130,7 @@ Active upscaling uses one scene sample; Off can restore four where supported. Re
 ## When it fails
 
 - **Invalid setting:** correct the named mode or technique. C++ throws `invalid_argument`; TypeScript reports an option error. The old request survives.
+- **Invalid vendor identity or path:** correct the named `Config.vendorUpscaling` field before constructing Pipeline. Missing files, rejected signatures or unsupported hardware are provider refusals; inspect `support` while the fallback draws.
 - **Not prepared:** while `preparing` is true, keep drawing and let the current technique run. If `upscale` was absent at construction, recreate with it present and the staged programs. For a bad C++ target index, use a current target.
 - **Program refused:** read the program name in `detail`; a fallback keeps drawing. Correct missing shader files or update a failing graphics driver before retrying the setting.
 - **Too little memory or an unsupported combination:** read `reason`, lower the size or choose Off. The renderer uses a fallback or keeps the last picture. To try again, choose Off and then the mode.

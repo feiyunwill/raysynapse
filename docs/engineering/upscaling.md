@@ -6,7 +6,9 @@ The [game guide](../upscaling.md) describes the controls and API. This record id
 
 Built-in FSR is a Slang port of FidelityFX Super Resolution 3.1.6, based on [FidelityFX SDK commit `7539ae8b6568ad29ed78a753404351daf3b5cca7`](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/7539ae8b6568ad29ed78a753404351daf3b5cca7). It draws in the Pipeline of both backends, with every surface kind, sky, clouds, weather, volumes, reflections, mirrors and lens effects. [The guide](../upscaling.md#limits) lists the combinations that still select existing reconstruction.
 
-The shared temporal fallback is [RaySynapse’s existing reconstruction](temporal-quality.md). The final fallback enlarges the picture without history. Each path’s actual dimensions and reason are observable in state.
+The shared temporal fallback is [RaySynapse’s existing reconstruction](temporal-quality.md). The final fallback enlarges the picture without history; an unfinished replacement retains the completed picture. Each path’s actual dimensions and reason are observable in state.
+
+NVIDIA DLSS uses Streamline 2.14.16. AMD’s runtime queries its provider for the available implementation; it must not infer FSR 4 from a GPU name. FSR 4 is not tried on a card that runs it. Automatic selection tries DLSS, AMD's runtime, built-in FSR, existing reconstruction and finally enlargement without history. Windows Pipeline accepts explicit packaged provider folders through `Config::vendorUpscaling`; empty paths load nothing. Neither DLSS nor AMD's signed runtime has drawn or been measured on a graphics card yet; signed-runtime image parity, real-motion review and CPU/GPU timing remain unqualified.
 
 [How it works](how-it-works.md#upscaling) explains the image order, exposure, masks and separate histories. The comparison below uses recorded inputs shared with the matching reference algorithm. Existing reconstruction evidence does not qualify FSR.
 
@@ -110,7 +112,7 @@ None of these size measurements establishes graphics-card speed or a rendered-pi
 
 ## Menus and drawing on demand
 
-Menus take their technique list from `support` and omit `backendUnavailable` and `notBuilt`. The viewer offers upscaling only with Cinematic quality. Status names the active technique and sizes; it explains an unavailable explicit request without treating Automatic’s normal selection as an error. Developer diagnostics remain in `detail` and the JSON state.
+Menus take their technique list from `support` and omit `backendUnavailable` and `notBuilt`, as well as `notPrepared` for `dlss` and `fsrRuntime` (vendor runtimes are configured only at Pipeline creation). The viewer offers upscaling only with Cinematic quality. Status names the active technique and sizes; it explains an unavailable explicit request without treating Automatic’s normal selection as an error. Developer diagnostics remain in `detail` and the JSON state.
 
 An editor or viewer must schedule another draw while `preparing` or `heldLastPicture` is true. It reads state after each draw and stops automatic retries after 600 frames for one change. The last completed picture remains visible, with a message that the change did not finish. An explicit retry starts a new bounded attempt. This avoids both a frozen pending change and an endless redraw loop.
 
@@ -145,6 +147,27 @@ Before the change the same switch stopped the game for 3,316 ms at Medium and 2,
 
 Run the [switch check](../../examples/kit-check/upscaling/README.md#live-switch-check) to repeat this. A steady second begins when the background queue is empty, because the queue also builds spare programs of the ordinary scene. Windows creates its programs with the Pipeline; its switches have not been timed.
 
+## Game runtime lock
+
+A finished Windows game built from source with the vendor switches enabled and `Config::vendorUpscaling` populated can package its own runtime folder with `./dev package --windows --upscale-runtime DIR` (the stock starter does not wire vendor runtimes by default). The command does not download files or search other folders. `DIR/nvidia/` and `DIR/amd/` may be supplied separately or together; each supplied set must be complete.
+
+| Folder | DLLs | Notices | Required Windows signer |
+|---|---|---|---|
+| `nvidia/` | `sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`, `nvngx_dlss.dll` | `Streamline-LICENSE.txt`, `DLSS-LICENSE.txt` | `NVIDIA Corporation` |
+| `amd/` | `amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll` | `AMD-LICENSE.txt` | `Advanced Micro Devices` |
+
+When `DIR/upscale-runtime.json` is absent, the command checks the exact file names, nonempty notices and trusted Windows signatures. It reads each DLL’s four-part Windows file version and computes file hashes. It publishes the complete lock without replacing an existing one, prints `Created upscaling runtime lock: <path>` once, then continues packaging. The game owner does not calculate or type hashes.
+
+The input lock is a JSON object with `schema: 1` and at least one `nvidia` or `amd` object. Each provider contains exactly `files` and `licences` arrays. A DLL entry has `name`, `version` and `sha256`; a notice entry has `name` and `sha256`. Names must match the table once each. Versions are four decimal components, each 0–65535 without leading zeroes; hashes are lowercase, 64-character SHA-256 values.
+
+Later runs compare the files with this lock and check signatures again. A byte or version mismatch names the file and instructs the owner to restore it, or check a trusted update, remove the lock and rerun `./dev package`. Existing locks are never silently refreshed. Source and copied files are checked; a failed check leaves the previous package intact.
+
+The finished package places each set under `vendor/<provider>/`, with its notices and a separate `upscale-runtime.json`. That output lock has `schema`, `provider`, `signer`, `files` and `licences`; it contains no source-machine path. These native files are excluded from browser packages, the renderer repository, SDK and npm package. The [game guide](../upscaling.md#package-a-finished-windows-game) states the distribution obligations.
+
+The native adapter reads that same output lock, with a 64 KiB JSON limit and fixed file sets. It rejects duplicate or unknown fields, wrong signers, missing or additional files, empty notices and redirected paths. The parser does not execute a DLL or treat a well-formed hash as trust. Before loading, the native verifier holds the files and their directory ancestry open and checks cached Windows trust, embedded signatures, exact file versions and SHA-256 pins. Changed DLLs refuse the provider; the built-in fallback remains available. Disabled provider builds bypass the parser.
+
+Packaging checks Windows trust and the named signer with cache-only Authenticode verification. Tests use invented files and a signature inspector supplied only to the test API; the command line has no trust override. Real signed-file execution and native Pipeline drawing still need separate Windows validation.
+
 ## Measurements still needed
 
 These are gaps, not zeros or passing results. Keep their `TODO-MEASURE` markers until the named comparison is complete.
@@ -157,6 +180,7 @@ These are gaps, not zeros or passing results. Keep their `TODO-MEASURE` markers 
 | TODO-MEASURE memory | Logical and allocated bytes, retiring resources and driver estimates; narrow and forced-wide storage, refused allocation recovery |
 | TODO-MEASURE download | Complete renderer Wasm gzip delta against the same-toolchain absent-feature baseline; final C++ package after format-2 loader support, including its compiled overhead |
 | TODO-MEASURE picture quality | Resolve the remaining `disocclusion-quality` difference; the same for `hairline-pan-ultra-performance` on Windows. Both on a graphics card |
+| TODO-MEASURE vendor output | DLSS and AMD’s reported runtime on supported Windows hardware, including FSR 4 where reported; neither has drawn on a graphics card yet; compare each with its own matching reference and force the shared fallback |
 
 See [shader download size](#shader-download-size) for the measured npm result and the C++ package.
 

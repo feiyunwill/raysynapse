@@ -47,6 +47,12 @@ void menuSupport() {
     support.dlss.reason = UpscaleReason::notBuilt;
     support.fsrRuntime.reason = UpscaleReason::backendUnavailable;
     check(techniqueMask(support, all) == 1u, "Each runtime must honor either permanent refusal");
+    support = UpscaleSupport{};
+    support.dlss.reason = UpscaleReason::notPrepared;
+    support.fsrRuntime.reason = UpscaleReason::notPrepared;
+    support.fsr.reason = UpscaleReason::notPrepared;
+    support.temporal.reason = UpscaleReason::none;
+    check(techniqueMask(support, all) == 25u, "Unconfigured vendor runtimes stay hidden while browser FSR stays offered");
 }
 }
 int main() {

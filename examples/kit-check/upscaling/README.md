@@ -121,6 +121,16 @@ Each scene draws with four samples, temporal reconstruction and FSR. WARP saves 
 
 Ray-traced shadows need a real Direct3D 12 ray-tracing adapter. Check `Quality::rayShadows` with FSR at native and Quality sizes, both opaque and blended objects, and grid/sky/weather camera variants. Check moving sun and lamp shadows, cuts, resizing and switching FSR off; compare motion and contact with the ordinary shadow picture. Confirm the selected technique, render-size denoising inputs and no steady-frame allocations or program creation. Force the shared shadow-map fallback on that adapter too. WARP cannot prove the traced path.
 
+### Windows RTX PC check (DLSS)
+
+DLSS has not been measured on a real NVIDIA card yet. On a Windows PC with an NVIDIA RTX GPU and a local folder containing NVIDIA's signed Streamline and DLSS release files (`sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`, `nvngx_dlss.dll` and licence notices), run one command from the repository root:
+
+```powershell
+node examples/kit-check/upscaling/dlss-pc.mjs --sdk C:\path\to\nvidia-sdk
+```
+
+The command needs no npm packages to start and checks prerequisites up front, printing one line per missing item (MSVC/CMake/Ninja, `pnpm install` packages, Slang 2026.24, signed SDK DLLs and versions excluding `development`/`debug`, NVIDIA driver version, and free disk space) without changing any PC setting or accepting terms. It builds with `ENGINE_ENABLE_STREAMLINE=ON` and runs the curated proof suite within 15 minutes after the build under the Direct3D 12 debug layer: all five modes (`native`, `quality`, `balanced`, `performance`, `ultraPerformance`), still and moving cameras, a mid-sequence cut, live resize and back, Off and back to DLSS, `reversedDepth`, a render target (`hud-feed`), HDR output off, transparency (`blended-glass`) and particles (`particles`), missing-file and wrong-file fallbacks to built-in FSR, three negative controls (wrong jitter sign, motion scale, and depth direction), a 500-frame memory-growth soak, and 1440p and 4K GPU timing passes for native, built-in FSR, and DLSS. It compares DLSS against the native reference beside built-in FSR on the same frames, writes `report.txt` (at most 60 lines), `comparison-sheet.png` (native, FSR, and DLSS side by side with a 4x crop), `times.json`, `memory.json`, `metrics.json`, and `report.json`, cleans up temporary DLL copies, prints one `PASS` or `FAIL` line with reasons, and stops by itself. Pass `--scenes all` for all 54 scenes, `--no-effects` for only the starter scene, or `--fetch-slang` to download Slang 2026.24 if absent.
+
 ### Record the renderer's inputs
 
 On the GPU review machine, use the same diagnostic build to capture 40 actual FSR submissions at 960×540 from 640×360. The camera turns for 20 frames and then holds still. This command records the bound colour, depth, motion, masks, exposure and constants, plus the FSR result. A separate stock four-sample run supplies the comparison picture.

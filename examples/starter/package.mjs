@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Turn the built players of a starter project into folders and archives to share.
 // ./dev package and ./dev serve in a project call this.
-import { copyFileSync, cpSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, cpSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { coded } from './errors.mjs';
 import { cutProgram, packPrograms, sameAfterPacking, shortNames, unpackGroup } from '../../packages/raysynapse/pack-shaders.mjs';
 import { core, known } from '../../engine/device/pack-upscaling.mjs';
+import { isUpscaleRuntimePath, stageUpscaleRuntime } from './upscale-runtime.mjs';
 
 // "My first game!" becomes MyFirstGame. Letters and digits of any script stay.
 export function fileName(title) {
@@ -50,7 +51,7 @@ export function imports(exe) {
 }
 
 // Part of every Windows 10 and 11 installation. Anything else must ship beside the program.
-const SYSTEM = /^(?:kernel32|user32|gdi32|ole32|oleaut32|advapi32|comctl32|hid|cfgmgr32|shell32|shlwapi|d3d12|dxgi|dwmapi|winmm|xinput1_4|ws2_32|bcrypt|ntdll|ucrtbase|api-ms-win-[\w-]+)\.dll$/i;
+const SYSTEM = /^(?:kernel32|user32|gdi32|ole32|oleaut32|advapi32|comctl32|hid|cfgmgr32|shell32|shlwapi|d3d12|dxgi|dwmapi|winmm|xinput1_4|ws2_32|bcrypt|wintrust|crypt32|version|ntdll|ucrtbase|api-ms-win-[\w-]+)\.dll$/i;
 export const foreign = (names) => names.filter((name) => !SYSTEM.test(name));
 
 // A zip archive with deflate. Entries are [{ name, data }] with forward slashes.
@@ -183,6 +184,15 @@ const PARTS = [
     absent: (at) => /^ENGINE_BASIS_TRANSCODER:[^=]*=(?:OFF|FALSE|NO|0)\s*$/im.test(at.cache),
     from: (at) => [join(at.build, 'engine/device/basis-v1_50_0_2/LICENSE'), join(at.build, 'renderer/device/basis-v1_50_0_2/LICENSE')].find((file) => existsSync(file)),
     see: 'https://github.com/BinomialLLC/basis_universal/blob/v1_50_0_2/LICENSE' },
+  // Optional Windows native upscaler MIT interface headers, compiled only when enabled.
+  { name: 'NVIDIA Streamline interface headers', terms: 'MIT', file: 'streamline.txt', windows: true,
+    absent: (at) => !/^ENGINE_ENABLE_STREAMLINE:[^=]*=(?:ON|TRUE|YES|1)\s*$/im.test(at.cache),
+    from: (at) => [join(at.build, 'player/licenses/streamline.txt'), join(at.build, 'licenses/streamline.txt')].find((file) => existsSync(file)),
+    see: 'https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/license.txt' },
+  { name: 'AMD FidelityFX interface headers', terms: 'MIT', file: 'amd-fidelityfx-interface.txt', windows: true,
+    absent: (at) => !/^ENGINE_ENABLE_FSR_SIGNED:[^=]*=(?:ON|TRUE|YES|1)\s*$/im.test(at.cache),
+    from: (at) => [join(at.build, 'player/licenses/amd-fidelityfx-interface.txt'), join(at.build, 'licenses/amd-fidelityfx-interface.txt')].find((file) => existsSync(file)),
+    see: 'https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/Kits/FidelityFX/api/include/ffx_api.h' },
   { name: 'Emscripten runtime with musl, libc++ and compiler-rt', terms: 'MIT, University of Illinois/NCSA and Apache 2.0 with LLVM exceptions', file: 'Emscripten.txt', web: true,
     from: (at) => join(at.emscripten, 'LICENSE'), see: 'https://github.com/emscripten-core/emscripten/blob/main/LICENSE' },
   { name: 'Emdawnwebgpu, the WebGPU bindings of Dawn', terms: 'BSD 3-Clause', file: 'Emdawnwebgpu.txt', web: true,
@@ -217,7 +227,7 @@ export function writeNotices(folder, { project, title, web, renderer = resolve(i
     || join(build, `_deps/${name}-src`);
   mkdirSync(out, { recursive: true });
   const lines = [], missing = [];
-  for (const part of PARTS.filter((part) => (!part.web || web) && !part.absent?.({ cache, build, fetched }))) {
+  for (const part of PARTS.filter((part) => (!part.web || web) && (!part.windows || !web) && !part.absent?.({ cache, build, fetched, web }))) {
     let text = null;
     try {
       const source = part.from({ renderer, build, emscripten, fetched });
@@ -348,7 +358,7 @@ export function copyUpscalingShaders(player, folder, { required = false } = {}) 
 }
 
 // dist/windows/<Name>.exe with shaders/ and content/, and dist/<Name>-windows.zip.
-export function packageWindows(project, title) {
+export function packageWindows(project, title, { upscaleRuntime, inspectRuntime, reportRuntime } = {}) {
   checkPackTranscoderParity(project, false);
   const player = join(project, 'out/windows/player'), name = fileName(title), dist = join(project, 'dist');
   checkDestination(join(dist, 'windows'));
@@ -363,10 +373,12 @@ export function packageWindows(project, title) {
     // Leftovers of an interrupted model install or of a restart by ./dev are not part of the game.
     // Nor is a program an earlier build left under the other name.
     const others = ['playtest.exe', 'game.exe'].map((file) => join(player, file)).filter((file) => file !== built);
-    cpSync(player, folder, { recursive: true, filter: (source) => !/[\\/]\.pending-|[\\/](?:game|playtest)\.previous\.exe$/.test(source) && !others.includes(source) });
+    cpSync(player, folder, { recursive: true, filter: (source) => !/[\\/]\.pending-|[\\/](?:game|playtest)\.previous\.exe$/.test(source) && !others.includes(source) && !isUpscaleRuntimePath(relative(player, source)) });
     renameSync(join(folder, basename(built)), join(folder, name + '.exe'));
     unlisted = writeNotices(folder, { project, title, web: false });
-
+    const runtimeNotices = stageUpscaleRuntime(upscaleRuntime, folder, { inspect: inspectRuntime, report: reportRuntime });
+    if (runtimeNotices.length) appendFileSync(join(folder, 'licenses/NOTICES.txt'),
+      '\nGame-supplied upscaling runtimes. Their separate terms and notices accompany the files:\n' + runtimeNotices.join('\n') + '\n');
   });
   return { folder: join(dist, 'windows'), program: join(dist, 'windows', name + '.exe'), archive: file, bytes: sizeOf(join(dist, 'windows')), unlisted };
 }
@@ -376,7 +388,7 @@ export function packageWeb(project, title) {
   checkPackTranscoderParity(project, true);
   const player = join(project, 'out/web/player'), name = fileName(title), dist = join(project, 'dist');
   checkDestination(join(dist, 'web'));
-  const files = readdirSync(player, { withFileTypes: true }).filter((item) => item.isFile() && !/\.dll$/i.test(item.name)).map((item) => item.name);
+  const files = readdirSync(player, { withFileTypes: true }).filter((item) => item.isFile() && !/\.dll$/i.test(item.name) && !isUpscaleRuntimePath(item.name)).map((item) => item.name);
   if (!files.includes('index.html')) throw coded(Error(`${join(player, 'index.html')} is missing. Build the browser player first.`), 'RS-PACKAGE-MISSING', { stage: 'package', file: join(player, 'index.html') });
   // A package without one of these uploads fine and then shows a page that never starts.
   for (const [needed, by] of named(player, files))

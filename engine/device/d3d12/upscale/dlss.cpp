@@ -18,6 +18,7 @@ Reason reasonFor(Status status) {
     case Status::invalidRuntime: return Reason::signatureRejected;
     case Status::busy: return Reason::sessionMismatch;
     case Status::initializationFailed: return Reason::programMissing;
+    case Status::driverUnsupported: return Reason::driverUnsupported;
     case Status::deviceUnsupported: return Reason::hardwareUnsupported;
     case Status::proxyFailed: return Reason::noPresentChain;
     case Status::configurationFailed: return Reason::viewSizeUnsupported;
@@ -120,6 +121,9 @@ Support Dlss::query(Size output) {
         answer.reason = Reason::none;
         answer.detail.clear();
         answer.modes[0] = {true, Reason::none, output.width, output.height, 0};
+    } else if (answer.detail.empty()) {
+        answer.detail = impl->session->detail();
+        if (answer.detail.empty()) answer.detail = "DLSS output size or quality is unsupported";
     }
     return answer;
 }
@@ -183,8 +187,10 @@ bool Dlss::encode(View key, ID3D12GraphicsCommandList& list, const Frame& frame)
     camera.nearClip = frame.nearClip; camera.farClip = frame.farClip; camera.reset = frame.reset || slot->reset;
     const auto& i = frame.images;
     NormalizedImages images{{*i.color, *i.depth, *i.motion, *i.output}, *i.exposure, 0, 0,
-                            slot->settings.depth == Depth::reversed, frame.preExposure, 1.f};
+                            slot->settings.depth == Depth::reversed, frame.preExposure,
+                            dlssPolicy::exposureScale(frame.preExposure)};
     images.pixelSampleJitter = dlssPolicy::coordinates(frame.render, frame.jitter, slot->settings.depth).jitterOffset;
+    images.biasHint = i.biasHint;
     if (!impl->session->evaluate(key, frame.presentedFrame, list, camera, images)) {
         impl->sync(); return false;
     }

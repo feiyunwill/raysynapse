@@ -1,9 +1,10 @@
 # Optional D3D12 reconstruction
 
 [`engine::upscale`](vendor.hpp) exposes DLSS Super Resolution and AMD's signed upscaler through one
-caller-owned D3D12 interface. The host supplies HDR, depth, motion, exposure and presentation. These
-adapters are experimental; they are not yet wired into the stock renderer's transport. The existing
-[`Session`](upscale.hpp) API also supports one-view DLSS Ray Reconstruction.
+caller-owned D3D12 interface. On Windows Direct3D 12, `Pipeline` connects these adapters when
+`Config::vendorUpscaling` supplies a verified runtime lock, and falls back to built-in FSR 3.1 or
+stock rendering when a provider is absent or refused. The existing [`Session`](upscale.hpp) API also
+supports one-view DLSS Ray Reconstruction.
 
 ## Use it
 
@@ -104,8 +105,9 @@ Supply single-sample, one-layer, one-mip 2D textures on the bound device. Inputs
 | Colour and output | `R16G16B16A16_FLOAT`, exposed linear Rec.709 before tone mapping |
 | Depth | D32/R32 device depth, standard or reversed as specified in `Settings` |
 | Motion | `R16G16_FLOAT` or `R16G16B16A16_FLOAT`, current-to-previous top-left UV without jitter |
-| Exposure | A 1 × 1 `R32_FLOAT` texture containing 1; `preExposure` is the actual colour gain |
+| Exposure | A 1 × 1 `R32_FLOAT` texture containing 1; `preExposure` is the actual colour gain (DLSS also sets `exposureScale = preExposure`) |
 | AMD reactive/composition | Separate optional `R8_UNORM` planes; a packed RG8 mask is not accepted |
+| DLSS bias hint | Optional render-sized `R8_UNORM` current-color bias mask (`kBufferTypeBiasCurrentColorHint`) for blended transparency, sprites and gas |
 
 Depth and motion may be larger than the scene viewport; both adapters read their top-left
 `Frame::render` rectangle. AMD also accepts larger reactive and composition masks with that same
@@ -157,10 +159,9 @@ Ray Reconstruction is available only through the existing one-view Session API. 
 is used. The [forward
 pass](../README.md) alone does not produce all required inputs.
 
-The host must retain a completed picture during edits and provide its own ordinary rendering or
-spatial resolve when a provider is unavailable. The renderer transport will own automatic fallback
-when these adapters are connected to it. A lost device requires device recovery; do not dispatch a
-fallback on that device.
+When using `engine::upscale` directly without `Pipeline`, the host must retain a completed picture
+during edits and provide its own ordinary rendering or spatial resolve when a provider is
+unavailable. A lost device requires device recovery; do not dispatch a fallback on that device.
 
 ## When it fails
 

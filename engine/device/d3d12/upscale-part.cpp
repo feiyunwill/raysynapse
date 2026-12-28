@@ -1,9 +1,10 @@
 #include "upscale-part.hpp"
+#include "upscale/cloud-mask.hpp"
+#include "upscale/vendor-part.hpp"
 #include "pipeline.hpp"
 #include "timing.hpp"
 #include <algorithm>
 #include <array>
-#include <cstring>
 #include <stdexcept>
 #include <utility>
 
@@ -12,8 +13,7 @@ namespace {
 constexpr auto pixel = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr auto compute = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 constexpr auto writable = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-constexpr UINT CLOUD_STRIDE = 512, CLOUD_BASE = 16, CLOUD_SLOTS = 9;
-static_assert(CLOUD_STRIDE >= sizeof(upscaling::CloudConstants) && CLOUD_STRIDE % 256 == 0);
+constexpr UINT CLOUD_BASE = 16, CLOUD_SLOTS = CloudMask::SLOTS;
 struct BridgeConstants {
     std::array<unsigned, 2> render, output;
     unsigned fromFsr, photometric;
@@ -27,9 +27,10 @@ class Shared final : public UpscaleShared, public std::enable_shared_from_this<S
   public:
     Context* const context;
     const bool photometric;
-    ComPtr<ID3D12RootSignature> composeRoot, finishRoot, cloudPictureRoot, cloudMaskRoot;
+    ComPtr<ID3D12RootSignature> composeRoot, finishRoot;
     Pipeline composeProgram, snapshotProgram, displayProgram, linearProgram, compositeProgram, reactiveProgram,
-             reflectionMaskProgram, reflectionSnapshotProgram, cloudPictureProgram, cloudMaskProgram;
+             reflectionMaskProgram, reflectionSnapshotProgram;
+    CloudMaskPrograms clouds;
     std::shared_ptr<const Fsr31::Programs> fsr;
     UpscaleReason failure = UpscaleReason::none;
     std::string detail;
@@ -67,15 +68,7 @@ class Shared final : public UpscaleShared, public std::enable_shared_from_this<S
             const Shader composite(directory / "upscale-composite.dxil"), reactive(directory / "upscale-reactive.dxil");
             draw.PS = composite.code(); compositeProgram = build(gpu, draw);
             draw.PS = reactive.code(); reactiveProgram = build(gpu, draw);
-            const auto smoothSampler = sampler(0, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
-            const auto wrapSampler = sampler(1, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP);
-            const D3D12_DESCRIPTOR_RANGE cloudMaskSources{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0, 0};
-            cloudMaskRoot = signature(*gpu.gpu.Get(), std::array{descriptor(D3D12_ROOT_PARAMETER_TYPE_CBV, 0),
-                descriptor(D3D12_ROOT_PARAMETER_TYPE_CBV, 1), table(cloudMaskSources)}, std::array{smoothSampler});
-            const Shader cloudMask(directory / "upscale-cloud-mask.dxil");
-            auto cloudDraw = draw; // The same mask target and blending.
-            cloudDraw.pRootSignature = cloudMaskRoot.Get(); cloudDraw.PS = cloudMask.code();
-            cloudMaskProgram = build(gpu, cloudDraw);
+            clouds.create(gpu, directory, draw);
             const Shader reflectionMask(directory / "upscale-reflection-mask.dxil");
             draw.PS = reflectionMask.code(); reflectionMaskProgram = build(gpu, draw);
             const Shader reflectionSnapshot(directory / "upscale-reflection-snapshot.dxil");
@@ -98,13 +91,6 @@ class Shared final : public UpscaleShared, public std::enable_shared_from_this<S
             const Shader capture(directory / "upscale-snapshot.dxil");
             desc.CS = capture.code();
             snapshotProgram = build(gpu, desc, "Create upscale composite snapshot");
-            const D3D12_DESCRIPTOR_RANGE cloudSources{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 5, 0, 0, 0};
-            cloudPictureRoot = signature(*gpu.gpu.Get(), std::array{descriptor(D3D12_ROOT_PARAMETER_TYPE_CBV, 0),
-                descriptor(D3D12_ROOT_PARAMETER_TYPE_CBV, 1), table(cloudSources), table(destination)},
-                std::array{smoothSampler, wrapSampler});
-            const Shader cloudPicture(directory / "upscale-cloud-picture.dxil");
-            desc.pRootSignature = cloudPictureRoot.Get(); desc.CS = cloudPicture.code();
-            cloudPictureProgram = build(gpu, desc, "Create upscale preceding cloud drift");
             // Presence prepares programs and format support even while off;
             // only prepare() allocates a view's active graph images.
             fsr = Fsr31::preparePrograms(gpu, directory);
@@ -127,9 +113,9 @@ class Shared final : public UpscaleShared, public std::enable_shared_from_this<S
 class Bridge final : public UpscalePart {
     struct Images {
         Extent render{}, output{};
-        Resource color, masks, result, snapshot, cloudUpload;
+        Resource color, masks, result, snapshot;
         Descriptors heap, rtvs;
-        std::array<std::array<Resource, CloudInputs::count>, FRAME_COUNT> cloudRefs{};
+        CloudMask::Storage clouds;
         std::uint64_t bytes = 0;
     };
     std::shared_ptr<const Shared> shared;
@@ -139,9 +125,7 @@ class Bridge final : public UpscalePart {
     Inputs inputs;
     Descriptors spatialHeap;
     std::unique_ptr<Images> images;
-    CloudInputs cloudInputs{};
-    detail::HighFrame cloudBefore{}, cloudPending{};
-    bool cloudActive = false, cloudValid = false, cloudRecorded = false;
+    CloudMask cloudMask;
     struct Retired {
         UINT64 serial;
         std::unique_ptr<Images> images;
@@ -161,7 +145,7 @@ class Bridge final : public UpscalePart {
     void fail(UpscaleReason reason, std::string why) {
         if (fsr) fsr->release();
         if (images) retired.push_back({context->latest(), std::move(images), {}, {}});
-        cloudActive = cloudValid = cloudRecorded = false; cloudInputs = {};
+        cloudMask.clear();
         failure = reason; detail = std::move(why);
         collect();
     }
@@ -279,13 +263,12 @@ class Bridge final : public UpscalePart {
             texture(next->result, output, HDR_FORMAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, L"Upscale sharp result");
             texture(next->masks, output, DXGI_FORMAT_R8G8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, L"Upscale reactive/transparency mask");
             if (compositeSnapshot) {
-                const UINT64 uploadBytes = UINT64(FRAME_COUNT) * CLOUD_STRIDE;
-                const auto uploadDesc = bufferDesc(uploadBytes + context->reach(D3D12_HEAP_TYPE_UPLOAD), D3D12_RESOURCE_FLAG_NONE);
-                const auto aligned = context->gpu->GetResourceAllocationInfo(0, 1, &uploadDesc).SizeInBytes;
-                if (aligned > budget - retiring - next->bytes) throw std::length_error("Upscale cloud constants exceed view budget");
-                next->cloudUpload = context->tryBuffer(uploadBytes, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD, L"Upscale cloud constants");
-                if (!next->cloudUpload) throw Refused("The graphics card refused Upscale cloud constants");
-                next->bytes += aligned;
+                const auto allocated = next->clouds.allocate(*context, budget - retiring - next->bytes);
+                if (allocated == CloudMask::AllocResult::overBudget)
+                    throw std::length_error("Upscale cloud constants exceed view budget");
+                if (allocated == CloudMask::AllocResult::refused)
+                    throw Refused("The graphics card refused Upscale cloud constants");
+                next->bytes += next->clouds.bytes;
             }
             next->heap.create(*context->gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
                               compositeSnapshot ? CLOUD_BASE + FRAME_COUNT * CLOUD_SLOTS : 6);
@@ -306,12 +289,7 @@ class Bridge final : public UpscalePart {
                     srv(*context->gpu.Get(), inputs.motion, next->heap, 14);
                     srv(*context->gpu.Get(), inputs.reflection, next->heap, 15);
                 }
-                for (UINT flight = 0; flight != FRAME_COUNT; ++flight) {
-                    const UINT base = CLOUD_BASE + flight * CLOUD_SLOTS;
-                    context->gpu->CreateUnorderedAccessView(next->snapshot.Get(), nullptr, nullptr, next->heap.cpu(base + 5));
-                    srv(*context->gpu.Get(), next->snapshot, next->heap, base + 7);
-                    srv(*context->gpu.Get(), inputs.motion, next->heap, base + 8);
-                }
+                next->clouds.bindStatic(*context->gpu.Get(), next->heap, CLOUD_BASE, *next->snapshot.Get(), *inputs.motion.Get());
             }
             next->rtvs.create(*context->gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, compositeSnapshot ? 3 : 2);
             context->gpu->CreateRenderTargetView(next->masks.Get(), nullptr, next->rtvs.cpu(0));
@@ -350,7 +328,7 @@ class Bridge final : public UpscalePart {
     }
     void beginMasks(List& list) override {
         if (!images) throw std::logic_error("Upscale masks are not ready");
-        cloudRecorded = false;
+        cloudMask.beginFrame();
         transition(list, *images->masks.Get(), compute, D3D12_RESOURCE_STATE_RENDER_TARGET);
         constexpr float zero[4]{};
         list.ClearRenderTargetView(images->rtvs.cpu(0), zero, 0, nullptr);
@@ -387,65 +365,13 @@ class Bridge final : public UpscalePart {
         transition(list, *images->snapshot.Get(), pixel, compute);
     }
     bool prepareClouds(const CloudInputs& in) override {
-        cloudActive = cloudRecorded = false;
-        if (!in.active) return true;
-        if (!images || !images->snapshot || !images->cloudUpload || !in.sky || !in.high) return false;
-        for (auto* image : in.images) if (!image) return false;
-        cloudInputs = in; cloudActive = true; return true;
+        return cloudMask.prepare(in, images ? &images->clouds : nullptr, images && images->snapshot);
     }
     bool clouds(List& list, UINT flight, bool cut) override {
-        if (!cloudActive) { cloudPending = {}; cloudRecorded = true; return false; }
-        if (!images || !images->snapshot || !images->cloudUpload || !cloudInputs.high || flight >= FRAME_COUNT)
-            throw std::logic_error("Upscale cloud inputs are not ready");
-        const auto values = upscaling::cloudConstants(*cloudInputs.high, cloudBefore, cloudInputs.used, cloudValid && !cut);
-        cloudPending = *cloudInputs.high; cloudRecorded = true;
-        if (!values.mode.x) return false;
-        const UINT base = CLOUD_BASE + flight * CLOUD_SLOTS;
-        auto& refs = images->cloudRefs[flight];
-        for (unsigned i = 0; i != CloudInputs::count; ++i) {
-            if (refs[i].Get() == cloudInputs.images[i]) continue;
-            refs[i] = cloudInputs.images[i];
-            context->gpu->CreateShaderResourceView(refs[i].Get(), nullptr, images->heap.cpu(i ? base + i - 1 : base + 6));
-        }
-        {
-            const Mapping mapped(*images->cloudUpload.Get());
-            std::memcpy(mapped.data() + std::size_t(flight) * CLOUD_STRIDE, &values, sizeof(values));
-        }
-        const auto address = images->cloudUpload->GetGPUVirtualAddress() + UINT64(flight) * CLOUD_STRIDE;
-        {
-            const TimedPass pass(list, "Upscale preceding cloud drift");
-            transition(list, *images->snapshot.Get(), compute, writable);
-            ID3D12DescriptorHeap* heaps[]{images->heap.get()}; list.SetDescriptorHeaps(1, heaps);
-            list.SetComputeRootSignature(shared->cloudPictureRoot.Get());
-            list.SetPipelineState(shared->cloudPictureProgram.Get());
-            list.SetComputeRootConstantBufferView(0, cloudInputs.sky);
-            list.SetComputeRootConstantBufferView(1, address);
-            list.SetComputeRootDescriptorTable(2, images->heap.gpu(base));
-            list.SetComputeRootDescriptorTable(3, images->heap.gpu(base + 5));
-            list.Dispatch((unsigned(cloudInputs.used.x) + 7) / 8, (unsigned(cloudInputs.used.y) + 7) / 8, 1);
-        }
-        {
-            const TimedPass pass(list, "Upscale cloud masks");
-            constexpr auto drawing = D3D12_RESOURCE_STATE_RENDER_TARGET;
-            transition(list, *images->snapshot.Get(), writable, pixel);
-            transition(list, *inputs.motion.Get(), drawing, pixel);
-            ID3D12DescriptorHeap* heaps[]{images->heap.get()}; list.SetDescriptorHeaps(1, heaps);
-            list.SetGraphicsRootSignature(shared->cloudMaskRoot.Get());
-            list.SetPipelineState(shared->cloudMaskProgram.Get());
-            list.SetGraphicsRootConstantBufferView(0, cloudInputs.sky);
-            list.SetGraphicsRootConstantBufferView(1, address);
-            list.SetGraphicsRootDescriptorTable(2, images->heap.gpu(base + 6));
-            const D3D12_VIEWPORT viewport{0, 0, float(images->render.width), float(images->render.height), 0, 1};
-            const D3D12_RECT scissor{0, 0, LONG(images->render.width), LONG(images->render.height)};
-            list.RSSetViewports(1, &viewport); list.RSSetScissorRects(1, &scissor);
-            const auto target = images->rtvs.cpu(0);
-            list.OMSetRenderTargets(1, &target, FALSE, nullptr);
-            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            list.DrawInstanced(3, 1, 0, 0);
-            transition(list, *inputs.motion.Get(), pixel, drawing);
-            transition(list, *images->snapshot.Get(), pixel, compute);
-        }
-        return true;
+        return cloudMask.record(*context, list, shared->clouds, images ? &images->clouds : nullptr,
+                                images ? &images->heap : nullptr, images ? images->snapshot.Get() : nullptr,
+                                inputs.motion.Get(), images ? images->rtvs.cpu(0) : D3D12_CPU_DESCRIPTOR_HANDLE{},
+                                images ? images->render : Extent{}, flight, cut);
     }
     void reactive(List& list, GpuAddress frame, std::array<unsigned, 4> rectangle) override {
         if (!images || !rectangle[2] || !rectangle[3]) return;
@@ -509,10 +435,10 @@ class Bridge final : public UpscalePart {
     }
     void submitted(Ticket ticket, UINT64 serial) override {
         fsr->submitted(ticket, serial);
-        if (cloudRecorded) { cloudBefore = cloudPending; cloudValid = true; cloudRecorded = false; }
+        cloudMask.submitted();
     }
-    void discarded(Ticket ticket) override { fsr->discarded(ticket); cloudRecorded = false; }
-    void reset() override { if (fsr) fsr->reset(); cloudValid = cloudRecorded = false; }
+    void discarded(Ticket ticket) override { fsr->discarded(ticket); cloudMask.discarded(); }
+    void reset() override { if (fsr) fsr->reset(); cloudMask.reset(); }
     void release() override {
         // The ordinary off/spatial frame is a handful of comparisons. Pending
         // retirements are collected by status(), not by this idle path.
@@ -520,7 +446,7 @@ class Bridge final : public UpscalePart {
             (failure == UpscaleReason::none || fatal || portableUnavailable)) return;
         if (fsr) fsr->release();
         if (images) retired.push_back({context->latest(), std::move(images), {}, {}});
-        cloudActive = cloudValid = cloudRecorded = false; cloudInputs = {};
+        cloudMask.clear();
         requestedRender = {}; requestedOutput = {};
         if (!fatal && !portableUnavailable) { failure = UpscaleReason::none; detail.clear(); }
         collect();
@@ -539,7 +465,8 @@ extern "C" { extern const int raysynapse_upscaling; }
 const int raysynapse_upscaling = [] {
     engine::gpu::d3d12::makeUpscale = [](engine::gpu::d3d12::Context& context, const std::filesystem::path& directory,
                                        bool photometric) -> std::shared_ptr<const engine::gpu::d3d12::UpscaleShared> {
-        return std::make_shared<engine::gpu::d3d12::Shared>(context, directory, photometric);
+        return engine::gpu::d3d12::upscale::vendor::wrapShared(
+            std::make_shared<engine::gpu::d3d12::Shared>(context, directory, photometric), context, directory, photometric);
     };
     return 1;
 }();

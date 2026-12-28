@@ -117,8 +117,10 @@ test('native linear finishing borrows the previous GPU exposure without a new st
     assert.match(record, /upPart->spatial\([^;]+linear \? mapping.stateFor\(list, outputSlot\) : 0\);/);
     assert.match(body(output, 'D3D12_GPU_VIRTUAL_ADDRESS stateFor('),
         /move\(list, \*states.Get\(\), statesState, readable\);\s*return states->GetGPUVirtualAddress\(\) \+ UINT64\(slot\) \* STRIDE;/);
-    // The only buffer of a view holds the constants of the cloud comparison.
-    assert.deepEqual(bridge.match(/[\w>-]+ = context->(?:tryBuffer|buffer)\(\w+/g), ['next->cloudUpload = context->tryBuffer(uploadBytes']);
+    // The only buffer of a view holds the constants of the cloud comparison (shared with AMD).
+    assert.equal(bridge.match(/[\w>-]+ = context->(?:tryBuffer|buffer)\(\w+/g), null);
+    const cloudMask = readFileSync(new URL('./upscale/cloud-mask.hpp', import.meta.url), 'utf8');
+    assert.deepEqual(cloudMask.match(/[\w>-]+ = context\.(?:tryBuffer|buffer)\(\w+/g), ['upload = context.tryBuffer(uploadBytes']);
 });
 
 function finishBeforeDrops(text, drawing) {

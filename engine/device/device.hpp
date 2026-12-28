@@ -40,6 +40,17 @@ namespace detail {
 }
 } // namespace detail
 
+// Optional Windows reconstruction programs owned by the consuming game. Empty
+// paths load nothing. With Quality::upscale present, DLSS startup must precede
+// the application's first DXGI/D3D call. Malformed fields throw invalid_argument;
+// unavailable files or hardware are reported in upscaling support instead.
+struct VendorUpscaling {
+    std::string projectId; // Stable nonzero UUID; required without an assigned applicationId.
+    std::string engineVersion;
+    std::uint32_t applicationId = 0; // Zero selects projectId and engineVersion.
+    std::filesystem::path nvidiaRuntime, amdRuntime; // Absolute folders with upscale-runtime.json.
+};
+
 struct Config {
     // Initial drawable size in pixels. In a browser the canvas takes this size, also when a second
     // Pipeline starts on it. Pass its current size there, or a page that watches it sees a new window.
@@ -79,6 +90,7 @@ struct Config {
     // Off, a fuller program draws until the leaner one is ready. It can round a last bit differently.
     // Leave it off in a game: a shader that the graphics driver refuses on the spot takes the graphics card away.
     bool repeatable = false;
+    VendorUpscaling vendorUpscaling{};
 };
 
 // How the programs that draw the scene came out. See Pipeline::programState.

@@ -310,21 +310,29 @@ void validation() {
             !dlssPolicy::fitsRectangle(1920, 1080, 0, 0, 0, 720), "invalid depth rectangles cannot wrap");
     require(dlssPolicy::validExposure(.5f, 1.f) && !dlssPolicy::validExposure(0.f, 1.f) &&
             !dlssPolicy::validExposure(1.f, std::numeric_limits<float>::quiet_NaN()), "DLSS explicit exposure validation");
+    for (const float gain : {1e-4f, 1.f, 1e3f}) {
+        const float scene = 2.5f * gain; // Exposed HDR input at daylight, plain and night gain.
+        const float scale = dlssPolicy::exposureScale(gain);
+        require(close((scene / gain) * (1.f * scale), scene, 1e-5), "DLSS exposureScale must preserve pre-exposed scene radiance");
+    }
     require(logic::validSettings({{1919, 1079}, Mode::ultraPerformance}), "odd sizes allowed");
     require(!logic::validSettings({{16385, 1}, Mode::quality}) &&
             !logic::validSettings({{1920, 1080}, Mode::off}) &&
             !logic::validSettings({{1920, 1080}, static_cast<Mode>(999)}) &&
             !logic::validSettings({{1920, 1080}, Mode::quality, static_cast<Depth>(999)}), "invalid settings");
     // Opaque identities only: the pure validator never dereferences native objects.
-    std::array<int, 5> handles{};
+    std::array<int, 6> handles{};
     Frame good;
     good.render = {1280, 720};
     good.images = {reinterpret_cast<ID3D12Resource*>(&handles[0]), reinterpret_cast<ID3D12Resource*>(&handles[1]),
         reinterpret_cast<ID3D12Resource*>(&handles[2]), reinterpret_cast<ID3D12Resource*>(&handles[3]),
         reinterpret_cast<ID3D12Resource*>(&handles[4])};
+    good.images.biasHint = reinterpret_cast<ID3D12Resource*>(&handles[5]);
     require(logic::validFrame(good, good.render, {1920, 1080}), "normalized frame scalar contract");
     auto bad = good; bad.images.output = bad.images.depth;
     require(!logic::validFrame(bad, good.render, {1920, 1080}), "output must not alias input");
+    bad = good; bad.images.biasHint = bad.images.output;
+    require(!logic::validFrame(bad, good.render, {1920, 1080}), "output must not alias biasHint");
     bad = good; bad.preExposure = 0;
     require(!logic::validFrame(bad, good.render, {1920, 1080}), "zero exposure rejected");
     bad = good; bad.preExposure = std::numeric_limits<float>::quiet_NaN();

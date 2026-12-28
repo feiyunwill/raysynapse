@@ -28,6 +28,13 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 - `float fogDensity = 0`
 - `std::uint32_t layers = render::lights::EVERY_LAYER` — The draws the directional light reaches, as lights::Light::layers.
 
+### `engine::gpu::VendorUpscaling` — Optional Windows reconstruction programs owned by the consuming game. With Quality::upscale present, DLSS startup must precede the application's first DXGI/D3D call. Malformed fields throw invalid_argument; unavailable files or hardware are reported in upscaling support instead.
+- `std::string projectId` — Stable nonzero UUID; required without an assigned applicationId.
+- `std::string engineVersion`
+- `std::uint32_t applicationId = 0` — Zero selects projectId and engineVersion.
+- `std::filesystem::path nvidiaRuntime` — Absolute folders with upscale-runtime.json.
+- `std::filesystem::path amdRuntime`
+
 ### `engine::gpu::Config`
 - `unsigned width` — Initial drawable size in pixels. In a browser the canvas takes this size, also when a second Pipeline starts on it.
 - `unsigned height`
@@ -46,6 +53,7 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 - `bool preferLowPower = false` — Windows adapter preference only.
 - `bool forceUncompressedTextures = false` — Transcode universal UASTC textures to uncompressed RGBA8/sRGB8 even when the device supports block compression. Default false (off means off).
 - `bool repeatable = false` — Pipeline on the web only, for tools that compare frames bit by bit. Compile each program when a frame first needs it, so that no pixel depends on timing. Leave it off in a game: a shader that the graphics driver refuses on the spot takes the graphics card away.
+- `VendorUpscaling vendorUpscaling{}`
 
 ### `engine::gpu::ProgramState` — How the programs that draw the scene came out.
 - `unsigned compiling = 0` — Pipeline::compiling.

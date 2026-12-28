@@ -70,7 +70,13 @@ jobs:
           git init -q && git remote add origin https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git
           # No slash in front: Git for Windows would turn it into a folder of its own.
           git sparse-checkout set --no-cone Kits/FidelityFX/api/ Kits/FidelityFX/upscalers/ Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll
-          git -c core.autocrlf=false fetch -q --depth 1 --filter=blob:none origin "$SDK_COMMIT"
+          for attempt in 1 2 3; do
+            if git -c core.autocrlf=false fetch -q --depth 1 --filter=blob:none origin "$SDK_COMMIT"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 5))
+          done
           git -c core.autocrlf=false checkout -q FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$SDK_COMMIT"
           cp Kits/FidelityFX/signedbin/*.dll "$RUNNER_TEMP/runtime/"
@@ -273,7 +279,7 @@ jobs:
             const env = await activate(process.env), root = process.cwd().replaceAll("\\", "/");
             const kind = `-DCMAKE_BUILD_TYPE=${process.env.CONFIG}`;
             const programs = {
-              refusal: [["-S", "examples/kit-check", "-B", "out/kit-check", "-G", "Ninja", kind], ["--build", "out/kit-check", "--target", "kit-check-refusals", "--", "-k", "0"]],
+              refusal: [["-S", "examples/kit-check", "-B", "out/kit-check", "-G", "Ninja", kind, "-DENGINE_ENABLE_STREAMLINE=ON", "-DENGINE_ENABLE_FSR_SIGNED=ON", "-DENGINE_UPSCALE_TESTING=ON"], ["--build", "out/kit-check", "--target", "kit-check-refusals", "--", "-k", "0"]],
               drawing: [["-S", "examples/starter/template", "-B", "out/upscaling-diagnostic", "-G", "Ninja", kind, `-DRAYSYNAPSE_ROOT=${root}`, `-DCMAKE_PROJECT_INCLUDE=${root}/examples/kit-check/upscaling/diagnostic.cmake`],
                 ["--build", "out/upscaling-diagnostic", "--", "-k", "0"]],
             };
@@ -362,7 +368,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: [fsr-start, fsr-enable, fsr-enable-four, fsr-resize, fsr-target, fsr-temporal, fsr-four, fsr-four-hasty]
+        scene: [fsr-start, fsr-enable, fsr-enable-four, fsr-resize, fsr-target, fsr-temporal, fsr-four, fsr-four-hasty, vendor-transport, vendor-effects]
     steps:
       - name: Fetch the check built from this commit
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -375,8 +381,16 @@ jobs:
         shell: bash
         run: |
           mkdir -p out/drawn
-          out/refusals-player/kit-check-refusals.exe "out/drawn/${{ matrix.scene }}" --software --debug --only "${{ matrix.scene }}" \
-            2>&1 | tee "out/drawn/${{ matrix.scene }}.log"
+          case "${{ matrix.scene }}" in
+            vendor-transport) scenes=(vendor-startup vendor-amd vendor-prepare vendor-encode vendor-lost vendor-views vendor-mode vendor-targets vendor-off vendor-missing-file vendor-wrong-file vendor-foreign-card vendor-memory-refused) ;;
+            *) scenes=("${{ matrix.scene }}") ;;
+          esac
+          failed=0
+          for scene in "${scenes[@]}"; do
+            out/refusals-player/kit-check-refusals.exe "out/drawn/$scene" --software --debug --only "$scene" \
+              2>&1 | tee "out/drawn/$scene.log" || failed=1
+          done
+          exit $failed
 
       - name: Keep the pictures and errors
         if: always()

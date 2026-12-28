@@ -70,7 +70,12 @@ test('optional builds fetch only allowlisted hash-pinned MIT interfaces, never p
     const calls = [...cmake.matchAll(new RegExp(`^${entry.helper}\\(([^ ]+) ([a-f0-9]{64})\\)`, 'gm'))];
     assert.deepEqual(calls.map(match => [match[1], match[2]]), entry.pins);
     assert.equal((cmake.match(/file\s*\(\s*DOWNLOAD/gi) || []).length, 1);
-    assert.match(cmake, /EXPECTED_HASH "SHA256=\$\{checksum\}" TLS_VERIFY ON/);
+    assert.match(cmake, /TLS_VERIFY ON/);
+    assert.ok(
+      /EXPECTED_HASH "SHA256=\$\{checksum\}"/.test(cmake) ||
+      (/STATUS\s+\w+/.test(cmake) && /file\(SHA256 "\$\{file\}" actual\)/.test(cmake) && /actual STREQUAL checksum/.test(cmake)),
+      `${entry.name} must verify SHA-256 of downloaded headers`,
+    );
     assert.match(cmake, /file\(SHA256 "\$\{supplied\}" actual\)/);
     assert.doesNotMatch(cmake, /FetchContent|ExternalProject|\.dll["\s)]/i);
   }

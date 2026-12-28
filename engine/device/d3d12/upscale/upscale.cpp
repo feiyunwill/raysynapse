@@ -111,7 +111,7 @@ sl::Constants camera(const Camera& frame, const detail::Matrices& m, bool initia
     c.cameraNear = frame.nearClip;
     c.cameraFar = frame.farClip;
     c.cameraFOV = 2.f * std::atan(1.f / m.projection[1][1]);
-    c.cameraAspectRatio = frame.screen.x / frame.screen.y;
+    c.cameraAspectRatio = m.projection[1][1] / m.projection[0][0];
     c.cameraPinholeOffset = {0, 0};
     c.jitterOffset = {m.sampleOffset.x, m.sampleOffset.y};
     c.mvecScale = {-1.f, -1.f};
@@ -145,7 +145,8 @@ const char* normalizedError(const NormalizedImages& input, const sl::Extent& ren
                                     !std::isfinite((*input.pixelSampleJitter)[1])))
         return "DLSS NormalizedImages.pixelSampleJitter must be finite";
     if (&images.output == &images.color || &images.output == &images.depth ||
-        &images.output == &images.velocity || &images.output == &input.exposure)
+        &images.output == &images.velocity || &images.output == &input.exposure ||
+        &images.output == input.biasHint)
         return "DLSS Images.output must not alias an input resource";
     if (!detail::validImage(images.color.GetDesc(), render.width, render.height, HDR_FORMAT))
         return "DLSS Images.color must be render-sized one-sample RGBA16F";
@@ -162,6 +163,9 @@ const char* normalizedError(const NormalizedImages& input, const sl::Extent& ren
         return "DLSS Images.velocity requires a render rectangle in readable one-sample RG16F/RGBA16F";
     if (!detail::validImage(input.exposure.GetDesc(), 1, 1, DXGI_FORMAT_R32_FLOAT))
         return "DLSS NormalizedImages.exposure must be a readable 1x1 R32F image containing 1";
+    if (input.biasHint &&
+        !detail::validRectangle(input.biasHint->GetDesc(), 0, 0, render.width, render.height, DXGI_FORMAT_R8_UNORM))
+        return "DLSS NormalizedImages.biasHint requires a render rectangle in readable one-sample R8_UNORM";
     return nullptr;
 }
 } // namespace
@@ -274,7 +278,7 @@ struct Session::Api {
         auto* value = static_cast<ID3D12Resource*>(resource->native);
         uint64_t bytes = 0;
         UINT size = sizeof(bytes);
-        const bool tracked = SUCCEEDED(value->GetPrivateData(memoryId, &size, &bytes));
+        const bool tracked = SUCCEEDED(value->GetPrivateData(memoryId, &size, &bytes)) && size == sizeof(bytes);
         value->Release();
         resource->native = nullptr;
         if (allocationOwner && !allocationOwner->quarantined && tracked) {
@@ -438,19 +442,32 @@ bool Session::bind(ID3D12Device& device) {
     sl::AdapterInfo adapter{};
     adapter.deviceLUID = reinterpret_cast<uint8_t*>(&luid);
     adapter.deviceLUIDSizeInBytes = sizeof(luid);
-    if (api->setDevice(&device) != OK || api->supports(sl::kFeatureDLSS, adapter) != OK ||
-        !api->resolve(api->query, "slDLSSGetOptimalSettings") ||
+    if (!api->okay(api->setDevice(&device)))
+        return false;
+    const auto dlssSupport = api->supports(sl::kFeatureDLSS, adapter);
+    if (!api->okay(dlssSupport)) {
+        if (dlssSupport == sl::Result::eErrorDriverOutOfDate) state = Status::driverUnsupported;
+        return false;
+    }
+    if (!api->resolve(api->query, "slDLSSGetOptimalSettings") ||
         !api->resolve(api->configure, "slDLSSSetOptions") ||
         !api->resolve(api->getState, "slDLSSGetState"))
         return false;
     D3D12_FEATURE_DATA_D3D12_OPTIONS5 caps{};
-    if (api->rr() &&
-        (FAILED(device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &caps, sizeof(caps))) ||
-         caps.RaytracingTier < D3D12_RAYTRACING_TIER_1_1 || api->supports(api->selected, adapter) != OK ||
-         !api->resolve(api->queryRr, "slDLSSDGetOptimalSettings", api->selected) ||
-         !api->resolve(api->configureRr, "slDLSSDSetOptions", api->selected) ||
-         !api->resolve(api->getStateRr, "slDLSSDGetState", api->selected)))
-        return false;
+    if (api->rr()) {
+        if (FAILED(device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &caps, sizeof(caps))) ||
+            caps.RaytracingTier < D3D12_RAYTRACING_TIER_1_1)
+            return false;
+        const auto rrSupport = api->supports(api->selected, adapter);
+        if (!api->okay(rrSupport)) {
+            if (rrSupport == sl::Result::eErrorDriverOutOfDate) state = Status::driverUnsupported;
+            return false;
+        }
+        if (!api->resolve(api->queryRr, "slDLSSDGetOptimalSettings", api->selected) ||
+            !api->resolve(api->configureRr, "slDLSSDSetOptions", api->selected) ||
+            !api->resolve(api->getStateRr, "slDLSSDGetState", api->selected))
+            return false;
+    }
     sl::FeatureRequirements requirements{};
     if (!api->okay(api->requirements(api->selected, requirements)) || !requirements.maxNumViewports)
         return false;
@@ -466,9 +483,9 @@ bool Session::attach(ComPtr<IDXGISwapChain3>& swap) {
     // The proxy owns the existing reference. Streamline observes Present exactly once,
     // including across resize, and can retire its per-frame allocations.
     void* presentation = swap.Detach();
-    const auto result = api->upgrade(&presentation);
+    const bool upgraded = api->okay(api->upgrade(&presentation));
     swap.Attach(static_cast<IDXGISwapChain3*>(presentation));
-    state = result == OK && swap ? Status::attached : Status::proxyFailed;
+    state = upgraded && swap ? Status::attached : Status::proxyFailed;
     api->attached = state == Status::attached;
     if (api->attached) api->presentation = swap;
     return state == Status::attached;
@@ -664,16 +681,8 @@ bool Session::prepare(View key, UINT width, UINT height, Quality quality) {
     }
     candidate.input = {0, 0, size.render[0], size.render[1]};
     candidate.output = {0, 0, width, height};
-    // Never allocate an unobserved fifth viewport. At an occupied slot the host
-    // must have completed its fence; the old caller-owned output is untouched.
-    if (slot->evaluated) {
-        if (!api->okay(api->release(sl::kFeatureDLSS, slot->viewport))) {
-            state = Status::evaluationFailed; api->fail(state); return false;
-        }
-        slot->evaluated = false;
-        slot->state.reset = true;
-        slot->state.historyFrames = 0;
-    }
+    // Validate options, state and budget on candidate before retiring the old
+    // viewport so failed replacement remains transactional and never leaks estimate bytes.
     sl::DLSSState memory{};
     if (!api->okay(api->configure(candidate.viewport, candidate.options)) ||
         !api->okay(api->getState(candidate.viewport, memory))) {
@@ -685,6 +694,16 @@ bool Session::prepare(View key, UINT width, UINT height, Quality quality) {
     if (candidate.estimate > api->config.memoryLimit || retained > api->config.memoryLimit - candidate.estimate) {
         (void)api->release(sl::kFeatureDLSS, candidate.viewport);
         state = Status::memoryRefused; return false;
+    }
+    if (slot->evaluated) {
+        if (!api->okay(api->release(sl::kFeatureDLSS, slot->viewport))) {
+            (void)api->release(sl::kFeatureDLSS, candidate.viewport);
+            state = Status::evaluationFailed; api->fail(state); return false;
+        }
+        slot->evaluated = false;
+        slot->estimate = 0;
+        slot->state.reset = true;
+        slot->state.historyFrames = 0;
     }
     vendor::Mode mode = vendor::Mode::quality;
     switch (quality) {
@@ -729,8 +748,8 @@ bool Session::evaluate(View key, uint64_t serial, ID3D12GraphicsCommandList& lis
         state = Status::invalidFrame; return false;
     }
     const std::array resources{&input.images.color, &input.images.depth, &input.images.velocity,
-                               &input.images.output, &input.exposure};
-    for (auto* resource : resources) {
+                               &input.images.output, &input.exposure, input.biasHint};
+    for (auto* resource : resources) if (resource) {
         ComPtr<IUnknown> device;
         if (FAILED(resource->GetDevice(IID_PPV_ARGS(&device))) || device.Get() != api->deviceIdentity.Get()) {
             api->frameError = "DLSS Images resource belongs to another device";
@@ -750,18 +769,23 @@ bool Session::evaluate(View key, uint64_t serial, ID3D12GraphicsCommandList& lis
     values.depthInverted = coordinates.depthInverted ? sl::eTrue : sl::eFalse;
     constexpr auto texture = sl::ResourceType::eTex2d;
     constexpr auto read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-    constexpr auto untilPresent = sl::ResourceLifecycle::eValidUntilPresent;
+    // Output alpha and thin-foreground inputs are written after evaluate and before Present.
+    constexpr auto untilEvaluate = sl::ResourceLifecycle::eValidUntilEvaluate;
     sl::Resource color(texture, &input.images.color, read), depth(texture, &input.images.depth, read),
         motion(texture, &input.images.velocity, read), exposure(texture, &input.exposure, read),
-        output(texture, &input.images.output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    const sl::Extent depthRect{input.depthX, input.depthY, view->input.width, view->input.height};
+        output(texture, &input.images.output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+        bias(texture, input.biasHint, read);
+    const sl::Extent depthRect{.top = input.depthY, .left = input.depthX,
+                               .width = view->input.width, .height = view->input.height};
     const sl::Extent exposureRect{0, 0, 1, 1};
     const std::array tags{
-        sl::ResourceTag{&color, sl::kBufferTypeScalingInputColor, untilPresent, &view->input},
-        sl::ResourceTag{&depth, sl::kBufferTypeDepth, untilPresent, &depthRect},
-        sl::ResourceTag{&motion, sl::kBufferTypeMotionVectors, untilPresent, &view->input},
-        sl::ResourceTag{&exposure, sl::kBufferTypeExposure, untilPresent, &exposureRect},
-        sl::ResourceTag{&output, sl::kBufferTypeScalingOutputColor, untilPresent, &view->output}};
+        sl::ResourceTag{&color, sl::kBufferTypeScalingInputColor, untilEvaluate, &view->input},
+        sl::ResourceTag{&depth, sl::kBufferTypeDepth, untilEvaluate, &depthRect},
+        sl::ResourceTag{&motion, sl::kBufferTypeMotionVectors, untilEvaluate, &view->input},
+        sl::ResourceTag{&exposure, sl::kBufferTypeExposure, untilEvaluate, &exposureRect},
+        sl::ResourceTag{&output, sl::kBufferTypeScalingOutputColor, untilEvaluate, &view->output},
+        sl::ResourceTag{&bias, sl::kBufferTypeBiasCurrentColorHint, untilEvaluate, &view->input}};
+    const uint32_t tagCount = input.biasHint ? static_cast<uint32_t>(tags.size()) : 5U;
     view->options.preExposure = input.preExposure;
     view->options.exposureScale = input.exposureScale;
     struct Calls {
@@ -783,7 +807,7 @@ bool Session::evaluate(View key, uint64_t serial, ID3D12GraphicsCommandList& lis
             const sl::BaseStructure* inputs[] = {&view.viewport};
             return api.okay(api.evaluate(sl::kFeatureDLSS, *api.sharedToken, inputs, 1, &list));
         }
-    } calls{*api, *view, list, values, tags.data(), static_cast<uint32_t>(tags.size())};
+    } calls{*api, *view, list, values, tags.data(), tagCount};
     api->clearMemoryRefusal();
     const auto result = vendor::dlssPolicy::encode(calls, api->tokens, serial);
     view->evaluated |= result.touchedResources;
@@ -914,6 +938,7 @@ std::string_view Session::detail() const {
     case Status::invalidRuntime: return "DLSS runtime files or cached NVIDIA signature are invalid";
     case Status::busy: return "DLSS requires one process session and one presentation chain";
     case Status::initializationFailed: return "Streamline initialization failed";
+    case Status::driverUnsupported: return "DLSS requires a newer NVIDIA graphics driver";
     case Status::deviceUnsupported: return "DLSS is unavailable on the bound device";
     case Status::proxyFailed: return "Streamline could not proxy the presentation chain";
     case Status::configurationFailed: return "DLSS output size or quality could not be prepared";

@@ -265,6 +265,16 @@ if(NOT KIT_CHECK_RECORD_INPUTS AND NOT KIT_CHECK_TEMPORAL_CEILING AND NOT KIT_CH
         add_executable(kit-check-refusals refusals.cpp)
         set_target_properties(kit-check-refusals PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${refusalFolder}")
         target_link_libraries(kit-check-refusals PRIVATE engine::device engine::stage d3d12 dxgi)
+        if(ENGINE_UPSCALE_TESTING)
+            target_sources(kit-check-refusals PRIVATE vendor-refusals.cpp)
+            target_compile_definitions(kit-check-refusals PRIVATE ENGINE_UPSCALE_TESTING=1
+                $<$<BOOL:${ENGINE_ENABLE_STREAMLINE}>:ENGINE_ENABLE_STREAMLINE=1>
+                $<$<BOOL:${ENGINE_ENABLE_FSR_SIGNED}>:ENGINE_ENABLE_FSR_SIGNED=1>)
+            target_link_libraries(kit-check-refusals PRIVATE d3dcompiler user32 bcrypt windowscodecs ole32)
+        endif()
+        if(COMMAND engine_stage_upscale_notices)
+            engine_stage_upscale_notices(kit-check-refusals)
+        endif()
         engine_stage_forward(kit-check-refusals)
         engine_stage_pipeline(kit-check-refusals)
         engine_stage_hud(kit-check-refusals)
@@ -291,6 +301,46 @@ if(NOT KIT_CHECK_RECORD_INPUTS AND NOT KIT_CHECK_TEMPORAL_CEILING AND NOT KIT_CH
         add_dependencies(kit-check-refusals kit-check-body-models)
         add_custom_command(TARGET kit-check-refusals POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
             "${bodyModels}" "${refusalFolder}/bodies" VERBATIM)
+        # Small software-card fallback check for Windows CI: real compiled vendor
+        # adapters, minimal shaders, zero body-model build cost.
+        set(fallbackFolder "${CMAKE_CURRENT_BINARY_DIR}/upscale-fallbacks-player")
+        add_executable(kit-check-upscale-fallbacks EXCLUDE_FROM_ALL upscale-fallbacks.cpp)
+        set_target_properties(kit-check-upscale-fallbacks PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${fallbackFolder}")
+        target_link_libraries(kit-check-upscale-fallbacks PRIVATE engine::device engine::stage d3d12 dxgi user32 bcrypt windowscodecs ole32)
+        target_compile_definitions(kit-check-upscale-fallbacks PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE
+            $<$<BOOL:${ENGINE_UPSCALE_TESTING}>:ENGINE_UPSCALE_TESTING=1>
+            $<$<BOOL:${ENGINE_ENABLE_STREAMLINE}>:ENGINE_ENABLE_STREAMLINE=1>
+            $<$<BOOL:${ENGINE_ENABLE_FSR_SIGNED}>:ENGINE_ENABLE_FSR_SIGNED=1>)
+        engine_stage_pipeline(kit-check-upscale-fallbacks)
+        engine_stage_photometric(kit-check-upscale-fallbacks)
+        engine_stage_output(kit-check-upscale-fallbacks)
+        engine_stage_upscaling(kit-check-upscale-fallbacks)
+        if(COMMAND engine_stage_upscale_notices)
+            engine_stage_upscale_notices(kit-check-upscale-fallbacks)
+        endif()
+        if(MSVC)
+            target_compile_options(kit-check-upscale-fallbacks PRIVATE /W4 /WX /permissive- /Zc:__cplusplus /utf-8 /EHsc)
+        endif()
+        # Compile check for the Windows RTX DLSS verification host (built with shaders by dlss-pc.mjs).
+        add_executable(kit-check-dlss-pc EXCLUDE_FROM_ALL upscaling/dlss-pc.cpp)
+        set_target_properties(kit-check-dlss-pc PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/dlss-pc-player")
+        target_include_directories(kit-check-dlss-pc PRIVATE "${starter}" "${CMAKE_CURRENT_SOURCE_DIR}/upscaling")
+        target_link_libraries(kit-check-dlss-pc PRIVATE engine::device engine::stage d3d12 dxgi user32 windowscodecs ole32)
+        target_compile_definitions(kit-check-dlss-pc PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE
+            $<$<BOOL:${ENGINE_ENABLE_STREAMLINE}>:ENGINE_ENABLE_STREAMLINE=1>)
+        if(ENGINE_ENABLE_STREAMLINE AND TARGET engine-upscale)
+            get_target_property(_kit_dlss_sl_inc engine-upscale INCLUDE_DIRECTORIES)
+            if(_kit_dlss_sl_inc)
+                target_include_directories(kit-check-dlss-pc SYSTEM PRIVATE ${_kit_dlss_sl_inc})
+            endif()
+        endif()
+        if(COMMAND engine_stage_upscale_notices)
+            engine_stage_upscale_notices(kit-check-dlss-pc)
+        endif()
+        if(MSVC)
+            target_compile_options(kit-check-dlss-pc PRIVATE /W4 /WX /permissive- /Zc:__cplusplus /utf-8 /EHsc /bigobj)
+            target_link_options(kit-check-dlss-pc PRIVATE /SUBSYSTEM:CONSOLE /ENTRY:wmainCRTStartup)
+        endif()
     endif()
 endif()
 

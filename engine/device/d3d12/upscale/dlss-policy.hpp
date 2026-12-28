@@ -26,6 +26,12 @@ inline bool fitsRectangle(std::uint64_t imageWidth, std::uint32_t imageHeight,
 inline bool validExposure(float gain, float scale) {
     return std::isfinite(gain) && gain > 0.f && std::isfinite(scale) && scale > 0.f;
 }
+// Input color is already exposed by preExposure while the 1x1 exposure texture holds 1.
+// DLSS normalizes by (color / preExposure) * (exposureTexture * exposureScale), so
+// exposureScale matches preExposure to preserve scene exposure and rescale history.
+inline float exposureScale(float preExposure) {
+    return preExposure;
+}
 
 // This ordering is used by the native Session and a recording fake. Failed
 // commands are never submitted by this layer. A successful token is committed

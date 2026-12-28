@@ -12,6 +12,7 @@ import { catalogEffectNames } from './effect-list.mjs';
 
 const root = resolve(import.meta.dirname, '../../..');
 const workflow = readFileSync(resolve(root, '.github/workflows/upscaling.yml'), 'utf8');
+const ciWorkflow = readFileSync(resolve(root, '.github/workflows/ci.yml'), 'utf8');
 const readme = readFileSync(resolve(root, 'examples/kit-check/upscaling/README.md'), 'utf8');
 
 // Select YAML blocks by indentation; command text and expressions keep their
@@ -108,7 +109,10 @@ function contract(source) {
   ]) {
     assert.ok(path && destination && inside(path, destination), `Upload ${label}, including partial failures`);
   }
-
+  assert.match(build, /"examples\/kit-check"[^\n]*"-DENGINE_ENABLE_STREAMLINE=ON"/, 'Compile the DLSS adapter and renderer on Windows');
+  assert.match(build, /"examples\/kit-check"[^\n]*"-DENGINE_ENABLE_FSR_SIGNED=ON"/, 'Compile the AMD signed adapter and renderer on Windows');
+  assert.match(build, /"examples\/kit-check"[^\n]*"-DENGINE_UPSCALE_TESTING=ON"/, 'Enable private vendor test hook only for kit-check');
+  assert.doesNotMatch(build, /"examples\/starter\/template"[^\n]*ENGINE_UPSCALE_TESTING/, 'Starter must not enable private vendor test hook');
   const refusals = job(source, 'refusals'), refusal = steps(refusals).find(step => /kit-check-refusals\.exe/.test(step));
   assert.equal(scalar(refusals, 'needs'), 'direct3d12');
   assert.equal(scalar(refusals, 'fail-fast'), 'false');
@@ -118,12 +122,23 @@ function contract(source) {
   assert.match(refusal ?? '', /--software\s+--debug\s+--only/);
   assert.equal(scalar(refusal, 'shell'), 'bash', 'Explicit bash preserves pipefail through tee');
   const checks = [...readFileSync(resolve(import.meta.dirname, '../refusals.cpp'), 'utf8').matchAll(/\.name = "(fsr-[a-z-]+)"/g)].map(match => match[1]);
-  assert.deepEqual(scalar(refusals, 'scene')?.match(/[\w-]+/g), checks, 'Every FSR refusal scene appears once');
+  const vendorSource = readFileSync(resolve(import.meta.dirname, '../vendor-refusals.cpp'), 'utf8');
+  const vendorChecks = [...(vendorSource.match(/constexpr std::array scenes\{([^}]+)\}/)?.[1] ?? '').matchAll(/"(vendor-[a-z-]+)"/g)].map(match => match[1]);
+  assert.ok(vendorChecks.length >= 14, 'Vendor refusal and fallback scenes declared');
+  for (const required of ['vendor-missing-file', 'vendor-wrong-file', 'vendor-foreign-card', 'vendor-memory-refused'])
+    assert.ok(vendorChecks.includes(required), `Missing required software-card fallback scene: ${required}`);
+  const grouped = new Map([...(refusal ?? '').matchAll(/^\s*([\w-]+)\)\s*scenes=\(([^)]+)\)\s*;;/gm)]
+    .map(match => [match[1], match[2].trim().split(/\s+/)]));
+  const scheduled = (scalar(refusals, 'scene')?.match(/[\w-]+/g) ?? []).flatMap(entry => grouped.get(entry) ?? [entry]);
+  assert.deepEqual(scheduled, [...checks, ...vendorChecks], 'Every FSR and vendor refusal scene appears once');
   const reference = job(source, 'reference');
+  assert.match(reference, /for attempt in 1 2 3;/, 'Retry AMD SDK fetch three times');
   assert.match(reference, /--target upscaling-reference upscaling-inputs --parallel 2/);
   assert.match(reference, /Get-AuthenticodeSignature/);
   assert.match(reference, /--mode runtime --expected-version 3\.1\.6/);
   assert.match(reference, /--mode passes/);
+  assert.match(source, /^permissions:\s*\n  contents: read\s*$/m, 'Keep read-only workflow permissions');
+  assert.doesNotMatch(source, /\bsecrets\./, 'Workflow requires no secrets');
   return { directory, destination };
 }
 
@@ -295,10 +310,56 @@ test('workflow checks reject a hardware run, dropped part, hidden failure, stale
   for (const [before, after] of [
     ['--software --debug --only', '--debug --only'],
     ['fsr-enable-four, ', ''],
+    [', vendor-effects', ''],
+    ['vendor-amd ', ''],
+    ['vendor-missing-file ', ''],
+    [', "-DENGINE_ENABLE_STREAMLINE=ON"', ''],
+    [', "-DENGINE_ENABLE_FSR_SIGNED=ON"', ''],
+    [', "-DENGINE_UPSCALE_TESTING=ON"', ''],
   ]) {
     assert.ok(workflow.includes(before), `Negative control exists: ${before}`);
     assert.throws(() => contract(workflow.replace(before, after)));
   }
+});
+
+test('main CI compiles both adapters and the renderer with DLSS enabled and proves WARP fallbacks', () => {
+  const core = job(ciWorkflow, 'cpp-core');
+  assert.equal(scalar(core, 'timeout-minutes'), '25', 'Do not lengthen cpp-core timeout');
+  const adapterStep = steps(core).find(step => step.includes('ENGINE_ENABLE_STREAMLINE=ON'));
+  assert.ok(adapterStep, 'Windows cpp-core compiles both native upscaler adapters');
+  assert.equal(scalar(adapterStep, 'timeout-minutes'), '6', 'Keep adapter step timeout at 6 minutes');
+  assert.match(adapterStep, /-DENGINE_ENABLE_STREAMLINE=ON\s+-DENGINE_ENABLE_FSR_SIGNED=ON/);
+  for (const target of ['engine-upscale', 'upscaling-adapters', 'engine-upscale-tests',
+                        'engine-upscale-vendor-tests', 'engine-upscale-selection-tests', 'engine-upscale-runtime-tests'])
+    assert.ok(adapterStep.includes(target), `ci.yml missing target ${target}`);
+  assert.match(adapterStep, /engine-upscale-\(tests\|vendor-tests\|selection-tests\|runtime-tests\)/);
+
+  const starter = job(ciWorkflow, 'starter-project');
+  assert.equal(scalar(starter, 'timeout-minutes'), '60', 'Do not lengthen starter-project timeout');
+  const fallbackStep = steps(starter).find(step => step.includes('kit-check-upscale-fallbacks'));
+  assert.ok(fallbackStep, 'Windows starter-project builds the renderer with DLSS enabled and runs WARP fallbacks');
+  assert.match(fallbackStep, /"-DENGINE_ENABLE_STREAMLINE=ON",\s*"-DENGINE_ENABLE_FSR_SIGNED=ON",\s*"-DENGINE_UPSCALE_TESTING=ON"/);
+  assert.match(fallbackStep, /"kit-check-host-shaders",\s*"kit-check-upscale-fallbacks",\s*"kit-check-dlss-pc"/);
+  assert.match(fallbackStep, /tools\/upscaling-vendors-transport\.test\.mjs/);
+  assert.match(fallbackStep, /RAYSYNAPSE_REQUIRE_SLANG:\s*"1"/);
+  assert.match(fallbackStep, /kit-check-upscale-fallbacks\.exe out\/drawn\/upscale-fallbacks --software --debug/);
+  const lintScript = readFileSync(resolve(root, 'tools/lint.mjs'), 'utf8');
+  for (const testFile of [
+    'tools/upscaling-dlss-pc.test.mjs',
+    'tools/upscaling-vendors.test.mjs',
+    'tools/upscaling-vendors-runtime.test.mjs',
+    'examples/starter/upscale-runtime.test.mjs',
+    'examples/starter/upscaling-package.test.mjs',
+    'examples/kit-check/upscaling/workflow.test.mjs',
+    'engine/device/d3d12/upscale-transport.test.mjs',
+  ]) assert.ok(lintScript.includes(testFile), `tools/lint.mjs must run ${testFile} in CI node-tests`);
+  const block = fallbackStep.match(/^        run: \|\r?\n((?: {10}[^\n]*\n|\n)*)/m)?.[1];
+  assert.ok(block, 'fallback step has a Bash body');
+  const parsed = spawnSync('bash', ['-n'], { input: block.replace(/^ {10}/gm, ''), encoding: 'utf8', timeout: 5000 });
+  assert.equal(parsed.error, undefined);
+  assert.equal(parsed.status, 0, parsed.stderr);
+  assert.match(ciWorkflow, /^permissions:\s*\n  contents: read\s*$/m, 'Keep read-only CI permissions');
+  assert.doesNotMatch(ciWorkflow, /\bsecrets\./, 'CI workflow requires no secrets');
 });
 
 test('documented Windows commands build and run the same diagnostic', () => {

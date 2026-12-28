@@ -19,6 +19,8 @@
 #include <string_view>
 #include <vector>
 
+namespace engine::gpu { struct VendorUpscaling; }
+namespace engine::gpu::d3d12::upscale::vendor { class TransportOwner; }
 namespace engine::gpu::d3d12 {
 
 using Microsoft::WRL::ComPtr;
@@ -87,10 +89,14 @@ class Descriptors {
 };
 
 class Context {
+    // First member is destroyed last, after native interfaces and proxies.
+    std::unique_ptr<upscale::vendor::TransportOwner> vendorOwner;
   public:
     struct Choice {
         bool validate = false, validateShaders = false, mark = false, software = false, follow = false;
         DXGI_GPU_PREFERENCE preference = DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE;
+        const gpu::VendorUpscaling* vendorUpscaling = nullptr;
+        bool prepareVendors = false;
     };
     explicit Context(const Choice& choice);
     ~Context();
@@ -146,6 +152,9 @@ class Context {
     // Keeps the object in the list of what lies in memory until it is gone. Does nothing unless Choice::follow.
     void follow(ID3D12Object& object, std::string label, render::MemoryKind kind, UINT64 bytes) const;
     [[nodiscard]] render::MemoryReport memory() const;
+    [[nodiscard]] upscale::vendor::TransportOwner* vendors() const { return vendorOwner.get(); }
+    // Called while the presentation chain still exists, then again harmlessly at Context teardown.
+    void stopVendors() noexcept;
     [[nodiscard]] Resource create(const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STATES state,
                                   D3D12_HEAP_TYPE heap, std::wstring_view label,
                                   const D3D12_CLEAR_VALUE* clear = nullptr) const;
@@ -176,6 +185,8 @@ class Context {
     UINT64 send(List* list);
     std::shared_ptr<struct FollowedMemory> followed;
     std::map<std::string, unsigned> heard; // Messages of the debug layer, and how often each came.
+    bool vendorsStopped = false;
+    mutable std::array<UINT64, 2> vendorPeaks{};
     // Passes the stored messages on and returns the first error.
     std::string messages();
 };

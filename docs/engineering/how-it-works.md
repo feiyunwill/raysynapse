@@ -4,9 +4,9 @@ The feature guides say what you get, how to turn it on, what it costs and where 
 
 ## Upscaling
 
-Guide: [Upscaling](../upscaling.md). Reach and outstanding measurements are in [the technical record](upscaling.md).
+Guide: [Upscaling](../upscaling.md). Reach, Windows runtime files and outstanding measurements are in [the technical record](upscaling.md).
 
-`Quality::upscale` is an optional copied request. Absence leaves the existing path untouched. Presence prepares a view state and support table, including an Off request for later menu edits. Selection consults queried capabilities, dimensions and allocation results. Automatic chooses built-in FSR where it is supported, then existing temporal reconstruction and spatial enlargement. A named technique starts at its place in that order. Both backends run the same Slang programs.
+`Quality::upscale` is an optional copied request. Absence leaves the existing path untouched. Presence prepares a view state and support table, including an Off request for later menu edits. Selection consults queried capabilities, dimensions and allocation results. Automatic tries DLSS, AMD's runtime, built-in FSR, existing temporal reconstruction and spatial enlargement in order. A named technique starts at its place in that order; explicit FSR and Temporal requests never evaluate a vendor program. Both backends run the same Slang programs for built-in FSR; neither DLSS nor AMD's runtime has been drawn or measured on a graphics card yet.
 
 Built-in FSR ports AMD's 3.1.6 algorithm to Slang. It uses jittered scene colour, depth, geometric motion and history to reconstruct linear HDR before the display finish and HUD. Its active path replaces the stock colour history instead of adding another temporal resolve. Per-view state keeps exposure, reset, extents and completed-frame metadata together. A failed replacement retains the last completed image and reports the current refusal separately. Target replacement invalidates the removed generation.
 

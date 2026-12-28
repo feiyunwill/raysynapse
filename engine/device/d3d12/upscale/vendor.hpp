@@ -61,6 +61,8 @@ struct Runtime {
 // 1x1 R32F texture containing 1. Output is a distinct RGBA16F UAV; it must never
 // alias the caller's last completed picture. AMD masks, when supplied, are
 // separate R8 planes (the API cannot select G from the packed RG8 scene mask).
+// DLSS accepts an optional render-sized R8 biasHint plane
+// (kBufferTypeBiasCurrentColorHint) for blended transparency, sprites and gas.
 // DLSS inputs: PIXEL_SHADER_RESOURCE; AMD inputs: NON_PIXEL_SHADER_RESOURCE.
 struct Images {
     ID3D12Resource* color = nullptr;
@@ -70,6 +72,7 @@ struct Images {
     ID3D12Resource* output = nullptr;
     ID3D12Resource* reactive = nullptr;
     ID3D12Resource* composition = nullptr;
+    ID3D12Resource* biasHint = nullptr;
 };
 
 // Camera matrices are column-major, jittered GLM-compatible world-to-clip

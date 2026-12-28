@@ -334,6 +334,7 @@ class Batch {
         pictures |= 1u << target;
         waiting &= ~(1u << target);
     }
+    [[nodiscard]] bool drawn(unsigned target) const noexcept { return (used >> target & 1u) != 0; }
     // renderTo was called and drew nothing yet, because programs or memory of the view are still being prepared.
     void wait(unsigned target) noexcept { waiting |= 1u << target; }
     // True when the HUD shows a target whose first picture is on its way. The window then keeps its last picture. A

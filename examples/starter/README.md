@@ -130,6 +130,8 @@ The project keeps the starter code and asset credits in `RAYSYNAPSE.md`. Every p
 
 A package is written only when it is complete. The web package needs every file its page loads, which is `host.js`, `support.js`, `game.js`, `game.wasm` and `game.data` for the template. If one is missing, the command names it and the file that loads it, and `dist/` keeps the last package, folder and zip together. To recover, build the player again and package once more.
 
+For optional signed runtime files in a finished Windows game, follow [the packaging instructions](../../docs/upscaling.md#package-a-finished-windows-game); `./dev package --windows --upscale-runtime DIR` copies verified files into `vendor/<provider>/` and creates their lock automatically. The starter template does not wire vendor runtimes by default: enable `ENGINE_ENABLE_STREAMLINE` or `ENGINE_ENABLE_FSR_SIGNED` in a source build's `CMakeLists.txt` and pass those folders in `Config::vendorUpscaling` (for example in `host/windows.cpp`).
+
 ### Compressed textures
 
 You do nothing by default:

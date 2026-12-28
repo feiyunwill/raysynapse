@@ -1,10 +1,14 @@
 #include "context.hpp"
+#include "upscale/transport-owner.hpp"
+#include "../device.hpp"
 #include "../../render/profile.hpp"
 #include <algorithm>
 #include <bit>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <format>
+#include <functional>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
@@ -45,6 +49,17 @@ struct Living {
 Living& living() {
     static Living contexts;
     return contexts;
+}
+// DLL interception must precede the process's first native graphics call,
+// including a Context that failed or has already been destroyed. Serialize
+// this short bootstrap so another Context cannot begin graphics during it.
+struct GraphicsStartup {
+    std::mutex mutex;
+    bool started = false;
+};
+GraphicsStartup& graphicsStartup() {
+    static GraphicsStartup state;
+    return state;
 }
 } // namespace
 
@@ -221,6 +236,20 @@ struct Context::Ahead {
 };
 
 Context::Context(const Choice& choice) {
+    auto& graphics = graphicsStartup();
+    std::unique_lock bootstrap(graphics.mutex);
+    if (choice.vendorUpscaling) {
+        upscale::vendor::TransportOwner::validate(*choice.vendorUpscaling);
+        if (choice.prepareVendors && (!choice.vendorUpscaling->nvidiaRuntime.empty() || !choice.vendorUpscaling->amdRuntime.empty()))
+            vendorOwner = std::make_unique<upscale::vendor::TransportOwner>(*choice.vendorUpscaling, graphics.started);
+    }
+    struct Startup {
+        Context& context;
+        bool ready = false;
+        ~Startup() { if (!ready) context.stopVendors(); }
+    } startup{*this};
+    graphics.started = true;
+    bootstrap.unlock();
     const bool validate = choice.validate || choice.validateShaders;
     if (validate) {
         ComPtr<ID3D12Debug> debug;
@@ -302,8 +331,10 @@ Context::Context(const Choice& choice) {
     event.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
     if (!event)
         throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Fence event");
+    if (vendorOwner) vendorOwner->bind(*gpu.Get());
     const std::lock_guard guard(living().mutex);
     living().all.push_back(this);
+    startup.ready = true;
 }
 
 Context::~Context() {
@@ -322,6 +353,25 @@ Context::~Context() {
     } catch (const std::exception& e) {
         render::writeLog(render::LogLevel::error, "gpu", e.what());
     }
+    stopVendors();
+}
+
+void Context::stopVendors() noexcept {
+    if (!vendorOwner || vendorsStopped) return;
+    vendorsStopped = true;
+    try {
+        // A validation message can throw after a successful wait. It must not
+        // turn known GPU completion into an unnecessary runtime quarantine.
+        if (gpu && queue && fence && SUCCEEDED(gpu->GetDeviceRemovedReason())) wait(send(nullptr));
+    } catch (...) {
+        if (gpu && SUCCEEDED(gpu->GetDeviceRemovedReason())) {
+            // Completion is uncertain: retain programs/features rather than
+            // shutting them down while their commands might still execute.
+            (void)vendorOwner.release();
+            return;
+        }
+    }
+    vendorOwner->stop();
 }
 
 UINT64 Context::submit(List& list) {
@@ -572,6 +622,23 @@ render::MemoryReport Context::memory() const {
     if (followed) {
         const std::lock_guard guard(followed->mutex);
         followed->book.write(report);
+    }
+    if (report.tracked && vendorOwner) {
+        const auto add = [](UINT64 a, UINT64 b) { return b > UINT64_MAX - a ? UINT64_MAX : a + b; };
+        for (unsigned index = 0; index < 2; ++index) {
+            const bool nvidia = index == 0;
+            if (!vendorOwner->requested(nvidia)) continue;
+            const auto bytes = vendorOwner->bytes(nvidia);
+            const bool live = nvidia ? vendorOwner->dlss() != nullptr : vendorOwner->amd() != nullptr;
+            if (!bytes && !live) continue;
+            vendorPeaks[index] = std::max(vendorPeaks[index], bytes);
+            report.uses.push_back({std::string(nvidia ? "DLSS vendor history" : "AMD vendor history") +
+                                   (bytes ? "" : " (not known)"), render::MemoryKind::texture,
+                                   bytes, vendorPeaks[index], 1});
+            report.bytes = add(report.bytes, bytes);
+            report.peak = add(report.peak, vendorPeaks[index]);
+        }
+        std::ranges::stable_sort(report.uses, std::ranges::greater{}, &render::MemoryUse::bytes);
     }
     DXGI_QUERY_VIDEO_MEMORY_INFO usage{};
     if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &usage)) && usage.Budget)

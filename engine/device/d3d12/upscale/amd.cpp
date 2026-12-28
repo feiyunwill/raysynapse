@@ -1,6 +1,8 @@
 #include "amd.hpp"
 #include "amd-policy.hpp"
 #include "runtime.hpp"
+#include <algorithm>
+#include <initializer_list>
 #include <map>
 #include <utility>
 #include <limits>
@@ -87,6 +89,7 @@ class NativeAmd final : public AmdCalls {
     detail::RuntimeLease lease; // Unloads after modules below are explicitly freed.
     AmdConfig config;
     ComPtr<ID3D12Device> device;
+    ComPtr<IUnknown> deviceIdentity;
     HMODULE loader = nullptr, upscaler = nullptr;
     PfnFfxCreateContext createFn = nullptr;
     PfnFfxDestroyContext destroyFn = nullptr;
@@ -197,13 +200,15 @@ class NativeAmd final : public AmdCalls {
     }
     bool sameDevice(ID3D12Resource* resource) const {
         if (!resource) return true;
-        ComPtr<ID3D12Device> owner;
-        return SUCCEEDED(resource->GetDevice(IID_PPV_ARGS(&owner))) && owner.Get() == device.Get();
+        ComPtr<IUnknown> owner;
+        return SUCCEEDED(resource->GetDevice(IID_PPV_ARGS(&owner))) && owner.Get() == deviceIdentity.Get();
     }
   public:
     explicit NativeAmd(const AmdConfig& request) : config(request), budget(request.memory) {
         if (request.device) request.device->QueryInterface(IID_PPV_ARGS(&device));
-        if (!device) { startup = Reason::hardwareUnsupported; startupDetail = "AmdConfig.device is null"; return; }
+        if (!device || FAILED(device->QueryInterface(IID_PPV_ARGS(&deviceIdentity)))) {
+            startup = Reason::hardwareUnsupported; startupDetail = "AmdConfig.device is null"; return;
+        }
         if (!budget.valid()) { startup = Reason::memoryRefused; startupDetail = "AmdConfig.memory requires reserve and release together"; return; }
         if (amdOwner.test_and_set()) { startup = Reason::sessionMismatch; startupDetail = "AMD signed runtime already has an owner"; return; }
         owns = true;
@@ -230,6 +235,7 @@ class NativeAmd final : public AmdCalls {
     ~NativeAmd() override {
         if (loader) FreeLibrary(loader);
         if (upscaler) FreeLibrary(upscaler);
+        deviceIdentity.Reset();
         device.Reset();
         if (owns) amdOwner.clear();
     }
@@ -358,8 +364,8 @@ class NativeAmd final : public AmdCalls {
             return {Reason::combinationUnsupported, "AMD image format, sample count or render rectangle is invalid; masks require separate R8 planes"};
         for (auto* resource : {i.color, i.depth, i.motion, i.exposure, i.output, i.reactive, i.composition})
             if (!sameDevice(resource)) return {Reason::sessionMismatch, "AMD input belongs to a different device"};
-        ComPtr<ID3D12Device> commandDevice;
-        if (FAILED(list.GetDevice(IID_PPV_ARGS(&commandDevice))) || commandDevice.Get() != device.Get())
+        ComPtr<IUnknown> commandDevice;
+        if (FAILED(list.GetDevice(IID_PPV_ARGS(&commandDevice))) || commandDevice.Get() != deviceIdentity.Get())
             return {Reason::sessionMismatch, "AMD command list belongs to a different device"};
         Scope call(&c);
         ffxDispatchDescUpscale dispatch{}; dispatch.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE; dispatch.commandList = &list;

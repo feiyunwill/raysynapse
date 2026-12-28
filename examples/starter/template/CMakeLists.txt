@@ -167,6 +167,9 @@ if(GAME_UPSCALING)
     # Read the complete camera/material list after the deferred grid variants above.
     cmake_language(DEFER CALL engine_stage_upscaling game)
 endif()
+if(WIN32 AND NOT RAYSYNAPSE_USE_PACKAGE AND COMMAND engine_stage_upscale_notices)
+    engine_stage_upscale_notices(game)
+endif()
 
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/game.json")
     message(FATAL_ERROR "game.json is missing. It names the player model and its actions. README.md shows an example.")

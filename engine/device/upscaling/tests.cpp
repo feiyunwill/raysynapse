@@ -267,7 +267,7 @@ void automaticAvailability() {
     input.request = Upscale{UpscaleMode::quality};
     UpscaleSupport support;
     support.fsr = portableSupport(input.output,input.tier,input.limits);
-    constexpr std::array structural{UpscaleReason::backendUnavailable,UpscaleReason::notBuilt};
+    constexpr std::array structural{UpscaleReason::backendUnavailable,UpscaleReason::notBuilt,UpscaleReason::notPrepared};
     for (const auto dlss : structural) for (const auto amd : structural) {
         support.dlss.reason = dlss; support.dlss.detail = "DLSS unavailable";
         support.fsrRuntime.reason = amd; support.fsrRuntime.detail = "AMD runtime unavailable";
@@ -308,7 +308,7 @@ void automaticAvailability() {
               "explicit queried mode retains structural refusal");
         input.request->technique = UpscaleTechnique::automatic;
     }
-    constexpr std::array realFailures{UpscaleReason::notPrepared,UpscaleReason::filesMissing,UpscaleReason::signatureRejected,
+    constexpr std::array realFailures{UpscaleReason::filesMissing,UpscaleReason::signatureRejected,
         UpscaleReason::versionRejected,UpscaleReason::identityMissing,UpscaleReason::startupTooLate,
         UpscaleReason::driverUnsupported,UpscaleReason::hardwareUnsupported,UpscaleReason::providerUnknown,
         UpscaleReason::viewLimit,UpscaleReason::sessionMismatch,UpscaleReason::noPresentChain,UpscaleReason::programMissing,
@@ -333,8 +333,13 @@ void automaticAvailability() {
     }
     input.refused = {};
     support.fsrRuntime = {}; support.fsrRuntime.reason = UpscaleReason::backendUnavailable;
-    support.fsr = {}; support.fsr.reason = UpscaleReason::notBuilt;
+    support.fsr = {}; support.fsr.reason = UpscaleReason::notPrepared;
     input.temporal[1] = {true,true,true,UpscaleReason::none};
+    auto fsrPending = choose(input,support);
+    check(fsrPending.active == UpscaleActive::temporal && fsrPending.reason == UpscaleReason::notPrepared &&
+          fsrPending.rejectionCount == 1 && fsrPending.rejected[0].technique == UpscaleTechnique::fsr,
+          "automatic preserves notPrepared for built-in FSR");
+    support.fsr = {}; support.fsr.reason = UpscaleReason::notBuilt;
     auto choice = choose(input,support);
     check(choice.active == UpscaleActive::temporal && choice.reason == UpscaleReason::none &&
           choice.rejectionCount == 0 && choiceDetail(input,choice,support).empty(),
