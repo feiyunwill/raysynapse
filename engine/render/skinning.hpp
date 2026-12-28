@@ -117,13 +117,20 @@ class Skinning {
     };
 
     enum class Rest { copy, scene };
+    enum class Output { separate, scene };
 
     // A fixed setup. Rest::scene borrows Scene::vertices from firstVertex to the end.
     // Keep that scene alive and its tail and deformation revision unchanged. The tail
     // must initially match the actors byte for byte. A vector reallocation is fine.
     // The first valid reshape takes a private copy. Invalid setups throw std::invalid_argument.
-    Skinning(const Scene& scene, std::span<const SkinActor> actors, Rest source = Rest::copy)
-        : owner(&scene), borrowed(source == Rest::scene), tailRevision(scene.deform.revision) {
+    // Output::scene asks the device to pose directly into its scene vertex buffer.
+    // Keep SceneEdit::vertices outside the tail even on devices that use a separate
+    // result buffer. Use reshape() for new shapes. CPU rest ownership is independent.
+    Skinning(const Scene& scene, std::span<const SkinActor> actors, Rest source = Rest::copy,
+             Output destination = Output::separate)
+        : owner(&scene), borrowed(source == Rest::scene), tailRevision(scene.deform.revision), target(destination) {
+        if (target != Output::separate && target != Output::scene)
+            throw std::invalid_argument("Invalid skinning output");
         const auto first = scene.deform.firstVertex;
         if (actors.empty() || first == UINT32_MAX || scene.deform.firstDraw >= scene.draws.size() ||
             first >= scene.vertices.size())
@@ -155,7 +162,7 @@ class Skinning {
     explicit Skinning(const Scene& scene) : owner(&scene), editable_(true) {}
     // Every setup borrows its scene, even when it owns a copy of the rest vertices.
     Skinning(const Scene&&) = delete;
-    Skinning(const Scene&&, std::span<const SkinActor>, Rest = Rest::copy) = delete;
+    Skinning(const Scene&&, std::span<const SkinActor>, Rest = Rest::copy, Output = Output::separate) = delete;
     // Pipelines keep the address. Hold it in place, e.g. std::optional::emplace.
     Skinning(const Skinning&) = delete;
     Skinning& operator=(const Skinning&) = delete;
@@ -332,6 +339,8 @@ class Skinning {
     [[nodiscard]] bool alive(std::size_t actor) const { return actor < cast.size() && cast[actor].alive; }
     [[nodiscard]] bool shown(std::size_t actor) const { return alive(actor) && cast[actor].shown; }
     [[nodiscard]] bool editable() const { return editable_; }
+    // The requested destination. Pipeline::directSkinning() reports the active path.
+    [[nodiscard]] Output output() const noexcept { return target; }
     [[nodiscard]] std::uint32_t firstVertex() const { return firstVertex_; }
     [[nodiscard]] std::size_t vertices() const { return influences_.size(); }
     [[nodiscard]] std::size_t joints() const { return palettes.size(); }
@@ -570,6 +579,7 @@ class Skinning {
     bool editable_{};
     bool borrowed{};
     std::uint64_t tailRevision{};
+    Output target = Output::separate;
 
     void record(std::uint32_t first, std::uint32_t count) {
         if (log.size() == LOG) {
@@ -704,7 +714,7 @@ class Skinning {
 class SkinHistory {
   public:
     struct Plan {
-        bool dispatch = false;          // record a dispatch and a vertex copy for each run
+        bool dispatch = false;          // dispatch each run, then copy if the output is separate
         std::span<const float> current; // joints() * JOINT_FLOATS rows
         std::span<const float> prior;   // same size for palette motion, else empty
         bool readPosed = false;         // every run uses its last submitted position in place of prior rows

@@ -25,6 +25,7 @@ struct Layout {
     bool bakedLight = false; // Quality::bakedLight: also upload Scene::baked.
     // Quality::lobes: each material table holds its six lobe maps (space 2) after its three.
     std::span<const render::LobeMaps> lobes;
+    bool writableVertices = false; // Fixed GPU poses write directly into the scene tail.
 };
 
 struct Binding {

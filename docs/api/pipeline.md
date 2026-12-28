@@ -2,7 +2,7 @@
 # Pipeline, Exposure and HDR Output
 
 Target: `engine::device` · `#include <engine/device/pipeline.hpp>`
-Headers: `engine/device/pipeline.hpp`, `engine/device/pictures.hpp`, `engine/device/output.hpp`
+Headers: `engine/device/pipeline.hpp`, `engine/device/output.hpp`
 
 ## Free Functions, Enums and Constants
 - `enum class engine::gpu::ResolveSampler { nearestClamp, linearClamp, linearRepeat, anisotropicRepeat }`
@@ -23,8 +23,6 @@ Headers: `engine/device/pipeline.hpp`, `engine/device/pictures.hpp`, `engine/dev
 - `enum class engine::gpu::BloomFilter { local, pyramid }` — How Finish::bloom spreads light. local: the original 5x5 glow above a soft knee. pyramid: a linear, energy-conserving pyramid in the output pass that keeps the halo of a small moving source steady.
 - `enum class engine::gpu::GeometryTechnique { off, levels, clusters }` — What draws the models that have clusters.
 - `enum class engine::gpu::CullingTechnique { view, occlusion }` — How the camera leaves out objects.
-- `enum class engine::gpu::Picture { r8, rgba8 }` — One or four channels a texel. A byte of 0 to 255 reads as 0 to 1, without a colour curve.
-- `inline constexpr unsigned engine::gpu::maxHostPictures = 2` — hostPicture0 and hostPicture1 in a surface shader.
 - `enum class engine::gpu::ExposureMode { manual, automatic }`
 - `enum class engine::gpu::Hdr { off, available, always }`
 
@@ -252,7 +250,7 @@ Headers: `engine/device/pipeline.hpp`, `engine/device/pictures.hpp`, `engine/dev
 - `std::uint64_t uploaded = 0` — Bytes staged by this edit.
 - `std::uint64_t reserved = 0` — Vertex and index bytes now allocated, spare room included.
 - `std::uint64_t retiring = 0` — Replaced storage still held for frames in flight.
-- `std::uint64_t skinning = 0` — With Quality::skinning: rest, influence and result bytes allocated.
+- `std::uint64_t skinning = 0` — Rest, influences and any separate result. A direct result counts in reserved.
 - `bool grew = false` — A buffer or table was replaced by a larger one.
 
 ### `engine::gpu::MaterialMapVersion` — Opaque, non-owning identity. Copies cannot keep device storage alive.
@@ -305,6 +303,7 @@ Headers: `engine/device/pipeline.hpp`, `engine/device/pictures.hpp`, `engine/dev
 - `render::CompressionSupport compressionSupport() const` — Hardware block-compression support detected on this adapter.
 - `render::Texture prepareTexture(const render::Texture& image) const` — The image in the format this device draws.
 - `DeviceLimits limits() const noexcept` — The largest buffers of this device, so a game can load less on a small one. A browser grants what its page asked for, or 256 MiB and 128 MiB. A larger scene throws std::length_error naming both sizes. See docs/stage.md#limits.
+- `bool directSkinning() const noexcept` — True when a fixed GPU skin writes directly into the scene vertex buffer. False without skinning, with separate output, or when the device needs a copy.
 - `std::optional<std::uint64_t> localMemoryHeadroom() const noexcept` — Local budget minus current usage, in bytes, on the selected adapter.
 - `unsigned compiling() const noexcept` — Render pipelines compiling in the background. Windows includes optional upscaling cameras; other native profile programs compile synchronously. Draw once to request the programs needed by that frame, then wait for zero to avoid a loading hitch. Optional upscaling and raster switches hold the last picture while their requested programs compile.
 - `ProgramState programState() const` — Programs refused in the background.
@@ -377,17 +376,6 @@ Headers: `engine/device/pipeline.hpp`, `engine/device/pictures.hpp`, `engine/dev
 - `template <class Policy = render::ScenePolicy> void draw(render::ViewInput input, const Lighting& lighting = {}, const Effects& effects = {}, Policy&& policy = Policy{}, const render::Bend* bend = nullptr, FrameStats::Totals* stats = nullptr, FieldFrame field = {})` — Lighting changes invalidate history unless continuous motion is declared. Optional snapshot is overwritten, never retained. views == 1 only after a successful submission. When the HUD shows a target without a picture (std::logic_error) or one that is no longer declared (std::invalid_argument) nothing is drawn, the window keeps its last picture and the frame stays open. While the first picture of a target that renderTo asked for is still being prepared, the window keeps its last picture and nothing is thrown.
 - `template <class Policy = render::ScenePolicy> void renderTo(unsigned target, render::ViewInput input, const Lighting& lighting = {}, const Effects& effects = {}, Policy&& policy = Policy{}, FrameStats::Totals* stats = nullptr)` — Draw one offscreen view of this frame, before the draw or present that shows it.
 - `void capture(const std::filesystem::path& path) const` *(Windows only)* — Save the last presented frame as an 8-bit PNG at path (Windows only; waits for GPU).
-
-### `engine::gpu::HostPicture`
-- `unsigned width = 0` — Texels, 1 to 8192 each. One level, without smaller versions.
-- `unsigned height = 0`
-- `Picture format = Picture::rgba8`
-
-### `engine::gpu::PictureRect` — Texels from the first one of a picture, which lies at texture coordinate (0, 0).
-- `unsigned x = 0`
-- `unsigned y = 0`
-- `unsigned width = 0`
-- `unsigned height = 0`
 
 ### `engine::gpu::Exposure` — Per-frame, per-view metering. Automatic meters the scene luminance on the GPU after the temporal resolve, takes the mean log luminance between two percentiles of the pixels that are not black, and adapts towards it. Every EV value is EV100 at ISO 100 with the reflected-light constant K = 12.5 and the 1.2 lens factor of render::photometry::Camera, so the gain is 1 / (1.2 * 2^EV100).
 - `ExposureMode mode = ExposureMode::manual`

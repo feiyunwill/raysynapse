@@ -327,8 +327,9 @@ class ScenePass {
     wgpu::Texture acquire() const;
     void submit(const wgpu::CommandEncoder& encoder) const;
     // `what` starts the message when the device allows less: "Scene vertices need 296 MB."
+    // Give storageBytes when only a subrange of a larger buffer is bound as storage.
     wgpu::Buffer buffer(wgpu::BufferUsage type, size_t bytes, const void* data = nullptr,
-                        const char* what = "The buffers of a WebGPU scene") const;
+                        const char* what = "The buffers of a WebGPU scene", size_t storageBytes = 0) const;
     Image image(wgpu::Extent3D extent, wgpu::TextureFormat fmt, wgpu::TextureUsage usage, const char* name,
                 unsigned mips = 1, unsigned samples = 1) const;
     wgpu::BindGroupLayout layout(std::initializer_list<wgpu::BindGroupLayoutEntry> entries) const;
@@ -407,7 +408,8 @@ class ScenePass {
     // An array is a list of compatible source texture IDs. The first ID
     // receives the array view. Other IDs in that list have no standalone view.
     std::vector<wgpu::TextureView> uploadScene(const render::Scene& scene, std::span<const MaterialMaps> maps,
-                                               std::span<const std::span<const unsigned>> arrays = {});
+                                               std::span<const std::span<const unsigned>> arrays = {},
+                                               size_t poseBytes = 0);
     struct Growth {
         uint64_t uploaded = 0, retiring = 0; // bytes
         bool grew = false;                   // The vertex or index buffer was replaced.

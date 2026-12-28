@@ -2,6 +2,18 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Track live allocations across reloads
+
+28 December 2026 · [Memory](memory.md) · [Skinning](skinning.md) · [Sound diagnostics](sound-tools.md)
+
+The browser tracker kept 4,097 label records for one live buffer and 4,096 explicitly destroyed buffers. The [scripted test](../tools/memory-watch.test.mjs) uses the actual tracking code on a fake device. It now leaves one record and one finalizer, then zero after the last destruction. The total peak stays at 96 bytes for that synthetic input. A native [bookkeeping test](../engine/render/memory-tests.cpp) exercises 4,096 recycled names with a surviving owner, both transfer directions, empty reports and values above 4 GiB. Both passed without graphics. These are counts and logical bytes, with no measured process savings.
+
+The [fixed skin option](skinning.md) can write directly into the scene instead of holding a third large buffer. The original path is still the default. The portable skinning executable passed on Windows with both output modes. Check actual selection on each adapter and compare ordinary poses, motion, edits and restored frames. No hardware savings or quality result yet.
+
+The sound HUD and a state capture could observe opposite sides of the output opening during a single frame. In ten paired Windows launches, the offline `deviceReports` fixture failed ten times with the earlier mixer and passed ten times with the updated implementation. The fixture changes the device after reading the HUD, then simulates failure and restart. The mixer now captures device diagnostics at construction and once per update. A portable recipe test rejects inconsistent reasons. The recipe runner gives compilation, each hardware player and loading their own deadlines. A player that reaches its midpoint can use one further bounded interval. A group failure remains a failure.
+
+The [offscreen recovery check](../engine/device/d3d12/README.md#watch-for-stalls) and its watchdog require separate runs for healthy recreation, controlled application removal and sustained streaming. A synthetic stalled process produced a dump containing all five thread stacks. Validation on the actual device, warm and cold recipe runs, time series over an hour, WebGPU hardware and the complete release gate remain open.
+
 ## Package large players without holding the archive in memory
 
 28 December 2026 · [Package a starter project](../examples/starter/README.md)

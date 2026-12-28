@@ -15,6 +15,7 @@ Headers: `engine/render/profile.hpp`, `engine/render/profile-panel.hpp`, `engine
 - `inline void engine::render::writeLog(LogLevel level, std::string_view topic, std::string_view text)` — Writes to the active log.
 - `enum class engine::render::MemoryKind : std::uint8_t { texture, buffer, transfer }`
 - `inline const char* engine::render::memoryKindName(MemoryKind kind)`
+- `enum class engine::render::MemoryHeap : std::uint8_t { unknown, device, upload, readback }` — The heap a resource was created on, independent of physical residency.
 - `inline std::string engine::render::describeBytes(std::uint64_t bytes)`
 - `inline void engine::gpu::addCommands(render::Console& console, ConsoleParts parts)` — Adds `graphics`, `memory`, `capture` and `lose-device`, and what the parts allow.
 - `enum class engine::gpu::CaptureTool { none, renderDoc, pix }` — A program that records all that the graphics card is asked to do, to look at it later step by step.
@@ -202,12 +203,19 @@ Headers: `engine/render/profile.hpp`, `engine/render/profile-panel.hpp`, `engine
 - `void print(std::string_view text, LogLevel level = LogLevel::info)` — Adds words of your own.
 - `void draw(DebugDraw& draws, glm::vec2 picture)` — Once a frame, also while it is closed: it then only keeps up with the log.
 
-### `engine::render::MemoryUse` — All that has one name.
+### `engine::render::TransferMemory`
+- `std::uint64_t upload = 0`
+- `std::uint64_t peakUpload = 0`
+- `std::uint64_t readback = 0`
+- `std::uint64_t peakReadback = 0`
+
+### `engine::render::MemoryUse` — All that has one name, kind and heap.
 - `std::string name`
 - `MemoryKind kind = MemoryKind::buffer`
 - `std::uint64_t bytes = 0`
 - `std::uint64_t peak = 0`
 - `unsigned count = 0`
+- `MemoryHeap heap = MemoryHeap::unknown`
 
 ### `engine::render::MemoryReport` — What lies in memory.
 - `bool tracked = false` — Without Config::trackMemory there are no names and no sums.
@@ -217,6 +225,18 @@ Headers: `engine/render/profile.hpp`, `engine/render/profile-panel.hpp`, `engine
 - `std::optional<std::uint64_t> used` — What Windows counts for the whole program on this graphics card, and what it lets it have.
 - `std::optional<std::uint64_t> budget`
 - `std::uint64_t program = 0` — Of the program in the memory of the computer.
+- `std::optional<std::uint64_t> workingSet` — Independent Windows counters in bytes.
+- `std::optional<std::uint64_t> privateWorkingSet`
+- `std::optional<std::uint64_t> peakWorkingSet`
+- `std::optional<std::uint64_t> peakCommit`
+- `std::optional<std::uint64_t> sharedCommit`
+- `std::optional<std::uint64_t> nonLocalUsed`
+- `std::optional<std::uint64_t> nonLocalBudget`
+- `std::optional<std::uint64_t> heapAllocated` — Default process heap only.
+- `std::optional<std::uint64_t> heapCommitted`
+- `std::optional<std::uint64_t> heapReserved`
+- `std::optional<TransferMemory> transfers` — Transfer allocations are included in bytes. Peaks need not coincide.
+- `std::optional<std::uint64_t> failedResourceAllocations`
 - `std::string text(std::size_t most = 12) const`
 - `std::string json() const`
 

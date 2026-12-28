@@ -62,7 +62,7 @@ const rows = [
   ['Show expressions, blinks and gaze','faces','All','','The model brings shape keys or eye joints. Microseconds a face on the CPU. Small faces far away stop blinking.'],
   ['Move a mouth with a voice','speech','All','','From the sound alone, in any language. A file is listened to once, beside the game. Sixteen speak at once.'],
   ['Swing hair, tails and straps','swinging-parts','All','','Needs joints along the part. Stays out of the body and pushes nothing. Capes need cloth, which is to do.'],
-  ['Skin on the device','skinning','Opt-in','Q.skinning','Stage the skinned program. A fixed setup can borrow the scene’s rest vertices to save CPU memory.'],
+  ['Skin on the device','skinning','Opt-in','Q.skinning','A fixed setup can borrow rest vertices and pose straight into the scene. WebGPU uses a separate result for misaligned tails.'],
   ['Render another view','game-api','Opt-in','P.setTargets','Reserve render targets and retain histories per view. Each extra camera repeats its draws.'],
   ['Edit the scene','stage','All','P.edit','Synchronise changes before draw. Replacement may allocate and retire buffers. `Pipeline::limits()` gives the largest buffer: 4 GB on Windows, up to 1 GB in a browser.'],
   ['Order triangles explicitly','game-api','Opt-in','P.setTriangleOrder','Supply a valid order for the mesh. Uploads scale with index count.'],
@@ -123,7 +123,7 @@ const rows = [
   ['Record a frame for RenderDoc or PIX','frame-capture','Developer tools','','One call or console command records a frame on Windows. The steps have the names of the profiler.'],
   ['Pause the game and look at one thing','pause-and-inspect','Developer tools','','Pause, single steps and slow motion. Point at an object to read its model, part, triangles, material and images.'],
   ['Check if a change made it slower','measure','Developer tools','','`./dev measure` plays two builds in turns and names the part of the frame that grew. Chromium in the browser.'],
-  ['See what fills the memory','memory','Developer tools','','Every buffer and image by name, with its size and peak. Windows also tells the budget. Browsers do not, so there the sizes are worked out.'],
+  ['See what fills the memory','memory','Developer tools','','Live graphics allocations by name. Windows also reports process, heap, transfer and adapter counters where available. Browser sizes are estimates.'],
   ['Count what each camera draws','frame-stats','Opt-in','','Draws, triangles and target memory on the processor. A cap for the frame rate.'],
   ['Run particles','fx','Opt-in','','Use an explicit particle budget. Simulation and draw costs scale with live count.'],
 ];

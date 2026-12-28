@@ -1,10 +1,10 @@
 # GPU skeletal skinning
 
-Your characters deform on the graphics card, on Direct3D 12 and WebGPU. From your rest vertices, joint influences and one palette per actor, the device skins every actor into the vertex stream before any scene pass.
+On Direct3D 12 and WebGPU the graphics card poses characters before drawing, using rest vertices, joint influences and a palette per actor.
 
 ## Turn it on
 
-The [stage](stage.md#pose-crowds-on-the-gpu) does all of this for you. Read on to drive it yourself. To upload less with CPU skinning, see [skinned vertex ranges](skin-ranges.md).
+[Stage](stage.md#pose-crowds-on-the-gpu) handles this setup for you. For smaller CPU uploads, see [skinned vertex ranges](skin-ranges.md).
 
 **CPU skinning is the default** because a missing palette or an incomplete deformation tail gives the wrong pose. A tier edit in `raster.hpp` cannot build a skeleton. In `prepared`, after supplying the setup below, set `q.skinning = &skinning;` and in CMake add `engine_stage_skinning(game)`. In your loop keep the setup alive, set `scene.poser = &skinning;` and update its palettes before drawing. There is no Effects switch. Remove both pointers to return to CPU poses. Do not combine with compute bend or explicit triangle order.
 
@@ -18,7 +18,7 @@ The [stage](stage.md#pose-crowds-on-the-gpu) does all of this for you. Read on t
 
 ### Pose actors yourself
 
-The adapter in [animation/skinning.hpp](../engine/animation/skinning.hpp) writes a `Player` pose. Append every actor after the static content, then create the setup and the pipeline. `scene`, `config`, both rig paths and the clip `0` are yours.
+Append actors after static content. Supply your `scene`, `config`, rig paths and clip index to this [adapter](../engine/animation/skinning.hpp).
 
 ```cpp
 #include "engine/animation/import.hpp"
@@ -80,17 +80,31 @@ engine_stage_skinning(my-game) # skin.dxil and skin-posed.dxil on Windows, skin.
 
 ### Share the scene's rest pose
 
-When the same vertices already end the scene, use the fixed list above with this constructor.
+For a fixed list with identical rest vertices at the end of the scene:
 
 ```cpp
 render::Skinning skinning(scene, setup, render::Skinning::Rest::scene);
 ```
 
-The [skinning probe](../examples/skin-probe/main.cpp) uses this on both devices. Keep the scene in place and the borrowed vertices unchanged until the setup is destroyed or `skinning.borrowsRest()` becomes false. The vertex vector can reallocate. Edits before the tail and changes to palettes or visibility are safe. Reacquire the view returned by `rest()` after vector reallocation or a reshape. To switch to CPU deformation, destroy the borrowing setup before changing the tail.
+Keep the scene in place and its tail unchanged while `skinning.borrowsRest()` is true. Prefix edits, palette changes and visibility changes are safe. Reacquire `rest()` after vector reallocation or reshape. Destroy a borrowing setup before CPU deformation.
+
+### Write poses straight into the scene
+
+Request direct output independently of CPU rest ownership.
+
+```cpp
+using Skin = engine::render::Skinning;
+Skin skinning(scene, setup, Skin::Rest::scene, Skin::Output::scene);
+quality.skinning = &skinning;
+engine::gpu::Pipeline pipeline(scene, config, quality);
+const bool direct = pipeline.directSkinning();
+```
+
+The shader writes into the device's scene buffer. CPU rest vertices remain available for recovery. Restrict `Pipeline::edit` vertex uploads to the prefix, even on fallback. Change shapes with `reshape`. Omit the fourth argument for separate output.
 
 ### Add and remove actors while the game runs
 
-Build the setup from the scene alone and it starts empty. Actors then arrive and leave between frames, together with a [scene edit](../engine/device/README.md#edit-a-scene-under-its-pipeline). The scene needs no deformation tail until the first actor arrives.
+Start empty. Add or remove actors between frames with a [scene edit](../engine/device/README.md#edit-a-scene-under-its-pipeline). Declare the tail when the first actor arrives.
 
 ```cpp
 render::Skinning skinning(scene); // No actor yet.
@@ -125,14 +139,14 @@ pipeline.edit({.indices = {&indices, 1}, .draws = {&draws, 1}});
 
 ### Skip actors nobody sees
 
-Tell the setup which actors no draw shows, such as levels of detail that are not in use. The [stage](stage.md) does this for its hidden copies.
+Hide unused detail levels. [Stage](stage.md) does this automatically.
 
 ```cpp
 (void)skinning.show(actor, false); // Its draws are hidden. The device skips it.
 (void)skinning.show(actor);        // Before its draws appear again.
 ```
 
-A hidden actor keeps its number. Its first frame back has no motion, so it needs no `restart`.
+An actor keeps its number and returns without motion.
 
 ### Behavior and compatibility
 
@@ -144,7 +158,7 @@ A hidden actor keeps its number. Its first frame back has no motion, so it needs
 
 ### CPU fallback
 
-A pipeline skins its whole tail on the GPU or none of it. `writePose` returns `GpuPose::morphs` when a morph target with deltas has a nonzero weight. Then send the shape with [`reshape`](#add-and-remove-actors-while-the-game-runs) or switch to the CPU, and publish every actor with [`skinRange`](skin-ranges.md). This continues the example above.
+A pipeline uses one skinning path for every actor. If `writePose` returns `GpuPose::morphs`, send the shape with [`reshape`](#add-and-remove-actors-while-the-game-runs) or publish every actor on the CPU with [`skinRange`](skin-ranges.md).
 
 ```cpp
 bool cpu = false, primed = false;
@@ -196,15 +210,16 @@ For palette playback, `animation::Player::bindPose(rig)` keeps joints and clip s
 | Initial upload | On Direct3D 12 a fixed setup above 262,144 vertices uploads during pipeline construction. Each batch waits for its copy and reuses up to 32 MiB of staging. Smaller and editable setups upload with their first pose. Later only new and reshaped actors need uploads. |
 | Each posed frame | Uploads 48 bytes per joint, 96 with packed motion, plus 16 bytes per group of neighbouring vertices. No readback or wait. Still poses without packed motion skip the upload. |
 | Posed vertices | Only what the view or shadows draw. [Simpler versions](lod.md) use fewer vertices. [Some features need whole bodies](engineering/how-it-works.md#skinning). |
-| Device memory | 192 bytes per tail vertex. Large fixed setups on Direct3D 12 reserve the exact count. Growing setups reserve a power of two. Palette buffers reserve 96 bytes per joint, once on WebGPU and once per frame slot on D3D12. `Pipeline::edit` returns the next frame's size in `SceneStorage::skinning`. |
+| Device memory | Rest vertices and influences take 128 bytes per reserved vertex. A separate result takes another 64. Direct output skips that buffer and the copy after each dispatch. Large fixed setups on Direct3D 12 reserve the exact count. Growing setups reserve a power of two up to device limits. Palette buffers reserve 96 bytes per joint, once on WebGPU and once per frame slot on D3D12. `SceneStorage::skinning` counts the pose buffers beside the existing scene vertices. |
 | Switching to the CPU | Creates a pipeline, which can stall. |
 
 ## Limits
 
 - **Experimental.** The raster path has not passed [qualification](qualification.md) and use with D3D12 ray tracing (DXR) is unverified. Compare both on your hardware with the [skinning probe](../examples/skin-probe/README.md).
-- **Nothing falls back automatically.** Your code switches, as in the [CPU fallback](#cpu-fallback).
+- **[CPU fallback](#cpu-fallback)** requires an explicit switch.
 - **Sizes.** Up to eight influences per vertex, 65535 × 128 tail vertices and 65536 joints across actors.
 - **WebGPU** also needs four storage buffers per shader stage, each skinning buffer within `maxStorageBufferBindingSize` and at most `maxComputeWorkgroupsPerDimension` × 128 tail vertices.
+- **Direct output** requires fixed actors. WebGPU uses separate output if the tail's byte offset violates `minStorageBufferOffsetAlignment`. Check `pipeline.directSkinning()` after each device creation.
 - **Morph targets.** `writePose` refuses active morph targets, and `Skinning::reshape` sends them as new rest vertices. The change of shape counts as motion. For one frame only the joints count where the last frame posed nothing: when the tail outgrows its buffer, after a failed frame, or when a body's first change of shape comes as more of it is drawn.
 - **Borrowing.** A new device reads the current scene tail. The setup checks its location, count and deformation revision. It cannot detect direct writes that change bytes without publishing a revision. Use the default copy when another system can write those vertices.
 - **Results stay on the GPU.** Use the `Player` pose or CPU skinning for collisions and picking. With packed motion, COLOR loses alpha and higher colour precision.
@@ -220,6 +235,7 @@ For palette playback, `animation::Player::bindPose(rig)` keeps joints and clip s
 - **`setPalette` or `writePalette` returns false.** A wrong size or a non-finite matrix. The previous palette stays.
 - **The draw throws.** `Scene::deform.revision` changed, or the tail layout changed without a scene edit.
 - **An edit throws `std::invalid_argument`.** The tail moved and the setup did not `follow`. Nothing changed. On WebGPU an edit throws `std::length_error` when the tail no longer fits one storage buffer of the device.
+- **`Skinning::Output::scene owns the tail`.** A vertex upload would overwrite positions used for motion. Restore the CPU tail and retry with only the changed prefix. Send actor shapes through `reshape`.
 - **`add`, `remove` or `follow` throws `std::logic_error`.** A setup built from a list of actors stays fixed. Build it from the scene alone.
 
 [Compiled example](../examples/district/main.cpp) · [How this was measured](progress.md) · [How it works](engineering/how-it-works.md#skinning)

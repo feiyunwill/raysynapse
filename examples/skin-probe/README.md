@@ -28,6 +28,10 @@ The optional motion mode draws the same seven frames with `Effects::packedMotion
 
 The probe has no fallback. In GPU mode an unsupported device, a missing `skin` shader or a rejected palette is an error.
 
+### Direct output
+
+Add `--direct` to the native executable or browser capture command and use a new directory. You can also use `?direct` or `?direct&motion` on the page. The four ground vertices put the tail at byte 256. GPU mode requests [direct output](../../docs/skinning.md#write-poses-straight-into-the-scene) and checks `Pipeline::directSkinning()` before drawing. The CPU reference and checker stay the same. Without the flag the probe checks the separate result buffer.
+
 ## Setup
 
 Run every command from the repository root. The checker needs `pngjs`, which this command installs from the lockfile.

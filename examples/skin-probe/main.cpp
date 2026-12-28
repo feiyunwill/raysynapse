@@ -146,7 +146,7 @@ class Probe {
     // gpuSkinning selects Quality::skinning. There is no fallback: an unsupported
     // device or rejected setup throws. packMotion enables packed previous positions
     // and shows screen velocity (Finish::debug 2) instead of shaded colour.
-    Probe(const fs::path& shaders, bool gpuSkinning, bool packMotion, bool debug) : motion(packMotion) {
+    Probe(const fs::path& shaders, bool gpuSkinning, bool packMotion, bool debug, bool direct) : motion(packMotion) {
         // Static prefix: a ground plane.
         scene.nodes = {{"Ground"}, {"Left column"}, {"Right column"}};
         scene.materials = {
@@ -197,13 +197,16 @@ class Probe {
             const auto a = animation::skinWeights(actors[0].rig), b = animation::skinWeights(actors[1].rig);
             const std::array setup{animation::skinActor(actors[0].rig, a, actors[0].firstVertex),
                                    animation::skinActor(actors[1].rig, b, actors[1].firstVertex)};
-            skinning.emplace(scene, setup, render::Skinning::Rest::scene);
+            using Output = render::Skinning::Output;
+            skinning.emplace(scene, setup, render::Skinning::Rest::scene, direct ? Output::scene : Output::separate);
         }
         const gpu::Config config{
             .width = WIDTH, .height = HEIGHT, .shaderDirectory = shaders, .canvas = "#probe", .debug = debug};
         gpu::Quality quality{.shadowResolution = 1024};
         quality.skinning = skinning ? &*skinning : nullptr;
         pipe = std::make_unique<gpu::Pipeline>(scene, config, quality);
+        if (pipe->directSkinning() != (gpuSkinning && direct))
+            throw std::runtime_error("Probe did not select the requested skinning output");
     }
     Probe(const Probe&) = delete;
     Probe& operator=(const Probe&) = delete;
@@ -295,14 +298,15 @@ extern "C" EMSCRIPTEN_KEEPALIVE unsigned probeFrames() {
 
 namespace {
 // One mode per page load. Returns 0 and prints the reason on any failure.
-int drawFrame(bool gpuSkinning, bool motion, unsigned index) try {
+int drawFrame(int gpuSkinning, bool motion, unsigned index) try {
     static std::optional<Probe> probe;
-    static bool mode = false, velocity = false;
+    static int mode = 0;
+    static bool velocity = false;
     if (!probe) {
-        probe.emplace("/shaders", gpuSkinning, motion, false);
+        probe.emplace("/shaders", gpuSkinning != 0, motion, false, gpuSkinning == 2);
         mode = gpuSkinning;
         velocity = motion;
-        std::cout << (mode ? "gpu" : "cpu") << (velocity ? " motion" : "") << " adapter: " << probe->adapter()
+        std::cout << (mode == 2 ? "gpu direct" : mode ? "gpu" : "cpu") << (velocity ? " motion" : "") << " adapter: " << probe->adapter()
                   << '\n';
     } else if (mode != gpuSkinning || velocity != motion) {
         throw std::logic_error("Reload the page to change skinning mode");
@@ -316,16 +320,16 @@ int drawFrame(bool gpuSkinning, bool motion, unsigned index) try {
 } // namespace
 
 extern "C" EMSCRIPTEN_KEEPALIVE int drawProbe(int gpuSkinning, unsigned index) {
-    return drawFrame(gpuSkinning != 0, false, index);
+    return drawFrame(gpuSkinning, false, index);
 }
 extern "C" EMSCRIPTEN_KEEPALIVE int drawMotionProbe(int gpuSkinning, unsigned index) {
-    return drawFrame(gpuSkinning != 0, true, index);
+    return drawFrame(gpuSkinning, true, index);
 }
 #else
 int main(int argc, char** argv) try {
-    constexpr auto usage = "Usage: skin-probe --out <new directory> [--motion] [--debug]";
+    constexpr auto usage = "Usage: skin-probe --out <new directory> [--motion] [--debug] [--direct]";
     std::optional<fs::path> out;
-    bool debug = false, motion = false;
+    bool debug = false, motion = false, direct = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--out" && i + 1 < argc && !out)
@@ -334,6 +338,8 @@ int main(int argc, char** argv) try {
             debug = true;
         else if (arg == "--motion")
             motion = true;
+        else if (arg == "--direct")
+            direct = true;
         else
             throw std::invalid_argument(usage);
     }
@@ -346,8 +352,8 @@ int main(int argc, char** argv) try {
     const auto shaders = fs::absolute(argv[0]).parent_path() / "shaders";
     for (const bool gpuSkinning : {false, true}) {
         const std::string mode = gpuSkinning ? "gpu" : "cpu";
-        Probe probe(shaders, gpuSkinning, motion, debug);
-        std::cout << mode << (motion ? " motion" : "") << " adapter: " << probe.adapter() << '\n';
+        Probe probe(shaders, gpuSkinning, motion, debug, direct);
+        std::cout << mode << (gpuSkinning && direct ? " direct" : "") << (motion ? " motion" : "") << " adapter: " << probe.adapter() << '\n';
         for (unsigned i = 0; i < Probe::frames; ++i) {
             probe.draw(i);
             probe.capture(*out / (mode + "-" + std::to_string(i) + ".png"));

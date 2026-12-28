@@ -4,6 +4,8 @@
 
 ## What the renderer should make easy
 
+The [residency and recovery checks](progress.md#track-live-allocations-across-reloads) are in progress. Retain the separate skin buffer by default until the hardware comparisons and the [production protocol](qualification.md) support a change.
+
 Follow [distribution by language](distribution.md#distribution-tracker) for the adoption P0.1 package work. The [test log](progress.md#install-the-c-sdk) records which installers, examples and players passed.
 
 **Build a good-looking game in C++ and let someone play it on Windows or in the browser.** Developers should be able to start with their own character, trust what the viewer shows, keep playing through an edit and ship a reproducible build. The same renderer must let an experienced team control memory, uploads, camera history and passes directly.

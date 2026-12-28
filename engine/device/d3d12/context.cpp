@@ -14,6 +14,13 @@
 
 namespace engine::gpu::d3d12 {
 
+// Objects end on any thread, and some after the context.
+struct FollowedMemory {
+    std::mutex mutex;
+    render::detail::MemoryBook book;
+    std::uint64_t failed = 0;
+};
+
 namespace {
 struct Reason {
     HRESULT code;
@@ -500,6 +507,10 @@ Resource Context::tryCreate(const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STAT
     props.Type = heap;
     props.CreationNodeMask = props.VisibleNodeMask = 1;
     const auto made = gpu->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, state, clear, IID_PPV_ARGS(&result));
+    if (FAILED(made) && followed) {
+        const std::lock_guard guard(followed->mutex);
+        ++followed->failed;
+    }
     if (made == E_OUTOFMEMORY)
         return {};
     check(made, "Create GPU resource");
@@ -509,17 +520,15 @@ Resource Context::tryCreate(const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STAT
         follow(*result.Get(), utf8(title.c_str()), heap != D3D12_HEAP_TYPE_DEFAULT ? render::MemoryKind::transfer
                                                    : desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER ? render::MemoryKind::buffer
                                                                                                        : render::MemoryKind::texture,
-               gpu->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes);
+               gpu->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes,
+               heap == D3D12_HEAP_TYPE_UPLOAD ? render::MemoryHeap::upload :
+               heap == D3D12_HEAP_TYPE_READBACK ? render::MemoryHeap::readback :
+               heap == D3D12_HEAP_TYPE_DEFAULT ? render::MemoryHeap::device : render::MemoryHeap::unknown);
     return result;
 }
 
 // ---- What lies in memory ----
 
-// Objects end on any thread, and some after the context.
-struct FollowedMemory {
-    std::mutex mutex;
-    render::detail::MemoryBook book;
-};
 namespace {
 // An object keeps this as private data and lets it go when it ends itself.
 class Leaving final : public IUnknown {
@@ -555,16 +564,22 @@ class Leaving final : public IUnknown {
 constexpr GUID LEAVING{0x6f1c7a52, 0x3b0e, 0x4c55, {0x9a, 0x1d, 0x58, 0x27, 0x4e, 0xd3, 0x60, 0xb4}};
 } // namespace
 
-void Context::follow(ID3D12Object& object, std::string label, render::MemoryKind kind, UINT64 bytes) const {
+void Context::follow(ID3D12Object& object, std::string label, render::MemoryKind kind, UINT64 bytes, render::MemoryHeap heap) const {
     if (!followed)
         return;
     std::size_t place = 0;
     {
         const std::lock_guard guard(followed->mutex);
-        place = followed->book.add(label.empty() ? "Without a name" : label, kind, bytes);
+        place = followed->book.add(label.empty() ? "Without a name" : label, kind, bytes, heap);
     }
     ComPtr<IUnknown> leaving;
-    leaving.Attach(new Leaving(followed, place, bytes));
+    try {
+        leaving.Attach(new Leaving(followed, place, bytes));
+    } catch (...) {
+        const std::lock_guard guard(followed->mutex);
+        followed->book.remove(place, bytes);
+        throw;
+    }
     (void)object.SetPrivateDataInterface(LEAVING, leaving.Get()); // When it fails, the entry leaves at once.
 }
 render::MemoryReport Context::memory() const {
@@ -572,14 +587,42 @@ render::MemoryReport Context::memory() const {
     if (followed) {
         const std::lock_guard guard(followed->mutex);
         followed->book.write(report);
+        report.failedResourceAllocations = followed->failed;
     }
     DXGI_QUERY_VIDEO_MEMORY_INFO usage{};
     if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &usage)) && usage.Budget)
         report.used = usage.CurrentUsage, report.budget = usage.Budget;
-    PROCESS_MEMORY_COUNTERS_EX process{};
-    process.cb = sizeof(process);
-    if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&process), sizeof(process)))
-        report.program = process.PrivateUsage;
+    if (followed && SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &usage))) {
+        report.nonLocalUsed = usage.CurrentUsage;
+        if (usage.Budget) report.nonLocalBudget = usage.Budget;
+    }
+    // Older SDKs omit PROCESS_MEMORY_COUNTERS_EX2. Some systems accept its
+    // length but only fill the EX prefix. Preserve "unavailable" in that case.
+    struct Counters {
+        PROCESS_MEMORY_COUNTERS_EX base{};
+        SIZE_T privateSet = std::numeric_limits<SIZE_T>::max();
+        ULONG64 shared = std::numeric_limits<ULONG64>::max();
+    } process;
+    const auto sample = [&](DWORD size) {
+        process.base.cb = size;
+        return K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&process), size);
+    };
+    const bool extended = followed && sample(sizeof(process));
+    if (extended || sample(sizeof(process.base))) {
+        report.program = process.base.PrivateUsage;
+        report.peakCommit = process.base.PeakPagefileUsage;
+        report.workingSet = process.base.WorkingSetSize;
+        report.peakWorkingSet = process.base.PeakWorkingSetSize;
+        if (extended && process.privateSet != std::numeric_limits<SIZE_T>::max()) report.privateWorkingSet = process.privateSet;
+        if (extended && process.shared != std::numeric_limits<ULONG64>::max()) report.sharedCommit = process.shared;
+    }
+    HEAP_SUMMARY summary{};
+    summary.cb = sizeof(summary);
+    if (followed && HeapSummary(GetProcessHeap(), 0, &summary)) {
+        report.heapAllocated = summary.cbAllocated;
+        report.heapCommitted = summary.cbCommitted;
+        report.heapReserved = summary.cbReserved;
+    }
     return report;
 }
 

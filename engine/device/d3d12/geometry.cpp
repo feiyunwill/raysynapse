@@ -56,10 +56,11 @@ class Upload {
 
     // A single scene buffer can exceed the batch limit. In that case stage() first
     // flushes everything else. Refill that same buffer only after its copy has finished.
-    Resource geometry(size_t bytes, D3D12_RESOURCE_STATES state, std::wstring_view label, const auto& fill) {
+    Resource geometry(size_t bytes, D3D12_RESOURCE_STATES state, std::wstring_view label, const auto& fill,
+                      D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE) {
         if (!bytes || bytes > UINT32_MAX)
             throw std::invalid_argument("Bad geometry size");
-        auto target = context.buffer(bytes, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, label);
+        auto target = context.buffer(bytes, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, label, flags);
         const auto capacity = std::min<size_t>(bytes, detail::MapSet::limit);
         auto& host = stage(capacity);
         for (size_t offset = 0; offset < bytes;) {
@@ -77,10 +78,10 @@ class Upload {
     }
 
     Resource geometry(std::span<const std::byte> bytes, D3D12_RESOURCE_STATES state,
-                      std::wstring_view label) {
+                      std::wstring_view label, D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE) {
         return geometry(bytes.size(), state, label, [&](std::byte* to, size_t offset, size_t count) {
             std::memcpy(to, bytes.data() + offset, count);
-        });
+        }, flags);
     }
 
     Resource image(const Texture& inputSource, size_t index, std::span<const Volume> volumes,
@@ -387,8 +388,9 @@ void Geometry::upload(Context& context, Descriptors& heap, const render::Scene& 
     Upload uploader(context);
     const auto vertexBytes = std::as_bytes(std::span(scene.vertices));
     const auto indexBytes = std::as_bytes(std::span(scene.indices));
-    vertices =
-        uploader.geometry(vertexBytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, L"Scene vertices");
+    vertices = uploader.geometry(vertexBytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, L"Scene vertices",
+                                 layout.writableVertices ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+                                                         : D3D12_RESOURCE_FLAG_NONE);
     indices = uploader.geometry(indexBytes, D3D12_RESOURCE_STATE_INDEX_BUFFER, L"Scene indices");
     vbv = {vertices->GetGPUVirtualAddress(), static_cast<UINT>(vertexBytes.size()), sizeof(Vertex)};
     ibv = {indices->GetGPUVirtualAddress(), static_cast<UINT>(indexBytes.size()), DXGI_FORMAT_R32_UINT};
@@ -537,7 +539,7 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
     const UINT64 bakedBytes = baked ? scene.vertices.size() * sizeof(render::BakedLight) : 0;
     if (vertexBytes > vertexCapacity)
         nextVertices = context.buffer(roomFor(vertexBytes), D3D12_RESOURCE_STATE_COMMON,
-                                      D3D12_HEAP_TYPE_DEFAULT, L"Scene vertices");
+                                      D3D12_HEAP_TYPE_DEFAULT, L"Scene vertices", vertices->GetDesc().Flags);
     if (indexBytes > indexCapacity)
         nextIndices = context.buffer(roomFor(indexBytes), D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT,
                                      L"Scene indices");

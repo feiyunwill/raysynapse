@@ -50,7 +50,7 @@ export const MODULES = Object.freeze([
     target: 'engine::device',
     include: '#include <engine/device/pipeline.hpp>',
     summary: 'Photometric GPU pipeline with shadows, sun cascades, automatic exposure, HDR display output, custom shaders and multi-view targets.',
-    headers: ['engine/device/pipeline.hpp', 'engine/device/pictures.hpp', 'engine/device/output.hpp'],
+    headers: ['engine/device/pipeline.hpp', 'engine/device/output.hpp'],
     skipSymbols: new Set(['lightView', 'InferredFlag']), // InferredFlag reads and writes like a bool.
   },
   {
@@ -76,10 +76,11 @@ export const MODULES = Object.freeze([
     title: 'Forward Device, HUD and Frame Stats',
     target: 'engine::device',
     include: '#include <engine/device/device.hpp>',
-    summary: 'Direct forward Device, Lighting, Config, TextureStats, UASTC pre-transcoding, Hud composition, RenderTarget and FrameStats.',
+    summary: 'Direct forward Device, Lighting, Config, TextureStats, UASTC pre-transcoding, Hud composition, HostPicture, RenderTarget and FrameStats.',
     headers: [
       'engine/device/device.hpp',
       'engine/device/hud.hpp',
+      'engine/device/pictures.hpp',
       'engine/device/frame-stats.hpp',
     ],
     skipSymbols: new Set(['Uniforms', 'makeUniforms', 'validateLighting', 'HudQuad']),

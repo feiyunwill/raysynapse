@@ -22,6 +22,52 @@ Set `Quality::tracing` at Pipeline construction. `Tracing::raster` uses a reflec
 
 [Run the studio](../README.md#build-the-studio) with `out/checked --require-rays --debug` after the executable name to require DXR and validate the two lighting runs. Look for the adapter name, seven `frame-*.png` images and 32 each under `light-*.png` and `ray-*.png`. Compare the reflected emitter in `ray-16.png` with reflections off in `ray-15.png` and the hidden emitter in `ray-31.png`.
 
+## Check recreation and streaming on hardware
+
+The [manual regression](recovery-tests.cpp) runs offscreen at 640 × 360 with one raster sample, fixed exposure, debug validation and [memory tracking](../../../docs/memory.md). Install Windows Graphics Tools and use the [Windows build tools](../../../docs/build.md). From a developer PowerShell at the repository root, set `$card` to a distinctive, case-sensitive part of the high-performance adapter's name. Each run needs a fresh output directory.
+
+```powershell
+cmake -S engine -B out/recovery -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DENGINE_BUILD_ASSETS=ON -DENGINE_BUILD_DEVICE=ON -DENGINE_HARDWARE_RECOVERY=ON
+cmake --build out/recovery --target engine-hardware-recovery
+$test = '.\out\recovery\device\recovery\engine-hardware-recovery.exe'
+& $test $card out/recreated --recreate 2
+& $test $card out/streamed --stress 2
+& $test $card out/long-stream --stress 2 --seconds 1800
+```
+
+The switch defaults to off. The executable stays outside the default build and CTest. A missing hardware match, software adapter, absent debug layer or unavailable worker thread in the streaming check fails the run. The count is at least two. The optional duration keeps repeating whole streaming cycles until both minima have elapsed.
+
+- `--recreate` destroys and rebuilds a healthy Pipeline. Two posed cards span both the 32 MiB skin and 96 MiB index upload boundaries. The test compares direct skin output and file-backed pixels against separate output with owned pixels. It stages an edit before teardown and refuses one image read during the first rebuild. The application catches the error, retries with the same scene and checks the first recovered frame against the edited reference. The old device is already gone during this retry.
+- `--stress` cancels a load, refuses a truncated pack and an invalid edit, reloads the pack on a worker and edits vertices and a 4 MiB texture. Each 57-frame cycle fills two slots, then replaces twelve meshes in four steps apiece. One mesh takes 1,327,104 bytes. The test checks stale tickets, partial publication, eviction, return to the original picture, storage retirement and stable allocation sizes and counts. The reusable edit pool has a separate 4 MiB limit.
+
+Both reconstruction modes first simulate a local refusal of staging storage and interrupt one upload after its first batch completes. They check retirement and retry on the same context. These tests avoid physical memory exhaustion and do not interrupt a submitted GPU command. A separate resize check draws at half and full size, checks three successive history ages at each size and compares the accumulated full-size image against the control.
+
+### Request a controlled loss
+
+Run this separately, only when you want to test [device loss](../../../docs/graphics-failures.md). Each cycle calls `Pipeline::loseDevice()` after the capture fence completes and a new edit is queued. It checks the report and the next rejected edit, then rebuilds as above.
+
+```powershell
+& $test $card out/removed --lose-device 2
+```
+
+This calls [RemoveDevice](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device5-removedevice) on the [D3D12 device shared by this process on that adapter](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-d3d12createdevice). Keep it in the standalone process. No adapter reset or driver timeout is requested. An expected `DXGI_ERROR_DEVICE_REMOVED` can appear on standard error during teardown.
+
+### Watch for stalls
+
+Use the [watchdog](../../../tools/watch-recovery.py) with 64-bit CPython 3.9 or newer on Windows. Replace the leading `&` in any test command with `python tools/watch-recovery.py` and its options. This example watches an hour of streaming.
+
+```powershell
+python tools/watch-recovery.py --timeout 120 --interval 0.25 $test $card out/watched --stress 2 --seconds 3600
+```
+
+By default the script samples its child every 0.25 seconds. The sibling file `out/watched.watch.jsonl` records elapsed and idle seconds, manifest size, [private commit and working set](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex) in bytes, handle count and final status. Choose a fresh name for each run. After 120 seconds without manifest growth, including startup, the watchdog requests a [normal minidump with thread information](https://learn.microsoft.com/en-us/windows/win32/api/minidumpapiset/ne-minidumpapiset-minidump_type) at `out/watched.timeout.dmp` and terminates only the child it started. Keep dumps private. They can contain sensitive data from all thread stacks.
+
+Exit code 124 means a stall. Check the last manifest entries and look for `dump` or `dumpError` in the watchdog log. Code 1 means the child failed. Code 2 indicates a wrapper error or incomplete evidence, including missing progress, reports or mismatched PNG hashes. A successful run returns zero.
+
+### Read the result
+
+Look for `passed` and exit code zero. Inspect the PNGs and `manifest.jsonl` for input and image hashes, adapter, driver when available, cycle and frame progress, submission and setup times, memory, validation messages and any loss reports. The first and latest comparisons stay on disk. A pixel mismatch stops at the first differing channel. Readback is outside submission timing. This small regression checks deterministic recovery with debug validation. Production timing, physical adapter failures and [the full qualification workload](../../../docs/qualification.md) need separate evidence.
+
 ## Extending the native pipeline
 
 The native headers below support custom passes. Keep portable application code on the [shared API](../README.md).

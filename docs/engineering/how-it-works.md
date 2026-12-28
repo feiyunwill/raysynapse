@@ -1003,7 +1003,9 @@ Guide: [Hair and straps that swing](../swinging-parts.md).
 
 Guide: [GPU skeletal skinning](../skinning.md).
 
-**Fixed setup on Direct3D 12.** When rest vertices and joint influences together exceed 32 MiB, the [skin pass](../../engine/device/d3d12/skinning.hpp) allocates all three buffers at the exact vertex count before the first frame. A dedicated command list copies both streams in batches through one upload buffer. The queue fence protects each refill. Completed buffers return to the common state between submissions and promote to shader reads on first use. A failed initialization releases the local buffers. A later abandoned frame only invalidates uploads made in that frame. Edits continue to record copies in their own frame slot.
+**Fixed setup on Direct3D 12.** When rest vertices and joint influences together exceed 32 MiB, the [skin pass](../../engine/device/d3d12/skinning.hpp) allocates its buffers at the exact vertex count before the first frame. A dedicated command list copies both streams in batches through one upload buffer. The queue fence protects each refill. Completed buffers return to the common state between submissions and promote to shader reads on first use. A failed initialization releases the local buffers. A later abandoned frame only invalidates uploads made in that frame. Edits continue to record copies in their own frame slot.
+
+**Direct output.** A fixed tail can hold its own last pose. The compute shader addresses that tail relative to the first actor. Each thread reads its previous position before replacing exactly one vertex. Direct3D 12 binds the aligned GPU address at that offset and [transitions the buffer](https://learn.microsoft.com/en-us/windows/win32/direct3d12/using-resource-barriers-to-synchronize-resource-states-in-direct3d-12) from unordered access to vertex and shader reads. [WebGPU](https://www.w3.org/TR/webgpu/#dom-gpudevice-createbindgroup) binds only the tail as writable storage during the compute pass. A misaligned offset selects a separate output buffer. Prefix edits leave the last positions intact. Edits that touch the tail are rejected before submission. A new pipeline starts with no previous pose.
 
 **Tests.** [skinning-tests.cpp](../../engine/animation/skinning-tests.cpp) exercises the adapter in `animation/skinning.hpp`. The portable test compares a CPU reference of the GPU data layout with `Player::skin`. It does not run the shader. The [skinning probe](../../examples/skin-probe/README.md) runs it on hardware with one fixed scene. The [stage check](../../examples/stage-check/README.md) runs a setup that grows, moves and shrinks, through the window, a render target and the second raster profile, and compares every frame with CPU skinning. Neither covers ray tracing. The [motion replay](../../examples/kit-check/README.md#reproject-the-previous-pose) checks two cameras with one crowd.
 
@@ -1013,7 +1015,7 @@ Guide: [GPU skeletal skinning](../skinning.md).
 
 **Rig tags.** Because `animation::skinActor` tags the actor with its `Rig` address, `writePose` returns `GpuPose::invalid` for any other rig, even one of the same size.
 
-**Hidden actors.** `Skinning::show(actor, false)` takes an actor out of the list of runs. A run is a stretch of the tail that belongs to neighbouring shown actors, and gets one dispatch and one copy. With nobody hidden the whole tail is one run, as before. A hidden actor's last output goes stale, so when it is shown again it starts without motion. The others take their earlier position from the palettes in that frame, except those with another shape.
+**Hidden actors.** `Skinning::show(actor, false)` takes an actor out of the list of runs. A run is a stretch of the tail that belongs to neighbouring shown actors. It gets one dispatch and, with separate output, one copy. With nobody hidden the whole tail is one run, as before. A hidden actor's last output goes stale, so when it is shown again it starts without motion. The others take their earlier position from the palettes in that frame, except those with another shape.
 
 **Only what a frame reads.** Before a frame is submitted, the pipeline lists the triangles that its view, its mirror, its outlines and the changed pages of its shadows draw from the shared vertices ([pose-need.hpp](../../engine/device/pose-need.hpp)). Each version of a draw uses the vertices between its lowest and its highest index. Runs with fewer than 256 vertices between them join. The importer puts the vertices of the simplest version first, so a version is a short run at the start of its part. Parts that come from clusters read none, because those pose their own corners.
 
@@ -1976,6 +1978,8 @@ Guide: [See and fix sounds](../sound-tools.md).
 
 **Who is heard** is decided in the mixer, so the mixer says it: each report has one bit for each voice that was mixed in the last block. Everything else about a silent voice is known on the side of the game, which goes through the reasons in a fixed order, from the speakers to the crowd, and gives the first one.
 
+The device can finish opening between drawing a list of voices and writing a state capture. The game thread takes one device report at construction and refreshes it during `Mixer::update`. The list, JSON, automatic headphone choice and timing use that report. A device failure therefore appears on the next update, even if the device changes in the middle of drawing a frame.
+
 **What did not start** leaves no voice behind. The last 16 of them are kept with a fixed text and a time, which costs no memory request in a busy moment.
 
 **Saved files.** `./dev` copies the file beside the running game, or the page fetches it, and one word in the command file calls `reload()`. The new samples are read like any other and take the place of the old ones once they are known to be good. The old ones go when the last copy that plays them has ended.
@@ -2423,6 +2427,10 @@ Guide: [Check if a change made it slower](../measure.md).
 Guide: [See what fills the memory](../memory.md).
 
 **Sources.** [Report](../../engine/render/memory.hpp) · [Windows](../../engine/device/d3d12/context.cpp) · [Browser](../../engine/device/webgpu/watch.hpp)
+
+**Lifetimes.** A name, kind and heap describe one group of concurrent allocations. Its peak starts at the first one and ends at the last release. On Windows the release callback holds a slot number. Removing an interior slot clears its label without renumbering later slots. New names reuse holes. In the browser explicit destruction unregisters the finalizer and the last release drops the map key. The total high water mark and the two transfer peaks survive. Plot samples to keep history across groups.
+
+**Accounting.** Heap type comes from creation. Upload and readback use padded allocation sizes. The transfer counters measure storage, while copy timings and byte counts measure traffic. The same allocation can affect system commit, working set and adapter segment charges. Windows samples these views in succession. With tracking enabled it asks for extended process counters, falls back to the older layout if needed and asks for a summary of the default process heap. Other heaps, direct virtual allocations and driver attribution require an allocation trace. Compare runs with and without sampling to measure its cost.
 
 **Windows.** Almost every resource comes from one function, which knows its label and asks the device for the size with its padding. To hear when it ends, the resource gets a small COM object as private data. The device releases that object together with the resource, on whatever thread, also after the pipeline is gone. Images that stream count by the heap they lie in, because that heap is used again.
 

@@ -89,7 +89,7 @@ All means active on each starter tier. Opt-in needs an edit or explicit input. E
 | [Show expressions, blinks and gaze](faces.md) | Yes | Yes | All | See guide | The model brings shape keys or eye joints. Microseconds a face on the CPU. Small faces far away stop blinking. |
 | [Move a mouth with a voice](speech.md) | Yes | Yes | All | See guide | From the sound alone, in any language. A file is listened to once, beside the game. Sixteen speak at once. |
 | [Swing hair, tails and straps](swinging-parts.md) | Yes | Yes | All | See guide | Needs joints along the part. Stays out of the body and pushes nothing. Capes need cloth, which is to do. |
-| [Skin on the device](skinning.md) | Yes | Yes | Opt-in | `Quality::skinning` | Stage the skinned program. A fixed setup can borrow the scene’s rest vertices to save CPU memory. |
+| [Skin on the device](skinning.md) | Yes | Yes | Opt-in | `Quality::skinning` | A fixed setup can borrow rest vertices and pose straight into the scene. WebGPU uses a separate result for misaligned tails. |
 | [Render another view](game-api.md) | Yes | Yes | Opt-in | `Pipeline::setTargets` | Reserve render targets and retain histories per view. Each extra camera repeats its draws. |
 | [Edit the scene](stage.md) | Yes | Yes | All | `Pipeline::edit` | Synchronise changes before draw. Replacement may allocate and retire buffers. `Pipeline::limits()` gives the largest buffer: 4 GB on Windows, up to 1 GB in a browser. |
 | [Order triangles explicitly](game-api.md) | Yes | Yes | Opt-in | `Pipeline::setTriangleOrder` | Supply a valid order for the mesh. Uploads scale with index count. |
@@ -150,7 +150,7 @@ All means active on each starter tier. Opt-in needs an edit or explicit input. E
 | [Record a frame for RenderDoc or PIX](frame-capture.md) | Yes | Yes | Developer tools | See guide | One call or console command records a frame on Windows. The steps have the names of the profiler. |
 | [Pause the game and look at one thing](pause-and-inspect.md) | Yes | Yes | Developer tools | See guide | Pause, single steps and slow motion. Point at an object to read its model, part, triangles, material and images. |
 | [Check if a change made it slower](measure.md) | Yes | Yes | Developer tools | See guide | `./dev measure` plays two builds in turns and names the part of the frame that grew. Chromium in the browser. |
-| [See what fills the memory](memory.md) | Yes | Yes | Developer tools | See guide | Every buffer and image by name, with its size and peak. Windows also tells the budget. Browsers do not, so there the sizes are worked out. |
+| [See what fills the memory](memory.md) | Yes | Yes | Developer tools | See guide | Live graphics allocations by name. Windows also reports process, heap, transfer and adapter counters where available. Browser sizes are estimates. |
 | [Count what each camera draws](frame-stats.md) | Yes | Yes | Opt-in | See guide | Draws, triangles and target memory on the processor. A cap for the frame rate. |
 | [Run particles](fx.md) | Yes | Yes | Opt-in | See guide | Use an explicit particle budget. Simulation and draw costs scale with live count. |
 

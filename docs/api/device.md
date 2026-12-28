@@ -2,7 +2,7 @@
 # Forward Device, HUD and Frame Stats
 
 Target: `engine::device` · `#include <engine/device/device.hpp>`
-Headers: `engine/device/device.hpp`, `engine/device/hud.hpp`, `engine/device/frame-stats.hpp`
+Headers: `engine/device/device.hpp`, `engine/device/hud.hpp`, `engine/device/pictures.hpp`, `engine/device/frame-stats.hpp`
 Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/device/device.hpp` and `engine/device/hud.hpp`.
 
 ## Free Functions, Enums and Constants
@@ -12,6 +12,8 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 - `enum class engine::gpu::Channel : unsigned { albedo, normal, orm }` — Full set of overlays on the original bindings. Texture bytes are borrowed only until setMaterialMaps returns.
 - `inline constexpr size_t engine::gpu::maxTargets = 16`
 - `inline constexpr uint64_t maxTargetPixels = uint64_t(1) << 25` — Colour and depth together use 8 bytes per pixel, 256 MiB at this limit.
+- `enum class engine::gpu::Picture { r8, rgba8 }` — One or four channels a texel. A byte of 0 to 255 reads as 0 to 1, without a colour curve.
+- `inline constexpr unsigned engine::gpu::maxHostPictures = 2` — hostPicture0 and hostPicture1 in a surface shader.
 
 ### `engine::gpu::Lighting`
 - `glm::vec4 clear{.025f, .035f, .05f, 1}` — Linear RGBA sky/background clear colour.
@@ -119,6 +121,17 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 - `size_t size() const noexcept`
 - `template <class F> static void forEachBatch(std::span<const HudQuad> list, F&& f)` — f(first, count, source).
 - `size_t batches() const noexcept`
+
+### `engine::gpu::HostPicture`
+- `unsigned width = 0` — Texels, 1 to 8192 each. One level, without smaller versions.
+- `unsigned height = 0`
+- `Picture format = Picture::rgba8`
+
+### `engine::gpu::PictureRect` — Texels from the first one of a picture, which lies at texture coordinate (0, 0).
+- `unsigned x = 0`
+- `unsigned y = 0`
+- `unsigned width = 0`
+- `unsigned height = 0`
 
 ### `engine::gpu::FrameStats` — Opt-in CPU counters. Device::render(packet) can instead predict a forward pass with record(). record() rejects the packets Device::render refuses on its sampling, wireframe and instance-count checks, then replays render::encodeInstances on the camera's opaque and then transparent pass. It never touches a GPU, allocates or throws.
 - `static constexpr std::uint64_t limit = std::uint64_t(1) << 53` — Every counter stays at or below 2^53, so it converts to double exactly.

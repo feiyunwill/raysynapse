@@ -19,6 +19,8 @@ using render::Vertex;
 static_assert(!std::is_constructible_v<render::Skinning, render::Scene&&>);
 static_assert(!std::is_constructible_v<render::Skinning, render::Scene&&,
                                        std::span<const render::SkinActor>, render::Skinning::Rest>);
+static_assert(!std::is_constructible_v<render::Skinning, render::Scene&&,
+                                       std::span<const render::SkinActor>, render::Skinning::Rest, render::Skinning::Output>);
 
 void require(bool ok, const char* message) {
     if (!ok)
@@ -222,12 +224,49 @@ void validation() {
     rejects([&] { (void)skinning.profile(true, 1); }, "Partial packed motion");
 }
 
-void sceneRest() {
+void destinations() {
+    using Skinning = render::Skinning;
+    using Output = Skinning::Output;
+    using Range = render::SceneEdit::Range;
+    using gpu::detail::checkSkinWrites;
+    using gpu::detail::fitsSkinOutput;
+    Fixture f;
+    const Skinning separate(f.scene, f.actors()), growing(f.scene);
+    require(separate.output() == Output::separate && growing.output() == Output::separate &&
+                !fitsSkinOutput(nullptr, 16, 4096) && !fitsSkinOutput(&separate, 16, 4096) &&
+                !fitsSkinOutput(&growing, 16, 4096), "Direct skinning is opt-in and fixed");
+    rejects([&] { Skinning wrong(f.scene, f.actors(), Skinning::Rest::copy, Output(3)); }, "Unknown skin output");
+    Skinning fixed(f.scene, f.actors(), Skinning::Rest::copy, Output::scene);
+    const auto bytes = fixed.vertices() * sizeof(Vertex);
+    require(fitsSkinOutput(&fixed, 16, bytes) && !fitsSkinOutput(&fixed, 256, bytes) &&
+                !fitsSkinOutput(&fixed, 16, bytes - 1) && !fitsSkinOutput(&fixed, 0, bytes),
+            "One prefix vertex fits a 16-byte alignment, and the bound range must cover the whole tail");
+    const std::array<Range, 2> prefix{{{0, 1}, {2, 0}}};
+    checkSkinWrites(&fixed, prefix);
+    for (const auto range : {Range{0, 2}, Range{1, 1}, Range{UINT32_MAX, 2}}) {
+        checkSkinWrites(&separate, {&range, 1});
+        checkSkinWrites(&growing, {&range, 1});
+        rejects([&] { checkSkinWrites(&fixed, {&range, 1}); }, "A vertex upload would overwrite the last pose");
+    }
+    fixed.associate(f.scene);
+    checkSkinWrites(&fixed, prefix);
+    require(fixed.output() == Output::scene && !fixed.borrowsRest(), "Output ownership is independent of CPU rest data");
+    Fixture aligned;
+    aligned.scene.vertices.insert(aligned.scene.vertices.begin(), 3, vertex({0, 0, 0}, 0));
+    aligned.scene.deform.firstVertex += 3;
+    auto actors = aligned.actors();
+    for (auto& actor : actors)
+        actor.firstVertex += 3;
+    Skinning posed(aligned.scene, actors, Skinning::Rest::scene, Output::scene);
+    require(fitsSkinOutput(&posed, 256, bytes), "Four prefix vertices align the storage range without binding the prefix");
+}
+
+void sceneRest(engine::render::Skinning::Output destination) {
     using Skinning = render::Skinning;
     Fixture f;
     auto& scene = f.scene;
     Skinning copy(scene, f.actors());
-    Skinning skin(scene, f.actors(), Skinning::Rest::scene);
+    Skinning skin(scene, f.actors(), Skinning::Rest::scene, destination);
     require(!copy.borrowsRest() && skin.borrowsRest() && skin.vertices() == copy.vertices(),
             "Borrowing is opt-in");
     require(copy.rest().data() != scene.vertices.data() + 1 && skin.rest().data() == scene.vertices.data() + 1,
@@ -270,7 +309,8 @@ void sceneRest() {
     const auto layout = skin.layout();
     rejects([&] { skin.reshape(1, std::span(shape).first(1)); }, "Refuse an invalid shape");
     require(skin.borrowsRest() && skin.layout() == layout, "A rejected reshape leaves the setup borrowed");
-    require(skin.reshape(1, shape, std::span(&run, 1)) && !skin.borrowsRest(), "First reshape detaches");
+    require(skin.reshape(1, shape, std::span(&run, 1)) && !skin.borrowsRest() && skin.output() == destination,
+            "First reshape detaches and keeps the GPU output choice");
     const auto at = skin.firstVertex(1) + 1;
     require(scene.vertices[at].position == old && skin.rest()[at - 1].position == shape[1].position &&
                 skin.rest().front().position == copy.rest().front().position,
@@ -553,7 +593,7 @@ void hiding() {
 }
 
 // Only the vertices that a frame reads are posed, and motion stays that of the last frame.
-void parts() {
+void parts(render::Skinning::Output destination) {
     using Runs = std::vector<render::SkinRun>;
     Runs in, out;
     render::SkinNeed::split(Runs{{0, 10}, {20, 5}}, Runs{{2, 3}, {8, 14}}, &in, &out);
@@ -568,7 +608,7 @@ void parts() {
     require(joined == Runs{{0, 12}}, "A narrow gap is posed with them");
 
     Fixture f;
-    render::Skinning skinning(f.scene, f.actors());
+    render::Skinning skinning(f.scene, f.actors(), render::Skinning::Rest::copy, destination);
     const auto still = skinning.profile(false), motion = skinning.profile(true);
     const auto size = std::uint32_t(skinning.vertices()), first = std::uint32_t(skinning.vertices(0));
     const auto runs = [](const render::SkinHistory::Plan& plan) { return Runs(plan.runs.begin(), plan.runs.end()); };
@@ -999,7 +1039,11 @@ void growth() {
 
 int main() try {
     validation();
-    sceneRest();
+    destinations();
+    for (const auto output : {engine::render::Skinning::Output::separate, engine::render::Skinning::Output::scene}) {
+        sceneRest(output);
+        parts(output);
+    }
     equivalence(render::Skinning::Rest::copy);
     equivalence(render::Skinning::Rest::scene);
     morphs();
@@ -1007,7 +1051,6 @@ int main() try {
     history();
     growth();
     hiding();
-    parts();
     shapes();
     reading();
     arriving();

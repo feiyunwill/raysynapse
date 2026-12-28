@@ -29,6 +29,7 @@ class SkinPass {
 
   public:
     [[nodiscard]] bool active() const { return setup != nullptr; }
+    [[nodiscard]] bool direct() const noexcept { return inScene; }
     // Empty when disabled and while a setup holds no vertices. Validates the frame before
     // any command is recorded.
     [[nodiscard]] render::SkinProfile profile(bool packedMotion, unsigned firstPackedDraw) const {
@@ -36,7 +37,8 @@ class SkinPass {
     }
 
     void create(const Device& device, const wgpu::Queue&, const wgpu::ShaderModule& module,
-                const render::Skinning& skinning, const render::Scene& scene, bool retainPositions) {
+                const render::Skinning& skinning, const render::Scene& scene, bool retainPositions,
+                const wgpu::Buffer& directOutput) {
         using namespace wgpu;
         skinning.associate(scene);
         if (setup || device.GetLimits(&limits) != Status::Success || limits.maxStorageBuffersPerShaderStage < 4 ||
@@ -51,6 +53,12 @@ class SkinPass {
         synced = false;
         setup = &skinning;
         retained = retainPositions;
+        // A fixed tail never moves or grows. ScenePass owns this buffer. Never
+        // retire it through the skinning scratch allocator.
+        if (directOutput) {
+            output = directOutput;
+            inScene = true;
+        }
     }
 
     // The scene was edited: its vertex buffer may be new and the tail may have moved. Call
@@ -66,11 +74,11 @@ class SkinPass {
     // Bytes the device holds for rest vertices, influences and results once the next frame
     // has made room for the setup.
     [[nodiscard]] uint64_t reserved() const {
-        return setup ? uint64_t(room(setup->vertices())) * (2 * sizeof(render::Vertex) + sizeof(render::SkinInfluence))
+        return setup ? uint64_t(room(setup->vertices())) * ((inScene ? 1 : 2) * sizeof(render::Vertex) + sizeof(render::SkinInfluence))
                      : 0;
     }
 
-    // Records one dispatch and a copy into the vertex stream before scene
+    // Records the dispatches and any copy into the vertex stream before scene
     // passes and returns true. An unchanged still pose records nothing and
     // keeps the last submitted result. Vertices outside `need` keep an old pose.
     bool encode(const wgpu::Queue& queue, const wgpu::CommandEncoder& encoder,
@@ -82,6 +90,8 @@ class SkinPass {
         const auto extent = destination.GetSize();
         if (offset > extent || offset % sizeof(render::Vertex) || bytes > extent - offset)
             throw std::invalid_argument("Invalid skinning target");
+        if (inScene && (destination.Get() != output.Get() || offset != setup->firstVertex() * sizeof(render::Vertex)))
+            throw std::invalid_argument("Direct skinning requires the original scene tail");
         // A cut on one camera must not erase the other cameras' shared pose.
         const bool holds = job.count <= capacity;
         const auto plan = history.plan(*setup, job, reset && !(retained && shared), retained && holds, &need, holds);
@@ -107,6 +117,8 @@ class SkinPass {
             pass.DispatchWorkgroups((plan.runs[i].count + 127u) / 128u, 1, 1);
         }
         pass.End();
+        if (inScene)
+            return true;
         constexpr uint64_t stride = sizeof(render::Vertex);
         for (const auto& run : plan.runs)
             encoder.CopyBufferToBuffer(output, run.first * stride, destination, offset + run.first * stride,
@@ -121,12 +133,16 @@ class SkinPass {
     wgpu::Limits limits;
     size_t capacity{}, paletteBytes{}; // Vertices the buffers hold.
     uint64_t seen{};
-    bool synced{}, retained{};
+    bool synced{}, retained{}, inScene{};
 
     [[nodiscard]] size_t room(size_t count) const {
-        return count <= capacity
-                   ? capacity
-                   : std::min(std::max<size_t>(std::bit_ceil(count), 1024), render::Skinning::MAX_VERTICES);
+        if (count <= capacity)
+            return capacity;
+        // Report the same spare room before the first pose that sync() can
+        // actually bind, including on devices with a non-power-of-two limit.
+        const auto next = std::min(std::max<size_t>(std::bit_ceil(count), 1024), render::Skinning::MAX_VERTICES);
+        const auto most = size_t(limits.maxStorageBufferBindingSize / sizeof(render::SkinInfluence));
+        return std::max(count, std::min(next, most));
     }
     void fits(const render::Skinning& skinning) const {
         const uint64_t binding = limits.maxStorageBufferBindingSize;
@@ -162,16 +178,14 @@ class SkinPass {
         if (!synced || seen != setup->layout() || count > capacity) {
             bool whole = !synced;
             if (count > capacity) {
-                const auto next = room(count);
-                // A binding may not exceed the device limit, so cap the spare room there.
-                const auto most = size_t(limits.maxStorageBufferBindingSize / sizeof(render::SkinInfluence));
-                const auto size = std::max(count, std::min(next, most));
+                const auto size = room(count);
                 // Written whole from the CPU copy. A copy between buffers would run after the
                 // queue writes below and put old rows over new ones.
                 const auto data = BufferUsage::Storage | BufferUsage::CopyDst;
                 gpu.replace(source, allocate(data, uint64_t(size) * sizeof(render::Vertex)));
                 gpu.replace(influences, allocate(data, uint64_t(size) * sizeof(render::SkinInfluence)));
-                gpu.replace(output, allocate(BufferUsage::Storage | BufferUsage::CopySrc, uint64_t(size) * sizeof(render::Vertex)));
+                if (!inScene)
+                    gpu.replace(output, allocate(BufferUsage::Storage | BufferUsage::CopySrc, uint64_t(size) * sizeof(render::Vertex)));
                 capacity = size;
                 rebind = whole = true;
             }
@@ -196,6 +210,10 @@ class SkinPass {
                                bind(4, output)};
             entries[0].offset = groups.size() * profileStride;
             entries[0].size = sizeof(render::SkinProfile);
+            if (inScene) {
+                entries[4].offset = uint64_t(setup->firstVertex()) * sizeof(render::Vertex);
+                entries[4].size = uint64_t(count) * sizeof(render::Vertex);
+            }
             const BindGroupDescriptor bindings{.layout = pipeline.GetBindGroupLayout(0),
                                                .entryCount = entries.size(),
                                                .entries = entries.data()};

@@ -18,20 +18,23 @@ struct SkinStorage {
     static constexpr size_t limit = 32u << 20;
     static constexpr size_t stride = sizeof(render::Vertex) + sizeof(render::SkinInfluence);
 
-    static SkinStorage allocate(Context& context, size_t count) {
+    static SkinStorage allocate(auto& context, size_t count, bool direct) {
         return {
             context.buffer(count * sizeof(render::Vertex), D3D12_RESOURCE_STATE_COMMON,
                            D3D12_HEAP_TYPE_DEFAULT, L"Skin rest vertices"),
             context.buffer(count * sizeof(render::SkinInfluence), D3D12_RESOURCE_STATE_COMMON,
                            D3D12_HEAP_TYPE_DEFAULT, L"Skin influences"),
-            context.buffer(count * sizeof(render::Vertex), D3D12_RESOURCE_STATE_COMMON,
-                           D3D12_HEAP_TYPE_DEFAULT, L"Skin result", D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+            direct ? Resource{} : context.buffer(count * sizeof(render::Vertex), D3D12_RESOURCE_STATE_COMMON,
+                                                 D3D12_HEAP_TYPE_DEFAULT, L"Skin result",
+                                                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
         };
     }
 
     // Only during pipeline construction, before any frame starts. Keep the new
     // resources local until every copy has completed, including the last one.
-    static SkinStorage initial(Context& context, const render::Skinning& setup) {
+    // The test context can refuse staging and stop between batches. No fault
+    // switches or additional virtual calls in the player.
+    static SkinStorage initial(auto& context, const render::Skinning& setup) {
         if (setup.editable() || setup.vertices() <= limit / stride)
             return {};
         const auto rest = setup.rest();
@@ -39,7 +42,7 @@ struct SkinStorage {
         if (rest.size() != weights.size() || rest.size() > render::Skinning::MAX_VERTICES)
             throw std::invalid_argument("Invalid initial skinning payload");
         context.wait(0);
-        auto data = allocate(context, rest.size());
+        auto data = allocate(context, rest.size(), setup.output() == render::Skinning::Output::scene);
         // Include the extra reach of the software adapter in the staging limit.
         const size_t batch = (limit - context.reach(D3D12_HEAP_TYPE_UPLOAD)) / stride;
         const auto staging = context.buffer(batch * stride, D3D12_RESOURCE_STATE_GENERIC_READ,
@@ -113,6 +116,9 @@ struct SkinUpdates {
 class SkinPass {
   public:
     [[nodiscard]] bool active() const { return setup != nullptr; }
+    [[nodiscard]] bool direct() const noexcept {
+        return setup && setup->output() == render::Skinning::Output::scene;
+    }
     // Empty when disabled and while a setup holds no vertices. Validates the frame before
     // any command is recorded.
     [[nodiscard]] render::SkinProfile profile(bool packedMotion, unsigned firstPackedDraw) {
@@ -171,14 +177,14 @@ class SkinPass {
     // Bytes the device holds for rest vertices, influences and results once the next frame
     // has made room for the setup.
     [[nodiscard]] UINT64 reserved() const {
-        return setup ? UINT64(room(setup->vertices())) * (2 * sizeof(render::Vertex) + sizeof(render::SkinInfluence))
+        return setup ? UINT64(room(setup->vertices())) * (SkinStorage::stride + (direct() ? 0 : sizeof(render::Vertex)))
                      : 0;
     }
 
     // Call after the fence wait of the slot that submits `list` (Slot::begin), with that
-    // slot's posing storage. Returns whether a dispatch and tail copy were recorded. An
+    // slot's posing storage. Returns whether the vertex stream was written. An
     // unchanged still pose keeps the last submitted result. On true the caller owns the
-    // final COPY_DEST to readable-state barrier and BLAS refits. Several views of one
+    // final UAV (direct) or COPY_DEST to readable-state barrier and BLAS refits. Several views of one
     // frame share the result: encode for the first of them only. Vertices outside `need`
     // keep an old pose.
     [[nodiscard]] bool encode(Context& context, List& list, Slot::Posing& frame, ID3D12Resource& destination,
@@ -187,9 +193,15 @@ class SkinPass {
         if (!setup)
             throw std::invalid_argument("Invalid skinning frame");
         const auto bytes = UINT64(job.count) * sizeof(render::Vertex);
-        const auto extent = destination.GetDesc().Width;
+        const auto desc = destination.GetDesc();
+        const auto extent = desc.Width;
         if (offset > extent || offset % sizeof(render::Vertex) || bytes > extent - offset)
             throw std::invalid_argument("Invalid skinning target");
+        static_assert(sizeof(render::Vertex) % D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT == 0);
+        if (direct() && (!(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) ||
+                         offset != UINT64(setup->firstVertex()) * sizeof(render::Vertex) ||
+                         (destination.GetGPUVirtualAddress() + offset) % D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT))
+            throw std::invalid_argument("Direct skinning requires a writable, aligned scene tail");
         // The slot's last submission has completed, so nothing still reads these.
         frame.retired.clear();
         frame.staging.Reset();
@@ -217,8 +229,10 @@ class SkinPass {
         list.SetComputeRootShaderResourceView(1, source->GetGPUVirtualAddress());
         list.SetComputeRootShaderResourceView(2, influences->GetGPUVirtualAddress());
         list.SetComputeRootShaderResourceView(3, palette.GetGPUVirtualAddress());
-        list.SetComputeRootUnorderedAccessView(4, scratch->GetGPUVirtualAddress());
-        // Scratch decays to COMMON between submissions and is promoted to UAV.
+        // Both targets decay to COMMON between submissions. Prefix edits also
+        // return to COMMON. The first dispatch promotes the buffer to UAV.
+        list.SetComputeRootUnorderedAccessView(4, direct() ? destination.GetGPUVirtualAddress() + offset
+                                                           : scratch->GetGPUVirtualAddress());
         const auto motion = job.motion;
         for (std::size_t i = 0; i < plan.runs.size(); ++i) {
             const auto& run = plan.runs[i];
@@ -229,6 +243,8 @@ class SkinPass {
             list.SetComputeRoot32BitConstants(0, sizeof(job) / 4, &job, 0);
             list.Dispatch((run.count + 127u) / 128u, 1, 1);
         }
+        if (direct())
+            return true;
         transition(list, *scratch.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                    D3D12_RESOURCE_STATE_COPY_SOURCE);
         constexpr auto stride = UINT64(sizeof(render::Vertex));
@@ -282,7 +298,7 @@ class SkinPass {
                                      D3D12_HEAP_TYPE_UPLOAD, L"Skin payload staging");
         if (count > capacity) {
             nextCapacity = room(count);
-            next = SkinStorage::allocate(context, nextCapacity);
+            next = SkinStorage::allocate(context, nextCapacity, direct());
             frame.retired.reserve(frame.retired.size() + 3);
         }
         bool written = total != 0;

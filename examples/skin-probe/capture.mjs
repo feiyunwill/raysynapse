@@ -7,17 +7,18 @@ import {createServer} from "node:http";
 import {createRequire} from "node:module";
 import {isAbsolute, join, relative, resolve, sep} from "node:path";
 
-const usage = `Usage: node examples/skin-probe/capture.mjs <player directory> <new output directory> [--motion] [--adapter "4090"] [--headed]
+const usage = `Usage: node examples/skin-probe/capture.mjs <player directory> <new output directory> [--motion] [--direct] [--adapter "4090"] [--headed]
 Then:  node examples/skin-probe/check.mjs <new output directory> [--motion]`;
 const width = 640, height = 360, frames = 7;
 const mime = {".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm",
               ".data": "application/octet-stream"};
 
 function parse(argv) {
-    const out = {positional: [], motion: false, headed: false, adapter: undefined};
+    const out = {positional: [], motion: false, direct: false, headed: false, adapter: undefined};
     for (let i = 0; i < argv.length; ++i) {
         const a = argv[i];
         if (a === "--motion") out.motion = true;
+        else if (a === "--direct") out.direct = true;
         else if (a === "--headed") out.headed = true;
         else if (a === "--adapter" && i + 1 < argv.length && argv[i + 1]) out.adapter = argv[++i];
         else if (a.startsWith("--")) throw Error("Unknown option " + a);
@@ -66,7 +67,7 @@ function pngSize(path) {
     return [b.readUInt32BE(16), b.readUInt32BE(20)];
 }
 
-async function capture(browser, url, destination, mode, motion) {
+async function capture(browser, url, destination, mode, motion, direct) {
     const page = await browser.newPage({viewport: {width: 800, height: 600}, deviceScaleFactor: 1});
     page.setDefaultTimeout(60_000);
     const errors = [];
@@ -83,11 +84,13 @@ async function capture(browser, url, destination, mode, motion) {
         assert.deepEqual(all, [], mode + " page error. " + all.join("; "));
     };
     try {
-        const query = mode === "cpu" ? (motion ? "?cpu&motion" : "?cpu") : (motion ? "?motion" : "");
+        const options = [mode === "cpu" ? "cpu" : direct ? "direct" : "", motion ? "motion" : ""].filter(Boolean);
+        const query = options.length ? "?" + options.join("&") : "";
         await page.goto(url + query, {waitUntil: "load", timeout: 30_000});
         const info = await within(page.evaluate(() => window.ready), 60_000, mode + " startup");
         await check();
         assert.equal(info?.mode, mode, "Page reported mode " + info?.mode);
+        assert.equal(info.direct, mode === "gpu" && direct, "The probe needs the requested output mode");
         assert.equal(info.isFallbackAdapter, false, "Hardware WebGPU required, got fallback or unknown adapter");
         json(join(destination, "adapter-" + mode + ".json"), {query, ...info});
         for (let i = 0; i < frames; ++i) {
@@ -129,7 +132,7 @@ async function main() {
         await cdp.detach();
         const active = gpu.devices.find(d => d.active) ?? gpu.devices[0];
         json(join(destination, "browser.json"), {
-            version: browser.version(), motion: options.motion, adapterFilter: options.adapter ?? null,
+            version: browser.version(), motion: options.motion, direct: options.direct, adapterFilter: options.adapter ?? null,
             active: active ?? null, devices: gpu.devices
         });
         const name = active?.deviceString ?? "";
@@ -137,7 +140,7 @@ async function main() {
             assert(name.toLowerCase().includes(options.adapter.toLowerCase()),
                    "Active GPU \"" + name + "\" does not match --adapter \"" + options.adapter + "\"");
         for (const mode of ["cpu", "gpu"]) {
-            const info = await capture(browser, server.url, destination, mode, options.motion);
+            const info = await capture(browser, server.url, destination, mode, options.motion, options.direct);
             console.log(mode + ": " + [info.vendor, info.architecture, info.description].filter(Boolean).join(" "));
         }
     } finally {

@@ -144,7 +144,8 @@ class Context {
     [[nodiscard]] static bool any(); // Whether one exists now.
     [[nodiscard]] UINT64 allocated() const;
     // Keeps the object in the list of what lies in memory until it is gone. Does nothing unless Choice::follow.
-    void follow(ID3D12Object& object, std::string label, render::MemoryKind kind, UINT64 bytes) const;
+    void follow(ID3D12Object& object, std::string label, render::MemoryKind kind, UINT64 bytes,
+                render::MemoryHeap heap = render::MemoryHeap::device) const;
     [[nodiscard]] render::MemoryReport memory() const;
     [[nodiscard]] Resource create(const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STATES state,
                                   D3D12_HEAP_TYPE heap, std::wstring_view label,

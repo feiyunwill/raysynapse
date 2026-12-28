@@ -44,13 +44,23 @@ EM_JS(void, engine_memory_watch, (), {
     ++use.count, use.bytes += bytes, book.bytes += bytes;
     use.peak = Math.max(use.peak, use.bytes), book.peak = Math.max(book.peak, book.bytes);
     let there = true;
-    return () => { if (there) there = false, --use.count, use.bytes -= bytes, book.bytes -= bytes; };
+    return () => {
+      if (!there) return;
+      there = false;
+      if (!--use.count) book.names.delete(key);
+      use.bytes -= bytes, book.bytes -= bytes;
+    };
   };
   const gone = new FinalizationRegistry((leave) => leave());
   const follow = (made, name, kind, bytes) => {
     const leave = add(name || 'Without a name', kind, bytes);
-    gone.register(made, leave);
-    made.destroy = function() { leave(); return Object.getPrototypeOf(this).destroy.call(this); };
+    gone.register(made, leave, made);
+    made.destroy = function() {
+      const result = Object.getPrototypeOf(this).destroy.call(this);
+      gone.unregister(this);
+      leave();
+      return result;
+    };
     return made;
   };
   // How wide, how high and how large the smallest piece of a format is.

@@ -180,6 +180,19 @@ void memory() {
     one.Reset(), two.Reset();
     report = context.memory();
     require(report.uses.size() == 1 && report.peak > report.bytes, "what is gone leaves the list");
+    require(report.workingSet && *report.workingSet > 0 && report.peakWorkingSet >= report.workingSet &&
+            report.peakCommit >= report.program && report.failedResourceAllocations == 0, "Windows process high water marks");
+    {
+        const auto up = context.buffer(4096, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD, L"Copy");
+        const auto down = context.buffer(4096, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_HEAP_TYPE_READBACK, L"Copy");
+        const auto withCopies = context.memory();
+        require(withCopies.transfers && withCopies.transfers->upload >= 4096 && withCopies.transfers->readback >= 4096 &&
+                withCopies.bytes == report.bytes + withCopies.transfers->upload + withCopies.transfers->readback,
+                "transfer totals agree with default plus upload and readback heaps");
+    }
+    const auto after = context.memory();
+    require(after.bytes == report.bytes && after.transfers && !after.transfers->upload && !after.transfers->readback &&
+            after.transfers->peakUpload > 0 && after.transfers->peakReadback > 0, "retiring both copies preserves their peaks");
 }
 
 // Read the first and last indices and both sides of the break between two copies.
@@ -207,7 +220,13 @@ void sceneUpload() {
         scene.indices[split - 1] = 2;
         scene.indices.back() = 2;
         scene.baked.push_back({.bounce = 27, .sky = .25f});
-        geometry.upload(context, heap, scene, maps, {.bakedLight = large});
+        geometry.upload(context, heap, scene, maps, {.bakedLight = large, .writableVertices = large});
+        require(bool(geometry.vertices->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) == large &&
+                    !(geometry.indices->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
+                "only a requested vertex buffer accepts pose writes");
+        require((geometry.vertices->GetGPUVirtualAddress() + sizeof(render::Vertex)) %
+                        D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT == 0,
+                "a one-vertex prefix preserves the root UAV alignment");
         const auto report = context.memory();
         require(std::ranges::none_of(report.uses, [](const auto& use) { return use.kind == render::MemoryKind::transfer; }),
                 "all startup staging is released");
@@ -340,7 +359,7 @@ void skinRetry() {
             "replacement storage needs all vertices after an abandoned copy");
 }
 
-void fixedSkin() {
+void fixedSkin(render::Skinning::Output destination) {
     Context context({.software = true, .follow = true});
     const auto before = context.latest();
     constexpr size_t limit = 32u << 20;
@@ -372,7 +391,7 @@ void fixedSkin() {
         require(!SkinStorage::initial(context, growing).source, "a growing setup stays on the frame path");
     }
     const render::SkinActor actor{scene.vertices, weights, 5, 0};
-    const render::Skinning fixed(scene, std::span(&actor, 1), render::Skinning::Rest::scene);
+    const render::Skinning fixed(scene, std::span(&actor, 1), render::Skinning::Rest::scene, destination);
     ++scene.deform.revision;
     try {
         (void)SkinStorage::initial(context, fixed);
@@ -383,11 +402,13 @@ void fixedSkin() {
     require(context.latest() == before && !context.memory().bytes, "no refused or editable upload reached the queue");
     const auto data = SkinStorage::initial(context, fixed);
     require(context.latest() == before + 2 && context.finished(context.latest()), "both skin uploads completed");
+    const bool direct = destination == render::Skinning::Output::scene;
     require(data.source->GetDesc().Width == fixed.rest().size_bytes() &&
                 data.influences->GetDesc().Width == fixed.influences().size_bytes() &&
-                data.scratch->GetDesc().Width == fixed.rest().size_bytes(), "fixed skin storage fits the actual count");
+                (direct ? !data.scratch : data.scratch && data.scratch->GetDesc().Width == fixed.rest().size_bytes()),
+            "fixed skin storage fits the actual count, with a separate result only when requested");
     const auto report = context.memory();
-    require(report.peak <= report.bytes + limit && report.uses.size() == 3, "bounded skin staging is gone");
+    require(report.peak <= report.bytes + limit && report.uses.size() == (direct ? 2u : 3u), "bounded skin staging is gone");
     const std::array<size_t, 4> probes{0, split - 1, split, count - 1};
     const auto allocator = context.allocator();
     const auto list = context.commandList(*allocator.Get());
@@ -450,7 +471,8 @@ int main() {
         sceneUpload();
         deferredImage();
         skinRetry();
-        fixedSkin();
+        fixedSkin(render::Skinning::Output::separate);
+        fixedSkin(render::Skinning::Output::scene);
         messages();
         ahead();
     } catch (const std::exception& problem) {

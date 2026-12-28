@@ -1360,7 +1360,8 @@ struct Pipeline::Impl {
         geometry.compression.forceUncompressed = config.forceUncompressedTextures;
         geometry.upload(context, heap, scene, bindings,
                         {.reserved = firstMaterial, .hitRecords = trace, .bakedLight = quality.bakedLight,
-                         .lobes = lobeMaps});
+                         .lobes = lobeMaps,
+                         .writableVertices = quality.skinning && quality.skinning->output() == render::Skinning::Output::scene});
         if (terrainHost >= 0) {
             terrainLayers.create(context, geometry.compression, terrainLayers.base);
             terrainLayers.views(*context.gpu.Get(), heap);
@@ -3132,7 +3133,8 @@ struct Pipeline::Impl {
             else
                 bends.encode(list, *geometry.vertices.Get(), skin.offset(), packet.bend, false);
             if (deformed)
-                transition(list, *geometry.vertices.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+                transition(list, *geometry.vertices.Get(),
+                           skins.direct() ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_COPY_DEST,
                            D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER |
                                D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
         } else {
@@ -4438,6 +4440,9 @@ bool Pipeline::coatMapsLimited() const noexcept {
 }
 DeviceLimits Pipeline::limits() const noexcept {
     return {UINT32_MAX, UINT32_MAX, D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION}; // A vertex buffer view counts its bytes in 32 bits.
+}
+bool Pipeline::directSkinning() const noexcept {
+    return impl_->skins.direct();
 }
 std::optional<std::uint64_t> Pipeline::localMemoryHeadroom() const noexcept {
     return impl_->localHeadroom();

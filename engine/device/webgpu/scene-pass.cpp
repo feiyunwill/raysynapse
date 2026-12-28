@@ -853,12 +853,17 @@ RenderPassColorAttachment attachment(const TextureView& view, bool load) {
     return {.view = view, .loadOp = load ? LoadOp::Load : LoadOp::Clear, .storeOp = StoreOp::Store};
 }
 
-Buffer ScenePass::buffer(BufferUsage type, size_t bytes, const void* data, const char* what) const {
+Buffer ScenePass::buffer(BufferUsage type, size_t bytes, const void* data, const char* what, size_t storageBytes) const {
     if (!bytes || bytes % 4 != 0 || (type == BufferUsage::Uniform && bytes > limits.maxUniformBufferBindingSize))
         throw std::invalid_argument("Invalid WebGPU buffer size");
     const bool bound = (type & BufferUsage::Storage) != BufferUsage::None;
-    gpu::detail::requireBuffer(bytes, bound ? std::min(limits.maxBufferSize, limits.maxStorageBufferBindingSize)
-                                            : limits.maxBufferSize, what);
+    if (storageBytes) {
+        if (!bound || storageBytes > bytes || storageBytes % 4)
+            throw std::invalid_argument("Invalid WebGPU storage range");
+        gpu::detail::requireBuffer(storageBytes, limits.maxStorageBufferBindingSize, what);
+    }
+    gpu::detail::requireBuffer(bytes, bound && !storageBytes ? std::min(limits.maxBufferSize, limits.maxStorageBufferBindingSize)
+                                                            : limits.maxBufferSize, what);
     BufferDescriptor desc{.label = what, .usage = type | BufferUsage::CopyDst, .size = bytes};
     auto buf = gpu.CreateBuffer(&desc);
     if (data)
@@ -977,7 +982,7 @@ BindGroup ScenePass::group(const BindGroupLayout& schema,
 
 std::vector<TextureView> ScenePass::uploadScene(const render::Scene& scene,
                                                 std::span<const MaterialMaps> maps,
-                                                std::span<const std::span<const unsigned>> arrays) {
+                                                std::span<const std::span<const unsigned>> arrays, size_t poseBytes) {
     if (maps.empty() || maps.size() != scene.materials.size() || !materials.empty())
         throw std::invalid_argument("Invalid material bindings");
     for (const auto& d : draws)
@@ -985,8 +990,9 @@ std::vector<TextureView> ScenePass::uploadScene(const render::Scene& scene,
             d.indexCount > triangles.size() - d.firstIndex)
             throw std::invalid_argument("Invalid indexed triangle range or material");
     // A later edit copies these into larger buffers on the device.
-    vertices = buffer(BufferUsage::Vertex | BufferUsage::CopySrc, scene.vertices.size() * sizeof(Vertex),
-                      scene.vertices.data(), "Scene vertices");
+    const auto writable = poseBytes ? BufferUsage::Storage : BufferUsage::None;
+    vertices = buffer(BufferUsage::Vertex | BufferUsage::CopySrc | writable, scene.vertices.size() * sizeof(Vertex),
+                      scene.vertices.data(), "Scene vertices", poseBytes);
     indices = buffer(BufferUsage::Index | BufferUsage::CopySrc, triangles.size_bytes(), triangles.data(), "Scene indices");
     vertexCount = scene.vertices.size();
     vertexCapacity = vertices.GetSize();

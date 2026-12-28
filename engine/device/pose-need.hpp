@@ -3,9 +3,27 @@
 #include "../render/skinning.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace engine::gpu::detail {
+// A direct pose keeps its previous positions in the scene buffer. The same
+// ownership rule applies on a device that has to use separate output.
+inline void checkSkinWrites(const render::Skinning* setup, std::span<const render::SceneEdit::Range> writes) {
+    if (setup && setup->output() == render::Skinning::Output::scene)
+        for (const auto& range : writes)
+            if (range.count && std::uint64_t(range.first) + range.count > setup->firstVertex())
+                throw std::invalid_argument("Skinning::Output::scene owns the tail. Use Skinning::reshape to change it");
+}
+
+// A storage binding for the result starts at the first posed vertex.
+inline bool fitsSkinOutput(const render::Skinning* setup, std::uint64_t alignment, std::uint64_t binding) {
+    return setup && setup->output() == render::Skinning::Output::scene && alignment &&
+           std::uint64_t(setup->firstVertex()) * sizeof(render::Vertex) % alignment == 0 &&
+           std::uint64_t(setup->vertices()) * sizeof(render::Vertex) <= binding;
+}
+
 // Which vertices of the deformation tail a frame reads, from the triangles that it draws. A simpler version of a mesh
 // uses fewer of its vertices, and the importer puts those first. So a body whose picture comes from clusters is posed
 // for the version that its shadows draw, and one that nobody looks at is not posed at all.
