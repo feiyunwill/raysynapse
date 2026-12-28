@@ -24,11 +24,11 @@ inline void showSounds(host::Overlay& hud, const engine::sound::Mixer& sounds, c
 }
 ```
 
-Call it before `hud.draw(...)` in `draw`, for example while a key is held.
+Call `sounds.update(seconds)` once per frame. In `draw`, call `showSounds` before `hud.draw(...)`, for example while a key is held. Capture `sounds.json()` before editing the voices or updating again to compare it with the list.
 
 ## What you should see
 
-Each sound has its name at its source, in green. Sounds without a place and those out of view stand in a list on the left. Silent ones are orange and say why.
+Each sound has its name at its source, in green. Sounds without a place and those out of view stand in a list on the left. Silent ones are orange and say why. While the device opens, a muted loop can say `The sound is starting`. The HUD and JSON switch together when the mixer learns that the device is ready.
 
 ## Likely mistakes
 

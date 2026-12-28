@@ -394,6 +394,8 @@ class Mixer {
     void restart();
 
     // Once a frame, with the seconds since the last. Sends what changed and hears what ended.
+    // Device status, reason and latency come from one report at construction and one per update.
+    // Read state(), voices(), why() and json() after update to see the same report until the next one.
     void update(float seconds);
 
     [[nodiscard]] State state() const;

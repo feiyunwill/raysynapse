@@ -1195,6 +1195,55 @@ void driven() {
     const auto half = s->sounds.drive({{.file = "missing"}, {.file = "idle"}}, 0);
     check(half && s->sounds.playing(half) && s->sounds.problems().back().sound == "missing", "a missing loop is named and the others play");
 }
+void deviceReports() {
+    // Let the device open or fail between the HUD and a state capture, without relying on a thread race.
+    struct Device final : Backend {
+        std::shared_ptr<Offline> buffer = offline();
+        OutputState report;
+        mutable unsigned reads = 0;
+        void load(std::uint32_t slot, std::uint32_t version, Source file) override { buffer->load(slot, version, std::move(file)); }
+        void send(std::vector<std::uint32_t>& words) override { buffer->send(words); }
+        std::uint32_t live() const override { return buffer->live(); }
+        void poll(std::vector<Loaded>& loaded, std::vector<core::Event>& events, core::Snapshot& snapshot) override {
+            buffer->poll(loaded, events, snapshot);
+        }
+        OutputState state() const override { ++reads; return report; }
+        void restart() override { buffer->restart(); }
+    };
+    const auto device = std::make_shared<Device>();
+    Mixer sounds(Config{.output = device});
+    sounds.load("alarm", wav(4800, sine(440)));
+    const auto loop = sounds.play("alarm", {.volume = 0, .loop = true});
+    const auto verify = [&](Status status, const std::string& reason) {
+        const auto all = sounds.voices();
+        check(all.size() == 1 && !all.front().heard && all.front().why == reason, "the HUD gives the reason for this frame");
+        check(sounds.why("alarm") == reason && sounds.state().status == status, "the device and voice agree");
+        const auto json = sounds.json();
+        check(json.find(std::string("\"status\":\"") + statusName(status) + "\"") != std::string::npos &&
+              json.find("\"why\":\"" + reason + "\"") != std::string::npos, "the same device and reason reach the tools");
+    };
+    verify(Status::starting, "The sound is starting");
+    sounds.update(0);
+    const auto hud = sounds.voices();
+    device->report = {.status = Status::playing, .device = "Headset", .latency = .025f, .headphones = true};
+    verify(Status::starting, "The sound is starting");
+    check(hud.size() == 1 && hud.front().why == sounds.why("alarm"), "opening the device between reads keeps the HUD and state together");
+    sounds.update(.01f);
+    verify(Status::playing, "Its volume is 0");
+    check(sounds.state().device == "Headset" && sounds.state().headphones && sounds.state().latency == .025f, "automatic headphones follow the new output");
+    device->report = {.status = Status::failed, .reason = "Device failed"};
+    verify(Status::playing, "Its volume is 0");
+    sounds.update(.01f);
+    verify(Status::failed, "Device failed");
+    check(sounds.state().reason == "Device failed" && !sounds.state().headphones, "a failure replaces the old device report");
+    sounds.restart();
+    device->report = {.status = Status::playing, .device = "Speakers", .channels = 6};
+    verify(Status::failed, "Device failed");
+    sounds.update(.01f);
+    verify(Status::playing, "Its volume is 0");
+    check(sounds.playing(loop) && sounds.state().channels == 6 && sounds.state().reason.empty(), "the loop survives recovery");
+    check(device->reads == 5, "one report at construction and one for each update");
+}
 void reasons(const std::filesystem::path& folder) {
     namespace fs = std::filesystem;
     fs::remove_all(folder);
@@ -1947,6 +1996,7 @@ int main(int, char** argv) {
     playback(), together(), endings(), looping(), fades(), pausing(), placement(), speed(), distances(), directions(), headphones(), motion(), doppler(), cones(), anyFrameRate(), placeMistakes(), loudness(), treble(), ducking(), holding(), highTones(), mixes(), levels(), many(), limits(), driven(), rooms(), walls(), longFiles(), mouths(), slowReader(), music(), frames(), resting();
     mistakes(std::filesystem::path(argv[0]).parent_path() / "engine-sound-test-files");
     variations(std::filesystem::path(argv[0]).parent_path() / "engine-sound-test-steps");
+    deviceReports();
     reasons(std::filesystem::path(argv[0]).parent_path() / "engine-sound-test-reasons");
     startingOver(), replacing(), ownGroups(), files(), compressed(), damage(), platforms();
 #ifndef __EMSCRIPTEN__

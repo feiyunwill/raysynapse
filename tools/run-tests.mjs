@@ -1,4 +1,4 @@
-// Bounded Node test runner with --test-force-exit, an overall timeout, active-file reporting,
+// Bounded Node test runner with --test-force-exit, a timeout per group, active-file reporting,
 // and process-tree cleanup on timeout. Also serves as a minimal --test-reporter when imported.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, globSync, readFileSync, rmSync } from 'node:fs';
@@ -6,14 +6,44 @@ import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+export const playerReady = 'The player passed the first half of the recipes.';
+
+// Keep the expensive groups out of the ordinary test run and away from one another.
+// The complementary filter includes every other recipe test, including new ones.
+export function testGroups(files, cwd = process.cwd()) {
+  const recipes = resolve(cwd, 'examples/starter/recipes.test.mjs');
+  const other = files.filter(file => resolve(cwd, file) !== recipes);
+  const runs = other.length ? [{ files: other }] : [];
+  if (other.length === files.length) return runs;
+  const separate = [
+    '^all recipes compile .* on Windows',
+    '^all recipes compile .* on Emscripten',
+    '^all recipes run on hardware Chromium',
+    '^all recipes run on Windows',
+    '^G3-I1/G3f-I1: loading-state',
+  ];
+  runs.push({ files: [recipes], skip: separate.join('|') });
+  for (const match of separate) runs.push({ files: [recipes], match, player: match.startsWith('^all recipes run') });
+  return runs;
+}
+
 // Reporter entry point used via --test-reporter=<this file> --test-reporter-destination=<trackFile>.
 export default async function* trackFiles(source) {
   for await (const event of source) {
+    if (event.type === 'test:stdout' && event.data.message.split(/\r?\n/).includes(playerReady))
+      yield `READY\t${Date.now()}\n`;
     const file = event.data?.file;
     if (!file) continue;
     if (event.type === 'test:start' && event.data.nesting === 0) yield `START\t${file}\n`;
     else if ((event.type === 'test:pass' || event.type === 'test:fail') && event.data.nesting === 0) yield `END\t${file}\n`;
   }
+}
+
+// A repeat of the message cannot extend a run. Even a clock change cannot
+// grant more than one extra interval.
+export function remainingPlayerTime(log, timeoutMs, now = Date.now()) {
+  const ready = /^READY\t(\d+)$/m.exec(log);
+  return ready ? Math.max(0, Math.min(timeoutMs, Number(ready[1]) + timeoutMs - now)) : 0;
 }
 
 function killTree(pid) {
@@ -51,13 +81,22 @@ function stillRunningFiles(trackPath, fallbackFiles) {
   return fallbackFiles;
 }
 
-export function runNodeTests(patterns, { timeoutMs = 600_000, cwd = process.cwd() } = {}) {
+export async function runNodeTests(patterns, { timeoutMs = 600_000, cwd = process.cwd() } = {}) {
   const files = [];
   for (const pat of patterns) {
     const matched = /[*?[\]{}]/.test(pat) ? globSync(pat, { cwd }).sort() : [pat];
     for (const f of matched) if (!files.includes(f)) files.push(f);
   }
-  if (!files.length) return Promise.resolve(0);
+  let result = 0;
+  for (const group of testGroups(files, cwd)) {
+    if (group.skip || group.match) console.log('Recipe tests', group.match || 'portable checks');
+    const code = await runGroup(group, cwd, timeoutMs);
+    if (code) result ||= code;
+  }
+  return result;
+}
+
+function runGroup({ files, match, skip, player }, cwd, timeoutMs) {
   const trackPath = join(tmpdir(), `raysynapse-test-track-${process.pid}-${Date.now()}.log`);
   const selfUrl = pathToFileURL(fileURLToPath(import.meta.url)).href;
   const args = [
@@ -67,6 +106,8 @@ export function runNodeTests(patterns, { timeoutMs = 600_000, cwd = process.cwd(
     '--test-reporter-destination=stdout',
     `--test-reporter=${selfUrl}`,
     `--test-reporter-destination=${trackPath}`,
+    ...(match ? [`--test-name-pattern=${match}`] : []),
+    ...(skip ? [`--test-skip-pattern=${skip}`] : []),
     ...files,
   ];
   return new Promise((done) => {
@@ -76,11 +117,23 @@ export function runNodeTests(patterns, { timeoutMs = 600_000, cwd = process.cwd(
       detached: process.platform !== 'win32',
     });
     let timedOut = false;
-    const timer = setTimeout(() => {
+    // Keep the clean build and the first half together. Only a successful first
+    // half starts a second bounded period on the same installed player.
+    const expire = (period = '') => {
       timedOut = true;
       const active = stillRunningFiles(trackPath, files);
-      console.error(`\nnode --test timed out after ${timeoutMs} ms; still running: ${active.join(', ')}`);
+      console.error(`\nnode --test timed out after ${timeoutMs} ms${period}; still running: ${active.join(', ')}`);
       killTree(child.pid);
+    };
+    let timer = setTimeout(() => {
+      if (player && existsSync(trackPath)) {
+        const remaining = remainingPlayerTime(readFileSync(trackPath, 'utf8'), timeoutMs);
+        if (remaining > 0) {
+          timer = setTimeout(expire, remaining, ' since the first half passed');
+          return;
+        }
+      }
+      expire();
     }, timeoutMs);
     const finish = (code) => {
       clearTimeout(timer);

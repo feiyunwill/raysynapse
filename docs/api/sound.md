@@ -265,7 +265,7 @@ Note: The mixing core and its commands are in `engine/sound/core.hpp`.
 - `void rooms(std::span<const Zone> zones, const Room& outside = {.volume = 0})` — The echo where the listener is.; `void rooms(std::initializer_list<Zone> zones, const Room& outside = {.volume = 0})`
 - `void walls(Walls query, const Muffle& how = {})` — Muffle what is behind walls.
 - `void restart()` — Open the speakers again.
-- `void update(float seconds)` — Once a frame, with the seconds since the last.
+- `void update(float seconds)` — Once a frame, with the seconds since the last. Read state(), voices(), why() and json() after update to see the same report until the next one.
 - `State state() const`
 - `std::span<const Problem> problems() const` — Every different one, oldest first.
 - `std::vector<Heard> voices() const` — For a debug view: every copy that plays, the loudest first, and why some of them are not heard.

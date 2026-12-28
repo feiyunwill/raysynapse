@@ -2,7 +2,7 @@
 
 Short tasks for a starter game. Paste the code into `main.cpp`, `game.json` or `shaders/`. Every recipe compiles on Windows and in the browser.
 
-To build and run all of them yourself, use `node --test --test-name-pattern="all recipes" examples/starter/recipes.test.mjs`. Set `RAYSYNAPSE_REQUIRE_GPU=1` to fail when a player is missing.
+From the renderer checkout, run `node tools/run-tests.mjs examples/starter/recipes.test.mjs`. The test runner checks each compiler and player separately. Set `RAYSYNAPSE_REQUIRE_GPU=1` to fail when a player is missing.
 
 ## Choose a topic
 
