@@ -108,13 +108,15 @@ Rebuilding the image takes time and memory, even when the smaller scene costs le
 
 A browser downloads the extra shaders only when your game prepares upscaling. TypeScript fetches those for the cameras your game uses; `./dev package --web` stores them in one small file. See [download sizes](engineering/upscaling.md#shader-download-size).
 
-Neither DLSS nor AMD’s runtime has been drawn or measured on a graphics card yet. Speed on a PC graphics card, pauses on Windows and memory at 4K are [not measured yet](engineering/upscaling.md#measurements-still-needed), so compare the frame time of your own game with Off.
+DLSS can keep shared buffers after you switch to Off. Check `Pipeline::memory()` as well as the per-view state. Compare frame times with Off in your own game. See the [Windows results](engineering/upscaling.md#windows-dlss).
 
 ## Limits
 
-Windows vendor upscaling (DLSS and AMD’s signed runtime) is experimental and has **not drawn or been measured on a graphics card yet** (FSR 4 has not been tried on a card that runs it). DLSS requires Windows Direct3D 12, a supported NVIDIA card and driver, game-supplied signed release files, game identity, Pipeline creation before other D3D12/DXGI use, and at most four views; browsers cannot run vendor runtimes.
+Windows vendor upscaling is experimental. DLSS drew real frames, but image quality and shutdown failed the [Windows check](engineering/upscaling.md#windows-dlss). Use built-in FSR for play. To try DLSS, use Direct3D 12 with a supported NVIDIA card and driver, signed release files and a game identity. Create the Pipeline before other D3D12 or DXGI use. At most four views can use DLSS. AMD’s signed runtime still needs hardware testing. Browsers cannot load either runtime.
 
-Wherever DLSS or AMD’s runtime is unavailable (browser, another card, missing or rejected files, fifth view, or refused memory), the renderer falls back automatically without a black frame or throwing for hardware reasons. It tries AMD’s runtime if supplied, then built-in FSR 3.1.6, then existing temporal reconstruction, then history-free spatial enlargement, keeping the last completed picture while a change prepares. Read `upscaleState()` to see what drew and why.
+When the camera moves, DLSS Quality switches to FSR because moving edges differed more from native. This also applies to Automatic when it selects DLSS Quality. The view stays on the fallback until you change the request or resize. Check `upscaleState().active`, `reason` (`combinationUnsupported`) and `detail`.
+
+If a runtime is unavailable (browser, another card, missing or rejected files, fifth view, or refused memory), the renderer tries AMD’s runtime if supplied, then built-in FSR 3.1.6, existing temporal reconstruction and finally spatial enlargement. It keeps the last completed picture while a change prepares.
 
 On Windows and in the browser, built-in FSR draws surfaces, glass, smoke, fire, particles, the sky with its clouds, weather, reflections, mirrors, bloom and lens blur. The renderer’s earlier reconstruction draws instead, and `detail` says why, with:
 
@@ -131,6 +133,7 @@ Active upscaling uses one scene sample; Off can restore four where supported. Re
 
 - **Invalid setting:** correct the named mode or technique. C++ throws `invalid_argument`; TypeScript reports an option error. The old request survives.
 - **Invalid vendor identity or path:** correct the named `Config.vendorUpscaling` field before constructing Pipeline. Missing files, rejected signatures or unsupported hardware are provider refusals; inspect `support` while the fallback draws.
+- **A stall when closing the game with DLSS enabled** can occur during runtime shutdown. Leave `nvidiaRuntime` empty on the next launch so the Pipeline never loads it. Switching to Off during play keeps the runtime loaded.
 - **Not prepared:** while `preparing` is true, keep drawing and let the current technique run. If `upscale` was absent at construction, recreate with it present and the staged programs. For a bad C++ target index, use a current target.
 - **Program refused:** read the program name in `detail`; a fallback keeps drawing. Correct missing shader files or update a failing graphics driver before retrying the setting.
 - **Too little memory or an unsupported combination:** read `reason`, lower the size or choose Off. The renderer uses a fallback or keeps the last picture. To try again, choose Off and then the mode.

@@ -52,6 +52,8 @@ void coordinates() {
     const auto previousAmd = detail::amdCoordinates(recordedFrame.render, recordedFrame.previousJitter, Depth::standard);
     require(recordedAmd.jitterOffset[1] == recordedPixel && recordedDlss.jitterOffset[1] == -recordedPixel &&
             previousAmd.jitterOffset[1] == -recordedPixel, "Recorded pixel jitter changed during normalization");
+    require(dlssPolicy::streamlineJitter(recordedDlss.jitterOffset)[1] == recordedPixel,
+            "Streamline lost the recorded subpixel offset");
     const float narrowUv = recordedPixel / float(recordedFrame.render.height);
     require(narrowUv * float(recordedFrame.render.height) != recordedPixel,
             "Float UV negative control did not expose the lossy recorded jitter");
@@ -68,6 +70,7 @@ void coordinates() {
                     std::array{0., 0.}}) {
                 const auto amd = detail::amdCoordinates(render, jitter, convention);
                 const auto dlss = dlssPolicy::coordinates(render, jitter, convention);
+                const auto projected = dlssPolicy::streamlineJitter(dlss.jitterOffset);
                 const auto shiftedMatrix = perspective(nearPlane, farPlane, reversed, jitter);
                 for (const auto& point : {first, second}) {
                     const auto stable = project(stableMatrix, point);
@@ -83,6 +86,8 @@ void coordinates() {
                         // add it to the content's pixel to recover stable space.
                         require(close(shifted.uv[axis] * dimensions[axis] + dlss.jitterOffset[axis],
                                       stable.uv[axis] * dimensions[axis]), "DLSS sample jitter did not recover the world point's stable pixel");
+                        require(close((shifted.uv[axis] - stable.uv[axis]) * dimensions[axis], projected[axis]),
+                                "Streamline jitter must follow the projected edge in render pixels");
                         if (jitter[axis] != 0) {
                             require(!close(shifted.uv[axis] * dimensions[axis] + amd.jitterOffset[axis], stable.uv[axis] * dimensions[axis]),
                                     "AMD opposite-sign negative control failed to detect the old defect");

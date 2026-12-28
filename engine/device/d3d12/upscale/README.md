@@ -117,7 +117,8 @@ descriptions before recording work.
 
 Matrices are column-major, jittered GLM-compatible world-to-clip transforms for a finite perspective
 camera. `jitter` is the projected image's displacement in UV; `previousJitter` is the previous value.
-AMD receives that displacement in pixels. DLSS receives the opposite sample displacement. Camera
+AMD and DLSS receive that displacement in render pixels. The DLSS adapter converts the opposite
+pixel sample offset in `NormalizedImages` back to projected displacement at the Streamline call. Camera
 motion belongs in motion vectors; jitter does not. Near/far distances, eye, field of view, frame time,
 pre-exposure and world-unit scale are explicit fields. See [vendor.hpp](vendor.hpp) for units and defaults.
 

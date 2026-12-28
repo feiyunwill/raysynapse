@@ -40,7 +40,7 @@ The [earlier test](progress.md#compare-detail-and-reflections-in-play) retains t
 
 ## Building a game
 
-Experimental [upscaling](upscaling.md) offers separate mode and technique menus, with TypeScript settings and readable state. Optional Windows vendor runtimes (DLSS and AMD) use per-view contexts with built-in FSR and existing reconstruction as fallbacks. Neither vendor runtime nor built-in FSR has been measured on a PC graphics card yet, and DLSS has not drawn on a real card yet. The [technical record](engineering/upscaling.md) lists the missing measurements and pending hardware checks. Existing reconstruction defaults and production status are unchanged. Next, verify DLSS on an RTX card and measure upscaling speed on a PC graphics card.
+Experimental [upscaling](upscaling.md) offers separate mode and technique menus, with TypeScript settings and readable state. Optional Windows vendor runtimes (DLSS and AMD) use per-view contexts with built-in FSR and existing reconstruction as fallbacks. [DLSS drew on Windows](engineering/upscaling.md#windows-dlss). Resolve the shutdown stall, retained memory in Off and image differences against native before recommending it. AMD’s signed runtime still needs a hardware check. Default reconstruction and production status are unchanged.
 
 Start with [your own project](../examples/starter/README.md), [a first frame](build.md), [a mesh](drawing.md) or [a playable rig](playback.md). This is a general-purpose renderer. A game supplies its own assets and gameplay. [Cameras](game-cameras.md), [input](input.md), [physics](physics.md) and [sound](sound.md) are there when you want them.
 

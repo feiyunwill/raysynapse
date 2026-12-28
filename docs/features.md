@@ -25,12 +25,12 @@ F5 restores Auto on Windows. Use the quality menu in the browser. All three use 
 | Technique | Windows D3D12 | Browser WebGPU | What draws elsewhere |
 |---|---|---|---|
 | Built-in FSR 3.1.6 | Yes, except the [listed combinations](upscaling.md#limits) | Yes, except the same combinations; narrow storage when enabled, wide otherwise | Existing temporal reconstruction, then history-free enlargement or the last completed picture |
-| DLSS | Experimental; optional game-supplied signed runtime; at most four views; **not drawn or measured on a graphics card yet** | Unavailable | AMD runtime if available, then built-in FSR, existing temporal reconstruction or history-free enlargement |
+| DLSS | Experimental with a game-supplied signed runtime, up to four views. [Image quality and shutdown failed](engineering/upscaling.md#windows-dlss) | Unavailable | AMD runtime if available, then built-in FSR, existing temporal reconstruction or history-free enlargement |
 | AMD runtime FSR 3.1 | Experimental; optional game-supplied signed runtime; exact queried provider; **not drawn or measured on a graphics card yet** | Unavailable | Built-in FSR, existing temporal reconstruction or history-free enlargement |
 | AMD runtime FSR 4 | Experimental; optional queried provider; **not tried on a card that runs it** | Unavailable | Built-in FSR, existing temporal reconstruction or history-free enlargement |
 | Existing temporal reconstruction | Yes | Yes | Spatial enlargement where compatible, or the last completed picture |
 
-Choose Native, Quality, Balanced, Performance or Ultra Performance independently of the technique. Off restores the saved settings. Active upscaling uses one scene sample; actual dimensions, sample count and refusal reasons remain readable. Neither DLSS nor built-in FSR has been measured on a PC graphics card yet; see the [measurement list](engineering/upscaling.md#measurements-still-needed).
+Choose Native, Quality, Balanced, Performance or Ultra Performance independently of the technique. Off restores the saved settings. Active upscaling uses one scene sample; actual dimensions, sample count and refusal reasons remain readable. See the [Windows comparison](engineering/upscaling.md#windows-dlss).
 
 ## Choose a capability
 

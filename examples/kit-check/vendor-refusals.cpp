@@ -12,6 +12,7 @@
 #include <d3d12sdklayers.h>
 #include <d3dcompiler.h>
 #include <dxgi1_6.h>
+#include <wincodec.h>
 #include <wrl/client.h>
 #undef near
 #undef far
@@ -83,7 +84,14 @@ struct Bounds {
             }
         });
     }
-    ~Bounds() { watchdog.request_stop(); if (watchdog.joinable()) watchdog.join(); if (job) CloseHandle(job); }
+    ~Bounds() {
+        watchdog.request_stop();
+        if (watchdog.joinable()) watchdog.join();
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION used{};
+        if (QueryInformationJobObject(job, JobObjectExtendedLimitInformation, &used, sizeof used, nullptr))
+            std::cout << "Peak private commit bytes=" << used.PeakProcessMemoryUsed << '\n';
+        CloseHandle(job);
+    }
 };
 struct Window {
     HWND handle = nullptr;
@@ -110,7 +118,9 @@ struct Trace {
         bool sawReactive = false, sawComposition = false, sawNullMasks = false, sawFinitePreExposure = false;
         v::Size render{}, output{};
     };
-    std::array<Event, 16384> events{};
+    // Effects can nest two fixtures. Preallocate their traces off the Windows stack.
+    Trace() : events(16384) {}
+    std::vector<Event> events;
     unsigned size = 0, attempt = 0;
     bool inside = false, disableDlss = false, disableAmd = false;
     bool refusePrepare = false, refuseEncode = false, lose = false;

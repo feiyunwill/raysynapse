@@ -69,7 +69,10 @@ if(NOT notice_dir)
     set(notice_dir "${CMAKE_BINARY_DIR}")
 endif()
 file(MAKE_DIRECTORY "${notice_dir}/licenses")
-file(WRITE "${notice_dir}/licenses/amd-fidelityfx-interface.txt" "${amd_notice}")
+# CONFIGURE supplies the final newline. Preserve the header's blank lines on Windows.
+string(REGEX REPLACE "\n$" "" amd_notice "${amd_notice}")
+file(CONFIGURE OUTPUT "${notice_dir}/licenses/amd-fidelityfx-interface.txt"
+     CONTENT "@amd_notice@" @ONLY NEWLINE_STYLE LF)
 set_property(TARGET engine-upscale APPEND PROPERTY ENGINE_UPSCALE_NOTICES "${notice_dir}/licenses/amd-fidelityfx-interface.txt")
 target_include_directories(engine-upscale SYSTEM PRIVATE
     "${AMD_ROOT}/api/include"

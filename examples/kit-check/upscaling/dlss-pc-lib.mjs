@@ -199,6 +199,7 @@ export function parseDlssPcArgs(argv) {
     modes: [...ALL_MODES],
     scenes: 'proof',
     noBuild: false,
+    launcher: null,
     fetchSlang: false,
     projectId: null,
     appId: 0,
@@ -219,6 +220,7 @@ export function parseDlssPcArgs(argv) {
     if (arg === '--sdk') options.sdk = next();
     else if (arg === '--out') options.out = next();
     else if (arg === '--build') options.build = next();
+    else if (arg === '--launcher') options.launcher = next();
     else if (arg === '--scenes') options.scenes = next();
     else if (arg === '--project-id') options.projectId = next();
     else if (arg === '--engine-version') options.engineVersion = next();
@@ -329,21 +331,18 @@ export function discoverNvidiaSdk(sdkPath, platform = process.platform) {
     throw Error(`Missing required signed release DLL(s) in ${sdkRoot} (development/debug folders are excluded): ${missingDlls.join(', ')}`);
   }
 
-  const licenceCandidates = files.filter(file => /(?:license|licence|eula|notice).*\.txt$/i.test(basename(file)))
-    .filter(file => readFileSync(file).length > 0);
-  const findNotice = (patterns) => {
-    for (const pattern of patterns) {
-      const hit = licenceCandidates.find(file => pattern.test(basename(file)) || pattern.test(file.slice(sdkRoot.length)));
-      if (hit) return hit;
-    }
-    return null;
-  };
-  const streamlineLicence = findNotice([/^Streamline-LICENSE\.txt$/i, /^license\.txt$/i, /streamline.*license/i]) ?? licenceCandidates[0] ?? null;
-  const dlssLicence = findNotice([/^DLSS-LICENSE\.txt$/i, /dlss.*(?:license|eula)/i, /nvidia.*(?:sdk|dlss).*(?:license|eula)/i, /eula/i])
-    ?? licenceCandidates.find(file => file !== streamlineLicence)
-    ?? streamlineLicence;
+  // The SDK also contains notices for unrelated dependencies under external/.
+  // Support the SDK layout and the two named notices of a staged runtime.
+  const notice = (dir, name) => files.find(file => dirname(file) === dir &&
+    basename(file).toLowerCase() === name.toLowerCase() && lstatSync(file).size > 0);
+  const slDir = dirname(dlls['sl.interposer.dll']);
+  const dlssDir = dirname(dlls['nvngx_dlss.dll']);
+  const streamlineLicence = notice(slDir, 'Streamline-LICENSE.txt') ??
+    notice(sdkRoot, 'Streamline-LICENSE.txt') ?? notice(sdkRoot, 'license.txt');
+  const dlssLicence = notice(dlssDir, 'nvngx_dlss.license.txt') ??
+    notice(dlssDir, 'DLSS-LICENSE.txt') ?? notice(sdkRoot, 'DLSS-LICENSE.txt');
   if (!streamlineLicence || !dlssLicence) {
-    throw Error(`No non-empty licence notice file found in ${sdkRoot}; supply Streamline-LICENSE.txt and DLSS-LICENSE.txt`);
+    throw Error(`Missing notice in ${sdkRoot}: supply Streamline-LICENSE.txt and DLSS-LICENSE.txt`);
   }
 
   let interfaceDir = null;
@@ -622,8 +621,15 @@ function unionDurationUs(intervals) {
 export function extractTimings(traceJson, framesJson, profileJson = null, provider = null) {
   const cpu = (framesJson ?? []).map(row => row.cpuMs).filter(v => Number.isFinite(v) && v >= 0);
   const allEvents = Array.isArray(traceJson?.traceEvents) ? traceJson.traceEvents : [];
+  const frameEvents = allEvents
+    .filter(e => e.ph === 'X' && e.tid === 100000 && (e.name === 'Frame' || e.name === 'Hitch') && Number.isFinite(e.ts) && Number.isFinite(e.dur))
+    .sort((a, b) => a.ts - b.ts);
+  // The final capture waits for its GPU fence before the measured frame ends.
+  // Profiler::skip omits flush frames from the CPU track but still emits their GPU passes.
+  const last = frameEvents.at(-1);
+  const endUs = last ? last.ts + last.dur : Infinity;
   const gpuEvents = allEvents
-    .filter(e => e.ph === 'X' && e.tid === 0 && Number.isFinite(e.ts) && Number.isFinite(e.dur) && e.dur >= 0)
+    .filter(e => e.ph === 'X' && e.tid === 0 && Number.isFinite(e.ts) && e.ts < endUs && Number.isFinite(e.dur) && e.dur >= 0)
     .sort((a, b) => a.ts - b.ts);
 
   // Split GPU events into individual frames.
@@ -640,9 +646,6 @@ export function extractTimings(traceJson, framesJson, profileJson = null, provid
     }
     if (current.length) buckets.push(current);
   } else {
-    const frameEvents = allEvents
-      .filter(e => e.ph === 'X' && e.tid === 100000 && (e.name === 'Frame' || e.name === 'Hitch') && Number.isFinite(e.ts) && Number.isFinite(e.dur))
-      .sort((a, b) => a.ts - b.ts);
     if (frameEvents.length) {
       for (const f of frameEvents) {
         const start = f.ts, end = f.ts + f.dur;
@@ -961,9 +964,12 @@ export function evaluateDlssPcResults({
   fallbacks = [],
   memorySoak = null,
   resolutionTimings = {},
+  shutdownFailures = [],
   outDir,
 }) {
-  const reasons = [];
+  const reasons = shutdownFailures.map(name => `${name}: RUN FAIL: dlss-pc pipeline shutdown timed out`);
+  const completePair = (dlss, fsr) => [dlss, fsr].every(m =>
+    Number.isFinite(m?.rmsCode) && Number.isFinite(m?.worst1PctRmsCode) && Number.isFinite(m?.temporalRmsCode));
   const times = {};
   const memory = {};
   const sequenceChecks = [];
@@ -1007,6 +1013,32 @@ export function evaluateDlssPcResults({
       reasons.push(`${label}: missing GPU upscale timing`);
   };
 
+  // The summary describes only the last picture. A provider can fall back for
+  // one draw and recover before that picture, including on an offscreen view.
+  const checkFrames = (entry, active, { target = false, resize = false, reason = 'none' } = {}) => {
+    if (!entry?.frames?.length) {
+      reasons.push(`${entry?.label ?? active}: missing measured frames`);
+      return false;
+    }
+    const matches = state => state?.active === active && state.reason === reason &&
+      !state.preparing && !state.heldLastPicture;
+    for (const [i, row] of entry.frames.entries()) {
+      // During a resize the window may retain its previous picture between draws.
+      if (resize && row.views === 0 && row.state?.heldLastPicture &&
+          !entry.pictures?.includes(`${entry.label}-${String(row.frame).padStart(2, '0')}.png`)) continue;
+      const label = `${entry.label} frame ${i + 1}`;
+      if (row.frame !== i + 1 || row.views !== 1 || !matches(row.state)) {
+        reasons.push(`${label}: expected a completed ${active}/${reason} draw, got ${row.state?.active}/${row.state?.reason}`);
+        return false;
+      }
+      if (target && !matches(row.targetState)) {
+        reasons.push(`${label}: render-target active=${row.targetState?.active}, expected ${active}/${reason}`);
+        return false;
+      }
+    }
+    return true;
+  };
+
   for (const scene of scenes) {
     const sceneModes = scene.modes ?? modes;
     const sceneW = scene.width ?? width;
@@ -1037,6 +1069,7 @@ export function evaluateDlssPcResults({
       memory[scene.name]['native-4x'] = { bytes: native4x.memory?.bytes ?? null, peak: native4x.memory?.peak ?? null, used: native4x.memory?.used ?? null };
       checkMemoryRow(native4x, `${scene.name} native-4x`, false, allowLargeDxgi);
       requireTimings(native4x, `${scene.name} native-4x`, false);
+      checkFrames(native4x, 'off', { resize: scene.expectResize });
       if (native4x.state?.active !== 'off') reasons.push(`${scene.name} native-4x: active=${native4x.state?.active}, expected off`);
       if (!scene.expectResize && native4x.frames?.some((f, i) => i >= 7 && (f.allocations > 0 || f.compilations > 0 || f.rootSignatures > 0)))
         reasons.push(`${scene.name} native-4x: steady-frame allocation or shader compilation`);
@@ -1048,6 +1081,7 @@ export function evaluateDlssPcResults({
       memory[scene.name]['native-1x'] = { bytes: native1x.memory?.bytes ?? null, peak: native1x.memory?.peak ?? null, used: native1x.memory?.used ?? null };
       checkMemoryRow(native1x, `${scene.name} native-1x`, false, allowLargeDxgi);
       requireTimings(native1x, `${scene.name} native-1x`, false);
+      checkFrames(native1x, 'off');
     }
 
     for (const provider of ['fsr', 'dlss']) {
@@ -1074,6 +1108,7 @@ export function evaluateDlssPcResults({
           if (s?.active === expectedActive) reasons.push(`${key}: unexpectedly drew ${expectedActive} despite declared fallback ${scene.fallback}`);
           if (s?.reason !== scene.fallback) reasons.push(`${key}: fallback reason=${s?.reason}, expected ${scene.fallback}`);
         } else {
+          checkFrames(entry, expectedActive, { target: scene.expectTarget || scene.name === 'hud-feed', resize: scene.expectResize });
           if (s?.active !== expectedActive)
             reasons.push(`${key}: active=${s?.active} (reason=${s?.reason}, detail=${s?.detail || 'none'}), expected ${expectedActive}`);
           if (provider === 'dlss' && s?.reason !== 'none')
@@ -1126,7 +1161,10 @@ export function evaluateDlssPcResults({
     if (!scene.fallback) {
       for (const mode of sceneModes) {
         const m = pictureMetrics[scene.name]?.[mode];
-        const cmp = compareSequenceQuality(m?.dlssVsNative4x, m?.fsrVsNative4x, `${scene.name}/${mode}`);
+        const label = `${scene.name}/${mode}`;
+        const cmp = completePair(m?.dlssVsNative4x, m?.fsrVsNative4x)
+          ? compareSequenceQuality(m.dlssVsNative4x, m.fsrVsNative4x, label)
+          : { ok: false, failures: [`${label}: missing image comparison metric`] };
         sequenceChecks.push({
           sequence: `${scene.name}/${mode}`,
           ok: cmp.ok,
@@ -1143,10 +1181,12 @@ export function evaluateDlssPcResults({
 
     // Check automatic, Off, and recovery back to DLSS.
     const autoRun = byLabel.get(`${scene.name}-dlss-automatic-quality`);
+    if (autoRun) checkFrames(autoRun, 'dlss');
     if (autoRun && autoRun.state?.active !== 'dlss')
       reasons.push(`${scene.name} automatic-quality: active=${autoRun.state?.active}, expected dlss`);
     const offRun = byLabel.get(`${scene.name}-dlss-off`);
     if (offRun) {
+      checkFrames(offRun, 'off');
       if (offRun.state?.active !== 'off') reasons.push(`${scene.name} dlss-off: active=${offRun.state?.active}, expected off`);
       if (offRun.frames?.some(f => f.rasterSamples !== 4))
         reasons.push(`${scene.name} dlss-off: did not restore four scene samples`);
@@ -1155,6 +1195,7 @@ export function evaluateDlssPcResults({
     }
     const backRun = byLabel.get(`${scene.name}-dlss-back`);
     if (backRun) {
+      checkFrames(backRun, 'dlss');
       if (backRun.state?.active !== 'dlss' || backRun.state?.reason !== 'none')
         reasons.push(`${scene.name} dlss-back: Off->DLSS recovery failed (active=${backRun.state?.active}, reason=${backRun.state?.reason})`);
       if (backRun.held > 0) reasons.push(`${scene.name} dlss-back: ${backRun.held} held frame(s) after recovery`);
@@ -1169,8 +1210,10 @@ export function evaluateDlssPcResults({
       reasons.push(`control ${ctrl.control}: ${ctrl.debugMessages} D3D12 debug layer message(s)`);
     const entry = ctrl.entry;
     const minIntercepts = entry?.frames?.length ?? 1;
+    const active = checkFrames(entry, 'dlss');
+    const measured = completePair(ctrl.dlssVsNative4x, ctrl.fsrVsNative4x);
     const cmp = compareSequenceQuality(ctrl.dlssVsNative4x, ctrl.fsrVsNative4x, `control/${ctrl.control}`);
-    const caught = !cmp.ok && (ctrl.controlIntercepts ?? 0) >= minIntercepts && entry?.state?.active === 'dlss';
+    const caught = measured && active && !cmp.ok && (ctrl.controlIntercepts ?? 0) >= minIntercepts && entry?.state?.active === 'dlss';
     controlResults.push({
       control: ctrl.control,
       caught,
@@ -1186,7 +1229,9 @@ export function evaluateDlssPcResults({
       reasons.push(`control ${ctrl.control}: intercepted only ${ctrl.controlIntercepts ?? 0}/${minIntercepts} slSetConstants calls`);
     if (entry?.state?.active !== 'dlss')
       reasons.push(`control ${ctrl.control}: active=${entry?.state?.active}, expected dlss`);
-    if (cmp.ok)
+    if (!measured)
+      reasons.push(`control ${ctrl.control}: missing image comparison metric`);
+    else if (cmp.ok)
       reasons.push(`control ${ctrl.control}: deliberately wrong input unexpectedly passed image comparison (dlss rms=${ctrl.dlssVsNative4x?.rmsCode}, fsr rms=${ctrl.fsrVsNative4x?.rmsCode})`);
   }
 
@@ -1196,6 +1241,7 @@ export function evaluateDlssPcResults({
     if (fb.debugMessages > 0)
       reasons.push(`fallback ${fb.name}: ${fb.debugMessages} D3D12 debug layer message(s)`);
     const s = fb.entry?.state;
+    if (fb.entry?.frames) checkFrames(fb.entry, 'fsr31', { reason: fb.expectedReason });
     if (s?.active !== 'fsr31')
       reasons.push(`fallback ${fb.name}: active=${s?.active}, expected fsr31`);
     if (s?.reason !== fb.expectedReason || s?.support?.dlss?.reason !== fb.expectedReason)
@@ -1214,6 +1260,7 @@ export function evaluateDlssPcResults({
     if (!entry || (entry.frames?.length ?? 0) < 500)
       reasons.push(`memory-500: drew ${entry?.frames?.length ?? 0} frames, expected >= 500`);
     else {
+      checkFrames(entry, 'dlss');
       if (entry.state?.active !== 'dlss' || entry.state?.reason !== 'none')
         reasons.push(`memory-500: active=${entry.state?.active}, expected dlss`);
       const steady = entry.frames.slice(15);
@@ -1250,6 +1297,7 @@ export function evaluateDlssPcResults({
         };
         checkMemoryRow(entry, entry.label, run.provider === 'dlss', allowLargeDxgi);
         requireTimings(entry, entry.label, run.provider !== 'native');
+        checkFrames(entry, run.provider === 'native' ? 'off' : run.provider === 'fsr' ? 'fsr31' : 'dlss');
         if (run.provider === 'dlss' && entry.state?.active !== 'dlss')
           reasons.push(`${entry.label}: active=${entry.state?.active}, expected dlss`);
         if (run.provider === 'fsr' && entry.state?.active !== 'fsr31')

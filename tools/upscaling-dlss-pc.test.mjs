@@ -96,6 +96,9 @@ test('parseDlssPcArgs enforces --sdk, <=15-minute post-build timeout, and up to 
   assert.throws(() => parseDlssPcArgs([]), /--sdk <folder> is required/);
   assert.equal(parseDlssPcArgs(['--help']).help, true);
   const defaults = parseDlssPcArgs(['--sdk', '/sdk']);
+  assert.equal(defaults.launcher, null);
+  assert.equal(parseDlssPcArgs(['--sdk', '/sdk', '--launcher', 'queue.mjs']).launcher, 'queue.mjs');
+  assert.throws(() => parseDlssPcArgs(['--sdk', '/sdk', '--launcher']), /Missing value/);
   assert.equal(defaults.scenes, 'proof');
   assert.ok(defaults.timeoutSeconds < 900, 'default post-build timeout must be under 15 minutes');
   const parsed = parseDlssPcArgs([
@@ -184,7 +187,7 @@ test('discoverNvidiaSdk and prepareTempRuntime reject development/unsigned/tampe
   const sdk = makeFakeSdk(join(work, 'streamline-sdk'));
   const found = discoverNvidiaSdk(sdk, 'darwin');
   for (const name of NVIDIA_DLLS) {
-    assert.ok(found.dlls[name].includes('bin/x64'));
+    assert.equal(found.dlls[name], join(sdk, 'bin', 'x64', name));
     assert.ok(!found.dlls[name].includes('development'));
   }
   const inspect = file => JSON.parse(readFileSync(file, 'utf8'));
@@ -226,6 +229,33 @@ test('discoverNvidiaSdk and prepareTempRuntime reject development/unsigned/tampe
     assert.throws(() => prepareTempRuntime(found, join(work, 'bad-' + Math.random()), { inspect: bad }),
       /signature|version|changed during signature verification/);
   }
+});
+
+test('SDK discovery ignores unrelated dependency notices', t => {
+  const sdk = makeFakeSdk(join(tempDir(t), 'sdk'), { includeNotices: false });
+  const bin = join(sdk, 'bin/x64');
+  mkdirSync(join(sdk, 'external/other'), { recursive: true });
+  writeFileSync(join(sdk, 'external/other/license.txt'), 'unrelated');
+  writeFileSync(join(bin, 'nis.license.txt'), 'unrelated');
+  writeFileSync(join(sdk, 'license.txt'), 'Streamline');
+  assert.throws(() => discoverNvidiaSdk(sdk), /DLSS-LICENSE/);
+  writeFileSync(join(bin, 'nvngx_dlss.license.txt'), 'DLSS');
+  assert.deepEqual(discoverNvidiaSdk(sdk).licences, {
+    'Streamline-LICENSE.txt': join(sdk, 'license.txt'),
+    'DLSS-LICENSE.txt': join(bin, 'nvngx_dlss.license.txt'),
+  });
+});
+
+test('GPU medians exclude the extra draws used to collect timestamps after the final capture', () => {
+  const pass = (name, ts, dur) => ({ ph: 'X', tid: 0, name, ts, dur });
+  const traceEvents = [
+    { ph: 'X', tid: 100000, name: 'Hitch', ts: 0, dur: 3000 },
+    pass('Opaque', 250, 1000), pass('Last pass', 1250, 100),
+    pass('Opaque', 3100, 50), pass('Last pass', 3150, 5),
+  ];
+  const result = extractTimings({ traceEvents }, [{ cpuMs: 3 }]);
+  assert.equal(result.gpuFrames, 1);
+  assert.equal(result.frameGpuMedianMs, 1.1);
 });
 
 test('zero-dependency PNG codec interoperates with pngjs across all filters and comparison sheet builds 6 panels', () => {
@@ -539,7 +569,13 @@ test('evaluateDlssPcResults gates image quality, GPU timings, hud-feed target, c
   assert.match(reportTxt, /wrong-depth-direction: CAUGHT/);
 
   const mutations = [
+    ['shutdown timeout', x => { x.shutdownFailures = ['starter-moving-dlss']; }, /starter-moving-dlss: RUN FAIL: dlss-pc pipeline shutdown timed out/],
     ['WARP adapter', x => { x.adapter = 'Microsoft Basic Render Driver'; }, /NVIDIA RTX hardware adapter/],
+    ['mid-run fallback', x => { x.scenes[0].runs[2].entries[0].frames[2].state = { active: 'fsr31' }; }, /frame 3: expected a completed dlss/],
+    ['target fallback', x => { x.scenes.find(s => s.name === 'hud-feed').runs[2].entries[0].frames[3].targetState = { active: 'fsr31' }; }, /frame 4: render-target active=fsr31/],
+    ['missing negative control', x => { x.controls[0].dlssVsNative4x = null; }, /control wrong-jitter-sign: missing image comparison/],
+    ['incomplete control', x => { delete x.controls[0].dlssVsNative4x.temporalRmsCode; }, /control wrong-jitter-sign: missing image comparison/],
+    ['missing temporal reference', x => { delete x.pictureMetrics.particles.quality.fsrVsNative4x.temporalRmsCode; }, /particles\/quality: missing image comparison/],
     ['debug message', x => { x.scenes[0].runs[2].debugMessages = 2; }, /D3D12 debug layer/],
     ['DLSS worse RMS than FSR', x => { x.pictureMetrics['starter-moving'].quality.dlssVsNative4x.rmsCode = 4.9; }, /starter-moving\/quality: DLSS rms 4\.9 > FSR 2\.6/],
     ['DLSS worse edge-1% than FSR', x => { x.pictureMetrics['blended-glass'].quality.dlssVsNative4x.worst1PctRmsCode = 9.9; }, /blended-glass\/quality: DLSS edge-1%/],

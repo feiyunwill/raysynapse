@@ -123,13 +123,15 @@ Ray-traced shadows need a real Direct3D 12 ray-tracing adapter. Check `Quality::
 
 ### Windows RTX PC check (DLSS)
 
-DLSS has not been measured on a real NVIDIA card yet. On a Windows PC with an NVIDIA RTX GPU and a local folder containing NVIDIA's signed Streamline and DLSS release files (`sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`, `nvngx_dlss.dll` and licence notices), run one command from the repository root:
+On a Windows PC with an NVIDIA RTX GPU and a local folder containing NVIDIA's signed Streamline and DLSS release files (`sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`, `nvngx_dlss.dll` and licence notices), run one command from the repository root:
 
 ```powershell
 node examples/kit-check/upscaling/dlss-pc.mjs --sdk C:\path\to\nvidia-sdk
 ```
 
 The command needs no npm packages to start and checks prerequisites up front, printing one line per missing item (MSVC/CMake/Ninja, `pnpm install` packages, Slang 2026.24, signed SDK DLLs and versions excluding `development`/`debug`, NVIDIA driver version, and free disk space) without changing any PC setting or accepting terms. It builds with `ENGINE_ENABLE_STREAMLINE=ON` and runs the curated proof suite within 15 minutes after the build under the Direct3D 12 debug layer: all five modes (`native`, `quality`, `balanced`, `performance`, `ultraPerformance`), still and moving cameras, a mid-sequence cut, live resize and back, Off and back to DLSS, `reversedDepth`, a render target (`hud-feed`), HDR output off, transparency (`blended-glass`) and particles (`particles`), missing-file and wrong-file fallbacks to built-in FSR, three negative controls (wrong jitter sign, motion scale, and depth direction), a 500-frame memory-growth soak, and 1440p and 4K GPU timing passes for native, built-in FSR, and DLSS. It compares DLSS against the native reference beside built-in FSR on the same frames, writes `report.txt` (at most 60 lines), `comparison-sheet.png` (native, FSR, and DLSS side by side with a 4x crop), `times.json`, `memory.json`, `metrics.json`, and `report.json`, cleans up temporary DLL copies, prints one `PASS` or `FAIL` line with reasons, and stops by itself. Pass `--scenes all` for all 54 scenes, `--no-effects` for only the starter scene, or `--fetch-slang` to download Slang 2026.24 if absent.
+
+A DLSS process that stalls for three seconds while closing the Pipeline fails the check. Its completed measurements stay in `captured.json` so the remaining processes can run. Only a clean shutdown writes `run.json`. See the [Windows results](../../../docs/engineering/upscaling.md#windows-dlss) before enabling the runtime in a game.
 
 ### Record the renderer's inputs
 

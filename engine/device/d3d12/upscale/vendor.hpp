@@ -77,9 +77,8 @@ struct Images {
 
 // Camera matrices are column-major, jittered GLM-compatible world-to-clip
 // matrices. Jitter is the projected image's UV displacement, previousJitter is
-// the previous frame's displacement. Each adapter converts this once to its
-// vendor's pixel jitter convention: AMD content displacement, DLSS sample
-// displacement. Depth is device [0,1] with Settings::depth convention, finite perspective.
+// the previous frame's displacement. Both providers receive that displacement
+// in render pixels. Depth is device [0,1] with Settings::depth convention, finite perspective.
 struct Frame {
     std::uint64_t presentedFrame = 0; // Same increasing serial for every subview.
     Size render{};

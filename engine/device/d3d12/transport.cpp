@@ -4655,6 +4655,14 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
             if (available.available) { available.provider = selected->provider; available.providerVersion = selected->version; }
         }
     }
+    // DLSS Quality lost detail against FSR on moving edges. Keep this view on
+    // the fallback until an edit, so stopping a pan does not restart history.
+    if (input.cameraMoved && input.request && input.request->mode == UpscaleMode::quality &&
+        (input.request->technique == UpscaleTechnique::automatic || input.request->technique == UpscaleTechnique::dlss) &&
+        view.support.dlss.available && view.vendorRefused[0] == UpscaleReason::none) {
+        view.vendorRefused[0] = UpscaleReason::combinationUnsupported;
+        view.vendorFault[0] = "DLSS Quality missed the moving camera image check. Prefer FSR for this view until the request or size changes.";
+    }
     for (unsigned i = 0; i != 2; ++i) if (view.vendorRefused[i] != UpscaleReason::none) {
         auto& available = i == 0 ? view.support.dlss : view.support.fsrRuntime;
         available.available = false; available.reason = view.vendorRefused[i]; available.detail = view.vendorFault[i];

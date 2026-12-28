@@ -48,6 +48,7 @@ function printHelp() {
     '  --scenes <proof|all|csv>  Default: proof (full RTX verification suite, <15 min post-build)',
     '  --no-effects           Run only the starter scene across all modes',
     '  --no-build             Reuse the already built player binary in --build',
+    '  --launcher <script>    Node script to queue each player invocation on a shared GPU',
     '  --fetch-slang          Download pinned Slang 2026.24 if not already installed',
     '  --project-id <uuid>    Override NVIDIA project UUID',
     '  --app-id <uint32>      Use an assigned NVIDIA application ID instead of project UUID',
@@ -118,7 +119,7 @@ function runBounded(command, args, { cwd, env, timeoutMs, logLines }) {
       clearTimeout(timer);
       activeChildren.delete(child);
       if (timedOut) reject(Error(`${command} exceeded ${Math.round(timeoutMs / 1000)}s deadline`));
-      else if (code !== 0) reject(Error(`${command} exited ${code ?? signal}`));
+      else if (code !== 0) reject(Object.assign(Error(`${command} exited ${code ?? signal}`), { exitCode: code }));
       else done();
     });
   });
@@ -228,6 +229,7 @@ try {
 
   const playerFolder = dirname(playerExe);
   let observedAdapter = preflight.info.gpuName || '';
+  const shutdownFailures = [];
 
   const invokeRun = async ({
     scene, labelPrefix, provider, modes, width, height, frames, otherFrames = 0,
@@ -266,13 +268,26 @@ try {
       if (options.appId) args.push('--app-id', String(options.appId));
       else if (options.projectId) args.push('--project-id', options.projectId);
     }
-    await runBounded(playerExe, args, {
-      cwd: playerFolder,
-      env: process.env,
-      timeoutMs: Math.min(200000, remainingMs()),
-      logLines,
-    });
-    const runJson = JSON.parse(readFileSync(join(runOut, 'run.json'), 'utf8'));
+    let report = 'run.json';
+    try {
+      // Queue waits count toward the same deadline. A launcher must forward
+      // the player arguments and exit status unchanged.
+      const command = options.launcher ? process.execPath : playerExe;
+      const argv = options.launcher ? [resolve(options.launcher), playerExe, ...args] : args;
+      await runBounded(command, argv, {
+        cwd: playerFolder,
+        env: process.env,
+        timeoutMs: Math.min(200000, remainingMs()),
+        logLines,
+      });
+    } catch (error) {
+      // Exit 125 is reserved for the shutdown watchdog after the last capture.
+      // Record a hard failure and keep measuring independent runs in fresh processes.
+      if (error.exitCode !== 125 || provider !== 'dlss' || !existsSync(join(runOut, 'captured.json'))) throw error;
+      shutdownFailures.push(runTag || `${labelPrefix}-${provider}`);
+      report = 'captured.json';
+    }
+    const runJson = JSON.parse(readFileSync(join(runOut, report), 'utf8'));
     if (runJson.adapter) observedAdapter = runJson.adapter;
     const entries = runJson.runs.map(summary => {
       const frameRows = JSON.parse(readFileSync(join(runOut, `${summary.label}-frames.json`), 'utf8'));
@@ -308,6 +323,8 @@ try {
   const sheetRows = [];
 
   for (const id of selectedIds) {
+    // Keep only this scene's working set. The sheet holds its own selected pictures.
+    pngCache.clear();
     const spec = proofById.get(id) ?? {
       id,
       scene: id,
@@ -396,7 +413,16 @@ try {
     }
   }
 
+  // Save the comparison before the soak and timings so a late failure still
+  // leaves the original captures available for inspection.
+  const sheetFile = 'comparison-sheet.png';
+  if (sheetRows.length) {
+    writeFileSync(join(outDir, sheetFile), encodePng(makeComparisonSheet(sheetRows)));
+    sheetRows.length = 0;
+  }
+
   // 5. Three negative controls (wrong jitter sign, wrong motion scale, wrong depth direction).
+  pngCache.clear();
   const controls = [];
   const controlRefScene = selectedIds.includes('starter-moving') ? 'starter-moving' : selectedIds[0];
   const controlFrames = controlRefScene === 'starter-moving' ? options.frames : 24;
@@ -443,6 +469,7 @@ try {
   }
 
   // 6. Missing-file and wrong-file fallback checks on the RTX PC.
+  pngCache.clear();
   const fallbacks = [];
   if (isProofMode) {
     for (const [name, expectedReason] of [['missing-file', 'filesMissing'], ['wrong-file', 'signatureRejected']]) {
@@ -513,13 +540,6 @@ try {
     }
   }
 
-  // 9. Generate the single combined comparison sheet (Native | FSR | DLSS + 4x crops).
-  const sheetFile = 'comparison-sheet.png';
-  if (sheetRows.length) {
-    const sheet = makeComparisonSheet(sheetRows);
-    writeFileSync(join(outDir, sheetFile), encodePng(sheet));
-  }
-
   const verdict = evaluateDlssPcResults({
     adapter: observedAdapter,
     driverVersion: preflight.info.driverVersion,
@@ -534,6 +554,7 @@ try {
     fallbacks,
     memorySoak,
     resolutionTimings,
+    shutdownFailures,
     outDir,
   });
 

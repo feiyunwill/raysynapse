@@ -87,7 +87,13 @@ Each fetched JSON file was gzipped separately at level 9 before summing. The sam
 
 **Try it.** Turn on `GAME_UPSCALING`, rebuild the starter with `--clean`, then switch Quality, Temporal reconstruction and Off while walking. Read the active technique and sizes beside the controls. Browser packages keep the optional shader group and its notice; an incomplete group leaves the previous package intact.
 
-**Limits.** Both players draw with FSR, except for [a few combinations](upscaling.md#limits). Windows can also select game-supplied signed NVIDIA DLSS or AMD runtimes, falling back automatically to built-in FSR, existing reconstruction and spatial enlargement. Neither DLSS nor AMD’s signed runtime has drawn on a real graphics card yet, and speed on a PC graphics card, pauses of a switch on Windows and memory at 4K are not measured; [the record](engineering/upscaling.md#measurements-still-needed) lists them. The entries above report download sizes, recorded reference images and portable/software checks; they do not establish a speedup or change renderer defaults.
+**Limits.** Both players draw with FSR, except for [a few combinations](upscaling.md#limits). Windows can also select game-supplied signed NVIDIA DLSS or AMD runtimes, falling back automatically to built-in FSR, existing reconstruction and spatial enlargement.
+
+## Draw the starter with DLSS
+
+28 December 2026 · [Guide](upscaling.md) · [Windows measurements](engineering/upscaling.md#windows-dlss)
+
+**Outcome.** The Direct3D 12 starter drew with signed DLSS Super Resolution. A moving capture differed more from the four-sample native reference than built-in FSR did. Off restored the sample count but kept too much memory. Shutdown stalled inside the runtime. Keep built-in FSR for play.
 
 The Windows game packager accepts the owner’s complete signed NVIDIA and/or AMD runtime sets with notices. It creates a missing runtime lock automatically, compares subsequent packages with it and retains the last package when a file changes or fails a check. Invented-file tests cover this packaging behavior; it does not establish native Pipeline use or real signed-file execution. [Runtime format and remaining validation](engineering/upscaling.md#game-runtime-lock).
 

@@ -353,7 +353,7 @@ class Director {
     }
 
     void avoid(State& out, float seconds, bool cut) {
-        const auto from = seen(out), way = out.eye - from;
+        const auto origin = seen(out), way = out.eye - origin;
         const float full = glm::length(way);
         if (!(full > 1e-3f))
             return pull.snap(0);
@@ -364,7 +364,7 @@ class Director {
             const auto side = i ? axes[0] * (i & 1 ? margin : -margin) + axes[1] * (i & 2 ? margin : -margin) : glm::vec3(0);
             const auto to = way + side;
             const float reach = glm::length(to);
-            const float got = walls({from, to / reach, reach});
+            const float got = walls({origin, to / reach, reach});
             if (got < reach)
                 open = std::min(open, std::max(got, 0.f) / reach);
         }

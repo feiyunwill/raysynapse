@@ -321,11 +321,13 @@ if(NOT KIT_CHECK_RECORD_INPUTS AND NOT KIT_CHECK_TEMPORAL_CEILING AND NOT KIT_CH
         if(MSVC)
             target_compile_options(kit-check-upscale-fallbacks PRIVATE /W4 /WX /permissive- /Zc:__cplusplus /utf-8 /EHsc)
         endif()
-        # Compile check for the Windows RTX DLSS verification host (built with shaders by dlss-pc.mjs).
+        # Link both the vendor bridge and its built-in fallback. The full
+        # starter scene and effect shaders are staged by dlss-pc.mjs.
         add_executable(kit-check-dlss-pc EXCLUDE_FROM_ALL upscaling/dlss-pc.cpp)
         set_target_properties(kit-check-dlss-pc PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/dlss-pc-player")
         target_include_directories(kit-check-dlss-pc PRIVATE "${starter}" "${CMAKE_CURRENT_SOURCE_DIR}/upscaling")
         target_link_libraries(kit-check-dlss-pc PRIVATE engine::device engine::stage d3d12 dxgi user32 windowscodecs ole32)
+        engine_stage_upscaling(kit-check-dlss-pc)
         target_compile_definitions(kit-check-dlss-pc PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE
             $<$<BOOL:${ENGINE_ENABLE_STREAMLINE}>:ENGINE_ENABLE_STREAMLINE=1>)
         if(ENGINE_ENABLE_STREAMLINE AND TARGET engine-upscale)

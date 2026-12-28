@@ -86,14 +86,15 @@ std::string jsonString(std::string_view text) {
 // before the handle is closed, even on early exit or exception unwind.
 class Watchdog {
   public:
-    explicit Watchdog(DWORD limitMs) : event(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {
+    explicit Watchdog(DWORD limitMs, bool closing = false) : event(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {
         require(event != nullptr, "Cannot create watchdog event");
         try {
-            worker = std::thread([this, limitMs] {
+            worker = std::thread([this, limitMs, closing] {
                 if (WaitForSingleObject(event, limitMs) != WAIT_OBJECT_0) {
-                    std::fputs("RUN FAIL: dlss-pc host process watchdog expired\n", stderr);
+                    std::fputs(closing ? "RUN FAIL: dlss-pc pipeline shutdown timed out\n"
+                                       : "RUN FAIL: dlss-pc host process watchdog expired\n", stderr);
                     std::fflush(stderr);
-                    TerminateProcess(GetCurrentProcess(), 124);
+                    TerminateProcess(GetCurrentProcess(), closing ? 125 : 124);
                 }
             });
         } catch (...) {
@@ -672,8 +673,12 @@ std::string runMode(gpu::Pipeline& pipeline, host::World& world, const EffectSce
                            now == known && activeMatch && fallbackMatch;
         quiet = ready ? quiet + 1 : 0;
         known = now;
-        if (!ready)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        // Give the shader worker time to finish within the existing poll and time limits.
+        if (!ready) {
+            const bool preparing = drawn.state.preparing || pipeline.compiling() ||
+                                   (trackTarget && drawn.targetState.preparing);
+            std::this_thread::sleep_for(std::chrono::milliseconds(preparing ? 25 : 1));
+        }
     }
 
     render::Profiler profiler;
@@ -839,6 +844,45 @@ int wmain(int argc, wchar_t** argv) try {
     bool observedOutputHdr = false;
     std::vector<std::string> runSummaries;
 
+    const auto writeReport = [&](const char* name) {
+        std::string messagesJson = "[";
+        {
+            std::lock_guard lock(validationMutex);
+            for (std::size_t i = 0; i < validationMessages.size(); ++i) {
+                if (i)
+                    messagesJson += ",";
+                messagesJson += jsonString(validationMessages[i]);
+            }
+        }
+        messagesJson += "]";
+
+        std::string runsJson = "[";
+        for (std::size_t i = 0; i < runSummaries.size(); ++i) {
+            if (i)
+                runsJson += ",";
+            runsJson += runSummaries[i];
+        }
+        runsJson += "]";
+
+        const std::string report = "{\"scene\":" + jsonString(opt.scene) +
+                                   ",\"labelPrefix\":" + jsonString(opt.labelPrefix) +
+                                   ",\"provider\":" + jsonString(opt.provider) +
+                                   ",\"motion\":" + jsonString(opt.motion) +
+                                   ",\"reversedDepth\":" + (opt.reversedDepth ? "true" : "false") +
+                                   ",\"outputHdr\":" + (observedOutputHdr ? "true" : "false") +
+                                   ",\"control\":" + jsonString(controlName(opt.control)) +
+                                   ",\"controlIntercepts\":" + std::to_string(ControlHook::count()) +
+                                   ",\"fallback\":" + (effect && effect->fallback ? jsonString(effect->fallback) : "null") +
+                                   ",\"adapter\":" + jsonString(adapterName) +
+                                   ",\"width\":" + std::to_string(opt.width) +
+                                   ",\"height\":" + std::to_string(opt.height) +
+                                   ",\"debug\":" + (opt.debug ? "true" : "false") +
+                                   ",\"debugMessages\":" + std::to_string(validationCount.load()) +
+                                   ",\"messages\":" + messagesJson +
+                                   ",\"runs\":" + runsJson + "}";
+        writeFile(opt.outDir / name, report);
+    };
+
     const auto executePipeline = [&](bool oneSampleStock, bool useUpscaling,
                                      gpu::UpscaleTechnique tech,
                                      const std::vector<gpu::UpscaleMode>& modeList,
@@ -881,6 +925,7 @@ int wmain(int argc, wchar_t** argv) try {
         if (effect && effect->quality)
             effect->quality(quality);
 
+        std::unique_ptr<Watchdog> shutdownWatch;
         gpu::Pipeline pipeline(world.stage.scene(), config, quality);
         struct StopHooks {
             upscale_host::WindowCapture& cap;
@@ -948,6 +993,12 @@ int wmain(int argc, wchar_t** argv) try {
         DeviceObserve::drainQueue(validationMessages, validationMutex, validationCount);
         capture.stop();
         DeviceObserve::stop();
+        if (opt.provider == "dlss") {
+            // Preserve the pictures and diagnostics if the driver stalls during teardown.
+            // Only a clean exit produces run.json. A timeout always fails the proof.
+            writeReport("captured.json");
+            shutdownWatch = std::make_unique<Watchdog>(3000u, true);
+        }
     };
 
     if (opt.provider == "native") {
@@ -966,42 +1017,7 @@ int wmain(int argc, wchar_t** argv) try {
         executePipeline(false, true, tech, parsed, opt.provider == "dlss" && opt.checkAutomatic, false);
     }
 
-    std::string messagesJson = "[";
-    {
-        std::lock_guard lock(validationMutex);
-        for (std::size_t i = 0; i < validationMessages.size(); ++i) {
-            if (i)
-                messagesJson += ",";
-            messagesJson += jsonString(validationMessages[i]);
-        }
-    }
-    messagesJson += "]";
-
-    std::string runsJson = "[";
-    for (std::size_t i = 0; i < runSummaries.size(); ++i) {
-        if (i)
-            runsJson += ",";
-        runsJson += runSummaries[i];
-    }
-    runsJson += "]";
-
-    const std::string report = "{\"scene\":" + jsonString(opt.scene) +
-                               ",\"labelPrefix\":" + jsonString(opt.labelPrefix) +
-                               ",\"provider\":" + jsonString(opt.provider) +
-                               ",\"motion\":" + jsonString(opt.motion) +
-                               ",\"reversedDepth\":" + (opt.reversedDepth ? "true" : "false") +
-                               ",\"outputHdr\":" + (observedOutputHdr ? "true" : "false") +
-                               ",\"control\":" + jsonString(controlName(opt.control)) +
-                               ",\"controlIntercepts\":" + std::to_string(ControlHook::count()) +
-                               ",\"fallback\":" + (effect && effect->fallback ? jsonString(effect->fallback) : "null") +
-                               ",\"adapter\":" + jsonString(adapterName) +
-                               ",\"width\":" + std::to_string(opt.width) +
-                               ",\"height\":" + std::to_string(opt.height) +
-                               ",\"debug\":" + (opt.debug ? "true" : "false") +
-                               ",\"debugMessages\":" + std::to_string(validationCount.load()) +
-                               ",\"messages\":" + messagesJson +
-                               ",\"runs\":" + runsJson + "}";
-    writeFile(opt.outDir / "run.json", report);
+    writeReport("run.json");
     std::cout << "RUN OK scene=" << opt.labelPrefix << " provider=" << opt.provider
               << " adapter=" << adapterName << " debugMessages=" << validationCount.load() << '\n';
     return 0;

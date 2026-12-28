@@ -199,7 +199,7 @@ struct Session::Api {
     sl::Extent input{}, output{};
     bool initialized{}, evaluated{}, attached{}, bound{}, first = true;
     uint32_t index{};
-    uint32_t maxViews = 4, nextViewport = 1;
+    uint32_t maxViews = 4;
     int32_t native = 0;
     const char* frameError = nullptr;
     bool shutDown = false, failed = false, disabled = false;
@@ -673,9 +673,11 @@ bool Session::prepare(View key, UINT width, UINT height, Quality quality) {
     if (!slot) for (uint32_t i = 0; i < api->maxViews; ++i)
         if (!api->views[i].state.key) { slot = &api->views[i]; break; }
     if (!slot) { state = Status::viewLimit; return false; }
-    if (api->nextViewport == UINT32_MAX) { state = Status::viewLimit; return false; }
+    // Streamline caches constants by viewport even after slFreeResources.
+    // Keep one live and one candidate ID per slot so edits cannot grow that cache.
+    const auto firstId = 1u + 2u * static_cast<uint32_t>(slot - api->views.data());
     Api::ViewData candidate;
-    candidate.viewport = sl::ViewportHandle(api->nextViewport++);
+    candidate.viewport = sl::ViewportHandle(slot->viewport == firstId ? firstId + 1u : firstId);
     if (!makeOptions(candidate.options, width, height, quality, true)) {
         state = Status::configurationFailed; return false;
     }
@@ -762,8 +764,8 @@ bool Session::evaluate(View key, uint64_t serial, ID3D12GraphicsCommandList& lis
     const auto coordinates = vendor::dlssPolicy::coordinates(
         {view->input.width, view->input.height}, {frame.jitter.x, frame.jitter.y},
         input.depthInverted ? vendor::Depth::reversed : vendor::Depth::standard);
-    const auto pixelSampleJitter = input.pixelSampleJitter.value_or(coordinates.jitterOffset);
-    values.jitterOffset = {pixelSampleJitter[0], pixelSampleJitter[1]};
+    const auto projected = vendor::dlssPolicy::streamlineJitter(input.pixelSampleJitter.value_or(coordinates.jitterOffset));
+    values.jitterOffset = {projected[0], projected[1]};
     values.mvecScale = {coordinates.motionScale[0], coordinates.motionScale[1]};
     values.motionVectorsJittered = sl::eFalse;
     values.depthInverted = coordinates.depthInverted ? sl::eTrue : sl::eFalse;
@@ -785,6 +787,7 @@ bool Session::evaluate(View key, uint64_t serial, ID3D12GraphicsCommandList& lis
         sl::ResourceTag{&exposure, sl::kBufferTypeExposure, untilEvaluate, &exposureRect},
         sl::ResourceTag{&output, sl::kBufferTypeScalingOutputColor, untilEvaluate, &view->output},
         sl::ResourceTag{&bias, sl::kBufferTypeBiasCurrentColorHint, untilEvaluate, &view->input}};
+    constexpr size_t inputCount = tags.size() + 1;
     const uint32_t tagCount = input.biasHint ? static_cast<uint32_t>(tags.size()) : 5U;
     view->options.preExposure = input.preExposure;
     view->options.exposureScale = input.exposureScale;
@@ -802,10 +805,16 @@ bool Session::evaluate(View key, uint64_t serial, ID3D12GraphicsCommandList& lis
             return true;
         }
         bool constants() { return api.okay(api.constants(values, *api.sharedToken, view.viewport)); }
-        bool tags() { return api.okay(api.tag(*api.sharedToken, view.viewport, resources, count, &list)); }
+        // All these tags expire at evaluation. Global tagging can keep old
+        // images alive after a resize or until another frame replaces them.
+        std::array<const sl::BaseStructure*, inputCount> inputs{};
+        bool tags() {
+            inputs[0] = &view.viewport;
+            for (uint32_t i = 0; i < count; ++i) inputs[i + 1] = &resources[i];
+            return true;
+        }
         bool evaluate() {
-            const sl::BaseStructure* inputs[] = {&view.viewport};
-            return api.okay(api.evaluate(sl::kFeatureDLSS, *api.sharedToken, inputs, 1, &list));
+            return api.okay(api.evaluate(sl::kFeatureDLSS, *api.sharedToken, inputs.data(), count + 1, &list));
         }
     } calls{*api, *view, list, values, tags.data(), tagCount};
     api->clearMemoryRefusal();
