@@ -238,7 +238,7 @@ struct Run {
         q.skinning = place.skinning();
         if(scene.fsr) q.upscale = gpu::Upscale{.mode = scene.enableFsr ? gpu::UpscaleMode::off : gpu::UpscaleMode::quality, .technique = gpu::UpscaleTechnique::fsr};
         if(scene.samples4) q.sceneSamples = 4;
-        gpu::Pipeline pipeline(place.scene(), {.width = WIDE, .height = HIGH, .shaderDirectory = root / "shaders", .debug = debug || shaders, .debugShaders = shaders, .softwareAdapter = softwareCard, .trackMemory = scene.fsr, .repeatable = true}, q);
+        gpu::Pipeline pipeline(place.scene(), {.width = WIDE, .height = HIGH, .shaderDirectory = root / "shaders", .debug = debug || shaders, .debugShaders = shaders, .trackMemory = scene.fsr, .softwareAdapter = softwareCard, .repeatable = true}, q);
         const gpu::RenderTarget screen{WIDE, HIGH};
         if (scene.target || scene.beside)
             pipeline.setTargets({&screen, 1});

@@ -382,6 +382,7 @@ struct RefusingAdapter final : v::Adapter {
     std::string message;
     unsigned* prepareCount = nullptr;
     bool stopped = false;
+    bool attempted = false;
 
     RefusingAdapter(v::Reason why, std::string text, unsigned* prepares = nullptr)
         : refusal(why), message(std::move(text)), prepareCount(prepares) {}
@@ -402,6 +403,7 @@ struct RefusingAdapter final : v::Adapter {
         return s;
     }
     bool prepare(v::View, const v::Settings&) override {
+        attempted = true;
         if (prepareCount)
             ++(*prepareCount);
         return false;
@@ -413,7 +415,13 @@ struct RefusingAdapter final : v::Adapter {
     void release(v::View) override {}
     v::Selection selected(v::View) const override { return {}; }
     std::uint64_t bytes() const override { return 0; }
-    v::Reason reason() const override { return stopped ? v::Reason::notPrepared : refusal; }
+    v::Reason reason() const override {
+        if (stopped)
+            return v::Reason::notPrepared;
+        if (refusal == v::Reason::memoryRefused && !attempted)
+            return v::Reason::none;
+        return refusal;
+    }
     std::string_view detail() const override { return message; }
     void shutdown() override { stopped = true; }
 };

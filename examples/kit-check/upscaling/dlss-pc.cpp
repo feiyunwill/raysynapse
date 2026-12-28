@@ -25,11 +25,15 @@
 #include "host/world.hpp"
 #include "effects.hpp"
 #include <engine/device/pipeline.hpp>
+#include <engine/render/console.hpp>
 #include <engine/render/profile.hpp>
+#include <glm/glm.hpp>
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -83,13 +87,18 @@ class Watchdog {
   public:
     explicit Watchdog(DWORD limitMs) : event(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {
         require(event != nullptr, "Cannot create watchdog event");
-        worker = std::thread([this, limitMs] {
-            if (WaitForSingleObject(event, limitMs) != WAIT_OBJECT_0) {
-                std::fputs("RUN FAIL: dlss-pc host process watchdog expired\n", stderr);
-                std::fflush(stderr);
-                TerminateProcess(GetCurrentProcess(), 124);
-            }
-        });
+        try {
+            worker = std::thread([this, limitMs] {
+                if (WaitForSingleObject(event, limitMs) != WAIT_OBJECT_0) {
+                    std::fputs("RUN FAIL: dlss-pc host process watchdog expired\n", stderr);
+                    std::fflush(stderr);
+                    TerminateProcess(GetCurrentProcess(), 124);
+                }
+            });
+        } catch (...) {
+            CloseHandle(event);
+            throw;
+        }
     }
     ~Watchdog() {
         SetEvent(event);
@@ -212,8 +221,8 @@ class ControlHook {
         FARPROC proc = realGetProc(module, procName);
         const bool byOrdinal = (reinterpret_cast<std::uintptr_t>(procName) >> 16) == 0;
         if (proc && !byOrdinal && std::strcmp(procName, "slSetConstants") == 0) {
-            realSetConstants = reinterpret_cast<PFun_slSetConstants*>(proc);
-            return reinterpret_cast<FARPROC>(&hookedSetConstants);
+            realSetConstants = std::bit_cast<PFun_slSetConstants*>(proc);
+            return std::bit_cast<FARPROC>(&hookedSetConstants);
         }
         return proc;
     }

@@ -250,8 +250,8 @@ struct Session::Api {
             (description->type != sl::ResourceType::eTex2d && description->type != sl::ResourceType::eBuffer))
             return result;
         const auto* desc = static_cast<const D3D12_RESOURCE_DESC*>(description->desc);
-        auto* device = static_cast<ID3D12Device*>(nativeDevice);
-        const auto bytes = device->GetResourceAllocationInfo(0, 1, desc).SizeInBytes;
+        auto* d3dDevice = static_cast<ID3D12Device*>(nativeDevice);
+        const auto bytes = d3dDevice->GetResourceAllocationInfo(0, 1, desc).SizeInBytes;
         std::lock_guard lock(self->memoryMutex);
         if (!bytes || bytes == UINT64_MAX || !self->budget.reserve(bytes)) return result;
         D3D12_HEAP_PROPERTIES heap{};
@@ -259,7 +259,7 @@ struct Session::Api {
         heap.CreationNodeMask = heap.VisibleNodeMask = 1;
         if (description->heap) heap = *static_cast<const D3D12_HEAP_PROPERTIES*>(description->heap);
         ID3D12Resource* resource = nullptr;
-        const auto hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, desc,
+        const auto hr = d3dDevice->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, desc,
             static_cast<D3D12_RESOURCE_STATES>(description->state), nullptr, IID_PPV_ARGS(&resource));
         if (FAILED(hr) || !resource) {
             (void)self->budget.release(bytes);

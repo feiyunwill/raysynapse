@@ -356,14 +356,14 @@ class Part final : public UpscalePart {
         // Retain uncommitted images until any queued exposure initialization completes.
         // On the happy path ownership transfers to `images` without waiting on the GPU.
         struct Pending {
-            Context& owner;
+            Context& gpu;
             std::unique_ptr<Images> resources;
             UINT64 serial = 0;
             ~Pending() {
                 if (!resources || !serial) return;
                 bool idle = false;
-                try { owner.wait(serial); idle = true; }
-                catch (...) { idle = owner.gpu && FAILED(owner.gpu->GetDeviceRemovedReason()); }
+                try { gpu.wait(serial); idle = true; }
+                catch (...) { idle = gpu.gpu && FAILED(gpu.gpu->GetDeviceRemovedReason()); }
                 if (!idle) (void)resources.release();
             }
         } pending{context, nullptr, 0};

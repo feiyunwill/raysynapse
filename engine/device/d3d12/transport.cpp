@@ -4105,8 +4105,8 @@ struct Pipeline::Impl {
             if (reverse) {
                 detail::Constants previous{};
                 previous.vp = previousVp;
-                const auto planes = packet.view.reset || upscale->clipPlanes.x <= 0.f ? packet.clipPlanes : upscale->clipPlanes;
-                detail::reverseDepth(previous, planes);
+                const auto previousPlanes = packet.view.reset || upscale->clipPlanes.x <= 0.f ? packet.clipPlanes : upscale->clipPlanes;
+                detail::reverseDepth(previous, previousPlanes);
                 previousVp = previous.vp;
             }
             std::memcpy(input.previousViewProjection.data(), &previousVp[0][0], sizeof(float) * 16);

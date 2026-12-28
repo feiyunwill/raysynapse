@@ -122,7 +122,7 @@ test('vendor DLSS/AMD transport preserves reversed depth, held-frame serials, ag
   // Reversed depth passes reversed current and previous matrices to vendors.
   const vendorSubmit = body(transport, 'if (vendor)');
   assert.match(vendorSubmit, /std::memcpy\(input\.viewProjection\.data\(\),\s*&frame\.vp\[0\]\[0\]/);
-  assert.match(body(vendorSubmit, 'if (reverse)'), /detail::reverseDepth\(previous,\s*planes\);/);
+  assert.match(body(vendorSubmit, 'if (reverse)'), /detail::reverseDepth\(previous,\s*previousPlanes\);/);
   // Mid-submission exceptions track list-closed, transfer-submitted and vendor-submitted progress accurately.
   assert.match(vendorSubmit, /if\s*\(progress\.sceneClosed\)\s*unsent\.list = nullptr;/);
   assert.match(vendorSubmit, /if\s*\(progress\.vendorSubmitted\)\s*unsent\.vendorSubmitted = true;/);
