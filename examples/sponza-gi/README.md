@@ -53,6 +53,10 @@ Repeat the aisle command with a fresh directory and `--texture-mips`. This opts 
 
 Repeat the reverse view with `--taa` and a fresh output directory. This uses the renderer's native-resolution jitter and history. Add `--filter-normals` to sample normal detail over the pixel footprint. Try both together by appending `--taa --filter-normals`. The same switches apply to every image in a run. Look at `sampling` for the active technique in each mode. The settled native view can report `supersampled`. The [still review](../../docs/progress.md#inspect-sponza-curtain-detail) keeps these results separate from the single-frame GI measurements.
 
+## Check the shade under a ledge
+
+Repeat the reverse view with `--taa --filter-normals --timings 48` on a timestamp build. Keep the same warmup, exposure and texture settings. Compare `probes.png` and `contact.png` with the same modes on the earlier build. Inspect the stone below the upper arches, the upper right curtain and the partially lit floor. A ledge should darken the wall beneath it without dimming the entire arcade. Check `off.png` separately. See the [measurements and remaining leaks](../../docs/progress.md#check-the-sky-from-the-wall).
+
 ## Replay a light change
 
 From the same directory as the still test, run

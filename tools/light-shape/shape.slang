@@ -36,6 +36,17 @@ void shapeSample(uint3 id:SV_DispatchThreadID) {
     float narrow=moments.narrow(dot(mean,fieldGrey),float3(dot(x,fieldGrey),dot(y,fieldGrey),dot(z,fieldGrey)));
     float4 shape=fieldShape(fieldShapePack(float3(narrow,0.,0.),0.));
     float4 got=fieldBend(float4(mean,0.),float4(x,0.),float4(y,0.),float4(z,0.),shape.xxxx,shape.w,n);
+    // A receiver looks up at a skylight. A flat ledge blocks it only between the two endpoints.
+    if(id.x==0u && id.y==0u) {
+        float3 up=float3(0.,1.,0.);
+        float near=fieldSkyCrossing(.25*up,-up,1.,up);
+        results[640]=float4(near,fieldSkyCrossing(-.25*up,-up,1.,up),
+                            fieldSkyCrossing(.9*up,-up,1.,up),fieldSkyCrossing(.25*up,up,1.,up));
+        // A coplanar hit, a hit within half the distance tolerance and two weighted votes.
+        results[641]=float4(fieldSkyCrossing(float3(1.,0.,0.),-up,1.,up),
+                            fieldSkyCrossing(.0005*up,-up,.99,up),
+                            fieldSkyTransmission(.5*near,1.),fieldSkyTransmission(near,.25));
+    }
     uint at=2u*(64u*id.x+id.y);
     results[at]=float4(got.rgb,narrow);
     // The wide curve for lamps, as a control. It is wrong for a sky.

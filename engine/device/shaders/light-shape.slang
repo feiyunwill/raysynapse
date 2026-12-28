@@ -3,6 +3,20 @@
 // tools/light-shape runs this file on the CPU against the exact answer.
 #pragma once
 static const float3 fieldGrey=float3(.2126,.7152,.0722);
+// Test the segment from a receiver towards a narrow opening, in units of the probe spacing.
+// Reach half a cell diagonal. Count a hit plane only if the two ends lie on opposite sides
+// and the receiver sees its front. Soften both tests for the 8-bit octahedral normal and
+// half distance. Normal error matters more as the hit moves away from the receiver.
+static const float fieldSkyReach=.70710678;
+float fieldSkyCrossing(float3 hit,float3 normal,float range,float3 direction) {
+    float side=-dot(hit,normal),facing=-dot(normal,direction);
+    float uncertainty=max(1.e-5,.02*dot(abs(hit),1.)+.001*range);
+    return smoothstep(0.,uncertainty,side)*smoothstep(0.,uncertainty,fieldSkyReach*facing-side);
+}
+float fieldSkyTransmission(float crossing,float narrow) {
+    // Discount isolated taps near an edge. A broad sky has no single opening to test.
+    return 1.-smoothstep(.25,.75,narrow)*saturate(crossing*crossing);
+}
 // How a light spreads over directions: the products of a direction with itself and with its next axis.
 struct FieldMoments {
     float3 squares,mixed;

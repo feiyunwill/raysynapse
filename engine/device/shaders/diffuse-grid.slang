@@ -150,6 +150,12 @@ float3 octahedron(float2 uv) {
 }
 static const uint fieldOpenSky=0xffffffffu;
 static const uint fieldAnimated=0x8000u; // The sign of a distance: the ray met an animated mesh.
+// The opposite sides of each folded edge meet in reverse order.
+int2 fieldTexel(int2 c) {
+    if(c.x<0||c.x>15) { c.x=clamp(c.x,0,15); c.y=15-c.y; }
+    if(c.y<0||c.y>15) { c.y=clamp(c.y,0,15); c.x=15-c.x; }
+    return clamp(c,int2(0),int2(15));
+}
 // How much of a place a probe sees. The four nearest rays each met a plane. The place is hidden
 // from a ray when it lies behind that plane by more than a curved or bent surface would explain.
 // A flat wall explains less. The place was lifted from a surface at foot with the normal n. A wall that
@@ -164,10 +170,7 @@ float fieldSees(uint slot,float3 probe,float3 p,float3 foot,float3 n) {
     float seen=0.,met=0.,walls=0.,agree=0.,curve=0.;
     float4 facing[4]={float4(0),float4(0),float4(0),float4(0)};
     [unroll] for(int k=0;k<4;++k) {
-        int2 c=lo+int2(k&1,k>>1);
-        if(c.x<0||c.x>15) { c.x=clamp(c.x,0,15); c.y=15-c.y; }
-        if(c.y<0||c.y>15) { c.y=clamp(c.y,0,15); c.x=15-c.x; }
-        c=clamp(c,int2(0),int2(15));
+        int2 c=fieldTexel(lo+int2(k&1,k>>1));
         float2 b=select(int2(k&1,k>>1)==1,f,1.-f);
         float w=b.x*b.y;
         uint plane=GRID[slot+10u+uint(c.x+16*c.y)];
@@ -201,6 +204,35 @@ float3 fieldUnpack(uint w) {
 }
 float2 fieldHalf(uint word) { return float2(f16tof32(word&65535u),f16tof32(word>>16u)); }
 #include "light-shape.slang"
+#ifndef DIFFUSE_CAPTURE
+// A probe can see both a wall and a skylight while the wall itself sits under a ledge.
+// Look up the end of the wall's sky segment in the probe's depth map. Leave moving
+// meshes to the current frame and keep this local correction out of the bounce loop.
+float fieldSkyWindow(uint slot,float3 probe,float3 p,float s,float3 slope,float narrow,float3 n) {
+    float3 d=slope/max(length(slope),1.e-9);
+    // An opening centred behind the surface can still light it at the rim.
+    // Fade the test over one angular texel to avoid mistaking the surface for a ledge.
+    float horizon=smoothstep(0.,.125,dot(n,d));
+    if(horizon<=0.) return 1.;
+    float3 q=(p-probe)/s,target=q+fieldSkyReach*d;
+    if(dot(target,target)<1.e-10) return 1.;
+    float2 uv=octahedral(target)*16.-.5;
+    int2 lo=int2(floor(uv));
+    float2 f=uv-float2(lo);
+    float crossing=0.;
+    [unroll] for(int k=0;k<4;++k) {
+        int2 off=int2(k&1,k>>1),c=fieldTexel(lo+off);
+        uint plane=GRID[slot+10u+uint(c.x+16*c.y)];
+        if(plane==fieldOpenSky||(plane&fieldAnimated)!=0u) continue;
+        float3 m=octahedron(float2(float((plane>>16u)&255u),float(plane>>24u))/255.);
+        float range=f16tof32(plane&0x7fffu)/s;
+        float3 hit=octahedron((float2(c)+.5)/16.)*range-q;
+        float2 b=select(off==1,f,1.-f);
+        crossing+=b.x*b.y*fieldSkyCrossing(hit,m,range,d);
+    }
+    return lerp(1.,fieldSkyTransmission(crossing,narrow),horizon);
+}
+#endif
 // Light arriving at a surface from others, as irradiance over pi, and the open share of the sky.
 // Traced occlusion takes the emitters' own light apart from the rest.
 #if defined(FIELD_ONLY) || defined(LIGHT_POINTS) || (defined(OCCLUSION) && !defined(DIFFUSE_CAPTURE))
@@ -350,6 +382,13 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
                 float2 d=fieldHalf(GRID[slot+5u]),e=fieldHalf(GRID[slot+6u]),g=fieldHalf(GRID[slot+7u]);
                 float2 h=fieldHalf(GRID[slot+8u]),j=fieldHalf(GRID[slot+9u]);
                 float4 shape=fieldShape(GRID[slot+shapeWord]);
+#ifndef DIFFUSE_CAPTURE
+                [branch] if(w>0. && h.x>0. && shape.z>.25) {
+                    float sky=fieldSkyWindow(slot,probe,p,s,float3(h.y,j),shape.z,n);
+                    h*=sky;
+                    j*=sky;
+                }
+#endif
                 float4 arriving=fieldBend(float4(a,b.x,h.x),float4(b.y,c,h.y),float4(d,e.x,j.x),float4(e.y,g,j.y),shape.xxxz,shape.w,n);
                 sum+=w*arriving.rgb;
                 open+=w*arriving.a;

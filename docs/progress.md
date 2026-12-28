@@ -65,6 +65,37 @@ All 14 receiver counts match the earlier verdict on both backends. Main at `77e0
 
 All eight body misses match main at `9c4f4c49`. Pixels over three codes on Windows and WebGPU were 10/12 at rest, 8/7 sharp, 32/40 moving, 35/40 on CPU, 1/1 for star-CPU and 12/9 for lit-fine. Lit-star reached 0.22% against 0.16% for detail levels, both peaking at 5.8. Rising baked light had nine affected blocks against six for the sun. The limit allows two more.
 
+## Check the sky from the wall
+
+29 December 2026 · P4.1 · [Sponza replay](../examples/sponza-gi/README.md#check-the-shade-under-a-ledge) · [Earlier stationary control](#keep-stationary-probes-stable)
+
+A probe can see a wall and an opening above it while the wall itself sits under a ledge. Even replacing the probe-to-wall test with triangle visibility left 0.0559 of direct sky on an upper patch where a path tracer found zero. Reducing the surface offset hurt the opposite view. Treating every nearby hit as a blocker also darkened three clear openings.
+
+[DDGI](https://jcgt.org/published/0008/02/01/) and [RTXGI](https://github.com/NVIDIAGameWorks/RTXGI-DDGI/blob/main/rtxgi-sdk/shaders/ddgi/Irradiance.hlsl) weight a probe by its view of the receiver. [Unity APV](https://github.com/Unity-Technologies/Graphics/blob/master/Packages/com.unity.render-pipelines.core/Runtime/Lighting/ProbeVolume/ProbeVolume.hlsl) can redistribute weight among valid neighbours. [Local reconstruction](https://arisilvennoinen.github.io/Publications/Real-time_Global_Illumination_by_Precomputed_Local_Reconstruction_from_Sparse_Radiance_Probes.pdf) motivated a separate directional test here. For a narrow patch of sky, project a point half a square cell diagonal from the wall towards that opening into the probe's depth map. Four nearby planes vote on whether the segment crosses a static surface. Fade out at the horizon to avoid treating a column as its own blocker. Only the sky coefficients change. No extra rays or allocations. The `light-shape` test runs the [shader math](../engine/device/shaders/light-shape.slang) on the CPU.
+
+### Reference measurements
+
+Compared with a2421407 on the RTX 4090, D3D12 software probes, textured hits, 96 warmup draws, fixed exposure, no temporal filter or contact. A diagnostic shader measured incident luminance in linear units before tone mapping, excluding direct sun. Values are mean absolute errors of 16 × 16 patch averages against a separate CPU path tracer. It uses geometric normals, so differences also include shading and sampling error. These are local controls on a single asset.
+
+| View | Patches | Paths per pixel | Earlier | With segment test |
+| --- | ---: | ---: | ---: | ---: |
+| Reverse aisle, 1920 × 1080 | 11 | 1024 | 0.02987 | 0.02300 |
+| Forward aisle, 1600 × 900 | 12 | 4096 | 0.03051 | 0.02532 |
+| Intel camera, 1280 × 720 | 24 | 2048 | 0.01968 | 0.01736 |
+| Further patches on the Intel camera | 32 | 512 | 0.01334 | 0.01301 |
+
+The covered upper patch fell from 0.0563 to 0.0066 of direct sky. Both partially lit floor patches changed by less than 0.0001. One upper surface went from 0.3638 to 0.3589 against 0.4683. Its direct sky estimate improved while the missing reflected light remained. Thin trim still leaks. The fresh 32 patches saw one regression over 0.00001, with error up 0.00246.
+
+### Player cost and limits
+
+Three alternating pairs of 48 serialized GPU samples after warmup on the reverse view at 1080p with temporal sampling and normal filtering. Mean frame time moved from 5.562 to 5.608 ms for probes and 7.477 to 7.662 ms with traced contact. The respective p95 values moved from 6.595 to 6.953 ms and 8.971 to 9.199 ms. Both paths still report 64,694,784 diffuse bytes. The timing excludes readback and presentation.
+
+At 960 × 540 all 34 off frames matched along the walk, cuts and sun turn, with and without temporal sampling. One red fold differed by 143 RGB8 codes at tick 226 with temporal sampling. Only two pixels on that frame exceeded 40. Without history the same pixel differed by six. The same two high-contrast edge cases remained small with normal filtering on and temporal sampling off. An independent review of all 34 pairs per active mode found no obvious new flash, trail or broad shadow loss. Check the history threshold and unsampled frames before claiming motion stability. All 14 light-room controls on each of D3D12 and Chromium WebGPU matched their respective baselines, including zero sky in the closed house. D3D12 also returned from hardware to software probes. The atrium still uses software rays.
+
+A private 12-input network tried to skip whole probe updates. It missed two limits on the second route. Even perfect selection under the safety rules could defer at most 8.15% of estimated lighting work there and none on the first held segment. Eight-probe blocks offered more theoretical savings but the small classifier still missed four safety checks at about 2% coverage. Refreshing eight probes in each block of 32 first allowed the network to defer 5.84% and 3.58% after charging for the fresh probes. It missed three limits on the second route. A linear predictor with zero measured misses deferred only 2.93% and 2.69%. These percentages estimate work on saved probe records, before inference and dispatch costs. An exact unchanged-hit shortcut reproduced every measured probe word yet raised mean lighting time from 2.192 to 2.204 ms. None of these trials ship.
+
+After integrating b953092d, the reverse 1080p stills and 105 route images per build exactly matched their earlier counterparts, both with and without this change. The nine diagnostic images across all three cameras also matched. These controls use the benchmark's explicit shadow settings.
+
 ## Keep stationary probes stable
 
 29 December 2026 · P4.1 · [Stationary replay](../examples/sponza-gi/README.md#check-a-stationary-camera) · [Earlier sun turn](#refresh-probes-after-a-sun-turn)

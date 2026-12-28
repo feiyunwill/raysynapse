@@ -13,7 +13,7 @@ int main() {
         const char* name;
         float limit;
     } cases[lights] = {{"even light", .003f}, {"half a sky", .02f}, {"a tilted opening", .05f}, {"ground under a sky", .02f}, {"two openings", .25f}};
-    std::vector<Vector<float, 4>> results(2 * lights * normals);
+    std::vector<Vector<float, 4>> results(2 * lights * normals + 2);
     GlobalParams_0 buffers{{results.data(), results.size()}};
     ComputeVaryingInput groups{{0, 0, 0}, {lights, normals, 1}};
     shapeSample(&groups, nullptr, &buffers);
@@ -38,6 +38,11 @@ int main() {
         std::printf("light-shape: the curve for lamps gives %.3f there\n", wide);
         failures += !(std::abs(got - want[n]) <= .01f && std::abs(wide - want[n]) > .05f);
     }
+    const auto &ledge = results[2 * lights * normals], &edge = results[2 * lights * normals + 1];
+    std::printf("light-shape: ledge %.3f behind %.3f distant %.3f back %.3f, coplanar %.3f soft %.3f partial %.3f wide %.3f\n",
+                ledge.x, ledge.y, ledge.z, ledge.w, edge.x, edge.y, edge.z, edge.w);
+    failures += !(ledge.x == 1 && ledge.y == 0 && ledge.z == 0 && ledge.w == 0);
+    failures += !(edge.x == 0 && std::abs(edge.y - .5f) < .001f && edge.z == .75f && edge.w == 1);
     if (!failures) std::puts("light-shape: passed");
     return failures != 0;
 }
