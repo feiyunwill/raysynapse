@@ -394,8 +394,8 @@ struct Run {
                     const auto memory=pipeline.memory(); totalBytes=memory.bytes;
                     if(!memory.tracked || memory.bytes > (1ull<<30)) text="FSR refusal fixture exceeded 1 GiB";
                 }
-                const bool held=!status.preparing && status.heldLastPicture;
-                if(!scene.fsr || !text.empty() || submitted.views==1 || held || (scene.hasty && frame==moment+scene.lost)) break;
+                const bool frameHeld=!status.preparing && status.heldLastPicture;
+                if(!scene.fsr || !text.empty() || submitted.views==1 || frameHeld || (scene.hasty && frame==moment+scene.lost)) break;
                 if(++polls>=unsigned(patience)*500 || std::chrono::steady_clock::now()>=deadline) {
                     text="FSR logical frame did not finish preparation within "+std::to_string(patience)+" seconds: "+status.detail; break;
                 }

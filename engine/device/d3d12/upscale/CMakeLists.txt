@@ -8,7 +8,7 @@ if(WIN32)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 endif()
 if(MSVC)
-    add_compile_options(/W4 /WX /permissive- /Zc:__cplusplus /utf-8 /EHsc)
+    add_compile_options(/W4 /WX /permissive- /Zc:__cplusplus /utf-8 /EHsc /bigobj)
 endif()
 
 add_library(engine-upscale STATIC dlss.cpp amd.cpp runtime.cpp runtime-json.cpp)

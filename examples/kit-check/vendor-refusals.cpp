@@ -27,17 +27,22 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <new>
 #include <span>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -148,7 +153,8 @@ struct QueueWatch {
         trace = &log;
         if (slot) return;
         ComPtr<ID3D12CommandQueue> queue;
-        const D3D12_COMMAND_QUEUE_DESC desc{D3D12_COMMAND_LIST_TYPE_DIRECT};
+        D3D12_COMMAND_QUEUE_DESC desc{};
+        desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
         check(device.CreateCommandQueue(&desc, IID_PPV_ARGS(&queue)), "Cannot observe transport queue");
         slot = &(*reinterpret_cast<void***>(queue.Get()))[10];
         DWORD old = 0;
@@ -174,7 +180,7 @@ struct ResourceWatch {
         const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**);
     static inline Create real = nullptr;
     static inline void** slot = nullptr;
-    static inline std::atomic<std::uint64_t> live = 0, peak = 0, allocations = 0;
+    static inline std::atomic<std::uint64_t> live{0}, peak{0}, allocations{0};
     static constexpr GUID tag{0x8e26b970,0x1e8c,0x452a,{0xaa,0x82,0x7d,0x5c,0x9c,0x06,0x12,0x31}};
     struct Charge final : IUnknown {
         std::atomic<ULONG> references{1}; std::uint64_t bytes;
@@ -248,7 +254,8 @@ cbuffer Size : register(b0) { uint2 renderSize; uint2 outputSize; uint poison; }
 })";
         ComPtr<ID3DBlob> code, error, signature;
         check(D3DCompile(shader, sizeof shader - 1, "private-vendor-copy", nullptr, nullptr, "main", "cs_5_0",
-              D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &error), "Cannot compile private copy program");
+              D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
+              code.ReleaseAndGetAddressOf(), error.ReleaseAndGetAddressOf()), "Cannot compile private copy program");
         D3D12_DESCRIPTOR_RANGE ranges[2]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,0,0,0},{D3D12_DESCRIPTOR_RANGE_TYPE_UAV,1,0,0,1}};
         D3D12_ROOT_PARAMETER parameters[2]{};
         parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -256,7 +263,8 @@ cbuffer Size : register(b0) { uint2 renderSize; uint2 outputSize; uint poison; }
         parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         parameters[1].Constants = {0,0,5};
         const D3D12_ROOT_SIGNATURE_DESC rootDesc{2, parameters, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
-        check(D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &signature, &error), "Cannot serialize private copy root");
+        check(D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1,
+              signature.ReleaseAndGetAddressOf(), error.ReleaseAndGetAddressOf()), "Cannot serialize private copy root");
         check(native.CreateRootSignature(0, signature->GetBufferPointer(), signature->GetBufferSize(), IID_PPV_ARGS(&root)), "Cannot create private copy root");
         D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};
         pso.pRootSignature = root.Get(); pso.CS = {code->GetBufferPointer(), code->GetBufferSize()};
@@ -388,7 +396,7 @@ bool attach(void* user, v::Adapter&, IDXGISwapChain3*& chain) {
     auto& trace=*static_cast<Trace*>(user); trace.chain=chain; trace.add("attach"); return true;
 }
 void event(void* user, v::TestEvent value) {
-    constexpr std::array names{"beforeGraphics","deviceReady","chainAttached","presented","shutdown","destroyed"};
+    constexpr std::array<const char*, 6> names{"beforeGraphics","deviceReady","chainAttached","presented","shutdown","destroyed"};
     auto& trace=*static_cast<Trace*>(user);
     if(value==v::TestEvent::presented) trace.presentedBuffer=trace.pendingBuffer;
     if(value==v::TestEvent::destroyed) trace.chain=nullptr;
@@ -535,7 +543,8 @@ struct Player {
             device->GetCopyableFootprints(&description,0,1,0,&layout,nullptr,nullptr,&bytes);
             D3D12_RESOURCE_DESC buffer{}; buffer.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER; buffer.Width=bytes;
             buffer.Height=buffer.DepthOrArraySize=buffer.MipLevels=1; buffer.SampleDesc.Count=1; buffer.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-            const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_READBACK};
+            const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_READBACK, D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+                                             D3D12_MEMORY_POOL_UNKNOWN, 0, 0};
             ComPtr<ID3D12Resource> readback;
             check(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&buffer,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&readback)),"Readback memory refused");
             ComPtr<ID3D12CommandAllocator> allocator; ComPtr<ID3D12GraphicsCommandList> list;
@@ -620,7 +629,7 @@ void lifetime(const Trace& log, bool expectAttach = true) {
 int vendorRefusals(const fs::path& root, const fs::path& out, std::string_view scene, bool debug, bool shaders, bool software) {
     require(debug || shaders,"Vendor transport checks require --debug");
     constexpr std::array scenes{"vendor-startup","vendor-amd","vendor-prepare","vendor-encode","vendor-lost","vendor-views","vendor-mode","vendor-targets","vendor-off","vendor-missing-file","vendor-wrong-file","vendor-foreign-card","vendor-memory-refused","vendor-effects"};
-    require(std::ranges::find(scenes,scene)!=scenes.end(),"Unknown vendor scene");
+    require(std::ranges::find(scenes,scene,[](const char* s){ return std::string_view(s); })!=scenes.end(),"Unknown vendor scene");
     Bounds bounds;
     if (scene=="vendor-missing-file") return upscale_fallbacks::runOne(root/"shaders",out,"missing-file",debug || shaders,software);
     if (scene=="vendor-wrong-file") return upscale_fallbacks::runOne(root/"shaders",out,"wrong-file",debug || shaders,software);
