@@ -771,7 +771,9 @@ struct Pipeline::Impl final : MapScene {
                 throw std::invalid_argument("GPU skinning and bends cannot share the deformation tail");
             if (quality.skinning->vertices()) // A setup that takes actors later may start empty.
                 (void)skin.bindPose();
-            skins.create(gpu, queue, shader(cfg.shaderDirectory, "skin"), *quality.skinning, scene,
+            const auto stride = quality.skinning->weightStride();
+            const auto* kernel = stride == 32 ? "skin-four" : stride == 48 ? "skin-pairs" : "skin";
+            skins.create(gpu, queue, shader(cfg.shaderDirectory, kernel), *quality.skinning, scene,
                          (quality.temporalScale != TemporalScale::off || (quality.photometric && quality.upscale.has_value())),
                          directPose ? vertices : wgpu::Buffer{});
         }

@@ -90,7 +90,7 @@ export const MODULES = Object.freeze([
     id: 'render',
     title: 'Render Core, Camera, Materials and Textures',
     target: 'engine::render',
-    include: '#include <engine/render/camera.hpp> // + scene.hpp, material.hpp, frame.hpp, texture-format.hpp, mesh.hpp, thickness.hpp, cornea.hpp',
+    include: '#include <engine/render/camera.hpp> // + scene.hpp, material.hpp, frame.hpp, texture-format.hpp, mesh.hpp, append.hpp, skinning.hpp, thickness.hpp, cornea.hpp',
     summary: 'Perspective/orthographic camera, ray picking, Scene, Material, ViewInput, Texture Format/CompressionSupport, MeshBuilder and raycast.',
     headers: [
       'engine/render/camera.hpp',
@@ -99,6 +99,8 @@ export const MODULES = Object.freeze([
       'engine/render/scene.hpp',
       'engine/render/texture-format.hpp',
       'engine/render/mesh.hpp',
+      'engine/render/append.hpp',
+      'engine/render/skinning.hpp',
       'engine/render/thickness.hpp',
       'engine/render/cornea.hpp',
     ],

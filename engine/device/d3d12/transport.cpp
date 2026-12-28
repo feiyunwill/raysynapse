@@ -2615,7 +2615,7 @@ struct Pipeline::Impl {
             in.ambient += fogSky * effects.environmentScale;
         in.gain = frame.reserved[1].x;
         in.cut = packet.effectCut;
-        in.volume = air.buffer().GetGPUVirtualAddress();
+        in.volume = &air.buffer();
         in.parts = parts;
         if (effects.openSky.enabled() && openSky.ready()) {
             in.around = &openSky.shares();

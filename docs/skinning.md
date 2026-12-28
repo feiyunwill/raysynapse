@@ -75,7 +75,7 @@ Stage the compute shader next to the stock shaders:
 
 ```cmake
 engine_stage_pipeline(my-game)
-engine_stage_skinning(my-game) # skin.dxil and skin-posed.dxil on Windows, skin.wgsl on WebGPU
+engine_stage_skinning(my-game) # Stages all three weight layouts.
 ```
 
 ### Share the scene's rest pose
@@ -101,6 +101,20 @@ const bool direct = pipeline.directSkinning();
 ```
 
 The shader writes into the device's scene buffer. CPU rest vertices remain available for recovery. Restrict `Pipeline::edit` vertex uploads to the prefix, even on fallback. Change shapes with `reshape`. Omit the fourth argument for separate output.
+
+### Share weights
+
+```cpp
+using Skin = engine::render::Skinning;
+Skin skinning(scene, setup, Skin::Rest::scene, Skin::Output::scene, Skin::Weights::compact);
+const auto weightBytes = skinning.weightStride() * skinning.vertices();
+```
+
+`compactWeights()` reports four GPU slots. Five active weights anywhere keep eight throughout, pairing 16-bit joint indices. Float precision and order survive.
+
+Repeat a weight span and joint count to share CPU rows even with eight slots. Check `sharedWeights()` and `weightRows()`. Use `influence(i)` for one vertex. Calling `influences()` retains an expanded copy.
+
+Restage missing shaders with `engine_stage_skinning`. Check both layouts with the [probe](../examples/skin-probe/README.md#compact-weights), `--compact` and `--pairs`.
 
 ### Add and remove actors while the game runs
 
@@ -210,7 +224,8 @@ For palette playback, `animation::Player::bindPose(rig)` keeps joints and clip s
 | Initial upload | On Direct3D 12 a fixed setup above 262,144 vertices uploads during pipeline construction. Each batch waits for its copy and reuses up to 32 MiB of staging. Smaller and editable setups upload with their first pose. Later only new and reshaped actors need uploads. |
 | Each posed frame | Uploads 48 bytes per joint, 96 with packed motion, plus 16 bytes per group of neighbouring vertices. No readback or wait. Still poses without packed motion skip the upload. |
 | Posed vertices | Only what the view or shadows draw. [Simpler versions](lod.md) use fewer vertices. [Some features need whole bodies](engineering/how-it-works.md#skinning). |
-| Device memory | Rest vertices and influences take 128 bytes per reserved vertex. A separate result takes another 64. Direct output skips that buffer and the copy after each dispatch. Large fixed setups on Direct3D 12 reserve the exact count. Growing setups reserve a power of two up to device limits. Palette buffers reserve 96 bytes per joint, once on WebGPU and once per frame slot on D3D12. `SceneStorage::skinning` counts the pose buffers beside the existing scene vertices. |
+| Device memory | Rest vertices take 64 bytes per reserved vertex. Weights take 64 bytes by default, 48 with paired indices or 32 with four slots. A separate result takes another 64. Direct output skips that buffer and the copy after each dispatch. Large fixed setups on Direct3D 12 reserve the exact count. Growing setups reserve a power of two up to device limits. Palette buffers reserve 96 bytes per joint, once on WebGPU and once per frame slot on D3D12. `SceneStorage::skinning` counts the pose buffers beside the existing scene vertices. |
+| Packing | Direct3D 12 packs straight into staging. WebGPU uses up to 1 MiB of temporary packing space. After the first successful upload, reshaping a fixed actor sends only rest vertices. Recreating the device uploads both streams again. The skinning shader still requires four storage bindings. |
 | Switching to the CPU | Creates a pipeline, which can stall. |
 
 ## Limits

@@ -10,6 +10,7 @@
 #include <cstring>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace engine::gpu::d3d12 {
@@ -148,7 +149,7 @@ class VolumePass {
         std::uint64_t sum = 0;
         for (const auto& s : slots)
             sum += s.velocity[0] ? detail::volumeBytes(s.cells) : 0;
-        return sum + layerBytes;
+        return sum + std::uint64_t(layerSize.x) * layerSize.y * 16 + std::uint64_t(copySize.x) * copySize.y * 8;
     }
 
     // Makes what the jobs need. False when the graphics card has no room: nothing is kept and the plan has to
@@ -408,8 +409,9 @@ class VolumePass {
     // Before the first draw() of a view.
     void open(Context& context, const detail::VolumeFrame& frame, const Inputs& in, const Scene& scene) {
         const glm::uvec2 layer = (scene.size + frame.layerScale - 1u) / frame.layerScale;
-        if (layer.x > layerSize.x || layer.y > layerSize.y || scene.size.x > copySize.x || scene.size.y > copySize.y)
-            resize(context, glm::max(layer, layerSize), glm::max(scene.size, copySize));
+        const auto copy = frame.needsSceneCopy() ? scene.size : glm::uvec2(0);
+        if (layer.x > layerSize.x || layer.y > layerSize.y || copy.x > copySize.x || copy.y > copySize.y)
+            resize(context, glm::max(layer, layerSize), glm::max(copy, copySize));
         const UINT first = viewBase(in);
         D3D12_SHADER_RESOURCE_VIEW_DESC z{};
         z.Format = DXGI_FORMAT_R32_FLOAT;
@@ -491,7 +493,7 @@ class VolumePass {
             const auto& job = frame.jobs[j];
             if (!job.visible)
                 continue;
-            haze |= job.view.up.w > 0;
+            haze |= job.bends();
             list.SetGraphicsRootConstantBufferView(1, addresses[j].view);
             list.SetGraphicsRootDescriptorTable(4, heap.gpu(job.slot * PER_SLOT + DRAWN + 4 * slots[job.slot].now));
             fill(job.rect.over(across));
@@ -521,11 +523,11 @@ class VolumePass {
         // Any job of the group says how large the layer is. The one with haze says that it is there.
         std::size_t speaks = begin;
         for (std::size_t j = begin; j < end; ++j)
-            if (frame.jobs[j].visible && (!haze || frame.jobs[j].view.up.w > 0))
+            if (frame.jobs[j].visible && (!haze || frame.jobs[j].bends()))
                 speaks = j;
         list.SetGraphicsRootConstantBufferView(1, addresses[speaks].view);
         list.SetGraphicsRootDescriptorTable(3, heap.gpu(first + 2));
-        list.SetGraphicsRootDescriptorTable(4, heap.gpu(sharedBase()));
+        list.SetGraphicsRootDescriptorTable(4, heap.gpu(sharedBase() + (haze ? WITH_COPY : 0)));
         for (const auto& r : here)
             fill(r);
         if (sparkling(frame, begin, end)) {
@@ -547,7 +549,8 @@ class VolumePass {
 
   private:
     // Descriptors of a volume: eight step tables of five, two of three for the light and two of four to draw.
-    static constexpr UINT LIT = 40, DRAWN = LIT + 6, PER_SLOT = DRAWN + 8, SHARED = 4, PER_VIEW = 4;
+    // Two join tables. Adding haze for the first time never changes a descriptor a submitted frame may read.
+    static constexpr UINT LIT = 40, DRAWN = LIT + 6, PER_SLOT = DRAWN + 8, WITH_COPY = 4, SHARED = 8, PER_VIEW = 4;
     static constexpr UINT64 STEP = (sizeof(detail::VolumeStep) + 255) / 256 * 256, VIEW = (sizeof(detail::VolumeView) + 255) / 256 * 256;
     static constexpr int SWEEPS = 9;
     struct Slot {
@@ -702,22 +705,49 @@ class VolumePass {
     }
 
     void resize(Context& context, glm::uvec2 layer, glm::uvec2 scene) {
-        if (images[0])
+        const bool layers = layer != layerSize, copy = scene != copySize;
+        if ((layers && images[0]) || (copy && images[3]))
             context.drain();
-        layerSize = copySize = glm::uvec2(0); // A failed allocation starts again.
         constexpr auto pixel = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         constexpr std::array formats{DXGI_FORMAT_R32_FLOAT, HDR_FORMAT, BEND, HDR_FORMAT};
-        constexpr std::array<UINT, 4> width{4, 8, 4, 8};
-        layerBytes = 0;
+        // Release outgrown images before allocating their replacements. Zero extents retry a failed growth.
+        if (layers) {
+            for (UINT i = 0; i < 3; ++i)
+                images[i].Reset();
+            layerSize = glm::uvec2(0);
+        }
+        if (copy) {
+            images[3].Reset();
+            copySize = glm::uvec2(0);
+        }
+        auto next = images;
         for (UINT i = 0; i < 4; ++i) {
+            if (!(i == 3 ? copy : layers))
+                continue;
             const auto size = i == 3 ? scene : layer;
             const D3D12_CLEAR_VALUE clear{formats[i], {{0, 0, 0, i == 1 ? 1.f : 0.f}}};
-            images[i] = context.create(imageDesc(size.x, size.y, formats[i], D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), pixel,
-                                       D3D12_HEAP_TYPE_DEFAULT, L"Layer of smoke", &clear);
-            context.gpu->CreateShaderResourceView(images[i].Get(), nullptr, heap.cpu(sharedBase() + i));
-            context.gpu->CreateRenderTargetView(images[i].Get(), nullptr, targets.cpu(i));
-            layerBytes += std::uint64_t(size.x) * size.y * width[i];
+            next[i] = context.create(imageDesc(size.x, size.y, formats[i], D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), pixel,
+                                     D3D12_HEAP_TYPE_DEFAULT, i == 3 ? L"Heat haze scene" : L"Layer of smoke", &clear);
         }
+        auto& gpu = *context.gpu.Get();
+        if (layers) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC none{};
+            none.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            none.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            none.Format = HDR_FORMAT;
+            none.Texture2D.MipLevels = 1;
+            gpu.CreateShaderResourceView(nullptr, &none, heap.cpu(sharedBase() + 3));
+            for (UINT i = 0; i < 3; ++i) {
+                gpu.CreateShaderResourceView(next[i].Get(), nullptr, heap.cpu(sharedBase() + i));
+                gpu.CreateShaderResourceView(next[i].Get(), nullptr, heap.cpu(sharedBase() + WITH_COPY + i));
+                gpu.CreateRenderTargetView(next[i].Get(), nullptr, targets.cpu(i));
+            }
+        }
+        if (copy) {
+            gpu.CreateShaderResourceView(next[3].Get(), nullptr, heap.cpu(sharedBase() + WITH_COPY + 3));
+            gpu.CreateRenderTargetView(next[3].Get(), nullptr, targets.cpu(3));
+        }
+        images = std::move(next);
         layerSize = layer;
         copySize = scene;
     }
@@ -733,7 +763,6 @@ class VolumePass {
     std::array<Resource, 4> images; // Depth, light and bend of the layer, and the scene behind it.
     Resource noFog;
     glm::uvec2 layerSize{0}, copySize{0};
-    std::uint64_t layerBytes = 0;
     std::unordered_map<const void*, Resource> uploads;
     Resource views; // The constants of the jobs, where the light comes from the graphics card.
     std::vector<Address> addresses; // Of the jobs of the frame being recorded.

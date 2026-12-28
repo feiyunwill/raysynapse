@@ -16,7 +16,7 @@ namespace detail {
 inline unsigned thinJoint(const Skinning& skin, unsigned id) {
     if (id < skin.firstVertex() || id - skin.firstVertex() >= skin.vertices())
         return UINT32_MAX;
-    const auto& weights = skin.influences()[id - skin.firstVertex()];
+    const auto weights = skin.influence(id - skin.firstVertex());
     unsigned joint = UINT32_MAX;
     for (unsigned k = 0; k < 8; ++k)
         if (weights.weights[k] > 0) {

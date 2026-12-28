@@ -7,24 +7,27 @@ import {createServer} from "node:http";
 import {createRequire} from "node:module";
 import {isAbsolute, join, relative, resolve, sep} from "node:path";
 
-const usage = `Usage: node examples/skin-probe/capture.mjs <player directory> <new output directory> [--motion] [--direct] [--adapter "4090"] [--headed]
+const usage = `Usage: node examples/skin-probe/capture.mjs <player directory> <new output directory> [--motion] [--direct] [--compact|--pairs] [--adapter "4090"] [--headed]
 Then:  node examples/skin-probe/check.mjs <new output directory> [--motion]`;
 const width = 640, height = 360, frames = 7;
 const mime = {".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm",
               ".data": "application/octet-stream"};
 
 function parse(argv) {
-    const out = {positional: [], motion: false, direct: false, headed: false, adapter: undefined};
+    const out = {positional: [], motion: false, direct: false, compact: false, pairs: false, headed: false, adapter: undefined};
     for (let i = 0; i < argv.length; ++i) {
         const a = argv[i];
         if (a === "--motion") out.motion = true;
         else if (a === "--direct") out.direct = true;
+        else if (a === "--compact") out.compact = true;
+        else if (a === "--pairs") out.pairs = true;
         else if (a === "--headed") out.headed = true;
         else if (a === "--adapter" && i + 1 < argv.length && argv[i + 1]) out.adapter = argv[++i];
         else if (a.startsWith("--")) throw Error("Unknown option " + a);
         else out.positional.push(a);
     }
     if (out.positional.length !== 2) throw Error("Expected a player directory and an output directory");
+    if (out.compact && out.pairs) throw Error("Choose either --compact or --pairs");
     return out;
 }
 
@@ -67,7 +70,7 @@ function pngSize(path) {
     return [b.readUInt32BE(16), b.readUInt32BE(20)];
 }
 
-async function capture(browser, url, destination, mode, motion, direct) {
+async function capture(browser, url, destination, mode, {motion, direct, compact, pairs}) {
     const page = await browser.newPage({viewport: {width: 800, height: 600}, deviceScaleFactor: 1});
     page.setDefaultTimeout(60_000);
     const errors = [];
@@ -84,13 +87,16 @@ async function capture(browser, url, destination, mode, motion, direct) {
         assert.deepEqual(all, [], mode + " page error. " + all.join("; "));
     };
     try {
-        const options = [mode === "cpu" ? "cpu" : direct ? "direct" : "", motion ? "motion" : ""].filter(Boolean);
+        const options = [mode === "cpu" ? "cpu" : direct ? "direct" : "", motion ? "motion" : "",
+                         mode === "gpu" && compact ? "compact" : "", pairs ? "pairs" : ""].filter(Boolean);
         const query = options.length ? "?" + options.join("&") : "";
         await page.goto(url + query, {waitUntil: "load", timeout: 30_000});
         const info = await within(page.evaluate(() => window.ready), 60_000, mode + " startup");
         await check();
         assert.equal(info?.mode, mode, "Page reported mode " + info?.mode);
         assert.equal(info.direct, mode === "gpu" && direct, "The probe needs the requested output mode");
+        assert.equal(info.compact, mode === "gpu" && compact, "The probe needs the requested weight format");
+        assert.equal(info.pairs, pairs, "CPU and GPU must use the requested joint chains");
         assert.equal(info.isFallbackAdapter, false, "Hardware WebGPU required, got fallback or unknown adapter");
         json(join(destination, "adapter-" + mode + ".json"), {query, ...info});
         for (let i = 0; i < frames; ++i) {
@@ -132,7 +138,8 @@ async function main() {
         await cdp.detach();
         const active = gpu.devices.find(d => d.active) ?? gpu.devices[0];
         json(join(destination, "browser.json"), {
-            version: browser.version(), motion: options.motion, direct: options.direct, adapterFilter: options.adapter ?? null,
+            version: browser.version(), motion: options.motion, direct: options.direct, compact: options.compact, pairs: options.pairs,
+            adapterFilter: options.adapter ?? null,
             active: active ?? null, devices: gpu.devices
         });
         const name = active?.deviceString ?? "";
@@ -140,7 +147,7 @@ async function main() {
             assert(name.toLowerCase().includes(options.adapter.toLowerCase()),
                    "Active GPU \"" + name + "\" does not match --adapter \"" + options.adapter + "\"");
         for (const mode of ["cpu", "gpu"]) {
-            const info = await capture(browser, server.url, destination, mode, options.motion, options.direct);
+            const info = await capture(browser, server.url, destination, mode, options);
             console.log(mode + ": " + [info.vendor, info.architecture, info.description].filter(Boolean).join(" "));
         }
     } finally {
@@ -157,7 +164,7 @@ async function main() {
 
 main().catch(error => {
     console.error(error?.message ?? error);
-    if (/Expected a player|Unknown option/.test(error?.message ?? "")) console.error(usage);
+    if (/Expected a player|Unknown option|Choose either/.test(error?.message ?? "")) console.error(usage);
     else console.error("Artifacts, if any, were kept for review.");
     process.exitCode = 1;
 });

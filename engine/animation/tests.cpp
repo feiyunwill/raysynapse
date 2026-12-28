@@ -213,6 +213,37 @@ void skinRuns() {
           "nonzero empty shape leaves rest vertices intact");
 }
 
+void replacementTables() {
+    const auto rig = arm();
+    auto edit = rig;
+    auto vertices = rig.vertices;
+    Player original, replacement;
+    check(original.bind(rig) && replacement.bind(edit), "same-size players");
+    // The old table remains live on original. Replace the other rig at the
+    // same address, changing only one input at a time.
+    replacement = Player{};
+    edit.vertices[0].color = {0, 1, 0, 1};
+    check(replacement.bind(edit) && replacement.skin(vertices, true) && vertices[0].color.w == 65280,
+          "recheck packed colour on replacement");
+    Player retained = replacement;
+    auto other = edit;
+    other.influences[0] = {{0}, {1}};
+    check(replacement.bind(other) && replacement.play(1, false) && replacement.seek(1) &&
+              replacement.skin(vertices) && close(vertices[0].position, {6, 0, 0}),
+          "same run count, different binding");
+    check(retained.play(1, false) && retained.seek(1) && retained.skin(vertices) && close(vertices[0].position, {4, 0, 0}),
+          "older binding remains independent");
+    auto altered = other;
+    altered.morphs.push_back({"also", 0, {{0, {0, -2, 0}}}});
+    check(replacement.bind(altered) && replacement.morph("lift", 1) && replacement.morph("also", .25f) &&
+              replacement.skin(vertices, true) && close(vertices[0].position, {2, .5f, 0}) &&
+              close(glm::vec3(vertices[0].color), {4, 0, 0}), "overlapping morphs preserve motion once");
+    const auto saved = vertices[0];
+    check(replacement.amend([](auto, auto weights) { weights[1] = std::numeric_limits<float>::infinity(); }) &&
+              !replacement.skin(vertices, true) && vertices[0].position == saved.position && vertices[0].color == saved.color,
+          "bad later weight refuses before staging any vertices");
+}
+
 void deformation() {
     auto rig = arm();
     Player player;
@@ -368,6 +399,7 @@ int main() try {
     resumePlayback();
     refusePlayback();
     skinRuns();
+    replacementTables();
     deformation();
     sharedClips();
     limbCapsules();

@@ -79,6 +79,7 @@ Memory is about 58 bytes a cell. `Quality::volumeCells` is the most a fire may t
 - **Start with fewer cells.** 65,536 is enough for a barrel ten metres away. Use the full number for a fire that the player stands beside.
 - **Draw nothing for nothing.** An empty list costs no time. Memory comes with the first fire in each place.
 - **Keep boxes tight.** Cells are cubes, so a wide box spends them on air.
+- **Heat haze.** Direct3D 12 makes the scene copy only when a visible volume bends light. It costs eight bytes per scene pixel and stays available for later views. A larger view without haze leaves its size alone.
 
 ## Limits
 

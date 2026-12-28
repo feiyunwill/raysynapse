@@ -54,7 +54,7 @@ def check_manifest(path, args):
     seen = set()
     last = {}
     removals = refused = cycles = 0
-    histories = setups = trials = 0
+    histories = setups = trials = layouts = 0
     duration = 0
     with path.open("rb") as source:
         for line in source:
@@ -76,6 +76,18 @@ def check_manifest(path, args):
             removals += "applicationRemoval" in row
             refused += "editRefused" in row
             setups += "setupMs" in row
+            if "skinBytes" in row:
+                # First setup is a separate-output control with ordinary weights.
+                # Every recreation must rebuild exactly the requested layout.
+                stride = args.weight_stride if layouts else 64
+                vertices = ((32 << 20) // (64 + args.weight_stride) + 5) & ~1
+                expected_rows = vertices // 2 if stride != 64 else vertices
+                expected_bytes = vertices * (64 + stride if layouts else 192)
+                if (setups != layouts + 1 or row.get("weightStride") != stride or
+                        row.get("weightRows") != expected_rows or row.get("vertices") != vertices or
+                        row["skinBytes"] != expected_bytes):
+                    raise ValueError("Unexpected recovery weight layout")
+                layouts += 1
             if "historyFrames" in row:
                 if row["historyFrames"] != histories % 3:
                     raise ValueError("Missing or repeated temporal history age")
@@ -104,7 +116,7 @@ def check_manifest(path, args):
     if args.mode == "--stress":
         if cycles != last["cycle"] or duration < args.seconds * 1000:
             raise ValueError("Missing streaming measurements or duration")
-    elif setups != args.cycles + 2 or histories != setups * 6 or trials != 1:
+    elif setups != args.cycles + 2 or histories != setups * 6 or trials != 1 or layouts != setups:
         raise ValueError("Incomplete device, upload or history checks")
     for name, digest in captures.items():
         if hashlib.sha256((path.parent / name).read_bytes()).hexdigest() != digest:
@@ -189,7 +201,11 @@ def main():
         mode.add_argument(name, dest="mode", action="store_const", const=name)
     parser.add_argument("cycles", type=int)
     parser.add_argument("--seconds", type=int)
+    parser.add_argument("--weight-stride", type=int, choices=(32, 48, 64))
     args = parser.parse_args()
+    if args.weight_stride is not None and args.mode == "--stress":
+        parser.error("--weight-stride requires --recreate or --lose-device")
+    args.weight_stride = args.weight_stride or 64
     if sys.platform != "win32" or sys.implementation.name != "cpython" or c.sizeof(HANDLE) != 8:
         parser.error("Use 64-bit CPython on Windows")
     if not 0.01 <= args.interval <= 3600 or not math.isfinite(args.timeout) or args.interval >= args.timeout:
@@ -208,6 +224,8 @@ def main():
     command = [str(exe), args.adapter, str(args.output), args.mode, str(args.cycles)]
     if args.seconds:
         command.extend(["--seconds", str(args.seconds)])
+    elif args.mode != "--stress":
+        command.extend(["--weight-stride", str(args.weight_stride)])
     log = args.output.with_name(args.output.name + ".watch.jsonl")
     print(f"Watchdog log: {log}", flush=True)
     with log.open("x", encoding="utf-8") as file:

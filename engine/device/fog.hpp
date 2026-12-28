@@ -267,6 +267,7 @@ inline unsigned fogCut(const FogMemory& last, bool host, glm::uvec2 size, const 
 
 // Words the scene shaders read first in the integrated volume, as fog.slang lays them out.
 inline constexpr unsigned fogHeaderWords = 16;
+inline constexpr std::uint64_t fogSampleOffset = fogHeaderWords * sizeof(std::uint32_t);
 
 // What Quality::openSky puts behind the froxels of that volume, AIR_ in fog.slang. Every program of the camera reads
 // the volume already, so a new part needs no binding. A part that is missing costs one test of a bit.
@@ -288,7 +289,7 @@ struct AirTable {
 // `froxels` and `parts` in bytes, 0 for none.
 inline AirTable airTable(std::uint64_t froxels, const std::array<std::uint64_t, airParts>& parts) {
     AirTable t;
-    std::uint64_t at = fogHeaderWords / 2 + (froxels + 7) / 8;
+    std::uint64_t at = fogSampleOffset / 8 + (froxels + 7) / 8;
     for (std::size_t i = 0; i < airParts; ++i) {
         if (!parts[i])
             continue;
@@ -371,7 +372,7 @@ inline std::uint64_t fogVolumeBytes(glm::uvec3 grid) {
 // The last binding also carries the scene header. Test by division before multiplying by
 // the number of columns so even an invalid extent cannot wrap the requested byte count.
 inline void validateFogStorage(glm::uvec3 grid, std::uint64_t limit) {
-    constexpr std::uint64_t header = fogHeaderWords * sizeof(std::uint32_t);
+    constexpr auto header = fogSampleOffset;
     if (!grid.z || limit < header || std::uint64_t(grid.x) * grid.y > (limit - header) / (8ull * grid.z))
         throw std::invalid_argument("Quality::fogTile and Quality::fogSlices exceed the WebGPU storage buffer "
                                     "limit of " + std::to_string(limit) +

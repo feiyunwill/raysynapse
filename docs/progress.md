@@ -2,6 +2,25 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Share rigid meshes and skin data
+
+28 December 2026 · [Meshes](meshes.md#repeat-an-imported-assembly) · [Skinning](skinning.md#share-weights) · [Animation](skin-ranges.md)
+
+Isolated Windows CPU tests with MSVC, C++ latest, static runtime, NDEBUG and optimization off. Each row measures a different kind of storage. Do not add them together.
+
+| Fixture and unit in bytes | Control | Candidate |
+|---|---:|---:|
+| 32 rigid assemblies of 4,096 vertices and 12,288 indices each, combined vector capacity | 9,961,472 | 311,296 |
+| 32 actors using one 1,024-vertex span, normalized CPU row payload | 2,097,152 | 65,536 |
+| First CPU player bind to 8,192 rigid vertices with two morph endpoints, allocation requests | 756,071 | 35,127 |
+| Second bind with the first player alive, allocation requests | 756,071 | 2,208 |
+
+The [assembly test](../engine/render/instancing-tests.cpp) compares separate appends with a single append and 31 mounts. Indexed positions and world transforms match. Nodes, draw metadata, texture data and allocator overhead are outside the capacity numbers. The [skin test](../engine/animation/skinning-tests.cpp) compares default and compact construction, including five active weights, different palettes, independent reshapes and batches crossing actor boundaries. Row payload excludes metadata and the flat copy requested by `influences()`. The 17-vertex uploads contained 1,088 bytes by default, 544 with four slots and 816 with paired joint indices. The paired test checks all eight slots through joint 65,535.
+
+For [CPU playback](../engine/animation/living-tests.cpp), the same bind fixture counted bytes requested through operator new before and after the animation change. The candidate passed the no-allocation playback check and both failed-rebind retries. Rigs that already use pose-only playback avoid these tables entirely.
+
+Frame, fog and volume CPU tests passed. The [recovery watchdog](../engine/device/d3d12/README.md#request-a-controlled-loss) also rejects evidence of a wrong stride or CPU row count in the manifest fixtures. Direct3D 12 and Emscripten WebGPU C++ syntax checks passed. Slang compiled the four-slot and paired kernels for DXIL and WGSL, including posed DXIL. DXIL reflection and the generated WGSL declarations agree on the 32, 48 and 64 byte row sizes. An early standalone invocation used the wrong define and produced ordinary rows. Repeating with the build flags produced the paired layout. The haze join compiled for one and four samples. Hardware memory, execution, submitted uploads, fog history, haze, reconstruction and frame pacing still need the [full comparison](qualification.md). None of these CPU checks measures process memory or device residency.
+
 ## Track live allocations across reloads
 
 28 December 2026 · [Memory](memory.md) · [Skinning](skinning.md) · [Sound diagnostics](sound-tools.md)

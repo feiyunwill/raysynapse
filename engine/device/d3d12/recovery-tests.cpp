@@ -42,8 +42,6 @@ using Pixels = std::vector<std::uint8_t>;
 using Range = render::SceneEdit::Range;
 using Storage = std::map<std::string, std::pair<std::uint64_t, unsigned>>;
 constexpr unsigned width = 640, height = 360;
-constexpr unsigned split = (32u << 20) / (sizeof(render::Vertex) + sizeof(render::SkinInfluence));
-constexpr unsigned posedVertexCount = split + 4;
 
 void require(bool ok, std::string_view message) {
     if (!ok)
@@ -336,7 +334,9 @@ struct Posed {
     render::Scene scene;
     std::shared_ptr<ImageSource> source;
     std::optional<render::Skinning> skin;
-    explicit Posed(const fs::path &path, bool direct) : scene(assets::loadScene(path, {.deferTextureBytes = direct ? 1u : 0u})) {
+    bool repeated;
+    Posed(const fs::path &path, bool direct, unsigned stride)
+        : scene(assets::loadScene(path, {.deferTextureBytes = direct ? 1u : 0u})), repeated(stride != 64) {
         require(scene.vertices.size() == 4 && scene.draws.size() == 2 && scene.textures.size() == 1,
                 "Expected the studio card fixture");
         auto &image = scene.textures[0];
@@ -352,16 +352,25 @@ struct Posed {
         constexpr unsigned at = (96u << 20) / sizeof(std::uint32_t) - 3;
         scene.indices.reserve(at + 12);
         scene.indices.resize(at);
+        const auto split = (32u << 20) / (64u + stride);
+        const auto posedVertexCount = (split + 5u) & ~1u;
+        const auto half = posedVertexCount / 2;
         const auto fill = scene.vertices.front();
         scene.vertices.resize(4 + posedVertexCount, fill);
-        std::vector<render::SkinWeights> weights(posedVertexCount);
-        for (unsigned i = 0; i < posedVertexCount; ++i) {
-            weights[i].weights[0] = 1.f;
-            weights[i].joints[0] = i >= split;
+        std::vector<render::SkinWeights> weights(repeated ? half : posedVertexCount);
+        for (unsigned i = 0; i < weights.size(); ++i) {
+            if (stride == 48)
+                weights[i].weights = {.5f, .125f, 0, .125f, 0, .125f, 0, .125f};
+            else {
+                weights[i].weights[0] = 1.f;
+                weights[i].joints[0] = i >= split;
+            }
         }
         for (unsigned i = 0; i < 2; ++i) {
-            const std::array<unsigned, 4> ids =
+            std::array<unsigned, 4> ids =
                 i ? std::array{split, split + 1, split + 2, split + 3} : std::array{0u, 1u, split - 2, split - 1};
+            if (repeated)
+                ids = i ? std::array{split - 1, split, split + 1, posedVertexCount - 1} : std::array{0u, 1u, half - 2, half - 1};
             const auto first = unsigned(scene.indices.size());
             for (unsigned j = 0; j < 4; ++j) {
                 auto &v = scene.vertices[4 + ids[j]];
@@ -374,20 +383,32 @@ struct Posed {
             scene.draws.push_back({2 + i, i, first, 6, {-2, .7f, 0}, {2, 1.6f, 0}});
         }
         scene.updateWorld();
-        const render::SkinActor actor{std::span(scene.vertices).subspan(4), weights, 2, 4};
+        const auto tail = std::span(scene.vertices).subspan(4);
+        const std::array<render::SkinActor, 2> actors{{
+            {tail.first(weights.size()), weights, repeated ? 1u : 2u, 4},
+            {tail.last(half), weights, 1, 4 + half},
+        }};
+        const auto cast = std::span(actors).first(repeated ? 2 : 1);
         using Skin = render::Skinning;
         if (direct)
-            skin.emplace(scene, std::span(&actor, 1), Skin::Rest::scene, Skin::Output::scene);
+            skin.emplace(scene, cast, Skin::Rest::scene, Skin::Output::scene,
+                         repeated ? Skin::Weights::compact : Skin::Weights::full);
         else
-            skin.emplace(scene, std::span(&actor, 1));
+            skin.emplace(scene, cast);
         require(skin->borrowsRest() == direct, "Unexpected rest storage");
+        require(skin->weightStride() == (direct ? stride : 64u) && skin->sharedWeights() == (direct && repeated),
+                "Unexpected skin weight storage");
         scene.poser = &*skin;
         pose(false);
     }
     void pose(bool moved) {
         const float x = moved ? 1.25f : .65f;
         const std::array joints{glm::translate(glm::mat4(1), {-x, 1.15f, 0}), glm::translate(glm::mat4(1), {x, 1.15f, 0})};
-        require(skin->setPalette(0, joints), "Invalid test palette");
+        if (repeated)
+            require(skin->setPalette(0, std::span(joints).first(1)) && skin->setPalette(1, std::span(joints).last(1)),
+                    "Invalid repeated test palette");
+        else
+            require(skin->setPalette(0, joints), "Invalid test palette");
     }
     void edit(gpu::Pipeline &p, bool dark) {
         for (unsigned i = 0; i < 4; ++i)
@@ -489,12 +510,12 @@ void interruptedSetup(Run &run, const render::Skinning &skin) {
     run.record << "{\"simulatedStagingRefusals\":1,\"interruptedAfterBatch\":1,\"retryBatches\":2}" << std::endl;
 }
 
-void recovery(Run &run, unsigned cycles, bool lose) {
+void recovery(Run &run, unsigned cycles, bool lose, unsigned stride) {
     Frames reference;
     Pixels temporal;
     Storage initial;
     for (const bool direct : {false, true}) {
-        Posed model(run.pack, direct);
+        Posed model(run.pack, direct, stride);
         if (direct) {
             run.progress("upload faults", 0);
             interruptedSetup(run, *model.skin);
@@ -559,9 +580,11 @@ void recovery(Run &run, unsigned cycles, bool lose) {
                 model.pose(true);
                 shot(1, "moved");
                 const auto storage = p.edit({});
-                const auto skinBytes = std::uint64_t(posedVertexCount) * (direct ? 128u : 192u);
+                const auto skinBytes = std::uint64_t(model.skin->vertices()) * (direct ? 64u + stride : 192u);
                 require(!storage.retiring && storage.skinning == skinBytes, "Fixed skin storage or retirement mismatch");
-                run.record << "{\"skinBytes\":" << skinBytes << ",\"fileReads\":" << (direct ? model.source->reads.load() : 0) << "}\n";
+                run.record << "{\"skinBytes\":" << skinBytes << ",\"weightStride\":" << model.skin->weightStride()
+                           << ",\"weightRows\":" << model.skin->weightRows() << ",\"vertices\":" << model.skin->vertices()
+                           << ",\"fileReads\":" << (direct ? model.source->reads.load() : 0) << "}\n";
                 if (direct) {
                     if (i == 0)
                         initial = before;
@@ -797,11 +820,14 @@ unsigned stress(Run &run, unsigned cycles, unsigned seconds) {
 
 int main(int argc, char **argv) try {
     require(argc == 5 || argc == 7,
-            "Usage: engine-hardware-recovery ADAPTER NEW_DIRECTORY (--recreate|--lose-device|--stress) CYCLES [--seconds N]");
+            "Usage: engine-hardware-recovery ADAPTER NEW_DIRECTORY (--recreate|--lose-device|--stress) CYCLES [--seconds N|--weight-stride 32|48|64]");
     const std::string action = argv[3];
     require(action == "--recreate" || action == "--lose-device" || action == "--stress", "Unknown hardware check");
-    require(argc == 5 || (action == "--stress" && std::string_view(argv[5]) == "--seconds"), "Duration applies only to --stress");
-    const unsigned cycles = number(argv[4], 2), seconds = argc == 7 ? number(argv[6], 1) : 0;
+    const bool streaming = action == "--stress";
+    require(argc == 5 || std::string_view(argv[5]) == (streaming ? "--seconds" : "--weight-stride"), "Wrong option for mode");
+    const unsigned cycles = number(argv[4], 2), seconds = streaming && argc == 7 ? number(argv[6], 1) : 0;
+    const unsigned stride = !streaming && argc == 7 ? number(argv[6], 1) : 64;
+    require(stride == 32 || stride == 48 || stride == 64, "Expected 32, 48 or 64 bytes per skin weight row");
     check(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "Initialize COM");
     struct Cleanup {
         ~Cleanup() { CoUninitialize(); }
@@ -813,7 +839,7 @@ int main(int argc, char **argv) try {
             done = stress(run, cycles, seconds);
             run.closed();
         } else {
-            recovery(run, cycles, action == "--lose-device");
+            recovery(run, cycles, action == "--lose-device", stride);
         }
         run.progress("passed", done);
     } catch (const std::exception &e) {

@@ -4,6 +4,8 @@
 
 ## What the renderer should make easy
 
+[Sharing geometry and skin data](progress.md#share-rigid-meshes-and-skin-data) passed isolated CPU checks. Next compare all three weight layouts, direct and separate output, smoke with and without heat haze, fog cuts and alternating camera sizes on hardware.
+
 The [residency and recovery checks](progress.md#track-live-allocations-across-reloads) are in progress. Retain the separate skin buffer by default until the hardware comparisons and the [production protocol](qualification.md) support a change.
 
 Follow [distribution by language](distribution.md#distribution-tracker) for the adoption P0.1 package work. The [test log](progress.md#install-the-c-sdk) records which installers, examples and players passed.

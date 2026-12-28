@@ -15,8 +15,16 @@ struct Vertex64 {
     float4 color;
 };
 struct Influence {
+#ifdef FOUR_WEIGHTS
+    uint4 joints0;
+    float4 weights0;
+#elif defined(PAIRED_JOINTS)
+    uint4 pairs; // Even slot in the low 16 bits, odd slot in the high 16.
+    float4 weights0, weights1;
+#else
     uint4 joints0, joints1;
     float4 weights0, weights1;
+#endif
 };
 // (column0.xyz, t.x), (column1.xyz, t.y), (column2.xyz, t.z)
 struct Joint {
@@ -43,14 +51,28 @@ Joint blend(Influence f, uint base) {
     m.x = float4(0.);
     m.y = float4(0.);
     m.z = float4(0.);
+#ifdef PAIRED_JOINTS
+    // Decode before adding the prior pose's base, which can exceed 16 bits.
+    accumulate(m, f.pairs.x & 0xffffu, f.weights0.x, base);
+    accumulate(m, f.pairs.x >> 16u, f.weights0.y, base);
+    accumulate(m, f.pairs.y & 0xffffu, f.weights0.z, base);
+    accumulate(m, f.pairs.y >> 16u, f.weights0.w, base);
+    accumulate(m, f.pairs.z & 0xffffu, f.weights1.x, base);
+    accumulate(m, f.pairs.z >> 16u, f.weights1.y, base);
+    accumulate(m, f.pairs.w & 0xffffu, f.weights1.z, base);
+    accumulate(m, f.pairs.w >> 16u, f.weights1.w, base);
+#else
     accumulate(m, f.joints0.x, f.weights0.x, base);
     accumulate(m, f.joints0.y, f.weights0.y, base);
     accumulate(m, f.joints0.z, f.weights0.z, base);
     accumulate(m, f.joints0.w, f.weights0.w, base);
+#ifndef FOUR_WEIGHTS
     accumulate(m, f.joints1.x, f.weights1.x, base);
     accumulate(m, f.joints1.y, f.weights1.y, base);
     accumulate(m, f.joints1.z, f.weights1.z, base);
     accumulate(m, f.joints1.w, f.weights1.w, base);
+#endif
+#endif
     return m;
 }
 

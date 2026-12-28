@@ -44,8 +44,8 @@ struct Shape {
     float height, bottom, top;     // length along +Y and end radii
     glm::vec2 section;             // elliptical cross-section scale
     float bump;                    // one-sided swelling on +X keeps the silhouette asymmetric
-    unsigned rings, sides, bones;  // bones <= 4
-    std::array<unsigned, 4> lanes; // influence slot per bone; the last bone uses slot 7
+    unsigned rings, sides, bones;
+    std::array<unsigned, 8> lanes; // influence slot per bone; the last bone uses slot 7
     glm::vec3 lower, upper;        // vertex colour gradient
     float sign;                    // direction of the moved pose
 };
@@ -59,7 +59,7 @@ glm::vec4 turn(float degrees, glm::vec3 axis) {
 
 // A closed tapered column skinned to a bone chain along +Y, with a synthetic clip.
 animation::Rig makeRig(const Shape& s) {
-    if (s.bones < 2 || s.bones > 4 || s.lanes[s.bones - 1] != 7 || s.rings < 2 || s.sides < 3)
+    if (s.bones < 2 || s.bones > s.lanes.size() || s.lanes[s.bones - 1] != 7 || s.rings < 2 || s.sides < 3)
         throw std::invalid_argument("Invalid probe shape");
     animation::Rig rig;
     const float step = s.height / float(s.bones);
@@ -71,11 +71,13 @@ animation::Rig makeRig(const Shape& s) {
     const auto add = [&](glm::vec3 p, glm::vec3 n, glm::vec2 uv, glm::vec3 t) {
         const float h = std::clamp(p.y / s.height, 0.f, 1.f);
         rig.vertices.push_back({p, n, uv, glm::vec4(t, 1), glm::vec4(glm::mix(s.lower, s.upper, h), 1)});
-        // Smooth overlapping weights, up to three bones per vertex in sparse slots.
-        std::array<float, 4> w{};
+        // The longer chain blends five to eight distinct joints per vertex.
+        // The original chains still blend at most four in sparse slots.
+        const float reach = s.bones == 8 ? 5.5f : 1.6f;
+        std::array<float, 8> w{};
         float sum = 0;
         for (unsigned b = 0; b < s.bones; ++b) {
-            const float d = std::max(0.f, 1 - std::abs(p.y / step - float(b)) / 1.6f);
+            const float d = std::max(0.f, 1 - std::abs(p.y / step - float(b)) / reach);
             sum += w[b] = d * d;
         }
         animation::Influence f{};
@@ -115,6 +117,13 @@ animation::Rig makeRig(const Shape& s) {
     track(Channel::translation, 0, {glm::vec4(0), {.12f * d, 0, .08f, 0}, {-.12f * d, 0, -.08f, 0}});
     track(Channel::rotation, 1, {identity, turn(28 * d, {0, 0, 1}), turn(-28 * d, {.3f, 0, 1})});
     track(Channel::scale, 1, {glm::vec4(1, 1, 1, 0), {1.35f, .8f, 1.1f, 0}, {.75f, 1.2f, .9f, 0}});
+    if (s.bones == 8) {
+        // Different transforms on both halves of each packed pair expose swapped joint indices.
+        for (unsigned b = 2; b < tip; ++b) {
+            const float angle = d * (b % 2 ? -1.f : 1.f) * (3.f + float(b));
+            track(Channel::rotation, b, {identity, turn(angle, {1, .2f, .5f}), turn(-angle, {.3f, 1, .5f})});
+        }
+    }
     track(Channel::rotation, tip, {identity, turn(-30 * d, {1, 0, .4f}), turn(30 * d, {1, 0, -.4f})});
     track(Channel::translation, tip,
           {glm::vec4(0, step, 0, 0), {.1f * d, step * 1.15f, 0, 0}, {-.1f * d, step * .85f, 0, 0}});
@@ -146,7 +155,8 @@ class Probe {
     // gpuSkinning selects Quality::skinning. There is no fallback: an unsupported
     // device or rejected setup throws. packMotion enables packed previous positions
     // and shows screen velocity (Finish::debug 2) instead of shaded colour.
-    Probe(const fs::path& shaders, bool gpuSkinning, bool packMotion, bool debug, bool direct) : motion(packMotion) {
+    Probe(const fs::path& shaders, bool gpuSkinning, bool packMotion, bool debug, bool direct, bool compact, bool pairs)
+        : motion(packMotion) {
         // Static prefix: a ground plane.
         scene.nodes = {{"Ground"}, {"Left column"}, {"Right column"}};
         scene.materials = {
@@ -161,10 +171,16 @@ class Probe {
         scene.draws.push_back({0, 0, 0, 6, {-4, 0, -3}, {4, 0, 2.5f}});
 
         // Deformation tail: 158 + 92 vertices, so the last workgroup is partial.
-        const std::array<Shape, 2> shapes{
+        std::array<Shape, 2> shapes{
             Shape{1.5f, .26f, .16f, {1, .8f}, .55f, 13, 12, 3, {0, 3, 7, 0}, {.6f, .6f, .6f}, {1, 1, 1}, 1},
             Shape{
                 1.3f, .2f, .24f, {1.3f, .6f}, .7f, 9, 10, 4, {1, 2, 5, 7}, {1, 1, 1}, {.55f, .7f, .6f}, -1}};
+        if (pairs) {
+            // Put dense weights on the actor with a nonzero palette offset. The first
+            // actor still exercises sparse lanes in the same eight-slot dispatch.
+            shapes[1].bones = 8;
+            shapes[1].lanes = {0, 4, 1, 5, 2, 6, 3, 7};
+        }
         scene.deform.firstDraw = static_cast<std::uint32_t>(scene.draws.size());
         scene.deform.firstVertex = static_cast<std::uint32_t>(scene.vertices.size());
         for (std::uint32_t k = 0; k < 2; ++k) {
@@ -198,7 +214,12 @@ class Probe {
             const std::array setup{animation::skinActor(actors[0].rig, a, actors[0].firstVertex),
                                    animation::skinActor(actors[1].rig, b, actors[1].firstVertex)};
             using Output = render::Skinning::Output;
-            skinning.emplace(scene, setup, render::Skinning::Rest::scene, direct ? Output::scene : Output::separate);
+            using Weights = render::Skinning::Weights;
+            skinning.emplace(scene, setup, render::Skinning::Rest::scene, direct ? Output::scene : Output::separate,
+                             compact || pairs ? Weights::compact : Weights::full);
+            const unsigned stride = pairs ? 48 : compact ? 32 : 64;
+            if (skinning->compactWeights() != compact || skinning->weightStride() != stride)
+                throw std::runtime_error("Probe did not select the requested skinning weight format");
         }
         const gpu::Config config{
             .width = WIDTH, .height = HEIGHT, .shaderDirectory = shaders, .canvas = "#probe", .debug = debug};
@@ -298,17 +319,19 @@ extern "C" EMSCRIPTEN_KEEPALIVE unsigned probeFrames() {
 
 namespace {
 // One mode per page load. Returns 0 and prints the reason on any failure.
-int drawFrame(int gpuSkinning, bool motion, unsigned index) try {
+int drawFrame(int flags, bool motion, unsigned index) try {
     static std::optional<Probe> probe;
     static int mode = 0;
     static bool velocity = false;
     if (!probe) {
-        probe.emplace("/shaders", gpuSkinning != 0, motion, false, gpuSkinning == 2);
-        mode = gpuSkinning;
+        const bool gpuSkinning = (flags & 3) != 0, direct = (flags & 2) != 0;
+        const bool compact = (flags & 4) != 0, pairs = (flags & 8) != 0;
+        probe.emplace("/shaders", gpuSkinning, motion, false, direct, compact, pairs);
+        mode = flags;
         velocity = motion;
-        std::cout << (mode == 2 ? "gpu direct" : mode ? "gpu" : "cpu") << (velocity ? " motion" : "") << " adapter: " << probe->adapter()
-                  << '\n';
-    } else if (mode != gpuSkinning || velocity != motion) {
+        std::cout << (gpuSkinning ? "gpu" : "cpu") << (direct ? " direct" : "") << (compact ? " compact" : "")
+                  << (pairs ? " pairs" : "") << (velocity ? " motion" : "") << " adapter: " << probe->adapter() << '\n';
+    } else if (mode != flags || velocity != motion) {
         throw std::logic_error("Reload the page to change skinning mode");
     }
     probe->draw(index);
@@ -327,9 +350,9 @@ extern "C" EMSCRIPTEN_KEEPALIVE int drawMotionProbe(int gpuSkinning, unsigned in
 }
 #else
 int main(int argc, char** argv) try {
-    constexpr auto usage = "Usage: skin-probe --out <new directory> [--motion] [--debug] [--direct]";
+    constexpr auto usage = "Usage: skin-probe --out <new directory> [--motion] [--debug] [--direct] [--compact|--pairs]";
     std::optional<fs::path> out;
-    bool debug = false, motion = false, direct = false;
+    bool debug = false, motion = false, direct = false, compact = false, pairs = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--out" && i + 1 < argc && !out)
@@ -340,10 +363,14 @@ int main(int argc, char** argv) try {
             motion = true;
         else if (arg == "--direct")
             direct = true;
+        else if (arg == "--compact")
+            compact = true;
+        else if (arg == "--pairs")
+            pairs = true;
         else
             throw std::invalid_argument(usage);
     }
-    if (!out)
+    if (!out || (compact && pairs))
         throw std::invalid_argument(usage);
     // Never mix with earlier captures.
     if (fs::exists(*out) && (!fs::is_directory(*out) || !fs::is_empty(*out)))
@@ -352,8 +379,9 @@ int main(int argc, char** argv) try {
     const auto shaders = fs::absolute(argv[0]).parent_path() / "shaders";
     for (const bool gpuSkinning : {false, true}) {
         const std::string mode = gpuSkinning ? "gpu" : "cpu";
-        Probe probe(shaders, gpuSkinning, motion, debug, direct);
-        std::cout << mode << (gpuSkinning && direct ? " direct" : "") << (motion ? " motion" : "") << " adapter: " << probe.adapter() << '\n';
+        Probe probe(shaders, gpuSkinning, motion, debug, direct, compact, pairs);
+        std::cout << mode << (gpuSkinning && direct ? " direct" : "") << (gpuSkinning && compact ? " compact" : "")
+                  << (pairs ? " pairs" : "") << (motion ? " motion" : "") << " adapter: " << probe.adapter() << '\n';
         for (unsigned i = 0; i < Probe::frames; ++i) {
             probe.draw(i);
             probe.capture(*out / (mode + "-" + std::to_string(i) + ".png"));

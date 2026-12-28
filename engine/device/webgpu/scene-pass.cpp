@@ -997,9 +997,11 @@ std::vector<TextureView> ScenePass::uploadScene(const render::Scene& scene,
     vertexCount = scene.vertices.size();
     vertexCapacity = vertices.GetSize();
     if (bakedLight) {
-        const auto stream = render::detail::bakedRange(scene, 0, vertexCount);
-        baked = buffer(BufferUsage::Vertex | BufferUsage::CopySrc, stream.size() * sizeof(render::BakedLight),
-                       stream.data());
+        gpu::detail::requireBuffer(uint64_t(vertexCount) * sizeof(render::BakedLight), limits.maxBufferSize, "Baked light");
+        baked = buffer(BufferUsage::Vertex | BufferUsage::CopySrc, vertexCount * sizeof(render::BakedLight), nullptr, "Baked light");
+        render::detail::writeBaked(scene, 0, vertexCount, [&](size_t first, std::span<const render::BakedLight> data) {
+            queue.WriteBuffer(baked, uint64_t(first) * sizeof(render::BakedLight), data.data(), data.size_bytes());
+        });
         bakedCapacity = baked.GetSize();
     }
     indexCapacity = indices.GetSize();
@@ -1165,10 +1167,10 @@ ScenePass::Growth ScenePass::edit(const render::Scene& scene, const render::Scen
                               size_t(r.count) * sizeof(Vertex));
             result.uploaded += uint64_t(r.count) * sizeof(Vertex);
             if (baked) {
-                const auto stream = render::detail::bakedRange(scene, r.first, r.count);
-                const size_t bytes = stream.size() * sizeof(render::BakedLight);
-                queue.WriteBuffer(baked, uint64_t(r.first) * sizeof(render::BakedLight), stream.data(), bytes);
-                result.uploaded += bytes;
+                render::detail::writeBaked(scene, r.first, r.count, [&](size_t first, std::span<const render::BakedLight> data) {
+                    queue.WriteBuffer(baked, uint64_t(first) * sizeof(render::BakedLight), data.data(), data.size_bytes());
+                    result.uploaded += data.size_bytes();
+                });
             }
         }
     for (const auto r : change.indices)

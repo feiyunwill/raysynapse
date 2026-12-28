@@ -72,7 +72,7 @@ Set `view.cut = true` for one frame when teleporting. Fog also starts fresh afte
 
 The grid divides the view into square tiles and depth slices. Larger tiles or fewer slices save work and memory. Doubling `fogTile` roughly quarters both. The renderer runs up to three extra passes per fogged view.
 
-Each grid cell uses eight bytes per buffer. The views share two buffers sized to the largest grid. Each view that reuses fog across frames needs two more. Resizing can make the renderer wait while replacing them. The [engineering record](engineering/how-it-works.md#volumetric-fog-and-light-shafts) covers memory and how lighting reaches each cell.
+Each grid cell uses eight bytes per buffer. The views share one integrated volume. Each view that reuses fog across frames keeps two history buffers. Direct3D 12 uses the integrated volume for temporary samples when history storage is available. Views without history share a separate sample buffer until a matching view adopts it for history. WebGPU always uses a separate shared sample buffer. Resizing can make the renderer wait while replacing buffers. The [engineering record](engineering/how-it-works.md#volumetric-fog-and-light-shafts) covers memory and how lighting reaches each cell.
 
 ## Limits
 

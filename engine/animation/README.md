@@ -18,7 +18,7 @@ In a developer shell from the directory containing `engine`, use a C++23 compile
 node engine/animation/ribbon.mjs out/ribbon.rig
 cmake -S engine -B out/pose -G Ninja -DENGINE_BUILD_ANIMATION=ON -DENGINE_BUILD_ASSETS=ON -DBUILD_TESTING=ON
 cmake --build out/pose
-ctest --test-dir out/pose -R "engine-(animation|rig)" --output-on-failure
+ctest --test-dir out/pose -R "engine-(animation|living|rig)" --output-on-failure
 ```
 
 The [ribbon](ribbon.mjs) is a double-sided green strip at Z = 0.30. Look down −Z. At time zero it spans X = ±0.27 and Y = ±0.65. At one second the top edge has moved 0.84 to the right and a morph has raised it 0.12. The middle and bottom rows stay still. It returns to rest at two seconds. CMake also generates this fixture for tests and the independent sample. Depend on `engine-animation-pack` and read its `PACK_PATH` property for the generated path. Keep fixtures and build tools out of release content.
@@ -63,7 +63,9 @@ void sampleRibbon(const std::filesystem::path& path) {
 
 - Load static geometry first. Append as many actors as needed before constructing a renderer or retaining scene storage. A failed parse throws `std::runtime_error` and leaves the scene contents intact. Browser hosts mount the same bytes in the Wasm filesystem before loading.
 - `Actor` owns the immutable rest rig and indices into the scene. The scene may move before renderer creation. Use the original scene or a copy with identical topology and ranges. Each appended rig has an independent root, materials, texture records and vertex slice. Set the root's `scene.nodes[actor.node].local` transform to place the actor and call `scene.updateWorld()` after transform changes.
-- `bind` validates the rig and allocates per-instance working buffers. Keep the rig alive at a stable address while bound. Finish growing actor vectors before binding or use stable storage. Rebind after replacing a rig. Separate players can share immutable rig data. Publish each to distinct vertex storage. Serialize changes to one scene.
+- `bind` validates the rig and gives each player its own pose, fade source and joint matrices. Keep the rig alive, immutable and at a stable address while bound. Finish growing actor vectors before binding or use stable storage. Rebind after replacing a rig. Publish each player to distinct vertex storage. Serialize changes to one scene.
+- Bind copies of one character on the same thread to let them share CPU skinning tables. Each thread keeps up to eight weak references. A match requires identical runs of normalized weights, binding indices and packed colours. Reusing an address alone cannot match. A miss builds new tables sized to the actual runs. The last player to release a table frees its arrays.
+- `bindPose` skips the CPU tables for joint or palette playback. Use `bind` again before CPU skinning. Reacquire views of the pose after either successful bind, assignment or move. A rejected rig leaves the previous binding in place.
 - `actor.skin(scene, player)` writes only that actor's vertices, updates all its draw bounds from the current pose and increments `scene.deform.revision`. Keep animated draws and vertices in the contiguous tail beginning at `firstDraw` and `firstVertex`. Upload after all actors have been sampled and before rendering. Devices track uploaded revisions independently. Refresh acceleration structures after deformation when ray tracing. Avoid publishing unchanged poses.
 - Default skinning retains vertex colour. Only opt into `actor.skin(scene, player, true)` with a matching motion shader. Vertex `COLOR.xyz` then holds the previous local position and `COLOR.w` holds the numeric RGB8 integer `r | (g << 8) | (b << 16)`. Original vertex alpha is unavailable. Use the previous rendered pose as input. On a seek or camera cut publish the new pose twice to seed zero local motion and reset the host's temporal history.
 
@@ -99,7 +101,7 @@ Use `actor.skin(scene, player)` to disable reuse. Keep calling `actor.skin(scene
 
 For a code-authored rig construct parent-first bones, bindings, rest vertices and corresponding normalized influences. Add optional sparse morphs and clips. [The arm test](tests.cpp) demonstrates construction, interpolation, layering, IK, mirrored scales, motion, cues and failure handling. Call `rig.validate(error)` for diagnostics. Check all boolean results. Do not render a failed sample.
 
-`locals()`, `joints()` and `weights()` expose views of the current pose. `player.skin(output)` takes exactly one distinct output vertex per rest vertex. `minimum()` and `maximum()` refer to the last successful skin. For a custom GPU path, `player.writePalette(matrices)` takes one `glm::mat4` per **binding**, in binding order. Each matrix is the actor-space joint transform multiplied by its inverse bind. Apply morphs before skinning. The host owns palette upload, shaders, bounds and GPU synchronization on that path.
+`locals()`, `joints()` and `weights()` expose views of the current pose. `player.skin(output)` takes exactly one distinct output vertex per rest vertex. Active morphs accumulate directly in the output before skinning. For packed motion the player saves each previous position before writing the new pose. `minimum()` and `maximum()` refer to the last successful skin. For a custom GPU path, `player.writePalette(matrices)` takes one `glm::mat4` per **binding**, in binding order. Each matrix is the actor-space joint transform multiplied by its inverse bind. Apply morphs before skinning. The host owns palette upload, shaders, bounds and GPU synchronization on that path.
 
 ## Import a model for play
 

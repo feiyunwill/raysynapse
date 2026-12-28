@@ -51,6 +51,7 @@ if (!scene.deform.record(first, count))
 
 ## Cost
 
+- **CPU players.** Binding several players to one immutable rig on the same thread lets them reuse the same tables of weights and packed colours. Each needs its own pose and output. Active shape keys use that output as temporary storage. Keep it separate from the rig and from other players. [Binding and lifetime](../engine/animation/README.md#use-it-in-another-application)
 - **History.** 136 bytes in every scene. It never allocates.
 - **Upload.** Overlapping and adjacent ranges are merged. More than `SkinUpload::MAX_RANGES` (8) ranges are joined across their smallest gaps, so a few unchanged vertices may be copied.
 - **D3D12 upload memory** grows to a power of two, capped at the complete tail. A small edit can use a small buffer even with a large [mesh stream](streaming.md). Each frame slot keeps its high-water capacity, and full uploads can still allocate the complete tail per slot.

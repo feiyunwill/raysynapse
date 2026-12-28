@@ -70,7 +70,7 @@ std::vector<Limb> fitLimbs(const Rig& rig, std::span<const std::uint32_t> triang
     Player rest;
     if (most < 1 || most > render::shade::MAX_PARTS)
         throw std::invalid_argument("Fit 1 to 16 capsules to a rig");
-    if (rig.vertices.empty() || rig.influences.size() != rig.vertices.size() || !rest.bind(rig))
+    if (rig.vertices.empty() || rig.influences.size() != rig.vertices.size() || !rest.bindPose(rig))
         throw std::invalid_argument("Fitting capsules needs a valid rig with skinned vertices");
     if (triangles.empty() || triangles.size() % 3 ||
         std::ranges::any_of(triangles, [&](std::uint32_t v) { return v >= rig.vertices.size(); }))

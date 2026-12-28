@@ -215,6 +215,20 @@ void parts() {
     expect(two.bits == (2u | 8u), "a bit for each part");
     expect(two.at[0] == 8 + 100 && two.at[1] == 0 && two.at[2] == 8 + 100 + 13 && two.bytes == 8 * (8 + 100 + 13 + 8),
            "parts follow the froxels and begin at whole elements");
+    // D3D12 binds the raw samples at this byte offset while injection reads the cloud map.
+    // The neighbour clamp consumes the samples before integration overwrites the same range.
+    expect(detail::fogSampleOffset == 8 * sizeof(std::uint32_t) * 2, "FOG_HEADER occupies eight uint2 elements");
+    bytes.fill(0);
+    const auto clouds = std::size_t(detail::AirPart::clouds);
+    bytes[clouds] = 8192;
+    for (const auto size : {glm::uvec2(1), glm::uvec2(1672, 941), glm::uvec2(3840, 2160)}) {
+        const auto samples = detail::fogVolumeBytes(detail::fogGrid(size.x, size.y, 8, 64));
+        const auto end = detail::fogSampleOffset + samples;
+        const auto sky = detail::airTable(samples, bytes);
+        expect(detail::airTable(samples, {}).bytes == end, "temporary samples fit in the integrated volume");
+        expect(8ull * sky.at[clouds] == end && sky.bytes == end + bytes[clouds],
+               "the entire cloud map follows the temporary samples");
+    }
 }
 } // namespace
 

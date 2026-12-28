@@ -15,9 +15,16 @@
 // Count heap allocations so the per-update contract can be checked.
 namespace {
 std::atomic<long long> allocations{0};
+std::atomic<std::size_t> allocatedBytes{0};
+thread_local std::size_t failAtBytes = 0;
 }
 void* operator new(std::size_t size) {
+    if (failAtBytes && size >= failAtBytes) {
+        failAtBytes = 0;
+        throw std::bad_alloc();
+    }
     ++allocations;
+    allocatedBytes += size;
     if (void* p = std::malloc(size ? size : 1))
         return p;
     throw std::bad_alloc();
@@ -425,6 +432,59 @@ void nothingToDo() {
     check(refusal([&] { face.set("happy", 1); }).find("no expressions") != std::string::npos, "And says so");
 }
 
+void playerStorage() {
+    auto rig = person();
+    auto smaller = person(), moreBones = person();
+    constexpr std::size_t count = 8192;
+    rig.vertices.resize(count, rig.vertices.front());
+    rig.influences.resize(count, rig.influences.front());
+    rig.morphs[2].deltas.push_back({count - 1, {0, 1, 0}});
+    Player a, b;
+    const auto start = allocatedBytes.load();
+    const bool first = a.bind(rig);
+    const auto once = allocatedBytes.load();
+    const bool second = b.bind(rig);
+    const auto twice = allocatedBytes.load();
+    check(first && second, "bind two players to one immutable rig");
+    // Include validation, temporary storage and all poses. A copy of the vertices
+    // alone costs 64 bytes each. A second packed colour array costs four each.
+    check(once - start < count * 8 && twice - once < count * 2, "one rigid run, shared colours and no rest copy");
+    std::cout << "CPU skin bind bytes, " << count << " rigid vertices with two shape endpoints: "
+              << once - start << " first, " << twice - once << " next\n";
+    auto left = rig.vertices, right = rig.vertices;
+    const auto before = allocations.load();
+    const auto* joints = a.joints().data();
+    const bool played = a.play(0) && a.advance(.25) && b.drive(a.locals(), a.weights()) &&
+                        a.morph("jawOpen", .8f) && a.skin(left, true) && b.skin(right, true) &&
+                        b.play(0, true, .5f) && b.advance(.1);
+    const bool noWorkBuffers = before == allocations;
+    check(played && noWorkBuffers && a.joints().data() == joints && near(left.back().position.y - right.back().position.y, .6f, .0001f),
+          "players share immutable tables and keep independent poses without frame allocations");
+    auto copy = b;
+    check(b.bindPose(rig) && !b.skin(left) && copy.skin(right) && a.skin(left), "rebinding one copy keeps the others usable");
+
+    // Refuse the new packed colours. An old run must never be used with a
+    // shorter stream, even if the caller catches the error and draws again.
+    smaller.vertices.resize(count / 2, smaller.vertices.front());
+    smaller.influences.resize(count / 2, smaller.influences.front());
+    const auto interrupted = [&](auto attempt) {
+        failAtBytes = sizeof(float) * smaller.vertices.size();
+        try {
+            attempt();
+        } catch (const std::bad_alloc&) {
+            return true;
+        }
+        failAtBytes = 0;
+        return false;
+    };
+    check(interrupted([&] { (void)a.bind(smaller); }) && a.boundTo(rig) && a.skin(left) && copy.skin(right),
+          "a failed table allocation preserves the previous binding");
+    check(a.bind(smaller) && a.skin(std::span(left).first(smaller.vertices.size())), "retry with the shorter rig");
+    moreBones.bones.resize(1024);
+    check(interrupted([&] { (void)a.bindPose(moreBones); }) && !a.bound() && !a.advance(0) && a.bind(rig) && a.skin(left),
+          "a partially resized pose stays unbound until a successful retry");
+}
+
 void costs(bool bench) {
     const Rig rig = person();
     const Limb limbs[]{{0, {0, 0, -.1f}, {0, .45f, -.1f}, .12f}, {2, {0, .05f, 0}, {0, .1f, 0}, .1f}};
@@ -459,6 +519,7 @@ int main(int argc, char** argv) {
         eyesLook();
         fewShapes();
         nothingToDo();
+        playerStorage();
         costs(argc > 1 && std::string(argv[1]) == "--bench");
         std::cout << "Swinging parts and faces pass\n";
     } catch (const std::exception& error) {

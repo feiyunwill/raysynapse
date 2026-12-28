@@ -39,13 +39,20 @@ set_property(TARGET engine-bend-shaders PROPERTY FILES "${bend}")
 # compile and ship them.
 set(skinSource "${CMAKE_CURRENT_SOURCE_DIR}/shaders/skin.slang")
 # A runtime branch in DXIL perturbs earlier pose arithmetic even when disabled.
-# Keep the original program for existing pipelines. WebGPU can share one module.
+# Keep the original program for existing pipelines. WebGPU needs one module per weight layout.
 if(EMSCRIPTEN)
     engine_shader(skin "${dir}" skin "${skinSource}" skinVertices compute -DRETAIN_POSED=1)
+    engine_shader(four "${dir}" skin-four "${skinSource}" skinVertices compute -DRETAIN_POSED=1 -DFOUR_WEIGHTS=1)
+    engine_shader(pairs "${dir}" skin-pairs "${skinSource}" skinVertices compute -DRETAIN_POSED=1 -DPAIRED_JOINTS=1)
+    list(APPEND skin "${four}" "${pairs}")
 else()
     engine_shader(skin "${dir}" skin "${skinSource}" skinVertices compute)
     engine_shader(posed "${dir}" skin-posed "${skinSource}" skinVertices compute -DRETAIN_POSED=1)
-    list(APPEND skin "${posed}")
+    engine_shader(four "${dir}" skin-four "${skinSource}" skinVertices compute -DFOUR_WEIGHTS=1)
+    engine_shader(fourPosed "${dir}" skin-four-posed "${skinSource}" skinVertices compute -DRETAIN_POSED=1 -DFOUR_WEIGHTS=1)
+    engine_shader(pairs "${dir}" skin-pairs "${skinSource}" skinVertices compute -DPAIRED_JOINTS=1)
+    engine_shader(pairsPosed "${dir}" skin-pairs-posed "${skinSource}" skinVertices compute -DRETAIN_POSED=1 -DPAIRED_JOINTS=1)
+    list(APPEND skin "${posed}" "${four}" "${fourPosed}" "${pairs}" "${pairsPosed}")
 endif()
 add_custom_target(engine-skinning-shaders DEPENDS ${skin})
 set_property(TARGET engine-skinning-shaders PROPERTY FILES "${skin}")

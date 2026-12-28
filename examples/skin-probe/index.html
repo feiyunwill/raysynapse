@@ -23,13 +23,17 @@ pre{margin:8px;white-space:pre-wrap}
   window.ready = (async () => {
     const query = new URLSearchParams(location.search);
     const cpu = query.has('cpu'), motion = query.has('motion'), direct = !cpu && query.has('direct');
+    const compact = !cpu && query.has('compact'), pairs = query.has('pairs');
+    if (pairs && query.has('compact')) throw new Error('Choose either compact or pairs');
+    // Bits 0-1 choose the GPU output. Bit 2 selects four slots. Bit 3 gives both modes the longer right chain.
+    const mode = (cpu ? 0 : direct ? 2 : 1) | (compact ? 4 : 0) | (pairs ? 8 : 0);
     if (!navigator.gpu) throw new Error('WebGPU unavailable');
     const adapter = await navigator.gpu.requestAdapter({powerPreference:'high-performance'});
     if (!adapter || adapter.info.isFallbackAdapter !== false) throw new Error('Hardware WebGPU required');
     const gpu = await adapter.requestDevice();
     gpu.addEventListener('uncapturederror', e => window.errors.push('WebGPU: ' + e.error.message));
     gpu.lost.then(info => window.errors.push('Device lost: ' + info.message));
-    const info = {mode: cpu ? 'cpu' : 'gpu', motion, direct, vendor: adapter.info.vendor, architecture: adapter.info.architecture,
+    const info = {mode: cpu ? 'cpu' : 'gpu', motion, direct, compact, pairs, vendor: adapter.info.vendor, architecture: adapter.info.architecture,
                   device: adapter.info.device, description: adapter.info.description,
                   isFallbackAdapter: adapter.info.isFallbackAdapter};
     Module.preinitializedWebGPUDevice = gpu;
@@ -54,7 +58,7 @@ pre{margin:8px;white-space:pre-wrap}
         busy = true;
         try {
           const before = stderr.length;
-          if (!drawFrame(cpu ? 0 : direct ? 2 : 1, index))
+          if (!drawFrame(mode, index))
             throw new Error(`Frame ${index} failed: ${stderr.slice(before).join(' ') || 'unknown error'}`);
           await gpu.queue.onSubmittedWorkDone();
           await new Promise(requestAnimationFrame);

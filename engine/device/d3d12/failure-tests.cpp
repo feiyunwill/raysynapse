@@ -314,7 +314,7 @@ void deferredImage() {
     }
 }
 
-void skinRetry() {
+void skinRetry(render::Skinning::Weights format) {
     render::Scene scene;
     scene.draws.resize(1);
     scene.deform = {0, 0, 0};
@@ -323,14 +323,18 @@ void skinRetry() {
     for (auto& weight : weights)
         weight.weights[0] = 1;
     const render::SkinActor actor{scene.vertices, weights, 1, 0};
-    render::Skinning setup(scene, std::span(&actor, 1), render::Skinning::Rest::scene);
+    render::Skinning setup(scene, std::span(&actor, 1), render::Skinning::Rest::scene,
+                           render::Skinning::Output::separate, format);
     SkinUpdates uploads;
     const auto plan = [&] {
         uploads.begin(); // No commit between calls simulates an abandoned command list.
         return uploads.plan(setup);
     };
-    require(plan() && plan(), "retry the first upload when no data reached the device");
+    const auto needsWeights = [&] { return uploads.needsWeights(setup, setup.vertices()); };
+    require(plan() && needsWeights() && plan() && needsWeights(),
+            "retry both streams when no data reached the device");
     uploads.committed();
+    require(!needsWeights() && uploads.needsWeights(setup, 0), "fixed weights stay valid in the same buffers only");
     require(setup.restart(0), "reset motion before drawing the uploaded character");
     require(!plan() && uploads.pieces.empty() && !plan() && uploads.pieces.empty(),
             "retrying a pose keeps the completed upload");
@@ -340,7 +344,7 @@ void skinRetry() {
     for (const auto& change : changes) {
         shape[change.first].position.x = 1;
         require(setup.reshape(0, shape, std::span(&change, 1)), "reshape one vertex");
-        require(!plan(), "a partial reshape does not upload the whole tail");
+        require(!plan() && !needsWeights(), "a partial reshape uploads only the changed rest vertices");
     }
     uploads.begin();
     uploads.committed(); // An intervening view without a pose must not adopt the abandoned changes.
@@ -354,18 +358,35 @@ void skinRetry() {
     }
     uploads.committed();
     require(!plan() && uploads.pieces.empty(), "do not replay submitted changes");
+    for (int i = 0; i < 300; ++i) {
+        shape[0].position.x += 1;
+        require(setup.reshape(0, shape), "reshape until the change history expires");
+    }
+    require(plan() && !needsWeights(), "expired history resends all rest vertices but keeps fixed weights");
     uploads.submitted.reset();
-    require(plan() && uploads.pieces.size() == 1 && uploads.pieces.front().count == 3,
-            "replacement storage needs all vertices after an abandoned copy");
+    require(plan() && needsWeights() && uploads.pieces.size() == 1 && uploads.pieces.front().count == 3,
+            "replacement storage needs both streams after an abandoned copy");
+
+    render::Skinning growing(scene);
+    const auto id = growing.add(actor);
+    SkinUpdates live;
+    (void)live.plan(growing);
+    live.committed();
+    require(growing.remove(id), "free the actor slot");
+    weights[0].joints[0] = 1;
+    const render::SkinActor other{scene.vertices, weights, 2, 0};
+    require(growing.add(other) == id && !live.plan(growing) && !live.pieces.empty() &&
+                live.needsWeights(growing, growing.vertices()),
+            "a new actor in a reused slot needs new weights");
 }
 
-void fixedSkin(render::Skinning::Output destination) {
+void fixedSkin(render::Skinning::Output destination, size_t weightBytes = 64) {
     Context context({.software = true, .follow = true});
     const auto before = context.latest();
     constexpr size_t limit = 32u << 20;
-    constexpr size_t stride = sizeof(render::Vertex) + sizeof(render::SkinInfluence);
+    const size_t stride = sizeof(render::Vertex) + weightBytes;
     const size_t split = (limit - context.reach(D3D12_HEAP_TYPE_UPLOAD)) / stride;
-    constexpr size_t count = limit / stride + 7;
+    const size_t count = limit / stride + 7;
     render::Scene scene;
     scene.draws.resize(1);
     scene.deform = {0, 0, 0};
@@ -373,8 +394,8 @@ void fixedSkin(render::Skinning::Output destination) {
     std::vector<render::SkinWeights> weights(count);
     for (size_t i = 0; i < count; ++i) {
         scene.vertices[i].position.x = float(i);
-        weights[i].weights[0] = 1;
-        weights[i].joints[0] = uint32_t(i % 5);
+        weights[i].weights[7] = 1;
+        weights[i].joints[7] = uint32_t(i % 5);
     }
     {
         render::Scene triangle;
@@ -390,8 +411,16 @@ void fixedSkin(render::Skinning::Output destination) {
         growing.follow();
         require(!SkinStorage::initial(context, growing).source, "a growing setup stays on the frame path");
     }
-    const render::SkinActor actor{scene.vertices, weights, 5, 0};
-    const render::Skinning fixed(scene, std::span(&actor, 1), render::Skinning::Rest::scene, destination);
+    if (weightBytes == 48) {
+        // Distinct counts on either side of the staging refill. The highest
+        // global joint appears in both halves of a packed word.
+        weights[split - 1] = {{65535, 3, 0, 0, 1, 0, 5, 65535}, {.23f, .11f, 0, 0, .15f, 0, .3f, .2101f}};
+        weights[split] = {{65535, 65535, 1, 0, 3, 1, 2, 4}, {.1f, .2f, .15f, .15f, .075f, .125f, .03f, .1701f}};
+    }
+    const render::SkinActor actor{scene.vertices, weights, weightBytes == 48 ? 65536u : 5u, 0};
+    using Weights = render::Skinning::Weights;
+    const render::Skinning fixed(scene, std::span(&actor, 1), render::Skinning::Rest::scene, destination,
+                                 weightBytes == 64 ? Weights::full : Weights::compact);
     ++scene.deform.revision;
     try {
         (void)SkinStorage::initial(context, fixed);
@@ -404,7 +433,8 @@ void fixedSkin(render::Skinning::Output destination) {
     require(context.latest() == before + 2 && context.finished(context.latest()), "both skin uploads completed");
     const bool direct = destination == render::Skinning::Output::scene;
     require(data.source->GetDesc().Width == fixed.rest().size_bytes() &&
-                data.influences->GetDesc().Width == fixed.influences().size_bytes() &&
+                fixed.compactWeights() == (weightBytes == 32) && fixed.weightStride() == weightBytes &&
+                data.influences->GetDesc().Width == count * weightBytes &&
                 (direct ? !data.scratch : data.scratch && data.scratch->GetDesc().Width == fixed.rest().size_bytes()),
             "fixed skin storage fits the actual count, with a separate result only when requested");
     const auto report = context.memory();
@@ -418,14 +448,26 @@ void fixedSkin(render::Skinning::Output destination) {
         list->CopyBufferRegion(result.Get(), i * stride, data.source.Get(),
                                probes[i] * sizeof(render::Vertex), sizeof(render::Vertex));
         list->CopyBufferRegion(result.Get(), i * stride + sizeof(render::Vertex), data.influences.Get(),
-                               probes[i] * sizeof(render::SkinInfluence), sizeof(render::SkinInfluence));
+                               probes[i] * weightBytes, weightBytes);
     }
     context.wait(context.submit(*list.Get()));
     const Mapping mapped(*result.Get(), {0, stride * probes.size()});
     for (size_t i = 0; i < probes.size(); ++i) {
         const auto* at = mapped.data() + i * stride;
+        const render::detail::SkinFour four{{uint32_t(probes[i] % 5)}, {1}};
+        const auto row = fixed.influence(probes[i]);
+        render::detail::SkinPairs paired;
+        const void* expected = &row;
+        if (weightBytes == 32)
+            expected = &four;
+        if (weightBytes == 48) {
+            std::memcpy(paired.weights, row.weights, sizeof(row.weights));
+            for (unsigned j = 0; j < 4; ++j)
+                paired.joints[j] = row.joints[2 * j] | (row.joints[2 * j + 1] << 16);
+            expected = &paired;
+        }
         require(!std::memcmp(at, &fixed.rest()[probes[i]], sizeof(render::Vertex)) &&
-                    !std::memcmp(at + sizeof(render::Vertex), &fixed.influences()[probes[i]], sizeof(render::SkinInfluence)),
+                    !std::memcmp(at + sizeof(render::Vertex), expected, weightBytes),
                 "both streams survived staging reuse at the boundary");
     }
     context.diagnostics();
@@ -470,9 +512,12 @@ int main() {
         memory();
         sceneUpload();
         deferredImage();
-        skinRetry();
+        skinRetry(render::Skinning::Weights::full);
+        skinRetry(render::Skinning::Weights::compact);
         fixedSkin(render::Skinning::Output::separate);
         fixedSkin(render::Skinning::Output::scene);
+        fixedSkin(render::Skinning::Output::scene, 32);
+        fixedSkin(render::Skinning::Output::scene, 48);
         messages();
         ahead();
     } catch (const std::exception& problem) {

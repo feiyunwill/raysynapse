@@ -50,6 +50,15 @@ Run this separately, only when you want to test [device loss](../../../docs/grap
 & $test $card out/removed --lose-device 2
 ```
 
+Exercise the [two compact weight layouts](../../../docs/skinning.md#share-weights) on separate runs. Use `--weight-stride 32` or `--weight-stride 48` after the cycle count for recreation or application-local removal. Omit the option for the original 64-byte layout.
+
+```powershell
+python tools/watch-recovery.py $test $card out/four --recreate 2 --weight-stride 32
+python tools/watch-recovery.py $test $card out/pairs --recreate 2 --weight-stride 48
+```
+
+Both compact fixtures bind the same weight span to two independent palettes. The 48-byte fixture has five nonzero slots. Visible vertices straddle the selected layout's upload boundary. Each run compares against an ordinary 64-byte control, checks a failed upload and replays its edits. The watchdog checks the requested stride, owned CPU row count and device payload on every rebuild. Keep the executable and watchdog at the same revision.
+
 This calls [RemoveDevice](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device5-removedevice) on the [D3D12 device shared by this process on that adapter](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-d3d12createdevice). Keep it in the standalone process. No adapter reset or driver timeout is requested. An expected `DXGI_ERROR_DEVICE_REMOVED` can appear on standard error during teardown.
 
 ### Watch for stalls
