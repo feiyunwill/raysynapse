@@ -273,6 +273,68 @@ bool fieldInstance(uint base,uint id,float3 p,float3 d,inout float distance,inou
     }
     return true;
 }
+#ifdef CONTACT_QUERY
+// The nearest triangle was a back face too close to the camera surface.
+// Keep looking on the original segment. A second query exposes every
+// triangle, so the leave test applies separately to each mesh. Do not
+// commit a hit. A tied surface must remain visible for the fallback.
+bool contactRetry(uint base,float3 p,float3 d,inout float distance,out float3 normal,out bool back,out uint id) {
+    id=miss;
+    normal=-d;
+    back=false;
+    RayDesc ray={p,.0001,d,distance};
+    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_NON_OPAQUE> q;
+    q.TraceRayInline(diffuseScene,0,1,ray);
+    float best=distance;
+    uint visits=0u;
+    while(q.Proceed()) {
+        uint candidate=gridSlot(base,q.CandidateInstanceID());
+        if(candidate>=miss-1u || ++visits>1024u) return false;
+        uint at=gridShape(base,candidate),primitive=q.CandidatePrimitiveIndex();
+        float t=q.CandidateTriangleRayT();
+        if(POSED(at) || GRID[at+31u]<=2u || primitive>=GRID[at+25u] || !(t>.0001 && t<distance)) return false;
+        uint first=GRID[at+24u]+3u*primitive;
+        uint3 index=uint3(fieldIndices[first],fieldIndices[first+1u],fieldIndices[first+2u]);
+        if(any(index>=GRID[at+27u])) return false;
+        // Recreate the centred mesh coordinates from the software tree.
+        // The hardware distance alone can move a contact across a texel.
+        SurfaceBound b=gridBound(at+28u);
+        float3 middle=gridRGB(at);
+        float3 origin=mul(q.CandidateWorldToObject3x4(),float4(middle,1.));
+        if((GRID[at+26u]&1u)!=0u) index.yz=index.zy;
+        float3 a=fieldVertices[4u*index.x].xyz-origin;
+        float3 u=(fieldVertices[4u*index.y].xyz-origin)-a;
+        float3 v=(fieldVertices[4u*index.z].xyz-origin)-a;
+        float3 face=b.world(cross(u,v));
+        float3 o=b.local(p-middle),dir=b.local(d);
+        float3 h=cross(dir,v),s=o-a,bary=cross(s,u);
+        float det=dot(u,h);
+        if(abs(det)<1.e-12) return false;
+        // Check the same three edges as triangleHit. A translation parallel
+        // to the plane can change coverage without changing the distance.
+        float3 hit=float3(dot(s,h),dot(dir,bary),dot(v,bary))/det;
+        if(!all(isfinite(hit)) || min(hit.x,hit.y)< -1.e-6 || hit.x+hit.y>1.000001 ||
+           !(hit.z>.0001 && hit.z<distance) || abs(hit.z-t)>max(.0001,t*.00001)) return false;
+        t=hit.z;
+        // A grazing ray can flip sides between spaces. Keep the original
+        // tree as the authority for that boundary and for distance ties.
+        float area=dot(face,face),side=dot(d,face);
+        if(!(area>0. && isfinite(area)) || side==0. || (side>0.)!=(det<0.) || t==LEAVE(at)) return false;
+        if(t<LEAVE(at) && side>0.) continue;
+        if(id!=miss && abs(t-best)<=max(.0001,best*.00001)) return false;
+        if(t>=best) continue;
+        best=t;
+        id=candidate;
+        normal=face*rsqrt(area);
+        back=fieldBack(GRID[at+26u],d,normal);
+    }
+    // A repeat query should encounter at least the original triangle.
+    // Leave the original distance untouched for every software retry.
+    if(visits==0u) return false;
+    distance=best;
+    return true;
+}
+#endif
 // A back hit starts inside a box or meets a one-sided triangle from behind.
 // On a two-sided triangle the normal faces the ray origin.
 uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 normal,out bool back,out uint offset) {
@@ -328,8 +390,11 @@ uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 norm
 #ifdef CONTACT_QUERY
                     // triangleHit only rejects a close *back* face. Check
                     // before fieldBack can reverse a two-sided normal.
-                    if(limit<=LEAVE(at) && dot(d,face)>=0.)
+                    if(limit<=LEAVE(at) && dot(d,face)>=0.) {
+                        uint retry;
+                        if(contactRetry(base,p,d,distance,normal,back,retry)) return retry;
                         return pointTrace(base,miss,p,d,distance,1024u,true,false,normal,back);
+                    }
 #endif
                     normal=face*rsqrt(area);
                     back=fieldBack(GRID[at+26u],d,normal);

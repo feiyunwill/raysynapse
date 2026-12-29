@@ -931,6 +931,9 @@ function renderType(typeItem, indent = '') {
     } else {
       const entries = [];
       let member = m;
+      // The adjacent Finish constants select diagnostic pictures. List
+      // them together, keeping each declaration and description intact.
+      const picture = (item) => typeItem.name === 'Finish' && item?.signature?.startsWith('static constexpr int ');
       do {
         const extra = memberExtraComment.get(member);
         const combined = extra ? (member.comment ? `${member.comment} ${extra}` : extra) : member.comment;
@@ -941,10 +944,11 @@ function renderType(typeItem, indent = '') {
         // Fitted sun shadows have two pairs of fields that are set together.
         const sunPair = { sunDistance: 'sunReach', sunCache: 'sunPoolMiB' };
         const sunFields = typeItem.name === 'Quality' && Boolean(next) && Object.hasOwn(sunPair, member.name) && sunPair[member.name] === next.name;
-        if (!sunFields && (m.kind !== 'func' || next?.kind !== 'func' || next.name !== m.name)) break;
+        if (!sunFields && !(picture(member) && picture(next)) &&
+            (m.kind !== 'func' || next?.kind !== 'func' || next.name !== m.name)) break;
         member = typeItem.members[++i];
       } while (true);
-      lines.push(`${indent}- ${entries.join('; ')}`);
+      lines.push(`${indent}- ${entries.join(picture(m) ? ' · ' : '; ')}`);
     }
   }
   return lines;

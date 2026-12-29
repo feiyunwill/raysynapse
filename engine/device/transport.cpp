@@ -2196,7 +2196,8 @@ bool sharpens(const Finish& finish) noexcept {
     return finish.sharpen > 0 && finish.debug == 0;
 }
 bool finishEnabled(const Finish& finish) noexcept {
-    return finish.filmic || finish.temperature != 0.f || finish.contrast != 1.f ||
+    return finish.filmic || finish.luminanceShoulder || finish.temperature != 0.f ||
+           finish.contrast != 1.f ||
            finish.saturation != 1.f || finish.bloom != 0.f || finish.debug != 0 || finish.defocus > 0 || finish.shutter > 0;
 }
 Constants constants(const render::FramePacket<1>& packet, const Lighting& lighting, const Effects& effects,
@@ -2229,7 +2230,7 @@ Constants constants(const render::FramePacket<1>& packet, const Lighting& lighti
             lighting.clear,
             view.jitter,
             {},
-            {f.filmic ? 1.f : 0.f, f.temperature, f.contrast, f.saturation},
+            {f.luminanceShoulder ? 2.f : f.filmic ? 1.f : 0.f, f.temperature, f.contrast, f.saturation},
             // The pyramid runs in the output pass. The resolve then adds no glow of its own.
             {pyramidBloom(f) ? 0.f : f.bloom, float(f.debug), finishMode, temporalFlags},
             {lighting.fogColor, lighting.fogDensity},

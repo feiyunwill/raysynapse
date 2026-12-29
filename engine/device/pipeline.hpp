@@ -467,6 +467,8 @@ struct Finish {
     // Extract bloom before averaging raster samples. For transparency over clear,
     // undo the accumulated coverage before the knee. Dormant when bloom is zero.
     bool coverageBloom = false;
+    // Use the luminance-based filmic curve even if filmic is false. Keeps the same neutral scale.
+    bool luminanceShoulder = false;
     // pyramid mixes 0.25 * bloom of a wide blur into the scene: lerp(scene, blur, 0.25 * bloom).
     // Requires Quality::bloomPyramid. local keeps the original filter.
     BloomFilter bloomFilter = BloomFilter::local;

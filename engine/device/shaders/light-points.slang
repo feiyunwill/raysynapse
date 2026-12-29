@@ -123,20 +123,25 @@ float skySupport(Place place,float3 axis) {
     float span=4.*depth/occlusion.up.w;
     float gap=span;
     float2 bend=0.;
+    float2 mixed=0.;
     static const int2 step[4]={int2(4,0),int2(-5,0),int2(0,4),int2(0,-5)};
     [loop] for(int j=0;j<4;++j) {
         int2 px=place.pixel+step[j];
         float4 depths=depthQuad(px);
         float rise=0.;
+        float lowest=0.;
         [unroll] for(int k=0;k<4;++k) {
             int2 at=clamp(px+int2(k&1,k>>1),int2(0),extent()-1);
             if(!isSky(depths[k])) {
                 float offset=dot(positionAt(float2(at)+.5,depths[k])-place.p,place.n);
                 gap=max(gap,abs(offset));
                 rise-=.25*offset;
+                lowest=max(lowest,-offset);
             }
         }
         bend[j>>1]+=rise;
+        // How much farther the lowest sample falls than the quad average.
+        mixed[j>>1]=max(mixed[j>>1],lowest-max(rise,0.));
     }
     // A convex ridge can turn from facing away to facing the opening
     // under a fraction of a pixel of jitter. Opposite samples cancel
@@ -145,7 +150,8 @@ float skySupport(Place place,float3 axis) {
     if(!parallelView()) axis-=place.p*(dot(axis,occlusion.forward.xyz)/max(depth,1.e-9));
     float2 projected=float2(dot(axis,occlusion.right.xyz),dot(axis,occlusion.up.xyz));
     float crest=dot(bend,projected*projected)/max(dot(projected,projected),1.e-9);
-    return min(square(span/max(gap,1.e-9)),1.-smoothstep(.5*span,span,crest));
+    float support=min(square(span/max(gap,1.e-9)),1.-smoothstep(.5*span,span,crest));
+    return support*fieldRidgeSupport(crest,span,mixed);
 }
 // The probe may see the receiver and a skylight separately while a
 // ceiling blocks the path between them. The ceiling can be off screen.
@@ -182,7 +188,7 @@ float pointSkyTransmission(uint base,Place place,float3 axis,float mean,float na
     // keeps the original distance and contributes zero new shadow.
     if(id>=miss-1u && !(aperture>=.001 && distance<reach*fieldSkyCorner)) return 1.;
     float ratio=distance/reach;
-    return min(fieldRimTransmission(rim,ratio),fieldApertureTransmission(aperture,ratio));
+    return min(fieldRimTransmission(rim,ratio),fieldApertureTransmission(aperture,ratio,mean));
 }
 // A nearby hit could itself be the source of the reflection. Check only
 // the visible depth along the mean direction and take at most half away.

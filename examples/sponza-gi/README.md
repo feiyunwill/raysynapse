@@ -68,6 +68,8 @@ To check [sky visibility](../../docs/progress.md#check-a-skylight-above-the-hori
 
 For a display comparison add `--filmic --contrast 1.25` to **both** commands with fresh directories. This changes every image, including the control. Try `1.08` for more readable dark folds. These switches expose the renderer's existing finish controls. Contrast is display-linear about 0.18 and accepts 0.5 to 2. The defaults remain `filmic` false and `contrast` 1 in the report. Keep both fixed when measuring a lighting change.
 
+To compare colour rendering, repeat one capture with `--luminance-shoulder --contrast 1.25`. Check that `filmic` and `luminanceShoulder` are true in the report. Inspect the sunlit red folds and the blue embroidery. The experimental [finish](../../docs/finish.md) leaves indirect light alone. It can make the first jittered sample after a light switch more conspicuous. Inspect route ticks 192–194 and the cut at 225. Omit `--luminance-shoulder` and keep `--filmic` for the original curve.
+
 With the current shaders, `--contact --dxr` also lets traced contact reuse the hierarchy on hardware updates. For a fallback check, copy the built player directory and omit `ambient-occlusion-point-query*.dxil` from the copy. Repeat the hardware command there using another fresh output directory. With active hardware probes, both reports should retain `hardwareProbes` and traced occlusion. The contact image can differ slightly. The [timing record](../../docs/progress.md#reuse-probe-geometry-for-contact) describes how to tell the two dispatches apart.
 
 ## Inspect the fabric

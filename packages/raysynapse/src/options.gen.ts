@@ -663,6 +663,11 @@ export interface Finish {
    */
   coverageBloom: boolean;
   /**
+   * Use the luminance-based filmic curve even if filmic is false.
+   * @defaultValue false
+   */
+  luminanceShoulder: boolean;
+  /**
    * pyramid mixes 0.25 * bloom of a wide blur into the scene: lerp(scene, blur, 0.25 * bloom).
    * Requires `Quality.bloomPyramid`. local keeps the original filter.
    * @defaultValue 'local'
@@ -3887,6 +3892,7 @@ export const structs: readonly (readonly [name: keyof Structs, fields: readonly 
     ['shutter', 'f32'],
     ['maxBlurPixels', 'f32'],
     ['coverageBloom', 'bool'],
+    ['luminanceShoulder', 'bool'],
     ['bloomFilter', 'enum', 'BloomFilter'],
     ['sharpen', 'f32'],
   ]],

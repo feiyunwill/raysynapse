@@ -173,9 +173,7 @@ Headers: `engine/device/pipeline.hpp`, `engine/device/pictures.hpp`, `engine/dev
 - `bool diffuseTextureMips = false` — Experimental.
 
 ### `engine::gpu::Finish` — Optional display-stage finishing. Defaults preserve the stock Reinhard sRGB output.
-- `static constexpr int shadedNormals = 6` — Inspect the mapped world normal in raster mode.
-- `static constexpr int albedoMip = 7` — Estimated base-colour footprint, single-frame raster.
-- `static constexpr int layers = 8` — Rasterized coverage after material discard, before depth.
+- `static constexpr int shadedNormals = 6` — Inspect the mapped world normal in raster mode. · `static constexpr int albedoMip = 7` — Estimated base-colour footprint, single-frame raster. · `static constexpr int layers = 8` — Rasterized coverage after material discard, before depth.
 - `bool filmic = false`
 - `float temperature = 0` — Normalized warm/cool white balance in [-1, 1].
 - `float contrast = 1` — Display-linear contrast about 0.18 in [0.5, 2].
@@ -188,6 +186,7 @@ Headers: `engine/device/pipeline.hpp`, `engine/device/pictures.hpp`, `engine/dev
 - `float shutter = 0` — Motion blur: how many frames of motion one streak covers, in [0, 8].
 - `float maxBlurPixels = 12` — Limit in pixels for the radius and for half a streak, in [1, 128].
 - `bool coverageBloom = false` — Extract bloom before averaging raster samples. Dormant when bloom is zero.
+- `bool luminanceShoulder = false` — Use the luminance-based filmic curve even if filmic is false.
 - `BloomFilter bloomFilter = BloomFilter::local` — pyramid mixes 0.25 * bloom of a wide blur into the scene: lerp(scene, blur, 0.25 * bloom). Requires Quality::bloomPyramid. local keeps the original filter.
 - `float sharpen = 0` — Contrast-adaptive sharpening of the finished scene in [0, 1], before bloom and the HUD. Zero turns it off. Requires Quality::outputPass.
 - `void blur(const render::LensBlur& lens)` — Takes the focus and motion blur of a camera lens, as camera::Director::frame gives them.

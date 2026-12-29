@@ -43,7 +43,7 @@ Set these fields in `fx.ambientOcclusion`. Start with `medium` for a walking cha
 
 It needs `Quality::diffuseGrid` and active probes. Keep `fx.ambientOcclusion` enabled and set `fx.indirect = 0` or `fx.diffuseLight = engine::gpu::DiffuseLight::off` to fall back to `high` in the same view. Restore `DiffuseLight::probes` and a positive indirect strength to trace again. Read `Pipeline::occlusionTraced()` after each draw to see which one ran. `radius` has no effect on rays. In the [light room](../examples/light-room/README.md) press **6** three times and look under the sphere.
 
-[Hardware probes](indirect-light.md#try-hardware-tracing-for-probes) can accelerate contact at light points on Windows. [Compare both paths](../examples/sponza-gi/README.md#compare-hardware-and-software).
+Windows [hardware probes](indirect-light.md#try-hardware-tracing-for-probes) accelerate contact with [back-face retries](progress.md#look-past-a-close-back-face). [Compare both paths](../examples/sponza-gi/README.md#compare-hardware-and-software).
 
 ### Try one rectangular light
 

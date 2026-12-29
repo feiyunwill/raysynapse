@@ -34,6 +34,43 @@ The first shadow-page run reported hits and draws but showed no difference betwe
 
 The [Khronos synchronization examples](https://docs.vulkan.org/guide/latest/synchronization_examples.html) cover the resource hazards. The [presentation guidance](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html) explains why the signal semaphore follows the acquired image. The Windows build used [Vulkan Headers 1.4.328](https://github.com/KhronosGroup/Vulkan-Headers/releases/tag/v1.4.328), source archive SHA-256 `75fe4d82d41381229ea7dea2892e3344f500fd5de62e8994f79f4979f432a261`, and the system loader. See [notices](../NOTICES.md#optional-vulkan-source-build).
 
+## Check the support for a small skylight
+
+29 December 2026 · Rendering P4.1 · Base `8bf1b9c5` · [Previous test](#check-a-skylight-above-the-horizon) · [Repeat the aisle camera](../examples/sponza-gi/README.md#compare-hardware-and-software)
+
+The upper gallery still received sky through the ceiling. At a narrow opening the same fixed fraction of light passed a blocker regardless of how many directions saw sky. At ridges, moving one jitter sample could also move the estimated surface. Keep the existing distance fade and traversal limit. Scale the shadow by the estimated chance of observing the opening at least once. The estimate uses 256 directions divided by the expected sum of squared trilinear weights, 8/27. Adjacent probes are correlated, so treat this as a heuristic. Reduce confidence when both axes cross a depth discontinuity on a convex ridge. Reuse the same sixteen depths. [DDGI](https://jcgt.org/published/0008/02/01/paper-lowres.pdf) describes visibility weighting. [XeGTAO](https://github.com/GameTechDev/XeGTAO/blob/master/Source/Rendering/Shaders/XeGTAO.hlsli) uses depth discontinuities when reconstructing normals.
+
+- Use the previous test's 960 × 540 walk, software and DXR. At tick 192 the mean absolute error in linear luminance against the diffuse reference fell from 0.003448 to 0.003295 on the 103 blocked sites. 39 improved, 45 held and 19 worsened. Mean light was 0.005573 against an estimate of 0.002303. Error for 108 open sites went from 0.012744 to 0.012731. Floor and wall controls held. At tick 160 blocked error fell 1.52%.
+- Replay every tick in 94–116, 158–200, 222–228 and 255–265 with the default display curve. Across 76 triples, no additional one-frame excursion exceeded four displayed luma codes on either path. From 165 to 192 the gallery still had 75 excess pixel steps above four codes against the original pre-aperture control, down from 85. The largest connected group fell from 15 to 11. The step at (504,128) on tick 169 remains. An alternative shorter ray left 58 steps but added a 4.79-code reversal. Changing traversal order also moved misses between surfaces.
+- The [room](../examples/kit-check/README.md) held all 40 native and 144 browser control images on a GeForce RTX 4090, driver 616.92, D3D12 and Chromium 160 WebGPU. The Sponza walk runs on Windows. The room cannot qualify the gallery on the browser. Keep the probes experimental. Next check the same ceiling with a stable surface identifier and measure both steps and reversals.
+
+## Look past a close back face
+
+29 December 2026 · Rendering P4.1 · Base `8bf1b9c5` · [Original contact path](#reuse-probe-geometry-for-contact) · [Hardware comparison](../examples/sponza-gi/README.md#compare-hardware-and-software)
+
+A ray starting inside a simplified mesh could hit its own back face. After rejecting it, contact lighting walked the whole software hierarchy. Now a second [inline query](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html) exposes the remaining triangles on that segment. Check each in the centred mesh coordinates before accepting the closest. Leave the segment unchanged for software on ties, uncertain intersections, boxes, poses or more than 1,024 candidates. This candidate count differs from a software node budget. Keep the software control for dense overlapping meshes and large world coordinates.
+
+The first version moved two channels by one code. Recomputing the distance recovered the still. Translating a triangle along its own plane then broke two CPU checks without changing the distance. Testing all three edges recovered both. The four light-shape tests include reversed order, isolated back faces and ambiguous hits. Before the skylight change the revised shader held all 105 standard route images. With the optional colour curve, one channel on tick 273 differed by one code.
+
+On the RTX 4090 above, compare the linked native 1920 × 1080 camera, filtered normals, TAA, four shadow cascades, 128 warmup frames and 160 measured frames per run. Use `--filmic --contrast 1.25` before and `--luminance-shoulder --contrast 1.25` after. The first series overlapped another player and is excluded. In reverse order, new then old, old then new, new then old, all 18 pre-timing images matched the pilots for their version. Pooled serialized GPU milliseconds for the combined changes follow.
+
+| DXR probes and contact | Median | p95 | p99 | Worst | Run medians |
+|---|---:|---:|---:|---:|---:|
+| Before | 4.298 | 5.534 | 5.942 | 6.225 | 4.290–4.307 |
+| After | 4.066 | 5.080 | 5.562 | 5.648 | 4.064–4.067 |
+
+Probes alone held at 3.131 ms. Tracked memory held at 1,231,683,584 bytes. These intervals include the camera and resolve and exclude presentation. The 3 ms target remains open. At 1,287 × 724 internally, the same output with supersampled history measured 3.066 ms. Output-only history reached 2.663 ms with p95 3.504 ms but softened embroidery and showed stronger flashes after cuts. Keep the native benchmark. Unrolling a row of direct-light taps saved 0.091 ms against a 0.1 ms target. Unrolling all 25 was slower.
+
+## Keep detail in sunlit fabric
+
+29 December 2026 · Rendering P1.1 and P4.1 · Base `8bf1b9c5` · [Choose the curve](finish.md) · [Sponza controls](../examples/sponza-gi/README.md#compare-hardware-and-software)
+
+The red cloth was dull even where the scene-linear colours nearly agreed. Changing metallic sampling had little effect. The opt-in `Finish::luminanceShoulder` keeps the neutral filmic curve, takes brightness from Rec. 709 luminance in the highlights and compresses chroma toward the available display range. The first three quarters of that range stay linear. See [Mantiuk et al.](https://www.cst.cam.ac.uk/~rkm38/pdfs/mantiuk09cctm.pdf#page=3) and [ACES colour rendering](https://docs.acescentral.com/system-components/output-transforms/technical-details/rendering-overview/). This changes the displayed image only.
+
+Against separately warmed hardware Lumen stills at the same camera and sun, mean absolute RGB8 difference at 1080p went from 8.890 to 8.124. At fixed contrast 1.25, the upper red patch went from 30.53 to 13.71 and blue from 18.06 to 15.62. Clipped pixels increased from 38 to 569. The reference differs in materials, shadow filtering and display transform. The original filmic path retained its appearance. In a separate three-run comparison of the curves alone, median time moved by less than 0.01 ms.
+
+Independent review preferred the folds in daylight and flagged the sudden light change. At (606,328) on tick 193 the brightness excursion increased from 80 to 126 codes. The first jittered sample catches a bright thread even with probes disabled. Both a broader filter and a ridge filter shifted instability to the next tick. Four scene samples reduced excursions over four codes on tick 193 from 4,630 to 1,906 in a separate trial at higher cost. Try selective extra coverage on reset next. Leave the new grade disabled by default.
+
 ## Check a skylight above the horizon
 
 29 December 2026 · P4.1 · Base `315b8339` · [Ledge test](#check-the-sky-from-the-wall) · [Capture command](../examples/sponza-gi/README.md#compare-hardware-and-software)

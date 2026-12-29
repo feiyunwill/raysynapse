@@ -62,10 +62,24 @@ float fieldAperture(float tilt,float width,float mean,float narrow,float reach,f
     confidence*=1.-smoothstep(1./128.,1./64.,mean);
     return confidence*smoothstep(4.*spacing,6.*spacing,reach);
 }
+// A jittered sample can leave a convex ridge when both axes cross
+// a discontinuity. Use the geometric mean of their depth spreads
+// and of that spread with the projected curvature. A plane and a
+// mixed quad on just one axis retain their previous support.
+float fieldRidgeSupport(float crest,float span,float2 mixed) {
+    float fold=sqrt(mixed.x*mixed.y);
+    return saturate(1.-sqrt(max(crest,0.)*fold)/max(span,1.e-9));
+}
 // Fade from the distance to the corner of a face to half a cell diagonal.
 static const float fieldSkyCorner=.8660254;
-float fieldApertureTransmission(float confidence,float relativeDistance) {
-    return 1.-.875*confidence*(1.-smoothstep(fieldSkyReach,fieldSkyCorner,relativeDistance));
+float fieldApertureTransmission(float confidence,float relativeDistance,float mean) {
+    // A probe represents 256 directions. For a uniform position in a
+    // cell the expected sum of squared trilinear weights is (2/3)^3.
+    // Approximate the chance of observing the opening at least once
+    // with a Poisson model. Correlated probes make this a heuristic.
+    const float directions=256.*1.5*1.5*1.5;
+    float support=1.-exp(-directions*mean);
+    return 1.-confidence*support*(1.-smoothstep(fieldSkyReach,fieldSkyCorner,relativeDistance));
 }
 // After a solar power increase the first few updated directions need not
 // represent the whole reflection. Ramp back in once a majority is fresh.
