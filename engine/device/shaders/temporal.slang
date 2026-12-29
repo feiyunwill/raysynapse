@@ -426,11 +426,16 @@ float3 supersample(Reconstruction r,float2 pixel) {
     // footprints cover a single 5x5 tile. Keep it packed until use. DXIL
     // folds the indices below to constants. Keep direct reads on WebGPU.
     uint2 tile[25];
+    // Depth compatibility depends on the parent surface, so all four
+    // children can share the same 25 answers, even along a silhouette.
+    uint validMask=0u;
     [ForceUnroll] for(int t=0;t<25;++t) tile[t]=uint2(0);
     [branch] if(reusable) {
         [ForceUnroll] for(int t=0;t<25;++t) {
             int2 p=clamp(int2(pixel)*2+base+int2(t%5,t/5)-1,0,int2(fine)-1);
-            tile[t]=priorDetail[first+detailIndex(p,fine)];
+            uint2 packed=priorDetail[first+detailIndex(p,fine)];
+            tile[t]=packed;
+            if(fits(r,unpackDetail(packed).w)) validMask|=1u<<t;
         }
     }
 #endif
@@ -455,14 +460,16 @@ float3 supersample(Reconstruction r,float2 pixel) {
 #ifdef WEB
                 int2 p=clamp(sub+base+step,0,int2(fine)-1);
                 float4 tap=unpackDetail(priorDetail[first+detailIndex(p,fine)]);
+                bool compatible=fits(r,tap.w);
 #else
                 // Bilinear support starts one row and one column in.
                 int index=6+i%2+i/2*5+step.x+step.y*5;
                 float4 tap=unpackDetail(tile[index]);
+                bool compatible=(validMask&(1u<<index))!=0;
 #endif
                 float2 w=1.-abs(float2(step)-fraction);
                 inner[k]=tap.rgb;
-                if(fits(r,tap.w)) {
+                if(compatible) {
                     least=min(least,tap.rgb);
                     most=max(most,tap.rgb);
                     history+=tap.rgb*(w.x*w.y);
@@ -485,11 +492,12 @@ float3 supersample(Reconstruction r,float2 pixel) {
 #ifdef WEB
                     int2 p=clamp(sub+base+step-1,0,int2(fine)-1);
                     float4 tap=unpackDetail(priorDetail[first+detailIndex(p,fine)]);
+                    whole=whole && fits(r,tap.w);
 #else
                     int index=i%2+i/2*5+step.x+step.y*5;
                     float4 tap=unpackDetail(tile[index]);
+                    whole=whole && (validMask&(1u<<index))!=0;
 #endif
-                    whole=whole && fits(r,tap.w);
                     cubic+=tap.rgb*weight;
                 }
                 if(whole) history=clamp(cubic,least,most)*support;

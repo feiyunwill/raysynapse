@@ -89,6 +89,16 @@ In each capture, check `sceneWidth` and `sceneHeight` for the actual scene viewp
 
 Try 50 for a lower resolution. Use 100 or omit `--render-percent` for native and omit `--output-history` to restore automatic history. Add `--route` to inspect camera motion and the sun switch. [Compare the measured costs](../../docs/progress.md#compare-reconstruction-costs) separately for these cases. On devices without compatible DXR, check for `probes` in place of `hardwareProbes`.
 
+### Check a lossless change
+
+Repeat the command in a second build with the same settings, naming the new directory `scaled-new`. Compare the two runs before interpreting timings.
+
+```powershell
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/scaled-new" --identical "$d/scaled"
+```
+
+Expect `identicalImages` to equal three with contact or 105 with contact and the walk. The checker compares recorded settings, sampling, poses and decoded RGBA values. Actual times and byte counts can differ. Use two different directories, the same source pack and the same capture options, including the timing count. If a frame differs, compare the named PNGs and their neighbours. Omit `--identical` for intentional changes of lighting or resolution.
+
 ## Compare nearby reflections
 
 Use this view across the aisle to see reflected light on the stone and in the curtain folds. Run the same command with the previous player and a different output directory.
