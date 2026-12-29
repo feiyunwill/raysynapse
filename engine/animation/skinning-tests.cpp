@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <stdexcept>
@@ -19,6 +20,10 @@ using render::Vertex;
 static_assert(!std::is_constructible_v<render::Skinning, render::Scene&&>);
 static_assert(!std::is_constructible_v<render::Skinning, render::Scene&&,
                                        std::span<const render::SkinActor>, render::Skinning::Rest>);
+static_assert(!std::is_constructible_v<render::Skinning, render::Scene&&,
+                                       std::span<const render::SkinActor>, render::Skinning::Rest, render::Skinning::Output>);
+static_assert(!std::is_constructible_v<render::Skinning, render::Scene&&, std::span<const render::SkinActor>,
+                                       render::Skinning::Rest, render::Skinning::Output, render::Skinning::Weights>);
 
 void require(bool ok, const char* message) {
     if (!ok)
@@ -222,12 +227,458 @@ void validation() {
     rejects([&] { (void)skinning.profile(true, 1); }, "Partial packed motion");
 }
 
-void sceneRest() {
+void fixedStorage() {
+    using render::detail::skinCapacity;
+    constexpr auto max = render::Skinning::MAX_VERTICES;
+    static_assert(skinCapacity(0, 0, false, 1024, max) == 0);
+    static_assert(skinCapacity(3, 0, false, 1024, max) == 3);
+    static_assert(skinCapacity(131073, 0, false, 1024, max) == 131073);
+    static_assert(skinCapacity(131073, 0, true, 1024, max) == 262144);
+    static_assert(skinCapacity(3, 0, true, 1024, max) == 1024);
+    static_assert(skinCapacity(100, 2048, true, 1024, max) == 2048);
+    static_assert(skinCapacity(1600, 1024, true, 1024, 1700) == 1700);
+    static_assert(skinCapacity(1800, 1024, true, 1024, 1700) == 1800);
+    static_assert(skinCapacity(96 * 513, 0, false, 0, 65536) == 96 * 513);
+    static_assert(skinCapacity(96 * 513, 0, true, 0, 60000) == 60000);
+}
+
+void destinations() {
+    using Skinning = render::Skinning;
+    using Output = Skinning::Output;
+    using Range = render::SceneEdit::Range;
+    using gpu::detail::checkSkinWrites;
+    using gpu::detail::fitsSkinOutput;
+    Fixture f;
+    const Skinning separate(f.scene, f.actors()), growing(f.scene);
+    require(separate.output() == Output::separate && growing.output() == Output::separate &&
+                !fitsSkinOutput(nullptr, 16, 4096) && !fitsSkinOutput(&separate, 16, 4096) &&
+                !fitsSkinOutput(&growing, 16, 4096), "Direct skinning is opt-in and fixed");
+    rejects([&] { Skinning wrong(f.scene, f.actors(), Skinning::Rest::copy, Output(3)); }, "Unknown skin output");
+    Skinning fixed(f.scene, f.actors(), Skinning::Rest::copy, Output::scene);
+    const auto bytes = fixed.vertices() * sizeof(Vertex);
+    require(fitsSkinOutput(&fixed, 16, bytes) && !fitsSkinOutput(&fixed, 256, bytes) &&
+                !fitsSkinOutput(&fixed, 16, bytes - 1) && !fitsSkinOutput(&fixed, 0, bytes),
+            "One prefix vertex fits a 16-byte alignment, and the bound range must cover the whole tail");
+    const std::array<Range, 2> prefix{{{0, 1}, {2, 0}}};
+    checkSkinWrites(&fixed, prefix);
+    for (const auto range : {Range{0, 2}, Range{1, 1}, Range{UINT32_MAX, 2}}) {
+        checkSkinWrites(&separate, {&range, 1});
+        checkSkinWrites(&growing, {&range, 1});
+        rejects([&] { checkSkinWrites(&fixed, {&range, 1}); }, "A vertex upload would overwrite the last pose");
+    }
+    fixed.associate(f.scene);
+    checkSkinWrites(&fixed, prefix);
+    require(fixed.output() == Output::scene && !fixed.borrowsRest(), "Output ownership is independent of CPU rest data");
+    Fixture aligned;
+    gpu::detail::checkSkinSource(aligned.scene, nullptr, true);
+    rejects([&] { gpu::detail::checkSkinSource(aligned.scene, &fixed, false); }, "Foreign tail before upload");
+    rejects([&] { gpu::detail::checkSkinSource(f.scene, &fixed, true); }, "Conflicting deformation before upload");
+    gpu::detail::checkSkinSource(f.scene, &fixed, false);
+    aligned.scene.vertices.insert(aligned.scene.vertices.begin(), 3, vertex({0, 0, 0}, 0));
+    aligned.scene.deform.firstVertex += 3;
+    auto actors = aligned.actors();
+    for (auto& actor : actors)
+        actor.firstVertex += 3;
+    Skinning posed(aligned.scene, actors, Skinning::Rest::scene, Output::scene);
+    require(fitsSkinOutput(&posed, 256, bytes), "Four prefix vertices align the storage range without binding the prefix");
+}
+
+void checkPairs(const std::byte* bytes, std::span<const render::SkinInfluence> source) {
+    for (const auto& row : source) {
+        render::detail::SkinPairs packed;
+        std::memcpy(&packed, bytes, sizeof(packed));
+        for (unsigned j = 0; j < 4; ++j)
+            require((packed.joints[j] & 0xffffu) == row.joints[2 * j] &&
+                        (packed.joints[j] >> 16) == row.joints[2 * j + 1],
+                    "Each pair decodes in slot order including inactive palette offsets");
+        require(!std::memcmp(packed.weights, row.weights, sizeof(row.weights)),
+                "Eight normalized floats keep every bit and their original slots");
+        bytes += sizeof(packed);
+    }
+}
+
+void compactWeights(render::Skinning::Output destination) {
+    using Skin = render::Skinning;
+    using Weights = Skin::Weights;
+    using render::detail::writeSkinWeights;
+    using render::detail::SkinFour;
+    Fixture f;
+    // Four active slots, including a duplicate joint and an inactive sentinel.
+    // The setup normalizes the small excess before either upload.
+    f.wb.back() = {{UINT32_MAX, 1, 0, 0, 1, 0, 0, 1}, {0, .13f, 0, .17f, .29f, 0, 0, .4101f}};
+    const auto actors = f.actors();
+    rejects([&] { Skin bad(f.scene, actors, Skin::Rest::scene, destination, Weights(9)); }, "Unknown weight format");
+    const Skin legacy(f.scene, actors), growing(f.scene);
+    Skin small(f.scene, actors, Skin::Rest::scene, destination, Weights::compact);
+    require(!legacy.compactWeights() && !growing.compactWeights() && growing.weightStride() == 64 &&
+                legacy.vertices() * legacy.weightStride() == 1088 &&
+                small.compactWeights() && small.vertices() * small.weightStride() == 544,
+            "17 fixed vertices need 544 instead of 1088 GPU weight bytes");
+    const auto original = small.influences();
+    require(original.size_bytes() == 1088 &&
+                !std::memcmp(original.data(), legacy.influences().data(), original.size_bytes()),
+            "Compaction leaves the public CPU slots intact");
+    std::array<SkinFour, 17> packed{};
+    const auto bytes = std::as_writable_bytes(std::span(packed));
+    writeSkinWeights(bytes.data(), small, 0, 13);
+    writeSkinWeights(bytes.data() + 13 * sizeof(SkinFour), small, 13, 4);
+    for (size_t i = 0; i < original.size(); ++i) {
+        const auto& src = original[i];
+        unsigned slot = 0;
+        for (unsigned j = 0; j < 8; ++j)
+            if (src.weights[j]) {
+                require(slot < 4 && packed[i].joints[slot] == src.joints[j] &&
+                            !std::memcmp(&packed[i].weights[slot], &src.weights[j], sizeof(float)),
+                        "Sparse slots preserve order, global joint numbers and every weight bit");
+                ++slot;
+            }
+        for (; slot < 4; ++slot)
+            require(!packed[i].joints[slot] && !packed[i].weights[slot], "Unused compact slots are zero");
+    }
+    require(small.show(1, false) && small.show(1) && small.reshape(1, actors[1].rest), "Restart and reshape");
+    std::array<SkinFour, 17> again{};
+    writeSkinWeights(std::as_writable_bytes(std::span(again)).data(), small, 0, 17);
+    require(small.compactWeights() && original.data() == small.influences().data() &&
+                !std::memcmp(packed.data(), again.data(), sizeof(packed)),
+            "Recreating the upload after a shape change gives identical weights");
+    for (const bool eight : {false, true}) {
+        auto list = actors;
+        if (eight)
+            list.front().joints = uint32_t(Skin::MAX_JOINTS) - list.back().joints;
+        f.wb.back() = {{1, 1, 0, 1, 1, 0, 0, 1}, {.1f, .2f, .15f, .15f, .4001f}};
+        if (eight)
+            f.wb.back().weights = {.1f, .2f, .15f, .15f, .075f, .125f, .03f, .1701f};
+        const Skin full(f.scene, list, Skin::Rest::scene, destination);
+        const Skin paired(f.scene, list, Skin::Rest::copy, destination, Weights::compact);
+        require(!paired.compactWeights() && paired.weightStride() == 48 && full.weightStride() == 64 &&
+                    paired.vertices() * paired.weightStride() == 816, "Five or eight weights fit 48 bytes per vertex");
+        std::array<std::byte, 17 * sizeof(render::SkinInfluence)> uploaded{};
+        writeSkinWeights(uploaded.data(), full, 0, 17);
+        require(!std::memcmp(uploaded.data(), full.influences().data(), uploaded.size()), "The default uploads 64-byte rows");
+        uploaded.fill(std::byte{0xab});
+        writeSkinWeights(uploaded.data(), paired, 0, 13);
+        writeSkinWeights(uploaded.data() + 13 * 48, paired, 13, 4);
+        checkPairs(uploaded.data(), full.influences());
+        require(uploaded[816] == std::byte{0xab}, "Pair packing stops at the last weight");
+        if (eight) {
+            render::detail::SkinPairs last;
+            std::memcpy(&last, uploaded.data() + 16 * 48, sizeof(last));
+            require(last.joints[0] == UINT32_MAX && last.joints[3] == 0xfffffffeu,
+                    "Global joint 65535 fits either half of a pair");
+        }
+    }
+}
+
+void sharedWeights(unsigned stride) {
+    using Skin = render::Skinning;
+    const bool fifth = stride != 32;
+    const auto format = stride == 64 ? Skin::Weights::shared : Skin::Weights::compact;
+    constexpr uint32_t copies = 32, count = 1024, joints = 5;
+    render::Scene scene;
+    scene.vertices.assign(1 + copies * count, vertex({0, 0, 0}, 0));
+    scene.draws.resize(1 + copies);
+    scene.deform = {1, 1, 0};
+    std::vector<render::SkinWeights> source(count);
+    for (auto& row : source)
+        row.weights[7] = 1, row.joints[7] = 4;
+    source[0] = {{1, UINT32_MAX, 4, 0, UINT32_MAX, 3, UINT32_MAX, 2},
+                 {.125f, 0, .25f, fifth ? .125f : 0.f, 0, .25f, 0, fifth ? .25f : .375f}};
+    std::vector<render::SkinActor> actors;
+    for (uint32_t i = 0; i < copies; ++i) {
+        const auto first = 1 + i * count;
+        actors.push_back({std::span(scene.vertices).subspan(first, count), source, joints, first});
+    }
+    const Skin legacy(scene, actors, Skin::Rest::scene);
+    Skin shared(scene, actors, Skin::Rest::scene, Skin::Output::scene, format);
+    require(!legacy.sharedWeights() && legacy.weightRows() == copies * count &&
+                shared.sharedWeights() && shared.weightRows() == count && shared.compactWeights() == !fifth &&
+                shared.weightStride() == stride,
+            "One CPU weight span serves all 32 actors even when the GPU needs eight slots");
+    const auto flat = legacy.influences();
+    for (uint32_t i = 0; i < copies; ++i) {
+        std::array<glm::mat4, joints> palette;
+        palette.fill(translation({float(i), 0, 0}));
+        const auto row = shared.influence(i * count);
+        require(shared.setPalette(i, palette) && shared.firstJoint(i) == i * joints &&
+                    !std::memcmp(&row, &flat[i * count], sizeof(row)), "Each actor uses its own palette base");
+    }
+    // Start inside a repeat and end in the last one, before requesting a flat inspection copy.
+    constexpr auto first = (copies - 1) * count - 1;
+    std::array<std::byte, 3 * sizeof(render::SkinInfluence)> batch{};
+    render::detail::writeSkinWeights(batch.data(), shared, first, 3);
+    if (stride == 64) {
+        require(!std::memcmp(batch.data(), flat.data() + first, batch.size()),
+                "Full-width expansion preserves all eight slots across repeated actors");
+    } else if (fifth) {
+        checkPairs(batch.data(), flat.subspan(first, 3));
+    } else {
+        constexpr auto base = (copies - 1) * joints;
+        const render::detail::SkinFour expected[]{{{base - joints + 4}, {1}},
+                                                   {{base + 1, base + 4, base + 3, base + 2}, {.125f, .25f, .25f, .375f}},
+                                                   {{base + 4}, {1}}};
+        require(!std::memcmp(batch.data(), expected, sizeof(expected)), "Compact upload crosses the palette boundary");
+    }
+    std::vector<Vertex> shape(count, scene.vertices[1]);
+    shape[0].position.y = 2;
+    require(shared.reshape(copies - 1, shape), "Reshape only the last copy");
+    std::vector<float> rows(shared.joints() * Skin::JOINT_FLOATS);
+    std::vector<Vertex> posed(shared.vertices());
+    shared.pack(rows);
+    shared.reference(rows, {}, false, posed);
+    require(close(posed[first].position, {30, 0, 0}) && close(posed[first + 1].position, {31, 2, 0}) &&
+                close(posed.front().position, {0, 0, 0}), "Shared weights keep shapes and transforms independent");
+    const auto decoded = shared.influences();
+    require(decoded.size() == flat.size() && !std::memcmp(decoded.data(), flat.data(), flat.size_bytes()) &&
+                shared.weightRows() == count, "Inspection expands all global slots without changing the owned row count");
+    std::printf("CPU weight rows (%zu GPU bytes/vertex) %zu -> %zu bytes\n", shared.weightStride(),
+                legacy.weightRows() * sizeof(render::SkinInfluence), shared.weightRows() * sizeof(render::SkinInfluence));
+    auto other = source;
+    other[0].joints[0] = 3;
+    actors[0].weights = other;
+    const Skin mixed(scene, actors, Skin::Rest::scene, Skin::Output::scene, format);
+    require(mixed.weightRows() == 2 * count && mixed.influence(0).joints[0] == 3 &&
+                mixed.influence(first + 1).joints[0] == (copies - 1) * joints + 1,
+            "A distinct first span keeps its own weights and later repeats rebase from a nonzero palette");
+    actors.back().joints = joints - 1;
+    rejects([&] { Skin invalid(scene, actors, Skin::Rest::scene, Skin::Output::scene, format); },
+            "Reusing weights must validate every actor's joint count");
+}
+
+// A, B, A, C, B. The last unique block starts after a repeat. The last
+// repeat borrows an actor whose palette already starts above zero.
+void storedWeights(unsigned stride) {
+    using Skin = render::Skinning;
+    const bool fifth = stride != 32;
+    const auto format = stride == 64 ? Skin::Weights::shared : Skin::Weights::compact;
+    using render::SkinRun;
+    using render::detail::visitSkinBlocks;
+    using render::detail::writeStoredSkinWeights;
+    constexpr uint32_t first[]{0, 3, 7, 10, 11, 15}, stored[]{0, 3, 0, 7, 3}, shift[]{0, 0, 11, 0, 13};
+    constexpr uint32_t joints[]{5, 6, 5, 2, 6}, count = 15;
+    render::Scene scene;
+    scene.vertices.assign(4 + count, vertex({0, 0, 0}, 0));
+    scene.draws.resize(6);
+    scene.deform = {1, 4};
+    std::array<render::SkinWeights, 8> source{};
+    for (uint32_t i = 0; i < source.size(); ++i)
+        source[i].weights[7] = 1, source[i].joints[7] = i == 7 ? 1 : i % 5;
+    source[3] = {{1, 0, 4, 0, 2, 3, 0, 5}, {.125f, 0, .25f, 0, fifth ? .125f : 0.f, .25f, 0, fifth ? .25f : .375f}};
+    std::array<render::SkinActor, 5> actors{};
+    for (uint32_t i = 0; i < actors.size(); ++i) {
+        const auto n = first[i + 1] - first[i];
+        actors[i] = {std::span(scene.vertices).subspan(4 + first[i], n), std::span(source).subspan(stored[i], n),
+                     joints[i], 4 + first[i]};
+    }
+    const Skin shared(scene, actors, Skin::Rest::scene, Skin::Output::scene, format);
+    const Skin full(scene, actors);
+    require(shared.weightRows() == source.size() && shared.weightStride() == stride, "One upload per distinct span");
+    std::array<std::byte, 8 * 64 + 1> bytes;
+    bytes.fill(std::byte{0xab});
+    writeStoredSkinWeights(bytes.data(), shared, 0, 2);
+    writeStoredSkinWeights(bytes.data() + 2 * stride, shared, 2, 6);
+    require(bytes[8 * stride] == std::byte{0xab}, "Stored uploads stop after the last row");
+
+    // Check each possible clipped run against independent, unshared global indices.
+    for (uint32_t start = 0; start <= count; ++start) {
+        for (auto end = start; end <= count; ++end) {
+            if (stride == 64 && start != end) {
+                std::array<std::byte, count * 64 + 1> expanded;
+                expanded.fill(std::byte{0xab});
+                render::detail::writeSkinWeights(expanded.data(), shared, start, end - start);
+                const auto ref = full.influences().subspan(start, end - start);
+                require(!std::memcmp(expanded.data(), ref.data(), ref.size_bytes()) &&
+                            expanded[ref.size_bytes()] == std::byte{0xab},
+                        "A clipped WebGPU upload matches the unshared 64-byte stream");
+            }
+            uint32_t at = start;
+            visitSkinBlocks(shared, {start, end - start}, [&](SkinRun piece, uint32_t row, uint32_t base) {
+                require(piece.first == at && at < end, "Nonempty pieces in tail order");
+                uint32_t actor = 0;
+                while (first[actor + 1] <= at)
+                    ++actor;
+                require(piece.count == std::min(first[actor + 1], end) - at &&
+                            row == stored[actor] + at - first[actor] && base == shift[actor],
+                        "Clip storage and preserve the original actor's palette offset");
+                for (uint32_t k = 0; k < piece.count; ++k) {
+                    const auto* data = bytes.data() + (row + k) * stride;
+                    const auto ref = full.influence(at + k);
+                    if (stride == 64) {
+                        render::SkinInfluence packed;
+                        std::memcpy(&packed, data, sizeof(packed));
+                        for (auto& joint : packed.joints)
+                            joint += base;
+                        require(!std::memcmp(&packed, &ref, sizeof(packed)),
+                                "Rebasing the stored palette preserves all eight uncompressed slots");
+                    } else if (fifth) {
+                        render::detail::SkinPairs packed;
+                        std::memcpy(&packed, data, sizeof(packed));
+                        for (unsigned j = 0; j < 8; ++j) {
+                            const auto joint = (packed.joints[j / 2] >> (16 * (j % 2))) & 0xffffu;
+                            require(joint + base == ref.joints[j] && packed.weights[j] == ref.weights[j],
+                                    "Paired palette lookup matches expanded weights");
+                        }
+                    } else {
+                        render::detail::SkinFour packed;
+                        std::memcpy(&packed, data, sizeof(packed));
+                        unsigned slot = 0;
+                        for (unsigned j = 0; j < 8; ++j)
+                            if (ref.weights[j] > 0) {
+                                require(slot < 4 && packed.joints[slot] + base == ref.joints[j] &&
+                                            packed.weights[slot] == ref.weights[j],
+                                        "Four-slot palette lookup matches expanded weights");
+                                ++slot;
+                            }
+                    }
+                }
+                at += piece.count;
+            });
+            require(at == end, "Every requested vertex reached exactly once");
+        }
+    }
+
+    // Distinct backing spans and the default full layout need no split, even across actors.
+    auto other = source;
+    actors[2].weights = std::span(other).first(3);
+    actors[4].weights = std::span(other).subspan(3, 4);
+    const Skin unique(scene, actors, Skin::Rest::copy, Skin::Output::separate, format);
+    for (const auto* skin : {&unique, &full}) {
+        unsigned visits = 0;
+        visitSkinBlocks(*skin, {2, 11}, [&](SkinRun piece, uint32_t row, uint32_t base) {
+            ++visits;
+            require(piece == SkinRun{2, 11} && row == 2 && !base, "Flat upload preserves the entire run");
+        });
+        require(visits == 1 && !skin->sharedWeights(), "One dispatch for flat weights");
+        std::array<std::byte, count * 64> direct{}, expanded{};
+        writeStoredSkinWeights(direct.data(), *skin, 2, 11);
+        render::detail::writeSkinWeights(expanded.data(), *skin, 2, 11);
+        require(direct == expanded, "Stored and expanded bytes agree for flat weights");
+    }
+    const auto rejectsRange = [](const auto& operation) {
+        try {
+            operation();
+        } catch (const std::out_of_range&) {
+            return;
+        }
+        throw std::runtime_error("Accepted a weight range outside its coordinate space");
+    };
+    writeStoredSkinWeights(nullptr, shared, 8, 0);
+    rejectsRange([&] { writeStoredSkinWeights(bytes.data(), shared, 7, 2); });
+    rejectsRange([&] { writeStoredSkinWeights(bytes.data(), shared, 1, std::numeric_limits<size_t>::max()); });
+    const auto unexpected = [](SkinRun, uint32_t, uint32_t) { throw std::runtime_error("Partial visit of invalid range"); };
+    rejectsRange([&] { visitSkinBlocks(shared, {count - 1, 2}, unexpected); });
+    rejectsRange([&] { visitSkinBlocks(shared, {UINT32_MAX, 2}, unexpected); });
+}
+
+// Compare every clipped stored range, including the empty ranges at both ends.
+void restRanges(const render::Skinning& skin, std::span<const Vertex> expected) {
+    using render::detail::writeStoredSkinRest;
+    require(skin.restRows() == expected.size(), "Stored rest count");
+    std::vector<std::byte> bytes(expected.size_bytes() + 1);
+    for (size_t first = 0; first <= expected.size(); ++first) {
+        for (size_t n = 0; n <= expected.size() - first; ++n) {
+            const auto part = expected.subspan(first, n);
+            std::ranges::fill(bytes, std::byte{0xab});
+            writeStoredSkinRest(n ? bytes.data() : nullptr, skin, first, n);
+            require((!n || !std::memcmp(bytes.data(), part.data(), part.size_bytes())) &&
+                        bytes[part.size_bytes()] == std::byte{0xab},
+                    "Gather exactly the requested rest rows");
+        }
+    }
+    const auto outside = [&](size_t first, size_t count) {
+        try {
+            writeStoredSkinRest(bytes.data(), skin, first, count);
+        } catch (const std::out_of_range&) {
+            return;
+        }
+        throw std::runtime_error("Accepted rest range outside stored rows");
+    };
+    outside(expected.size(), 1);
+    outside(expected.size() + 1, 0);
+    outside(1, std::numeric_limits<size_t>::max());
+    outside(std::numeric_limits<size_t>::max(), 2);
+}
+
+void fixedScene(unsigned stride) {
+    using Skin = render::Skinning;
+    const auto format = stride == 64 ? Skin::Weights::shared : Skin::Weights::compact;
+    using Order = std::array<unsigned, 5>;
+    const auto exercise = [&](Order order, bool mismatch) {
+        render::Scene scene;
+        scene.vertices.assign(4, vertex({0, 0, 0}, 0));
+        scene.draws.resize(6);
+        scene.deform = {1, 4};
+        constexpr unsigned lengths[]{3, 5, 2, 4, 1};
+        std::array<std::array<render::SkinWeights, 5>, 5> weights{};
+        std::array<render::SkinActor, 5> actors{};
+        std::array<bool, 5> seen{};
+        std::vector<Vertex> originals;
+        for (unsigned i = 0; i < order.size(); ++i) {
+            const auto id = order[i];
+            auto& actor = actors[i];
+            actor.firstVertex = uint32_t(scene.vertices.size());
+            actor.joints = 5;
+            actor.weights = std::span(weights[id]).first(lengths[id]);
+            for (unsigned k = 0; k < lengths[id]; ++k) {
+                weights[id][k] = {{0, 1, 2, 3, 4}, {.25f, .25f, .25f, .125f, .125f}};
+                if (stride == 32)
+                    weights[id][k].weights = {.25f, .25f, .25f, .25f};
+                scene.vertices.push_back(vertex({float(id), float(k), 0}, .25f));
+                if (!seen[id])
+                    originals.push_back(scene.vertices.back());
+            }
+            seen[id] = true;
+        }
+        if (mismatch)
+            scene.vertices.back().uv.x += .125f; // Equal positions alone do not suffice.
+        for (auto& actor : actors)
+            actor.rest = std::span(scene.vertices).subspan(actor.firstVertex, actor.weights.size());
+        if (order[2] == order[0])
+            actors[2].rest = actors[0].rest; // One repeat shares a pointer. Others share only bytes.
+        const auto expanded = std::vector<Vertex>(scene.vertices.begin() + 4, scene.vertices.end());
+        Skin fixed(scene, actors, Skin::Rest::fixedScene, Skin::Output::scene, format);
+        require(fixed.fixedRest() && fixed.borrowsRest() && fixed.weightRows() == originals.size() &&
+                    fixed.weightStride() == stride && fixed.rest().size() == expanded.size(),
+                "Fixed rest remains borrowed even when sharing is unavailable");
+        Skin flexible(scene, actors, Skin::Rest::scene, Skin::Output::separate, format);
+        require(!flexible.fixedRest() && flexible.reshape(0, actors[0].rest) && !flexible.borrowsRest(),
+                "Ordinary borrowed shapes still detach on reshape");
+        restRanges(flexible, expanded);
+
+        const auto layout = fixed.layout();
+        const auto refuse = [&](const auto& operation) {
+            try {
+                operation();
+            } catch (const std::logic_error&) {
+                require(fixed.layout() == layout && fixed.borrowsRest(), "Rejected reshape kept its binding and layout");
+                return;
+            }
+            throw std::runtime_error("Accepted a change to fixed rest");
+        };
+        refuse([&] { (void)fixed.reshape(0, actors[0].rest); });
+        const render::SkinRun one{0, 1};
+        refuse([&] { (void)fixed.reshape(2, actors[2].rest, std::span(&one, 1)); });
+        require(!fixed.reshape(actors.size(), {}), "Unknown actor stays a no-op");
+        scene.vertices.reserve(scene.vertices.capacity() + 1);
+        require(fixed.rest().data() == scene.vertices.data() + 4 &&
+                    !std::memcmp(fixed.rest().data(), expanded.data(), fixed.rest().size_bytes()),
+                "Expanded WebGPU rest follows the current scene storage");
+        restRanges(fixed, mismatch ? expanded : originals);
+        ++scene.deform.revision;
+        std::array<std::byte, sizeof(Vertex)> data{};
+        rejects([&] { render::detail::writeStoredSkinRest(data.data(), fixed, 0, 1); }, "Stale rest after revision");
+    };
+    exercise({0, 1, 2, 3, 4}, false);
+    exercise({0, 0, 0, 0, 0}, false);
+    exercise({0, 1, 0, 2, 1}, false);
+    exercise({0, 1, 0, 2, 1}, true);
+}
+
+void sceneRest(engine::render::Skinning::Output destination) {
     using Skinning = render::Skinning;
     Fixture f;
     auto& scene = f.scene;
     Skinning copy(scene, f.actors());
-    Skinning skin(scene, f.actors(), Skinning::Rest::scene);
+    Skinning skin(scene, f.actors(), Skinning::Rest::scene, destination);
     require(!copy.borrowsRest() && skin.borrowsRest() && skin.vertices() == copy.vertices(),
             "Borrowing is opt-in");
     require(copy.rest().data() != scene.vertices.data() + 1 && skin.rest().data() == scene.vertices.data() + 1,
@@ -270,7 +721,8 @@ void sceneRest() {
     const auto layout = skin.layout();
     rejects([&] { skin.reshape(1, std::span(shape).first(1)); }, "Refuse an invalid shape");
     require(skin.borrowsRest() && skin.layout() == layout, "A rejected reshape leaves the setup borrowed");
-    require(skin.reshape(1, shape, std::span(&run, 1)) && !skin.borrowsRest(), "First reshape detaches");
+    require(skin.reshape(1, shape, std::span(&run, 1)) && !skin.borrowsRest() && skin.output() == destination,
+            "First reshape detaches and keeps the GPU output choice");
     const auto at = skin.firstVertex(1) + 1;
     require(scene.vertices[at].position == old && skin.rest()[at - 1].position == shape[1].position &&
                 skin.rest().front().position == copy.rest().front().position,
@@ -553,7 +1005,7 @@ void hiding() {
 }
 
 // Only the vertices that a frame reads are posed, and motion stays that of the last frame.
-void parts() {
+void parts(render::Skinning::Output destination) {
     using Runs = std::vector<render::SkinRun>;
     Runs in, out;
     render::SkinNeed::split(Runs{{0, 10}, {20, 5}}, Runs{{2, 3}, {8, 14}}, &in, &out);
@@ -568,7 +1020,7 @@ void parts() {
     require(joined == Runs{{0, 12}}, "A narrow gap is posed with them");
 
     Fixture f;
-    render::Skinning skinning(f.scene, f.actors());
+    render::Skinning skinning(f.scene, f.actors(), render::Skinning::Rest::copy, destination);
     const auto still = skinning.profile(false), motion = skinning.profile(true);
     const auto size = std::uint32_t(skinning.vertices()), first = std::uint32_t(skinning.vertices(0));
     const auto runs = [](const render::SkinHistory::Plan& plan) { return Runs(plan.runs.begin(), plan.runs.end()); };
@@ -999,7 +1451,20 @@ void growth() {
 
 int main() try {
     validation();
-    sceneRest();
+    fixedStorage();
+    destinations();
+    engine::render::Scene empty;
+    restRanges(engine::render::Skinning(empty), {});
+    for (unsigned stride : {32u, 48u, 64u}) {
+        sharedWeights(stride);
+        storedWeights(stride);
+        fixedScene(stride);
+    }
+    for (const auto output : {engine::render::Skinning::Output::separate, engine::render::Skinning::Output::scene}) {
+        compactWeights(output);
+        sceneRest(output);
+        parts(output);
+    }
     equivalence(render::Skinning::Rest::copy);
     equivalence(render::Skinning::Rest::scene);
     morphs();
@@ -1007,7 +1472,6 @@ int main() try {
     history();
     growth();
     hiding();
-    parts();
     shapes();
     reading();
     arriving();

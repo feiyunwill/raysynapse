@@ -130,6 +130,142 @@ The cluster staging unit control had created DXIL fixtures for Vulkan. After add
 
 The Android example now packages the actual target manifest including material markers. Windows mock checks covered switching profiles, missing inputs and preserving unrelated cache files. They do not prove an Android build. Test the Gradle project and rotation, suspension and sustained play on a phone. Keep these paths experimental pending device and independent host checks.
 
+## Protect thin edges after reconstruction
+
+29 December 2026 · Rendering P1.4 and P4.1 · Private benchmark on the [small opening](#blend-sky-under-small-openings) shaders in `e170db0d` · [Public 67% control](../examples/sponza-gi/README.md#check-a-lossless-change)
+
+**Decision.** Leave the learned filter and 62% scale out of the standard renderer. A small network helped recover stonework and curtain edges at lower resolution. Its input was the displayed picture. It cannot repair an incorrect probe value. The room and the first bright frame still need work.
+
+**Reconstruction.** Compare adjacent samples horizontally and vertically. A thin line can vanish under jitter even with motion at zero. Store the two neighborhood averages, raw brightness and filtered brightness in 32 bits per pixel. Use a stronger hold only with local motion support and an unchanged camera. Ignoring camera movement introduced 89 severe pixel excursions in the moving room. In the revised test the count was zero. Keep light and camera resets independent.
+
+**Rejection test.** Measure how far the middle luma of three frames falls outside the interval between its neighbors. A new severe event exceeds 16 display codes where the unfiltered version at the same scale stays within four. Restrict changes to the interval between zero and the raw brightness change, extended by ten codes in each direction, when reusing stationary history. This reduced new severe events to zero from 37 at 67% and 39 at 62%, over 53 stationary and 52 recovery samples in Sponza. A second version tracking two slope directions also passed at 67% but gave higher still error. These are counts on fixed poses. They exclude the lighting switches themselves and say little about moving occluders.
+
+- Use the earlier 960 × 540 walk, 177 captured positions, the same display settings and native as the reconstruction target. At 67% the mean absolute RGB error on 38 moving samples fell from 3.930 to 3.530 and stationary reversals above four codes fell from 303 to 94 per frame. The worst stationary reversal fell from 165 to 76. At 62% the moving error was 3.732 with 132 stationary reversals per frame. The 50% test lost detail. In the classic room at 67%, stopped error increased from 0.567 to 0.580.
+- A smaller albedo texture footprint helped too. Compare a conventional sharpener with a 12 → 8 → 1 network on identical 62% inputs, with the same history rules and corrected texture footprint. Sponza moving error fell from 3.957 to 3.658. Stationary reversals rose slightly from 125 to 126 per frame. The material and temporal choices account for much of the result. Training included a daylight pose in the same scene.
+- RTX 4090, Direct3D 12, 1080p output, traced contact and hardware probes. Three interleaved runs of 160 steady frames per mode after 128 warmup frames. The 67% unfiltered median was 2.519 ms. In the finer texture pair the conventional median was 2.417 and the learned median was 2.420 ms. That last difference is inside run variation. The learned p95 was 3.078 ms and 36 of 480 frames exceeded 3 ms.
+- Three 354-tick walks per version without intermediate readbacks, comparing the original texture footprint. Check the first still and final image against the same executable with intermediate captures. At 67% without the filter and 62% with it, median total GPU times were 2.501 and 2.426 ms, p95 3.480 and 3.443, p99 4.055 and 3.919. Frames over 3 ms fell from 210 to 162 of 1062. The first draw reached 10.312 ms at 62%. These are serialized renderer timestamps including output, excluding presentation. The gain comes from shading fewer pixels. It does not establish a cross-engine speed ranking.
+
+**Next.** On ticks 193–194, the longest continuous bright run along a 55-pixel ledge covered 54 pixels at native, 51 at 67% and 14 at 62% with either filter state. Revisit coverage on the first frame after a reset. Require independent moving geometry, another unseen scene, projection changes and history recovery before proposing a player setting.
+
+## Blend sky under small openings
+
+29 December 2026 · Rendering P4.1 and P1.4 · Base `bd858892` · [Earlier visibility test](#check-a-skylight-above-the-horizon) · [Reproduce the view](../examples/sponza-gi/README.md#look-under-the-arcade)
+
+**What changed.** The shaded stone beneath an arch receives less stray light. In each probe level, compare mean sky transmission with the square of the mean square root, including closed contributions. Equal probes and single probes have zero excess. Apply the difference only where the surface supports a small high opening. Keep any stronger blocker. No extra rays or resources. Both paths use the same test. [Majercik et al., section 4.2](https://jcgt.org/published/0010/02/01/) and [RTXGI](https://github.com/NVIDIAGameWorks/RTXGI-DDGI/blob/main/rtxgi-sdk/shaders/ddgi/Irradiance.hlsl) describe the interpolation principle.
+
+- Two variance estimates introduced new flashes at silhouettes. Reject both. The new blend reduced mean absolute linear luminance error against the independent CPU reference at 256 sites from 0.007986 to 0.007445 without sun at tick 192, on both software and hardware probes. The 103 blocked sites improved only from 0.003256 to 0.003225. The 108 open sites went from 0.012731 to 0.011749. One open site lost light in daylight. The floor, wall and return patch held.
+- Against the earlier control without the aperture test, excess brightness steps over four codes fell from 42 to 40. Three disappeared and one appeared at (447, 142) at tick 168. The largest cluster stayed at eight pixels. No reversal grew by more than four codes across 76 triples against either control. The rim near (460, 129) still leaks.
+- With the luminance shoulder and contrast 1.25, the upper gallery at 960 × 540 moved closer to the matched reference on ticks 96, 160, 192 and 353. Mean absolute RGB error at 192 went from 6.877 to 6.608 at 67% with shared history and from 6.679 to 6.407 at native scale. Inspect individual steps as well as mean error.
+- Direct3D 12 Release, RTX 4090, Sponza, 1080p with traced contact, [same timing method](#reuse-depth-tests-across-a-pixel). Three interleaved runs each, 128 warmup and 160 measured frames per mode. At 67% with shared history the median went from 2.499 to 2.500 ms, p95 from 3.070 to 3.094, p99 from 3.476 to 3.458. Native went from 3.809 to 3.804 ms, p95 from 4.604 to 4.618 and p99 from 4.929 to 5.011. Tracked bytes held. Median differences fit run variation.
+- Classic room, RTX 4090, one and four raster samples. All 40 Direct3D 12 frames matched the old shader. The first harness run lacked its finish setting and produced no frames. Set it explicitly for both. In hardware Chromium 160 WebGPU all 144 captures matched with the same WebAssembly and only the two probe shaders changed. These checks cover fallback, cuts and contact toggles. The room does not reproduce the small skylight.
+
+**Separate reconstruction experiment.** On the earlier sky shader a live Direct3D 12 compute pass took motion and depth support from the resolve, reused a tile of luminance for the 3 × 3 network and filtered its correction before display. It leaves probe transport and temporal colour history intact. At 67% the median rose from 2.505 to 2.596 ms, p95 from 3.094 to 3.171. Extra tracked storage was 26.28 MB. Moving Sponza error against native fell from 3.930 to 3.541 and stopped reversals over four codes fell from 303 to 157 per frame. The largest still reached 165. Room motion error barely moved and stopped error rose. Keep this experiment outside the standard player. Test the first moving sample and changes in object motion separately.
+
+## Reuse depth tests across a pixel
+
+29 December 2026 · Rendering P1.4 and P4.1 · Base `9f25ee6a` · [Earlier timing](#compare-reconstruction-costs) · [Check a lossless change](../examples/sponza-gi/README.md#check-a-lossless-change)
+
+The four fine samples differ in filter weights but test against the same parent surface. Record all 25 depth decisions in a local mask. Each bilinear or cubic footprint still rejects its own incompatible taps. The earlier visibility tests, projection and jitter stay intact. Always fetching the tile saved less in the screening run. Leave WebGPU on direct reads.
+
+- Use the earlier equipment, 1080p settings and three interleaved runs of 160 frames after 128 warmup frames per mode. The 36 pre-timing images matched the pilots. At 67%, resolve fell from 0.507 to 0.429 ms and scene time held near 2.19 ms. Median total with contact fell from 2.860 to 2.781 ms. The runs ranged from 2.773 to 2.784. P95 fell from 3.484 to 3.325, p99 from 3.810 to 3.696, worst from 3.975 to 3.791. 113 of 480 frames exceeded 3 ms.
+- Native resolve fell from 0.520 to 0.442 ms. Median total with contact fell from 3.876 to 3.799 ms. The runs ranged from 3.791 to 3.808. P95 went from 4.774 to 4.646, p99 from 5.226 to 5.158 and worst from 5.766 to 5.334. Probes alone measured 2.849 median. Tracked bytes held at both scales.
+- The new checker found identical decoded pixels across 534 stills and route frames, including native and scaled 1080p walks. It rejected a repeated directory, mismatched history settings and a substituted contact image. A separate dense 91-frame series matched too. The room held all 40 native and 144 scaled WebGPU images on the RTX 4090, with one and four raster samples. Reset both controls at contact toggles so their jitter and history ages agree.
+
+**Walk with screenshots.** Three walks per version, 354 ticks each, gave native medians of 3.971 and 3.878 ms. At 67% they gave 2.869 and 2.930. One new run reached 3.167 on its own. Clock samples during that run ranged from 495 to 2775 MHz. The samples cannot establish the cause. Exclude an earlier pair overlapping another player.
+
+**Walk without intermediate readbacks.** Repeat the 67% test with only the final route capture at tick 353. Check it and the opening still against the complete walk in every mode. Alternate three runs each. The two medians were 2.878 and 2.797 ms, with p95 of 3.802 and 3.699. During camera travel on ticks 33–128 the median dropped from 3.345 to 3.250. The candidate exceeded 3 ms on 393 of 1062 frames. The first draw reached 11.562. The warm worst was 4.426. Retain the motion budget as an open issue.
+
+**Separate research result.** A standalone D3D12 pass used the earlier compact view, learned proposal, measured motion and depth support. Reusing luminance only where the surface and texture support it reduced stopped Sponza reversals above four codes from 303 to 155 per frame. The raw network had 620. Moving error against native decreased from 3.930 to 3.533 and room error from 0.6325 to 0.6300. A matched conventional filter still had fewer stopped reversals and some neural flashes grew brighter. Across 177 Sponza and 67 room frames the GPU and CPU agreed within one code. The median 0.124 ms dispatch at 960 × 540 excludes rendering, inference and transfers. Keep it private. Measure a combined implementation against the same conventional filter and reject worse peak flashes.
+
+## Keep the ceiling shadow steady
+
+29 December 2026 · Rendering P4.1 · Base `579801f1` · [Previous measurements](#check-the-support-for-a-small-skylight) · [Walk](../examples/sponza-gi/README.md#replay-a-light-change)
+
+A ray could run out of work a few nodes before finding the ceiling. At an opening the first 192 visits keep full weight. Over 64 more, raise the minimum distance used for attenuation from the near limit to the far limit. Keep the strongest confirmed shadow. Stop when no later hit can beat it. This estimates visibility only. Closest-hit rays still require an actual distance. See [Laine on bounded occlusion](https://users.aalto.fi/~laines9/publications/laine2010egsr_paper.pdf), [Restart Trail](https://research.nvidia.com/sites/default/files/pubs/2010-06_Restart-Trail-for/laine2010hpg_paper.pdf), [Embree](https://github.com/RenderKit/embree/blob/master/kernels/bvh/bvh_traverser1.h) and [pbrt](https://github.com/mmp/pbrt-v4/blob/master/src/pbrt/cpu/aggregates.cpp). The confidence rule is experimental. A flat walk matched the nested trial across 91 frames and cost less on this scene. The [fixture](../tools/light-shape/contact.slang) covers partial results and the start, middle and end of the fade.
+
+- Use the previous 960 × 540 route, standard display, on DXR and software probes. At tick 192, linear luminance error against the diffuse estimate on 103 blocked sites fell from 0.003295 to 0.003256 on DXR and 0.003257 on software. Four improved and none worsened. Mean light was still 0.005535 on DXR against 0.002303 estimated. Error held at 0.012731 on 108 open sites.
+- In the upper gallery from tick 165 to 192, excess jumps over four luma codes against the original control fell from 75 to 42. The largest connected group shrank from 11 pixels to eight. At (504,128) the step fell from eight to four. Compared directly to the last revision, ten steps grew by more than four. Inspect (492,137) on tick 167. Across the previous 76 triples, no reversal grew by more than four codes. A second angular sample reduced blocked error further but added three large steps and another ray. Reject it.
+- The [sunlit cloth](#keep-detail-in-sunlit-fabric) keeps the 25 normal and roughness samples. The native cascaded grid camera groups five taps at a time and skips the coat and brush work on plain materials. [GGX](https://www.cs.cornell.edu/~srm/publications/EGSR07-btdf.pdf), [masking](https://jcgt.org/published/0003/02/03/paper.pdf), [Filament](https://github.com/google/filament/blob/main/shaders/src/surface_shading_model_standard.fs) and [HDRP](https://github.com/Unity-Technologies/Graphics/blob/master/Packages/com.unity.render-pipelines.high-definition/Runtime/Material/Lit/Lit.hlsl) informed the split. The isolated change moved four colour channels by one code per still. A forced simplification failed on both coated and brushed surfaces.
+
+The independent review still found pink highlights, mottling in the gallery and bright jumping threads when sun returns. At (606,328) the excursion remains 126 codes. Keep the switches and experimental status. Next test extra geometric coverage at the reset, with no new reversals and no loss of weave.
+
+## Compare reconstruction costs
+
+29 December 2026 · Rendering P1.4 and P4.1 · Base `579801f1` · [Run the comparison](../examples/sponza-gi/README.md#measure-reconstruction-cost) · [Previous contact timing](#look-past-a-close-back-face)
+
+The four fine history samples share motion. D3D12 now reads their overlapping cubic neighbourhood once, at most 25 packed entries instead of 64. Each sample still checks its own depth and support. Direct reads stay on WebGPU. A shortcut for exact zero displacement saved little because raster positions still move slightly. Dropping motion would break reprojection. The shared reads held 534 of 534 PNGs across native, scaled and smaller histories including cuts, motion and software probes. See [Yang et al.](https://www.leiy.cc/publications/TAA/TemporalAA.pdf), [minimal neural TAA](https://cg.ivd.kit.edu/publications/2023/neuraltaa/2023_neuraltaa.pdf), [FSR2 reprojection](https://github.com/GPUOpen-Effects/FidelityFX-FSR2/blob/master/src/ffx-fsr2-api/shaders/ffx_fsr2_reproject.h) and [TSR history](https://dev.epicgames.com/documentation/en-us/unreal-engine/temporal-super-resolution-in-unreal-engine).
+
+RTX 4090, driver 616.92, Release D3D12. Sponza hardware probes with contact, 1920 × 1080 output, 128 warmup frames per mode and three interleaved runs of 160 each. Pooled serialized GPU milliseconds include the view and resolve, excluding readback and presentation. All 72 pre-timing PNGs matched their pilots, including the reverse-order retest. Values below include the combined lighting and reconstruction changes.
+
+| Scene and history | Median | p95 | p99 | Worst | Above 3 ms | Tracked MB |
+|---|---:|---:|---:|---:|---:|---:|
+| Previous native, reverse order | 4.100 | 5.301 | 6.109 | 29.250 | 480 | 1232 |
+| Native, reverse order | 3.900 | 4.939 | 5.455 | 6.767 | 480 | 1232 |
+| Previous 67%, fine | 3.075 | 3.885 | 4.083 | 4.588 | 414 | 1215 |
+| 67%, fine | 2.856 | 3.540 | 3.803 | 3.966 | 108 | 1215 |
+| 67%, output | 2.501 | 3.251 | 3.716 | 4.270 | 61 | 1082 |
+| 67%, output with experimental neural filter | 2.574 | 3.335 | 3.703 | 4.237 | 70 | 1100 |
+
+Native medians first went from 4.083 to 3.927. Probes alone reached 2.947 with an unexplained 61.781 ms outlier. Reversing the order gave 2.938 with a 5.186 maximum. In a separate single 354-tick replay including cold start, native contact went from 4.365 to 3.983 median. The 67% fine path reached 2.931 with p95 4.293 and a cold 11.576. It exceeded 3 ms on 161 ticks. These counters do not establish a lead over the [2.91 ms Lumen busy time](#trace-the-selected-meshes).
+
+Against the matched 1080p Lumen still, mean absolute RGB8 differences were 8.124 before and 8.123 after at native, 8.344 at 67% fine and 8.754 with output history. The largest change is cost. The [room](../examples/kit-check/README.md) held 40 native D3D12 and 144 single-frame Chromium WebGPU controls on the same adapter. A 67% browser test originally expected full-size contact dispatch and compared different history ages. At 515 × 290 the automatic path traces per pixel. Resetting both controls together cleared the discrepancy. Browser Sponza and other devices remain unqualified.
+
+**Neural experiment only.** A private 113-parameter luminance filter trained on one 540p RaySynapse pair. It ran on the GPU after reconstruction and stayed out of history. It brought the compact error against native from 2.638 to 1.909 and against Lumen to 8.386. The fine conventional path reached 1.637 against native. The filter added 0.073 ms and about 18 MB to the compact view. In a separate dense trial it helped moving Sponza, but stopped reversals over four codes rose from 303 to 620 and error in a second moving room increased from 0.633 to 0.688. Spatial gates and correction history failed to resolve both. Keep weights out of the player. Test motion and depth before the output pass against the same conventional controls.
+
+## Rebuild a live skin on a replacement device
+
+29 December 2026 · [Reproduce the check](../engine/device/d3d12/README.md#request-a-controlled-loss) · [Storage choices](skinning.md#share-weights)
+
+Release D3D12 with the debug layer on RTX 4090, driver 616.92. The 640 × 360 offscreen probe compared separate and direct output. On 299,598 vertices, the skin buffers fell from 57,522,816 bytes to 33,554,976 with direct output and 48-byte weights. A separate 349,530-vertex fixture with four weights fell from 67,109,760 to 33,554,880. These are buffer sizes. Peaks include the control, staging and other graphics resources. Fixed skins now size their vertex and palette rows exactly. Editable skins retain space for growth.
+
+Two healthy recreations passed for each of the 32, 48 and 64 byte formats. With 48-byte weights, two application-local removals and a separate twelve-recreation check also passed. All runs checked the first restored image, edits, pose, accumulated history and retry after a refused read. No unexpected validation errors or warnings appeared. Four streaming cycles passed. This covers explicit application reconstruction, including an unsubmitted edit at removal. A physical fault, in-flight device failure, arbitrary application state and an hour of continuous gameplay remain unqualified.
+
+**Follow-up on the same adapter.** Sharing repeated weight rows on Direct3D 12 reduced the direct 48-byte fixture from 33,554,976 to 26,364,624 bytes and the 32-byte fixture from 33,554,880 to 27,962,400. These are the requested skin buffers. The probes now vary successive weights and verify actual buffer widths after an interrupted upload. They compare to a fresh expanded reference. The peak over the entire 48-byte test remained 220,659,712 bytes because it includes the control. Both compact layouts passed two healthy recreations. The paired layout also passed two application-local removals.
+
+**Full weights and repeated bodies.** On the same adapter with validation enabled, the 64-byte shader passed the following tests with direct output and shared rows. Each row has its own separate-output control. Each configuration passed two consecutive recreations and a second run with two application-local removals. Each run checked 41 frames and 21 captures including edits, removal before submission and rejected uploads. The fixed rest path also refused a shape edit with its layout unchanged. The two first restored pictures and the edited control had the same SHA-256 digest.
+
+| Vertices | Rest rows | Weight rows | Control skin bytes | Direct skin bytes |
+|---:|---:|---:|---:|---:|
+| 262,148 | 262,148 | 131,074 | 50,332,416 | 25,166,208 |
+| 524,296 | 262,148 | 262,148 | 100,664,832 | 33,554,944 |
+
+The [browser probe](../examples/skin-probe/README.md) used Chromium WebGPU on a non-fallback NVIDIA Lovelace adapter. Two independently posed columns provided 316 vertices from 158 shared rows. With fixed rest and direct output it reported 40,448 bytes. With separate output and independent rest it reported 60,672. WebGPU expands both inputs. CPU and GPU matched exactly in all seven motion frames in each run, as they did in the compact and paired probes.
+
+**Other automatic storage changes.** The Direct3D 12 software tests read back all baked lighting rows across the 65,536-vertex threshold, disjoint edits, unpublished values, lamp expansion and growth. A native test exercised the offscreen temporal allocation plan, both tiers, first use, reuse, refusal and replacement. The window and provider fallback keep their earlier behavior. These checks do not measure frame cost or certify the production workload.
+
+**Handle growth remains open.** Across 27 shutdowns the process handle count rose from 250 to 302. A separate minimal Windows program reproduced two additional handles per iteration by creating and releasing a D3D12 device and one direct queue on the same adapter. Device creation alone held steady. With and without validation, the extra handles referred to the same named section and mutex. The application cannot safely close handles owned by other components. Repeat this control on other systems before assigning the cause or claiming leak-free recovery.
+
+## Share rigid meshes and skin data
+
+28 December 2026 · [Meshes](meshes.md#repeat-an-imported-assembly) · [Skinning](skinning.md#share-weights) · [Animation](skin-ranges.md)
+
+Isolated Windows CPU tests with MSVC, C++ latest, static runtime, NDEBUG and optimization off. Each row measures a different kind of storage. Do not add them together.
+
+| Fixture and unit in bytes | Control | Candidate |
+|---|---:|---:|
+| 32 rigid assemblies of 4,096 vertices and 12,288 indices each, combined vector capacity | 9,961,472 | 311,296 |
+| 32 actors using one 1,024-vertex span, normalized CPU row payload | 2,097,152 | 65,536 |
+| First CPU player bind to 8,192 rigid vertices with two morph endpoints, allocation requests | 756,071 | 35,127 |
+| Second bind with the first player alive, allocation requests | 756,071 | 2,208 |
+
+The [assembly test](../engine/render/instancing-tests.cpp) compares separate appends with a single append and 31 mounts. Indexed positions and world transforms match. Nodes, draw metadata, texture data and allocator overhead are outside the capacity numbers. The [skin test](../engine/animation/skinning-tests.cpp) compares default and compact construction, including five active weights, different palettes, independent reshapes and batches crossing actor boundaries. Row payload excludes metadata and the flat copy requested by `influences()`. The 17-vertex uploads contained 1,088 bytes by default, 544 with four slots and 816 with paired joint indices. The paired test checks all eight slots through joint 65,535.
+
+For [CPU playback](../engine/animation/living-tests.cpp), the same bind fixture counted bytes requested through operator new before and after the animation change. The candidate passed the no-allocation playback check and both failed-rebind retries. Rigs that already use pose-only playback avoid these tables entirely.
+
+Frame, fog and volume CPU tests passed. The [recovery watchdog](../engine/device/d3d12/README.md#request-a-controlled-loss) also rejects evidence of a wrong stride or CPU row count in the manifest fixtures. Direct3D 12 and Emscripten WebGPU C++ syntax checks passed. Slang compiled the four-slot and paired kernels for DXIL and WGSL, including posed DXIL. DXIL reflection and the generated WGSL declarations agree on the 32, 48 and 64 byte row sizes. An early standalone invocation used the wrong define and produced ordinary rows. Repeating with the build flags produced the paired layout. The haze join compiled for one and four samples. Hardware memory, execution, submitted uploads, fog history, haze, reconstruction and frame pacing still need the [full comparison](qualification.md). None of these CPU checks measures process memory or device residency.
+
+## Track live allocations across reloads
+
+28 December 2026 · [Memory](memory.md) · [Skinning](skinning.md) · [Sound diagnostics](sound-tools.md)
+
+The browser tracker kept 4,097 label records for one live buffer and 4,096 explicitly destroyed buffers. The [scripted test](../tools/memory-watch.test.mjs) uses the actual tracking code on a fake device. It now leaves one record and one finalizer, then zero after the last destruction. The total peak stays at 96 bytes for that synthetic input. A native [bookkeeping test](../engine/render/memory-tests.cpp) exercises 4,096 recycled names with a surviving owner, both transfer directions, empty reports and values above 4 GiB. Both passed without graphics. These are counts and logical bytes, with no measured process savings.
+
+The [fixed skin option](skinning.md) can write directly into the scene instead of holding a third large buffer. The original path is still the default. The portable skinning executable passed on Windows with both output modes. Check actual selection on each adapter and compare ordinary poses, motion, edits and restored frames. See the [subsequent hardware checks](#rebuild-a-live-skin-on-a-replacement-device).
+
+The sound HUD and a state capture could observe opposite sides of the output opening during a single frame. In ten paired Windows launches, the offline `deviceReports` fixture failed ten times with the earlier mixer and passed ten times with the updated implementation. The fixture changes the device after reading the HUD, then simulates failure and restart. The mixer now captures device diagnostics at construction and once per update. A portable recipe test rejects inconsistent reasons. The recipe runner gives compilation, each hardware player and loading their own deadlines. A player that reaches its midpoint can use one further bounded interval. A group failure remains a failure.
+
+The [offscreen recovery check](../engine/device/d3d12/README.md#watch-for-stalls) and its watchdog require separate runs for healthy recreation, controlled application removal and sustained streaming. A synthetic stalled process produced a dump containing all five thread stacks. See the [hardware follow-up](#rebuild-a-live-skin-on-a-replacement-device). The complete release gate remains open.
+
 ## Check the support for a small skylight
 
 29 December 2026 · Rendering P4.1 · Base `8bf1b9c5` · [Previous test](#check-a-skylight-above-the-horizon) · [Repeat the aisle camera](../examples/sponza-gi/README.md#compare-hardware-and-software)

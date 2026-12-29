@@ -286,10 +286,11 @@ bool Rig::validate(std::string& error) const {
                 !finite(delta.tangent))
                 return fail("Invalid morph delta");
     }
+    std::vector<uint8_t> used;
     for (const auto& animation : clips) {
         if (!std::isfinite(animation.duration) || animation.duration < 0)
             return fail("Invalid clip duration");
-        std::vector<unsigned> used(bones.size() + morphs.size());
+        used.assign(bones.size() + morphs.size(), 0);
         for (const auto& track : animation.tracks) {
             if (track.channel < Channel::translation || track.channel > Channel::weight ||
                 track.interpolation < Interpolation::step || track.interpolation > Interpolation::cubic)
@@ -301,7 +302,7 @@ bool Rig::validate(std::string& error) const {
             unsigned bit = 1u << static_cast<unsigned>(track.channel);
             if (mask & bit)
                 return fail("Duplicate animation channel");
-            mask |= bit;
+            mask |= static_cast<uint8_t>(bit);
             bool cubic = track.interpolation == Interpolation::cubic;
             if (track.times.empty() || track.values.size() != track.times.size() * (cubic ? 3 : 1))
                 return fail("Invalid keyframe count");
@@ -356,71 +357,123 @@ bool Player::bindPose(const Rig& asset) {
     return prepare(asset, false);
 }
 
+// Only values derived from the rig. No pointers back into the rig or any player.
+struct Player::Tables {
+    struct Weight {
+        uint32_t binding;
+        float factor;
+        bool operator==(const Weight&) const = default;
+    };
+    struct Run {
+        size_t end;
+        uint8_t count;
+    };
+    std::vector<float> packed;
+    std::vector<Weight> active;
+    std::vector<Run> runs;
+
+    // Adjacent vertices on rigid pieces often have the same influences. Preserve
+    // their order, including for the sum used to normalize each group.
+    static void visit(const Rig& asset, auto emit) {
+        const auto& all = asset.influences;
+        for (size_t i = 0; i < all.size();) {
+            const auto& inf = all[i++];
+            while (i < all.size() && all[i].bindings == inf.bindings && all[i].weights == inf.weights)
+                ++i;
+            std::array<Weight, 8> group;
+            uint8_t count = 0;
+            float sum = 0;
+            for (size_t j = 0; j < inf.weights.size(); ++j)
+                if (inf.weights[j] > 0) {
+                    group[count++] = {inf.bindings[j], inf.weights[j]};
+                    sum += inf.weights[j];
+                }
+            for (size_t j = 0; j < count; ++j)
+                group[j].factor /= sum;
+            emit(Run{i, count}, std::span<const Weight>(group.data(), count));
+        }
+    }
+
+    static std::shared_ptr<const Tables> acquire(const Rig& asset) {
+        // A bounded weak hint per binding thread. Vertex count only selects a
+        // candidate. Check every derived value even on a rebind to the same address.
+        static thread_local std::array<std::weak_ptr<const Tables>, 8> recent;
+        static thread_local size_t next = 0;
+        auto slot = next;
+        std::shared_ptr<const Tables> prior;
+        for (size_t i = 0; i < recent.size(); ++i)
+            if (auto t = recent[i].lock(); t && t->packed.size() == asset.vertices.size()) {
+                prior = std::move(t);
+                slot = i;
+                break;
+            }
+        size_t groups = 0, weights = 0;
+        visit(asset, [&](Run run, std::span<const Weight> group) {
+            if (prior && (groups >= prior->runs.size() || prior->runs[groups].end != run.end ||
+                          prior->runs[groups].count != run.count ||
+                          !std::equal(group.begin(), group.end(), prior->active.data() + weights)))
+                prior.reset();
+            ++groups;
+            weights += run.count;
+        });
+        if (prior && std::equal(prior->packed.begin(), prior->packed.end(), asset.vertices.begin(),
+                                [](float packedColor, const Vertex& v) { return packedColor == packColor(v.color); }))
+            return prior;
+
+        auto tables = std::make_shared<Tables>();
+        tables->runs.reserve(groups);
+        tables->active.reserve(weights);
+        tables->packed.reserve(asset.vertices.size());
+        for (const auto& v : asset.vertices)
+            tables->packed.push_back(packColor(v.color));
+        visit(asset, [&](Run run, std::span<const Weight> group) {
+            tables->runs.push_back(run);
+            tables->active.insert(tables->active.end(), group.begin(), group.end());
+        });
+        recent[slot] = tables;
+        if (slot == next)
+            next = (next + 1) % recent.size();
+        return tables;
+    }
+};
+
 bool Player::prepare(const Rig& asset, bool cpuSkin) {
     std::string error;
     if (!asset.validate(error))
         return false;
-    rig = &asset;
+    // Keep the old binding if building the new tables fails. While fitting
+    // per-player buffers no rig can safely use a partially resized pose.
+    auto prepared = cpuSkin ? Tables::acquire(asset) : nullptr;
+    rig = nullptr;
+    tables.reset();
     current = outgoing = {};
     fade = elapsed = 0;
     frozen = held = false;
     lower = upperBound = glm::vec3(0);
-    pose.local.resize(asset.bones.size());
-    pose.weights.resize(asset.morphs.size());
-    source = pose;
-    world.resize(asset.bones.size());
-    layerMask.resize(asset.bones.size());
-    if (!cpuSkin) {
-        // A pooled player may have used CPU skinning previously. Release its capacity too.
-        decltype(palette){}.swap(palette);
-        decltype(morphed){}.swap(morphed);
-        decltype(packed){}.swap(packed);
-        decltype(active){}.swap(active);
-        decltype(runs){}.swap(runs);
-        morphBegin = morphEnd = 0;
-        return seek(0);
+    // Keep storage across similar rebinds. A pooled player following a much
+    // smaller skeleton should no longer pin the previous skeleton's capacity.
+    const auto fit = []<class T>(std::vector<T>& buffer, size_t count) {
+        if (count < buffer.capacity() / 2 || !count)
+            std::vector<T>().swap(buffer);
+        buffer.resize(count);
+    };
+    for (auto* p : {&pose, &source}) {
+        fit(p->local, asset.bones.size());
+        fit(p->weights, asset.morphs.size());
     }
-    palette.resize(asset.bindings.size());
-    // Only the envelope of the morph targets can ever differ from rest.
-    // Seed everything else once, including after a same-size rebind.
+    fit(world, asset.bones.size());
+    fit(layerMask, asset.bones.size());
+    fit(palette, cpuSkin ? asset.bindings.size() : 0);
+    tables = std::move(prepared);
     morphBegin = asset.vertices.size();
     morphEnd = 0;
-    for (const auto& shape : asset.morphs)
-        for (const auto& delta : shape.deltas) {
-            morphBegin = std::min(morphBegin, size_t(delta.vertex));
-            morphEnd = std::max(morphEnd, size_t(delta.vertex) + 1);
-        }
-    if (morphEnd)
-        morphed = asset.vertices;
-    else
-        morphed.clear();
-    runs.clear();
-    packed.resize(asset.vertices.size());
-    // Stream only the active influences. Apart from reducing cache traffic, this
-    // removes the sparse-channel branch inside the vertex loop.
-    active.clear();
-    active.reserve(asset.vertices.size() * 3);
-    for (size_t i = 0; i < asset.vertices.size(); ++i) {
-        packed[i] = packColor(asset.vertices[i].color);
-        const auto& inf = asset.influences[i];
-        // Adjacent vertices on a rigid piece or across a ribbon often
-        // share every joint and factor. Keep the original accumulation order.
-        if (i && inf.bindings == asset.influences[i - 1].bindings &&
-            inf.weights == asset.influences[i - 1].weights) {
-            runs.back().end = i + 1;
-            continue;
-        }
-        size_t offset = active.size();
-        float sum = 0;
-        for (size_t j = 0; j < inf.weights.size(); ++j)
-            if (inf.weights[j] > 0) {
-                active.push_back({inf.bindings[j], inf.weights[j]});
-                sum += inf.weights[j];
+    if (cpuSkin)
+        for (const auto& shape : asset.morphs)
+            for (const auto& delta : shape.deltas) {
+                morphBegin = std::min(morphBegin, size_t(delta.vertex));
+                morphEnd = std::max(morphEnd, size_t(delta.vertex) + 1);
             }
-        runs.push_back({i + 1, static_cast<uint8_t>(active.size() - offset)});
-        for (size_t j = offset; j < active.size(); ++j)
-            active[j].factor /= sum;
-    }
+    rig = &asset;
     return seek(0);
 }
 
@@ -806,29 +859,34 @@ bool Player::writePalette(std::span<glm::mat4> matrices) const {
 }
 
 bool Player::skin(std::span<Vertex> output, bool motion) {
-    if (!bound() || runs.empty() || output.size() != rig->vertices.size() || output.data() == rig->vertices.data() ||
+    if (!bound() || !tables || output.size() != rig->vertices.size() || output.data() == rig->vertices.data() ||
         !writePalette(palette))
         return false;
-    // glTF morph deltas are in bind space. Avoid touching the scratch buffer at all
-    // for the common neutral frame, and visit only nonzero deltas per active target.
-    const Vertex* input = rig->vertices.data();
+    // Validate before writing. For an active shape the caller's distinct output
+    // doubles as bind-space scratch. Save motion there before replacing positions.
+    bool morphing = false;
     for (size_t i = 0; i < pose.weights.size(); ++i) {
-        float w = pose.weights[i];
-        if (w == 0)
-            continue;
-        if (!std::isfinite(w))
+        if (!std::isfinite(pose.weights[i]))
             return false;
-        if (rig->morphs[i].deltas.empty())
-            continue;
-        if (input != morphed.data()) {
-            std::copy(input + morphBegin, input + morphEnd, morphed.data() + morphBegin);
-            input = morphed.data();
+        morphing |= pose.weights[i] != 0 && !rig->morphs[i].deltas.empty();
+    }
+    if (morphing) {
+        for (size_t i = morphBegin; i < morphEnd; ++i) {
+            const auto& rest = rig->vertices[i];
+            const auto color = motion ? glm::vec4(output[i].position, tables->packed[i]) : rest.color;
+            output[i] = rest;
+            output[i].color = color;
         }
-        for (const auto& delta : rig->morphs[i].deltas) {
-            auto& v = morphed[delta.vertex];
-            v.position += delta.position * w;
-            v.normal += delta.normal * w;
-            v.tangent += glm::vec4(delta.tangent * w, 0);
+        for (size_t i = 0; i < pose.weights.size(); ++i) {
+            const float w = pose.weights[i];
+            if (w == 0)
+                continue;
+            for (const auto& delta : rig->morphs[i].deltas) {
+                auto& v = output[delta.vertex];
+                v.position += delta.position * w;
+                v.normal += delta.normal * w;
+                v.tangent += glm::vec4(delta.tangent * w, 0);
+            }
         }
     }
 
@@ -837,9 +895,9 @@ bool Player::skin(std::span<Vertex> output, bool motion) {
 #if defined(_M_X64) || defined(__SSE2__)
     auto lo = _mm_set1_ps(minimumCandidate.x), hi = _mm_set1_ps(maximumCandidate.x);
 #endif
-    auto* influences = active.data();
+    auto* influences = tables->active.data();
     size_t i = 0;
-    for (const auto& run : runs) {
+    for (const auto& run : tables->runs) {
 #if defined(_M_X64) || defined(__SSE2__)
         Basis basis{};
         if (run.count == 1) {
@@ -861,10 +919,13 @@ bool Player::skin(std::span<Vertex> output, bool motion) {
 #endif
         influences += run.count;
         for (; i < run.end; ++i) {
-            const auto& src = input[i];
             auto& dst = output[i];
-            dst.color = motion ? glm::vec4(dst.position, packed[i]) : src.color;
-            dst.uv = src.uv;
+            const bool staged = morphing && i >= morphBegin && i < morphEnd;
+            const auto& src = staged ? dst : rig->vertices[i];
+            if (!staged) {
+                dst.color = motion ? glm::vec4(dst.position, tables->packed[i]) : src.color;
+                dst.uv = src.uv;
+            }
 #if defined(_M_X64) || defined(__SSE2__)
             auto p = _mm_add_ps(basis.apply(src.position), basis.t);
             dst.position = xyz(p);

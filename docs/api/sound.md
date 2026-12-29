@@ -25,14 +25,12 @@ Note: The mixing core and its commands are in `engine/sound/core.hpp`.
 - `std::shared_ptr<Offline> engine::sound::offline(const core::Limits& limits = {}, unsigned channels = 2)`
 
 ### `engine::sound::Sound` — A file that can be played.
-- `std::uint32_t slot = UINT32_MAX`
-- `std::uint32_t version = 0`
+- `std::uint32_t slot = UINT32_MAX`; `std::uint32_t version = 0`
 - `std::uint64_t owner = 0`
 - `explicit operator bool() const noexcept` — False when there is no such file.
 
 ### `engine::sound::Voice` — One copy that plays. It may end by itself at any time, and then calls with it do nothing and return false.
-- `std::uint32_t slot = UINT32_MAX`
-- `std::uint32_t version = 0`
+- `std::uint32_t slot = UINT32_MAX`; `std::uint32_t version = 0`
 - `std::uint64_t owner = 0`
 - `explicit operator bool() const noexcept` — Something was started.
 
@@ -84,8 +82,7 @@ Note: The mixing core and its commands are in `engine/sound/core.hpp`.
 ### `engine::sound::Duck` — How a group is turned down while another one is heard.
 - `float volume = .35f` — While the other is heard. .35 is 9 dB quieter. 1 ends the rule.
 - `float attack = .15f` — Seconds to go down, to wait in a pause, and to come back.
-- `float hold = .4f`
-- `float release = .8f`
+- `float hold = .4f`; `float release = .8f`
 - `float above = .003f` — Level at which the other counts as heard: -50 dB. Far away speech changes nothing.
 - `float from = 0` — Hertz. Only tones above it go down, so engines keep their growl under a radio: 2500. 0 is all tones.
 
@@ -129,8 +126,7 @@ Note: The mixing core and its commands are in `engine/sound/core.hpp`.
 ### `engine::sound::Loop` — A sound that follows a value of the game, such as the revs of an engine.
 - `std::string file`
 - `Curve volume{}` — Without points: 1, 1 and 24000 hertz.
-- `Curve pitch{}`
-- `Curve treble{}`
+- `Curve pitch{}`; `Curve treble{}`
 
 ### `engine::sound::Layer` — A piece of music.
 - `std::string file`
@@ -149,8 +145,7 @@ Note: The mixing core and its commands are in `engine/sound/core.hpp`.
 - `bool along = false` — The new piece goes on at the same place, for two versions of one tune.
 
 ### `engine::sound::Listener` — Who hears the sounds that have a place.
-- `glm::vec3 position{0}`
-- `glm::vec3 forward{0, 0, -1}`
+- `glm::vec3 position{0}`; `glm::vec3 forward{0, 0, -1}`
 - `glm::vec3 up{0, 1, 0}`
 - `std::optional<glm::vec3> body{}` — Where distances are measured from, for example the character of a game seen from behind.
 - `std::uint64_t shot = 0` — A new number means a jump. Sounds do not glide there.
@@ -181,8 +176,7 @@ Note: The mixing core and its commands are in `engine/sound/core.hpp`.
 
 ### `engine::sound::State`
 - `Status status = Status::starting`
-- `std::string reason`
-- `std::string device`
+- `std::string reason`; `std::string device`
 - `float latency = 0` — Seconds, from the mixer to the ear.
 - `std::uint32_t gaps = 0` — Times the speakers ran out of sound.
 - `std::uint32_t playing = 0` — Copies that play, and those of them that are mixed now.
@@ -190,8 +184,7 @@ Note: The mixing core and its commands are in `engine/sound/core.hpp`.
 - `std::uint32_t skipped = 0` — Calls of play() that a limit turned away, since the start.
 - `std::uint32_t replaced = 0` — Copies that stopped to make room, since the start.
 - `std::uint32_t sounds = 0` — Files.
-- `std::uint32_t loading = 0`
-- `std::uint32_t failed = 0`
+- `std::uint32_t loading = 0`; `std::uint32_t failed = 0`
 - `std::uint64_t bytes = 0` — Of samples in memory.
 - `float peak = 0` — Largest sample of the last frame, 1 is full scale.
 - `float limited = 0` — Decibels the limiter took off in the last frame, 0 or less.
@@ -212,8 +205,7 @@ Note: The mixing core and its commands are in `engine/sound/core.hpp`.
 
 ### `engine::sound::Heard` — One copy that plays, for a debug view.
 - `Voice voice`
-- `std::string file`
-- `std::string group`
+- `std::string file`; `std::string group`
 - `float level = -120` — Decibels at which it should be heard, with its file, group, distance and walls.
 - `std::optional<glm::vec3> at` — Where it is, if it has a place.
 - `float distance = 0` — Metres to the listener.
@@ -265,7 +257,7 @@ Note: The mixing core and its commands are in `engine/sound/core.hpp`.
 - `void rooms(std::span<const Zone> zones, const Room& outside = {.volume = 0})` — The echo where the listener is.; `void rooms(std::initializer_list<Zone> zones, const Room& outside = {.volume = 0})`
 - `void walls(Walls query, const Muffle& how = {})` — Muffle what is behind walls.
 - `void restart()` — Open the speakers again.
-- `void update(float seconds)` — Once a frame, with the seconds since the last.
+- `void update(float seconds)` — Once a frame, with the seconds since the last. Read state(), voices(), why() and json() after update to see the same report until the next one.
 - `State state() const`
 - `std::span<const Problem> problems() const` — Every different one, oldest first.
 - `std::vector<Heard> voices() const` — For a debug view: every copy that plays, the loudest first, and why some of them are not heard.
@@ -287,21 +279,17 @@ Note: The mixing core and its commands are in `engine/sound/core.hpp`.
 - `float whole = 20` — Seconds. A longer file is read while it plays.
 
 ### `engine::sound::Loaded` — A file that was read, or could not be.
-- `std::uint32_t sound = 0`
-- `std::uint32_t version = 0`
+- `std::uint32_t sound = 0`; `std::uint32_t version = 0`
 - `std::string problem` — Empty: it is ready.
-- `std::uint32_t frames = 0`
-- `std::uint32_t channels = 0`
+- `std::uint32_t frames = 0`; `std::uint32_t channels = 0`
 - `std::uint32_t rate = 0`
-- `float loudness = -70`
-- `float peak = 0`
+- `float loudness = -70`; `float peak = 0`
 - `std::uint64_t bytes = 0` — In memory, ready to mix.
 - `bool streamed = false` — It is read while it plays.
 - `const char* format = ""`
 
 ### `engine::sound::Spoken` — Mouth shapes of a part of a file, from step `first` on. A step is Mouth::STEP seconds and has Mouth::SHAPES bytes, of which 255 is fully in that shape.
-- `std::uint32_t sound = 0`
-- `std::uint32_t version = 0`
+- `std::uint32_t sound = 0`; `std::uint32_t version = 0`
 - `std::uint32_t first = 0`
 - `std::vector<std::uint8_t> shapes{}`
 

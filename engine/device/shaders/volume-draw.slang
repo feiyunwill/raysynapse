@@ -278,9 +278,16 @@ float4 psJoin(float4 position:SV_Position
     [branch] if(volume.up.w>0. && dot(bend,bend)>.0004) {
         float2 to=position.xy+bend;
         // Never pull something from in front of the fire into the picture behind it.
-        if(axial(depthAt(clamp(int2(to),0,int2(volume.screen.xy)-1),0))>.9*here)
-            moved=scene.SampleLevel(linearClamp,to/volume.screen.xy,0).rgb
-                 -scene.SampleLevel(linearClamp,(float2(p)+.5)/volume.screen.xy,0).rgb;
+        if(axial(depthAt(clamp(int2(to),0,int2(volume.screen.xy)-1),0))>.9*here) {
+            // A smaller camera can reuse the upper left of a larger scene copy. Clamp
+            // to this camera's edge texels before normalizing by the texture extent.
+            uint width,height;
+            scene.GetDimensions(width,height);
+            float2 extent=float2(width,height);
+            if(any(extent!=volume.screen.xy)) to=clamp(to,float2(.5),volume.screen.xy-.5);
+            moved=scene.SampleLevel(linearClamp,to/extent,0).rgb
+                 -scene.SampleLevel(linearClamp,(float2(p)+.5)/extent,0).rgb;
+        }
     }
     return float4(light.rgb+light.w*moved,1.-light.w);
 }

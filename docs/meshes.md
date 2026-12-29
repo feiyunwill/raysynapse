@@ -126,6 +126,26 @@ engine::render::validateThinFeatures(scene);
 
 **Live map overrides are off** because the starter needs scene edits and the renderer refuses overrides on that path. There is no tier entry in `raster.hpp`. Enable `ENGINE_MATERIAL_MAPS` at build time and set `q.materialMaps = true;` in `prepared`. Use `pipeline.setMaterialMaps(maps);` with your own fixed scene. There is no Effects field. Keep `engine_stage_photometric(game)`, use [one profile](choose.md#one-profile-without-material-hooks) and omit render targets and lobes. Use ordinary imports for a game that edits its scene.
 
+### Repeat an imported assembly
+
+Mount one static scene, then reuse the returned range for more placements. Here `row` holds existing parent node indices. A parent of `-1` makes independent roots.
+
+```cpp
+#include <engine/render/append.hpp>
+
+namespace r = engine::render;
+void addSeats(r::Scene& hall, r::Scene seat, std::span<const int> row) {
+    if (row.empty())
+        return;
+    const auto first = r::appendStatic(hall, std::move(seat), row.front());
+    const auto more = r::instanceStatic(hall, first, row.subspan(1));
+    if (!more.empty())
+        hall.nodes[more.back().firstNode].visible = false;
+}
+```
+
+Each copy has its own nodes and draws. Geometry, widths, baked light, materials and textures stay shared. Edits to those affect every copy. Use separate geometry for independently changing surfaces. Finish assembly before binding a renderer, adding deformation or starting an editor. If a parent or range is invalid, fix it and retry the batch.
+
 ### Place, animate and pick
 
 - **Groups.** `b.group(local, parent, name)` adds a transform without a draw. Its arguments, like those of `mesh`, default to identity, no parent and no name.

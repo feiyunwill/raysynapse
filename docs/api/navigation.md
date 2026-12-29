@@ -23,8 +23,7 @@ Headers: `engine/navigation/navigation.hpp`, `engine/navigation/crowd.hpp`, `eng
 - `inline Mesh engine::navigation::meshOf(const render::Heights& ground)` — The ground that engine/stage/terrain.hpp draws, at Heights::origin and split along the same lines.
 
 ### `engine::navigation::Body` — Who walks.
-- `float radius = .3f`
-- `float height = 1.8f`
+- `float radius = .3f`; `float height = 1.8f`
 - `float step = .4f` — How high it climbs without a jump.
 - `float slope = .87f` — Radians. Ground that is steeper is no ground.
 - `float crouched = 0` — Its height when it crouches, for ways under low ceilings. 0 never crouches.
@@ -33,8 +32,7 @@ Headers: `engine/navigation/navigation.hpp`, `engine/navigation/crowd.hpp`, `eng
 - `float jumpUp = 0` — Onto something, or over it.
 
 ### `engine::navigation::Area` — A part of the world from above, in x and z. Let the outer parts reach a few metres beyond the world, or the tiles on its edge are in no part.
-- `glm::vec2 low{-never}`
-- `glm::vec2 high{never}`
+- `glm::vec2 low{-never}`; `glm::vec2 high{never}`
 
 ### `engine::navigation::Settings`
 - `Body body{}`
@@ -62,8 +60,7 @@ Headers: `engine/navigation/navigation.hpp`, `engine/navigation/crowd.hpp`, `eng
 - `float height = 0`
 
 ### `engine::navigation::Handle` — What the map gave out.
-- `std::uint32_t number = 0`
-- `std::uint32_t map = 0`
+- `std::uint32_t number = 0`; `std::uint32_t map = 0`
 - `explicit operator bool() const`
 
 ### `engine::navigation::Who` — What different walkers may do and like.
@@ -136,8 +133,7 @@ Headers: `engine/navigation/navigation.hpp`, `engine/navigation/crowd.hpp`, `eng
 - `std::size_t bytes = 0` — Memory for the ground.
 
 ### `engine::navigation::LinkSettings` — A way that is no ground: a jump, a ladder, a lift.
-- `glm::vec3 from{0}`
-- `glm::vec3 to{0}`
+- `glm::vec3 from{0}`; `glm::vec3 to{0}`
 - `float seconds = 1` — How long it takes. The search weighs it against walking.
 - `std::uint8_t kind = 0` — Your number below 32, for Who::links.
 - `bool both = true` — Also from `to` to `from`.
@@ -151,8 +147,7 @@ Headers: `engine/navigation/navigation.hpp`, `engine/navigation/crowd.hpp`, `eng
 ### `engine::navigation::Picture` — What Map::draw() shows.
 - `glm::vec3 eye{0}`
 - `float distance = 40` — From the eye.
-- `bool ground = true`
-- `bool links = true`
+- `bool ground = true`; `bool links = true`
 - `bool obstacles = true`
 - `std::uint8_t body = 0` — Whose ground. See Who::body.
 
@@ -243,8 +238,7 @@ Headers: `engine/navigation/navigation.hpp`, `engine/navigation/crowd.hpp`, `eng
 - `std::uint64_t tag = 0`
 - `Link link` — Somebody has begun to cross a link in this update.
 - `std::uint8_t kind = 0`
-- `glm::vec3 from{0}`
-- `glm::vec3 to{0}`
+- `glm::vec3 from{0}`; `glm::vec3 to{0}`
 - `float seconds = 0`
 - `bool jumps = false` — A jump that the map has found, without a link. Its curve is that of something thrown, with its
 - `float top = 0` — highest point so many metres above the higher end.
@@ -281,8 +275,7 @@ Headers: `engine/navigation/navigation.hpp`, `engine/navigation/crowd.hpp`, `eng
 - `std::uint32_t id() const` — To make a handle again from a number that was saved: Member{number, crowd.id()}.
 
 ### `engine::navigation::Room` — A box of air or water. Rooms that touch are one.
-- `glm::vec3 low{0}`
-- `glm::vec3 high{0}`
+- `glm::vec3 low{0}`; `glm::vec3 high{0}`
 
 ### `engine::navigation::VolumeSettings`
 - `float radius = .5f` — Of a ball around the whole body. It nowhere touches the level, nor leaves the rooms.

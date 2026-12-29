@@ -56,10 +56,11 @@ class Upload {
 
     // A single scene buffer can exceed the batch limit. In that case stage() first
     // flushes everything else. Refill that same buffer only after its copy has finished.
-    Resource geometry(size_t bytes, D3D12_RESOURCE_STATES state, std::wstring_view label, const auto& fill) {
+    Resource geometry(size_t bytes, D3D12_RESOURCE_STATES state, std::wstring_view label, const auto& fill,
+                      D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE) {
         if (!bytes || bytes > UINT32_MAX)
             throw std::invalid_argument("Bad geometry size");
-        auto target = context.buffer(bytes, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, label);
+        auto target = context.buffer(bytes, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, label, flags);
         const auto capacity = std::min<size_t>(bytes, detail::MapSet::limit);
         auto& host = stage(capacity);
         for (size_t offset = 0; offset < bytes;) {
@@ -77,10 +78,10 @@ class Upload {
     }
 
     Resource geometry(std::span<const std::byte> bytes, D3D12_RESOURCE_STATES state,
-                      std::wstring_view label) {
+                      std::wstring_view label, D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE) {
         return geometry(bytes.size(), state, label, [&](std::byte* to, size_t offset, size_t count) {
             std::memcpy(to, bytes.data() + offset, count);
-        });
+        }, flags);
     }
 
     Resource image(const Texture& inputSource, size_t index, std::span<const Volume> volumes,
@@ -369,6 +370,52 @@ static std::vector<uint32_t> objectNumbers(size_t draws) {
     return out;
 }
 
+namespace {
+struct BounceSky {
+    uint32_t bounce;
+    float sky;
+};
+static_assert(sizeof(BounceSky) == 8);
+using LampRow = decltype(render::BakedLight::lamps);
+static_assert(sizeof(LampRow) == 4);
+
+bool openLamps(const render::Scene& scene, size_t first, size_t count) {
+    if (first >= scene.baked.size())
+        return true;
+    const auto rows = std::span(scene.baked).subspan(first, std::min(count, scene.baked.size() - first));
+    return std::ranges::all_of(rows, [](const auto& row) { return row.lamps == render::BakedLight{}.lamps; });
+}
+
+void writeLight(const render::Scene& scene, std::byte* to, size_t first, size_t count, bool split) {
+    if (!split) {
+        render::detail::bakedRange(scene, first, {reinterpret_cast<render::BakedLight*>(to), count});
+        return;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const auto row = first + i < scene.baked.size() ? scene.baked[first + i] : render::BakedLight{};
+        const BounceSky value{row.bounce, row.sky};
+        std::memcpy(to + i * sizeof(value), &value, sizeof(value));
+    }
+}
+} // namespace
+
+void Geometry::lightViews(UINT count, bool varying) {
+    const auto address = baked->GetGPUVirtualAddress();
+    const UINT step = lamps ? sizeof(BounceSky) : sizeof(render::BakedLight);
+    const UINT sky = lamps ? offsetof(BounceSky, sky) : offsetof(render::BakedLight, sky);
+    constexpr UINT mask = offsetof(render::BakedLight, lamps);
+    bakedCapacity = baked->GetDesc().Width;
+    bakedView = {address, count * step, step};
+    skyView = {address + sky, count * step - sky, step};
+    if (lamps) {
+        bakedCapacity += lamps->GetDesc().Width;
+        // A zero IA stride selects this same four-byte value for every vertex.
+        lampsView = {lamps->GetGPUVirtualAddress(), (varying ? count : 1u) * 4u, varying ? 4u : 0u};
+    } else {
+        lampsView = {address + mask, count * step - mask, step};
+    }
+}
+
 void Geometry::upload(Context& context, Descriptors& heap, const render::Scene& scene,
                       std::span<const std::array<unsigned, 3>> materials, Layout layout) {
     if (vertices || indices || !textures.empty() || !materialOffset.empty())
@@ -387,25 +434,31 @@ void Geometry::upload(Context& context, Descriptors& heap, const render::Scene& 
     Upload uploader(context);
     const auto vertexBytes = std::as_bytes(std::span(scene.vertices));
     const auto indexBytes = std::as_bytes(std::span(scene.indices));
-    vertices =
-        uploader.geometry(vertexBytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, L"Scene vertices");
+    vertices = uploader.geometry(vertexBytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, L"Scene vertices",
+                                 layout.writableVertices ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+                                                         : D3D12_RESOURCE_FLAG_NONE);
     indices = uploader.geometry(indexBytes, D3D12_RESOURCE_STATE_INDEX_BUFFER, L"Scene indices");
     vbv = {vertices->GetGPUVirtualAddress(), static_cast<UINT>(vertexBytes.size()), sizeof(Vertex)};
     ibv = {indices->GetGPUVirtualAddress(), static_cast<UINT>(indexBytes.size()), DXGI_FORMAT_R32_UINT};
     vertexCapacity = vertexBytes.size();
     indexCapacity = indexBytes.size();
     if (layout.bakedLight) {
-        // Write the neutral tail straight into staging too, without a second CPU stream.
-        constexpr auto step = sizeof(render::BakedLight);
-        static_assert(detail::MapSet::limit % step == 0);
-        const auto bytes = scene.vertices.size() * step;
-        baked = uploader.geometry(bytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, L"Baked light",
-                                  [&](std::byte* to, size_t offset, size_t count) {
-                                      render::detail::bakedRange(scene, offset / step,
-                                          {reinterpret_cast<render::BakedLight*>(to), count / step});
+        // The extra allocation costs at least one 64 KiB page. Only
+        // split when that buys back at least four pages of repeated masks.
+        const bool split = scene.vertices.size() >= 65536 && openLamps(scene, 0, scene.vertices.size());
+        const auto step = split ? sizeof(BounceSky) : sizeof(render::BakedLight);
+        static_assert(detail::MapSet::limit % sizeof(render::BakedLight) == 0 &&
+                      detail::MapSet::limit % sizeof(BounceSky) == 0);
+        baked = uploader.geometry(scene.vertices.size() * step, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+                                  L"Baked light", [&](std::byte* to, size_t offset, size_t count) {
+                                      writeLight(scene, to, offset / step, count / step, split);
                                   });
-        bakedView = {baked->GetGPUVirtualAddress(), static_cast<UINT>(bytes), step};
-        bakedCapacity = bytes;
+        if (split) {
+            constexpr auto white = render::BakedLight{}.lamps;
+            lamps = uploader.geometry(std::as_bytes(std::span(white)), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+                                      L"Baked lamp shares");
+        }
+        lightViews(static_cast<UINT>(scene.vertices.size()), false);
     }
     draws = scene.draws;
     {
@@ -533,15 +586,26 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
     const UINT64 latest = context.latest(); // Frames up to this one read what the edit replaces.
     const UINT64 serial = latest + 1;       // Its own copies are done with the next submission.
     std::vector<Retired> leaving;
-    Resource nextVertices, nextIndices, nextBaked, nextNumbers;
-    const UINT64 bakedBytes = baked ? scene.vertices.size() * sizeof(render::BakedLight) : 0;
+    Resource nextVertices, nextIndices, nextBaked, nextNumbers, nextLamps;
+    const UINT64 lightStep = lamps ? sizeof(BounceSky) : baked ? sizeof(render::BakedLight) : 0;
+    const UINT64 bakedBytes = scene.vertices.size() * lightStep;
+    const bool promote = lamps && !lampsView.StrideInBytes &&
+        std::ranges::any_of(change.vertices, [&](auto r) { return !openLamps(scene, r.first, r.count); });
+    const bool varying = lamps && (promote || lampsView.StrideInBytes);
+    const UINT64 lampBytes = varying ? scene.vertices.size() * sizeof(LampRow) : 0;
+    // Previously every published row was open. Rebuild that exact state
+    // without depending on CPU values outside the published edit.
+    const UINT64 whiteBytes = promote ? std::min<UINT64>(lampBytes, 65536) : 0;
+    if (varying && lampBytes > lamps->GetDesc().Width)
+        nextLamps = context.buffer(roomFor(lampBytes), D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT,
+                                   L"Baked lamp shares");
     if (vertexBytes > vertexCapacity)
         nextVertices = context.buffer(roomFor(vertexBytes), D3D12_RESOURCE_STATE_COMMON,
-                                      D3D12_HEAP_TYPE_DEFAULT, L"Scene vertices");
+                                      D3D12_HEAP_TYPE_DEFAULT, L"Scene vertices", vertices->GetDesc().Flags);
     if (indexBytes > indexCapacity)
         nextIndices = context.buffer(roomFor(indexBytes), D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT,
                                      L"Scene indices");
-    if (bakedBytes > bakedCapacity)
+    if (baked && bakedBytes > baked->GetDesc().Width)
         nextBaked = context.buffer(roomFor(bakedBytes), D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT,
                                    L"Baked light");
     std::vector<uint32_t> all;
@@ -556,10 +620,10 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
             count += r.count;
         return count;
     };
-    const UINT64 bytes = amount(change.vertices) * (sizeof(Vertex) + (baked ? sizeof(render::BakedLight) : 0)) +
+    const UINT64 bytes = whiteBytes + amount(change.vertices) * (sizeof(Vertex) + lightStep + (varying ? sizeof(LampRow) : 0)) +
                          amount(change.indices) * sizeof(uint32_t) + all.size() * sizeof(uint32_t);
     const auto staged = bytes ? context.stage(bytes) : Context::Staged{};
-    const bool copies = bytes || nextVertices || nextIndices || nextBaked;
+    const bool copies = bytes || nextVertices || nextIndices || nextBaked || nextLamps;
     auto* const list = copies || pictures ? &context.ahead() : nullptr;
     std::vector<Resource> images, staging;
     std::vector<ComPtr<ID3D12Heap>> nextPlaces;
@@ -629,7 +693,7 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
     retired.reserve(retired.size() + leaving.capacity());
 
     // Record the copies. From here on nothing throws until all of them are in place.
-    std::array<D3D12_RESOURCE_BARRIER, 4> settled{};
+    std::array<D3D12_RESOURCE_BARRIER, 5> settled{};
     UINT settling = 0;
     UINT64 at = staged.offset;
     const auto put = [&](ID3D12Resource& target, UINT64 offset, UINT64 size) {
@@ -648,10 +712,10 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
                           std::span<const render::SceneEdit::Range> ranges, UINT64 size, const auto& write) {
         auto& target = next ? next : live;
         bool written = false;
-        if (next) {
+        if (next && used)
             list->CopyBufferRegion(next.Get(), 0, live.Get(), 0, used);
+        if (next)
             written = true;
-        }
         for (const auto& r : ranges)
             if (r.count) {
                 write(here(), r);
@@ -668,8 +732,23 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
         std::memcpy(to, scene.indices.data() + r.first, r.count * sizeof(uint32_t));
     });
     if (baked)
-        fill(baked, nextBaked, bakedView.SizeInBytes, change.vertices, sizeof(render::BakedLight),
-             [&](std::byte* to, auto r) { render::detail::bakedRange(scene, r.first, {reinterpret_cast<render::BakedLight*>(to), r.count}); });
+        fill(baked, nextBaked, bakedView.SizeInBytes, change.vertices, lightStep,
+             [&](std::byte* to, auto r) { writeLight(scene, to, r.first, r.count, lamps != nullptr); });
+    if (promote) {
+        std::memset(here(), 255, whiteBytes);
+        for (UINT64 start = 0; start < lampBytes; start += whiteBytes)
+            list->CopyBufferRegion(nextLamps.Get(), start, staged.buffer, at, std::min(whiteBytes, lampBytes - start));
+        at += whiteBytes;
+    }
+    if (varying)
+        fill(lamps, nextLamps, promote ? 0 : lampsView.SizeInBytes, change.vertices, sizeof(LampRow),
+             [&](std::byte* to, auto r) {
+                 for (size_t v = r.first; v < size_t(r.first) + r.count; ++v) {
+                     const auto row = v < scene.baked.size() ? scene.baked[v].lamps : render::BakedLight{}.lamps;
+                     std::memcpy(to, row.data(), sizeof(row));
+                     to += sizeof(row);
+                 }
+             });
     if (nextNumbers) {
         std::memcpy(here(), all.data(), all.size() * sizeof(uint32_t));
         put(*nextNumbers.Get(), 0, all.size() * sizeof(uint32_t));
@@ -688,6 +767,7 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
     adopt(vertices, nextVertices);
     adopt(indices, nextIndices);
     adopt(baked, nextBaked);
+    adopt(lamps, nextLamps);
     adopt(numbers, nextNumbers);
     if (!all.empty())
         numbersView = {numbers->GetGPUVirtualAddress(), static_cast<UINT>(all.size() * sizeof(uint32_t)), sizeof(uint32_t)};
@@ -695,10 +775,8 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
     indexCapacity = indices->GetDesc().Width;
     vbv = {vertices->GetGPUVirtualAddress(), static_cast<UINT>(vertexBytes), sizeof(Vertex)};
     ibv = {indices->GetGPUVirtualAddress(), static_cast<UINT>(indexBytes), DXGI_FORMAT_R32_UINT};
-    if (baked) {
-        bakedCapacity = baked->GetDesc().Width;
-        bakedView = {baked->GetGPUVirtualAddress(), static_cast<UINT>(bakedBytes), sizeof(render::BakedLight)};
-    }
+    if (baked)
+        lightViews(static_cast<UINT>(scene.vertices.size()), varying);
     result.uploaded += bytes;
     if (result.uploaded)
         leaving.push_back({serial, {}, {}, UINT32_MAX, result.uploaded});

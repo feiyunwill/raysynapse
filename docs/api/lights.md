@@ -48,24 +48,20 @@ Note: Internal shadow scheduler types (`Set`, `State`, `Update`) remain in `engi
 - `glm::vec3 intensity{}`
 - `float radius = .01f`
 - `glm::vec3 direction{0, 0, -1}`
-- `float outer{}`
-- `float inner{}`
+- `float outer{}`; `float inner{}`
 - `int bakedLamp = -1`
 - `uint32_t layers = EVERY_LAYER` — The draws this light reaches: those whose DrawStyle::layers share a bit with it. Zero reaches none.
 
 ### `engine::render::lights::Options`
 - `Method method = Method::clustered`
-- `uint32_t tileSize = 32`
-- `uint32_t maxPerTile = MAX_LIGHTS`
+- `uint32_t tileSize = 32`; `uint32_t maxPerTile = MAX_LIGHTS`
 - `bool reconstructSpots = false` — Use the reconstructed eye ray and squared chord for broad spots too.
 - `bool spotBounds = false` — Ignore only tiles outside the finite cone.
 - `bool farBounds = false` — Append a second XY grid past a shared depth.
 
 ### `engine::render::lights::Stats`
-- `uint32_t lights{}`
-- `uint32_t tiles{}`
-- `uint32_t overflow{}`
-- `uint32_t maxOverlap{}`
+- `uint32_t lights{}`; `uint32_t tiles{}`
+- `uint32_t overflow{}`; `uint32_t maxOverlap{}`
 - `uint32_t references{}` — references and maxOverlap count conservative XY assignments before depth filtering.
 - `uint32_t bytes = 16`
 - `bool gridFallback{}`
@@ -74,10 +70,8 @@ Note: Internal shadow scheduler types (`Set`, `State`, `Update`) remain in `engi
 - `std::vector<uint32_t> lights` — Indices into the current local light set.
 - `bool directional = false` — Existing directional and legacy point light.
 - `bool point = false`
-- `uint32_t divisions = 2`
-- `uint32_t cascades = 2`
-- `bool cache = true`
-- `bool allPages = false`
+- `uint32_t divisions = 2`; `uint32_t cascades = 2`
+- `bool cache = true`; `bool allPages = false`
 - `float bias = .0005f` — Least receiver offset in metres.
 - `float pointRadius = .01f` — Legacy point emitter radius for soft shadows only.
 - `std::array<uint32_t, 5> directionalDivisions{}` — Finest to coarsest. Zero inherits divisions.
@@ -93,14 +87,10 @@ Note: Internal shadow scheduler types (`Set`, `State`, `Update`) remain in `engi
 - `float radius`
 
 ### `engine::render::shadows::Stats`
-- `uint32_t pages{}`
-- `uint32_t requests{}`
-- `uint32_t hits{}`
-- `uint32_t updates{}`
-- `uint32_t evictions{}`
-- `uint32_t invalidations{}`
-- `uint32_t fallbacks{}`
-- `uint32_t draws{}`
+- `uint32_t pages{}`; `uint32_t requests{}`
+- `uint32_t hits{}`; `uint32_t updates{}`
+- `uint32_t evictions{}`; `uint32_t invalidations{}`
+- `uint32_t fallbacks{}`; `uint32_t draws{}`
 - `uint32_t bytes{}`
 - `bool sunCascades = false` — Fitted cascades are available to the receiver.
 - `bool sunTiles = false` — The receiver reads world-fixed sun tiles in this frame.
@@ -111,12 +101,10 @@ Note: Internal shadow scheduler types (`Set`, `State`, `Update`) remain in `engi
 
 ### `engine::materials::EnvironmentInfo`
 - `std::string magic`
-- `uint32_t version = 0`
-- `uint32_t requiredFeatures = 0`
+- `uint32_t version = 0`; `uint32_t requiredFeatures = 0`
 - `uint32_t headerFlags = 0`
 - `std::string toolRevision`
 
 ### `engine::materials::Environment`
-- `uint32_t width{}`
-- `uint32_t height{}`
+- `uint32_t width{}`; `uint32_t height{}`
 - `std::vector<uint16_t> rgba16f`

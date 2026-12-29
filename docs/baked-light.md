@@ -89,7 +89,9 @@ Rewrite `Scene::baked` for the vertices you list in `render::SceneEdit::vertices
 
 ## Cost
 
-The stream takes 12 bytes per vertex on the card. Each camera program also gets one more variant to download or package. A marked lamp costs nothing on a pixel where its share is 0, so a closed room can draw faster than without the bake. Moving objects and the side their light comes from add no memory. The [measured times](engineering/how-it-works.md#baked-static-light) are in the engineering record.
+On the CPU, `appendStatic` leaves a missing tail implicit. It fills a gap only when another mesh brings baked values. WebGPU uploads existing values directly and repeats a 48 KiB neutral block for gaps. The upload no longer builds a second full CPU array.
+
+The stream takes 12 bytes per vertex. On Direct3D 12 a mesh collection with at least 65,536 vertices and all four lamp channels fully open uses 8 bytes per vertex plus one shared value. The first edit that shades a lamp allocates and fills the remaining 4 bytes per vertex. Each camera program also gets one more variant to download or package. A marked lamp costs nothing on a pixel where its share is 0, so a closed room can draw faster than without the bake. Moving objects and the side their light comes from add no memory. The [measured times](engineering/how-it-works.md#baked-static-light) are in the engineering record.
 
 ## Limits
 

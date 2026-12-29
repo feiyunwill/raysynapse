@@ -2,7 +2,7 @@
 # Forward Device, HUD and Frame Stats
 
 Target: `engine::device` · `#include <engine/device/device.hpp>`
-Headers: `engine/device/device.hpp`, `engine/device/hud.hpp`, `engine/device/frame-stats.hpp`
+Headers: `engine/device/device.hpp`, `engine/device/hud.hpp`, `engine/device/pictures.hpp`, `engine/device/frame-stats.hpp`
 Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/device/device.hpp` and `engine/device/hud.hpp`.
 
 ## Free Functions, Enums and Constants
@@ -12,6 +12,8 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 - `enum class engine::gpu::Channel : unsigned { albedo, normal, orm }` — Full set of overlays on the original bindings. Texture bytes are borrowed only until setMaterialMaps returns.
 - `inline constexpr size_t engine::gpu::maxTargets = 16`
 - `inline constexpr uint64_t maxTargetPixels = uint64_t(1) << 25` — Colour and depth together use 8 bytes per pixel, 256 MiB at this limit.
+- `enum class engine::gpu::Picture { r8, rgba8 }` — One or four channels a texel. A byte of 0 to 255 reads as 0 to 1, without a colour curve.
+- `inline constexpr unsigned engine::gpu::maxHostPictures = 2` — hostPicture0 and hostPicture1 in a surface shader.
 
 ### `engine::gpu::Lighting`
 - `glm::vec4 clear{.025f, .035f, .05f, 1}` — Linear RGBA sky/background clear colour.
@@ -22,8 +24,7 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 - `glm::vec3 pointPosition{0, 0, 1}` — Legacy single point/spot light world position in metres.
 - `glm::vec3 pointIntensity{0}` — Linear intensity with inverse-square falloff.
 - `glm::vec3 spotDirection{0, 0, -1}` — Forward cone only. Full intensity inside spotInnerCos, smooth to zero at spotOuterCos.
-- `float spotInnerCos = 1`
-- `float spotOuterCos = -1`
+- `float spotInnerCos = 1`; `float spotOuterCos = -1`
 - `glm::vec3 fogColor{0}` — Homogeneous fog. Linear in-scattered radiance and extinction per world unit. Zero density disables it.
 - `float fogDensity = 0`
 - `std::uint32_t layers = render::lights::EVERY_LAYER` — The draws the directional light reaches, as lights::Light::layers.
@@ -96,8 +97,7 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 - `void capture(const std::filesystem::path& path) const` *(Windows only)*
 
 ### `engine::gpu::RenderTarget` — An offscreen Device or Pipeline view. An optional scene material ID displays this feed as albedo in later views.
-- `unsigned width = 0`
-- `unsigned height = 0`
+- `unsigned width = 0`; `unsigned height = 0`
 - `unsigned material = UINT32_MAX`
 - `glm::vec4 clearHint{.025f, .035f, .05f, 1}` — Optimisation hint for D3D12, like Config::offscreenClear. The default equals Lighting{}.clear.
 
@@ -109,8 +109,7 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 
 ### `engine::gpu::DisplayStats`
 - `unsigned views = 0` — renderTo calls in the last presented frame
-- `size_t quads = 0`
-- `size_t batches = 0`
+- `size_t quads = 0`; `size_t batches = 0`
 
 ### `engine::gpu::Hud` — Draw order is call order. Later quads blend over earlier ones. clear() keeps the allocation, so a host can rebuild the same Hud every frame.
 - `static constexpr size_t capacity = 65536`
@@ -129,6 +128,15 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 - `template <class F> static void forEachBatch(std::span<const HudQuad> list, F&& f)` — f(first, count, source).
 - `size_t batches() const noexcept`
 
+### `engine::gpu::HostPicture`
+- `unsigned width = 0` — Texels, 1 to 8192 each. One level, without smaller versions.
+- `unsigned height = 0`
+- `Picture format = Picture::rgba8`
+
+### `engine::gpu::PictureRect` — Texels from the first one of a picture, which lies at texture coordinate (0, 0).
+- `unsigned x = 0`; `unsigned y = 0`
+- `unsigned width = 0`; `unsigned height = 0`
+
 ### `engine::gpu::FrameStats` — Opt-in CPU counters. Device::render(packet) can instead predict a forward pass with record(). record() rejects the packets Device::render refuses on its sampling, wireframe and instance-count checks, then replays render::encodeInstances on the camera's opaque and then transparent pass. It never touches a GPU, allocates or throws.
 - `static constexpr std::uint64_t limit = std::uint64_t(1) << 53` — Every counter stays at or below 2^53, so it converts to double exactly.
 - `static constexpr float maxSide = 16777216.f` — Largest accepted view side in pixels.
@@ -142,8 +150,7 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
   - **`struct Totals`**
   - `std::uint64_t views = 0` — Accepted direct camera views.
   - `std::uint64_t pixels = 0` — Target width × height per view. Not shaded fragments.
-  - `Pass opaque`
-  - `Pass transparent`
+  - `Pass opaque`; `Pass transparent`
   - `std::uint64_t timed = 0` — Completed time() calls.
   - `std::chrono::steady_clock::duration cpu{}` — CPU wall time inside those calls.
 - `template <class Bind, class Emit> static void encode(std::span<const render::Draw> draws, std::span<const unsigned> ids, bool runs, Pass* pass, Bind&& bind, Emit&& emit)` — Backends call this at the actual camera command boundary.

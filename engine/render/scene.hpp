@@ -204,6 +204,27 @@ inline std::vector<BakedLight> bakedRange(const Scene& scene, std::size_t first,
     bakedRange(scene, first, std::span(out));
     return out;
 }
+
+// For synchronous copy APIs. Send the original span directly and repeat a
+// bounded block for a missing suffix. No per-vertex temporary or heap work.
+inline constexpr std::array<BakedLight, 4096> neutralBaked{};
+template <class Send>
+inline void writeBaked(const Scene& scene, std::size_t first, std::size_t count, Send&& send) {
+    if (first < scene.baked.size() && count) {
+        const auto n = std::min(count, scene.baked.size() - first);
+        send(first, std::span(scene.baked).subspan(first, n));
+        first += n;
+        count -= n;
+    }
+    if (count) {
+        while (count) {
+            const auto n = std::min(count, neutralBaked.size());
+            send(first, std::span(neutralBaked).first(n));
+            first += n;
+            count -= n;
+        }
+    }
+}
 } // namespace detail
 
 // What the caller appended to a scene, or rewrote in place, since a device last saw it.

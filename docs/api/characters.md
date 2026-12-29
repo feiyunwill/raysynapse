@@ -12,28 +12,24 @@ Note: Ragdolls also need `engine::animation`.
 ### `engine::physics::CharacterSettings`
 - `glm::vec3 at{0}` — Of the feet.
 - `float height = 1.8f` — Metres.
-- `float radius = .3f`
-- `float crouched = 1.1f`
+- `float radius = .3f`; `float crouched = 1.1f`
 - `float stair = .4f` — The highest step it walks up, and down without a fall.
 - `float slope = .87f` — Radians. It slides down what is steeper. .87 is 50 degrees.
 - `float mass = 80` — Kilograms. Presses on what it stands on.
 - `float strength = 400` — Newtons it pushes with.
 - `float speedUp = 40` — Metres a second in each second.
-- `float slowDown = 50`
-- `float inAir = 10`
+- `float slowDown = 50`; `float inAir = 10`
 - `float gravity = 1`
 - `float fall = 1` — Factors, on the way up and on the way down. A `fall` of 1.5 feels heavier.
 - `float late = .1f` — Seconds. A jump counts this long after an edge, and before the ground.
 - `float early = .1f`
 - `float smooth = .07f` — Seconds in which where() glides over a stair.
-- `Id layer{}`
-- `Id material{}`
+- `Id layer{}`; `Id material{}`
 - `std::uint64_t tag = 0` — Yours.
 
 ### `engine::physics::Ground`
 - `Body body` — Empty in the air.
-- `glm::vec3 at{0}`
-- `glm::vec3 normal{0, 1, 0}`
+- `glm::vec3 at{0}`; `glm::vec3 normal{0, 1, 0}`
 - `Id material{}` — For the sound of steps.
 - `bool steep = false` — Too steep to stand on.
 - `explicit operator bool() const noexcept`
@@ -77,13 +73,11 @@ Note: Ragdolls also need `engine::animation`.
 - `glm::vec3 axis{0, -1, 0}` — Along the limb and where it swings most, as the bone sees them in that middle.
 - `glm::vec3 side{0}`
 - `float swing = .6f` — Radians to each side of the middle.
-- `float aside = .6f`
-- `float twist = .3f`
+- `float aside = .6f`; `float twist = .3f`
 
 ### `engine::physics::RagdollSettings`
 - `float mass = 75` — Kilograms, all of it.
-- `Id layer{}`
-- `Id material{}`
+- `Id layer{}`; `Id material{}`
 - `std::uint64_t tag = 0` — Of every limb.
 - `Body owner{}` — The body of its Character. The limbs pass through it.
 - `float stiff = .12f` — How much its joints resist when it lies limp. 0 is a rope, 1 holds a limb out.
@@ -117,8 +111,7 @@ Note: Ragdolls also need `engine::animation`.
 
 ### `engine::physics::Wheel`
 - `glm::vec3 at{0}` — The middle of the wheel when the vehicle stands, as the body sees it.
-- `float radius = .35f`
-- `float width = .22f`
+- `float radius = .35f`; `float width = .22f`
 - `float steer = 0` — Radians it turns to each side. Below 0 it turns the other way, as rear wheels do.
 - `float drive = 0` — Its part of the engine. 1 and 1 share it evenly. 0 only rolls.
 - `float brake = 1` — Factor. 1 can just make it slide.
@@ -138,8 +131,7 @@ Note: Ragdolls also need `engine::animation`.
 - `float idle = 1000` — Turns a minute.
 - `float most = 6500`
 - `std::vector<float> gears{2.66f, 1.78f, 1.3f, 1, .74f}`
-- `float reverse = 2.9f`
-- `float axleRatio = 3.42f`
+- `float reverse = 2.9f`; `float axleRatio = 3.42f`
 - `float shift = .3f` — Seconds between two gears.
 - `float drag = .4f` — Of the air. Newtons at one metre a second, and with its square. It decides the top speed.
 - `float down = 0` — The same downwards. Wings press a race car onto the road.
@@ -186,8 +178,7 @@ Note: Ragdolls also need `engine::animation`.
 - `bool held = false` — Fixed to the world. When none is, a thing that stands is held where it touches what stands.
 
 ### `engine::physics::Bond` — Two pieces that hold each other.
-- `std::uint32_t a = 0`
-- `std::uint32_t b = 0`
+- `std::uint32_t a = 0`; `std::uint32_t b = 0`
 - `glm::vec3 at{0}` — In the thing.
 - `float strength = 1` — A factor. bondsOf() takes the area on which they touch, by the average.
 
@@ -206,8 +197,7 @@ Note: Ragdolls also need `engine::animation`.
 - `std::optional<Id> rubble{}` — The layer of what breaks off, when it should pass through the player, for example.
 
 ### `engine::physics::Thing`
-- `std::uint32_t slot = UINT32_MAX`
-- `std::uint32_t version = 0`
+- `std::uint32_t slot = UINT32_MAX`; `std::uint32_t version = 0`
 - `explicit operator bool() const noexcept`
 
 ### `engine::physics::Broke`

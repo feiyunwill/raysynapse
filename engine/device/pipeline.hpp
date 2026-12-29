@@ -714,7 +714,7 @@ struct SceneStorage {
     std::uint64_t uploaded = 0; // Bytes staged by this edit.
     std::uint64_t reserved = 0; // Vertex and index bytes now allocated, spare room included.
     std::uint64_t retiring = 0; // Replaced storage still held for frames in flight.
-    std::uint64_t skinning = 0; // With Quality::skinning: rest, influence and result bytes allocated.
+    std::uint64_t skinning = 0; // Rest, influences and any separate result. A direct result counts in reserved.
     bool grew = false;          // A buffer or table was replaced by a larger one.
 };
 
@@ -812,6 +812,9 @@ class Pipeline final {
     // grants what its page asked for, or 256 MiB and 128 MiB. Direct3D 12 always has 4 GiB. A
     // larger scene throws std::length_error naming both sizes. See docs/stage.md#limits.
     [[nodiscard]] DeviceLimits limits() const noexcept;
+    // True when a fixed GPU skin writes directly into the scene vertex buffer.
+    // False without skinning, with separate output, or when the device needs a copy.
+    [[nodiscard]] bool directSkinning() const noexcept;
     // Local budget minus current usage, in bytes, on the selected adapter. A snapshot,
     // not a reservation. Unavailable on WebGPU or when the driver cannot report it.
     [[nodiscard]] std::optional<std::uint64_t> localMemoryHeadroom() const noexcept;

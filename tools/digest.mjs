@@ -50,7 +50,7 @@ export const MODULES = Object.freeze([
     target: 'engine::device',
     include: '#include <engine/device/pipeline.hpp>',
     summary: 'Photometric GPU pipeline with shadows, sun cascades, automatic exposure, HDR display output, custom shaders and multi-view targets.',
-    headers: ['engine/device/pipeline.hpp', 'engine/device/pictures.hpp', 'engine/device/output.hpp'],
+    headers: ['engine/device/pipeline.hpp', 'engine/device/output.hpp'],
     skipSymbols: new Set(['lightView', 'InferredFlag']), // InferredFlag reads and writes like a bool.
   },
   {
@@ -85,10 +85,11 @@ export const MODULES = Object.freeze([
     title: 'Forward Device, HUD and Frame Stats',
     target: 'engine::device',
     include: '#include <engine/device/device.hpp>',
-    summary: 'Direct forward Device, Lighting, Config, TextureStats, UASTC pre-transcoding, Hud composition, RenderTarget and FrameStats.',
+    summary: 'Direct forward Device, Lighting, Config, TextureStats, UASTC pre-transcoding, Hud composition, HostPicture, RenderTarget and FrameStats.',
     headers: [
       'engine/device/device.hpp',
       'engine/device/hud.hpp',
+      'engine/device/pictures.hpp',
       'engine/device/frame-stats.hpp',
     ],
     skipSymbols: new Set(['Uniforms', 'makeUniforms', 'validateLighting', 'HudQuad']),
@@ -98,7 +99,7 @@ export const MODULES = Object.freeze([
     id: 'render',
     title: 'Render Core, Camera, Materials and Textures',
     target: 'engine::render',
-    include: '#include <engine/render/camera.hpp> // + scene.hpp, material.hpp, frame.hpp, texture-format.hpp, mesh.hpp, thickness.hpp, cornea.hpp',
+    include: '#include <engine/render/camera.hpp> // + scene.hpp, material.hpp, frame.hpp, texture-format.hpp, mesh.hpp, append.hpp, skinning.hpp, thickness.hpp, cornea.hpp',
     summary: 'Perspective/orthographic camera, ray picking, Scene, Material, ViewInput, Texture Format/CompressionSupport, MeshBuilder and raycast.',
     headers: [
       'engine/render/camera.hpp',
@@ -107,6 +108,8 @@ export const MODULES = Object.freeze([
       'engine/render/scene.hpp',
       'engine/render/texture-format.hpp',
       'engine/render/mesh.hpp',
+      'engine/render/append.hpp',
+      'engine/render/skinning.hpp',
       'engine/render/thickness.hpp',
       'engine/render/cornea.hpp',
     ],
@@ -934,6 +937,11 @@ function renderType(typeItem, indent = '') {
       // The adjacent Finish constants select diagnostic pictures. List
       // them together, keeping each declaration and description intact.
       const picture = (item) => typeItem.name === 'Finish' && item?.signature?.startsWith('static constexpr int ');
+      // Keep short adjacent fields of the same type together. Retain each
+      // declaration and leave documented and platform-specific fields alone.
+      const fieldType = (item) => item?.kind === 'var' && !item.comment && !item.winOnly &&
+        !memberExtraComment.has(item) && item.signature.length <= 36 &&
+        /^(\w+(?:::\w+)*)\s+\w+\b/.exec(item.signature)?.[1];
       do {
         const extra = memberExtraComment.get(member);
         const combined = extra ? (member.comment ? `${member.comment} ${extra}` : extra) : member.comment;
@@ -944,7 +952,8 @@ function renderType(typeItem, indent = '') {
         // Fitted sun shadows have two pairs of fields that are set together.
         const sunPair = { sunDistance: 'sunReach', sunCache: 'sunPoolMiB' };
         const sunFields = typeItem.name === 'Quality' && Boolean(next) && Object.hasOwn(sunPair, member.name) && sunPair[member.name] === next.name;
-        if (!sunFields && !(picture(member) && picture(next)) &&
+        const pair = entries.length === 1 && fieldType(member) && fieldType(member) === fieldType(next);
+        if (!pair && !sunFields && !(picture(member) && picture(next)) &&
             (m.kind !== 'func' || next?.kind !== 'func' || next.name !== m.name)) break;
         member = typeItem.members[++i];
       } while (true);

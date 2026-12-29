@@ -27,7 +27,21 @@ Program memory 78.3 MB
 64.0 MB  Sun map (2)
 ```
 
-A number in brackets counts the pieces that share the name. `uses` has the same as data, with the most that each name ever took, and `json()` has it for a script.
+A number in brackets counts pieces that share a name, kind and heap. Each row of `uses` keeps its peak until the last such piece leaves. The total peak survives. Save `memory.json()` at intervals if you want to compare earlier levels.
+
+### Separate graphics and process memory
+
+Take a sample after loading, at the same camera on each visit and after the last in-flight frame has retired. The JSON gives byte counts. An unavailable optional counter reads `null`. These views overlap.
+
+| What you want to know | Where to look |
+|---|---|
+| How much the renderer owns | `bytes` is the sum of the live rows. On Windows each row names its heap. A device allocation need not be resident. |
+| How much is moving between devices | `transfers.upload` and `transfers.readback` count allocated buffers, including idle space. Both are in `bytes`. Their peaks can happen in different frames. |
+| What the adapter charges this process | Compare `used` with `budget` for the local segment and `nonLocalUsed` with `nonLocalBudget` for the other segment. |
+| How much Windows has committed | `program` is private commit. Compare with `peakCommit`. `sharedCommit` is a separate counter. |
+| What is in RAM | `workingSet` includes shared pages. `privateWorkingSet` is the private part. Compare the whole with `peakWorkingSet`. |
+| What one heap holds | Compare `heapAllocated`, `heapCommitted` and `heapReserved` for the default Windows process heap only. A gap can include overhead and reusable space. |
+| Whether creation failed | `failedResourceAllocations` counts failed committed-resource calls through the Direct3D context, even when a fallback succeeded. |
 
 ### Show it in the game
 
@@ -73,6 +87,7 @@ Direct3D 12 uploads large scene buffers in pieces of at most 96 MiB. Each extra 
 - **Only the renderer is in the list.** On Windows, `used` counts all of the program, with what your own Direct3D code made.
 - **A temporary buffer can leave before the first frame.** The overall graphics peak includes it. The list shows only names still in use. On Windows `program` is the current private memory of the process. Sample during loading to see its peak.
 - **The window's own images are missing.** They belong to the system.
+- **Do not add rows from different views.** A transfer can appear in both process and adapter accounts. Third-party allocators, private heaps, driver internals and virtual reservations need separate tools. A gap between private commit and the working set cannot identify an owner.
 
 ## When it fails
 

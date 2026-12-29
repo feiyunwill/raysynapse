@@ -43,13 +43,11 @@ Headers: `engine/save/store.hpp`, `engine/save/settings.hpp`, `engine/save/field
 - `explicit operator bool() const`
 
 ### `engine::save::Picture` — A small picture for the list, such as 320 by 180.
-- `unsigned width = 0`
-- `unsigned height = 0`
+- `unsigned width = 0`; `unsigned height = 0`
 - `std::vector<std::uint8_t> pixels = {}` — Red, green, blue and alpha of each, from the top left.
 
 ### `engine::save::Facts` — What a list of saves shows. Reading it does not read the save.
-- `std::string title = {}`
-- `std::string place = {}`
+- `std::string title = {}`; `std::string place = {}`
 - `double played = 0` — Seconds.
 - `Kind kind = Kind::manual`
 - `Picture picture = {}`

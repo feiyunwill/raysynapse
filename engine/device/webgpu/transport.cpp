@@ -720,6 +720,7 @@ struct Pipeline::Impl final : MapScene {
     Impl(render::Scene& scene, const Config& cfg, Quality& quality)
         : MapScene(scene, cfg.canvas, sizeof(detail::Constants), quality.materialMaps, cfg.forceUncompressedTextures),
           skin(scene), scene(scene) {
+        detail::checkSkinSource(scene, quality.skinning, quality.computeBend);
         lazyRaster = quality.photometric && quality.upscale.has_value();
         if (quality.photometric && quality.upscale && !quality.field.enabled() && !quality.resolve)
             enableUpscaleCameras();
@@ -793,7 +794,9 @@ struct Pipeline::Impl final : MapScene {
         const auto maps = render::bindMaterials(scene);
         if (quality.lobes)
             (void)render::bindLobeMaps(scene); // Appends the direction fallback before the upload.
-        const auto views = uploadScene(scene, maps);
+        const auto directPose = detail::fitsSkinOutput(quality.skinning, limits.minStorageBufferOffsetAlignment,
+                                                       limits.maxStorageBufferBindingSize);
+        const auto views = uploadScene(scene, maps, {}, directPose ? quality.skinning->vertices() * sizeof(render::Vertex) : 0);
         if (quality.materialMaps)
             enableMaps(maps, views);
         // HUD sources are the initial scene textures, unaffected by map overlays.
@@ -814,12 +817,13 @@ struct Pipeline::Impl final : MapScene {
             bends.create(gpu, queue, shader(cfg.shaderDirectory, "bend"), pose, pose.size(), 1);
         }
         if (quality.skinning) {
-            if (quality.computeBend)
-                throw std::invalid_argument("GPU skinning and bends cannot share the deformation tail");
             if (quality.skinning->vertices()) // A setup that takes actors later may start empty.
                 (void)skin.bindPose();
-            skins.create(gpu, queue, shader(cfg.shaderDirectory, "skin"), *quality.skinning, scene,
-                         (quality.temporalScale != TemporalScale::off || (quality.photometric && quality.upscale.has_value())));
+            const auto stride = quality.skinning->weightStride();
+            const auto* kernel = stride == 32 ? "skin-four" : stride == 48 ? "skin-pairs" : "skin";
+            skins.create(gpu, queue, shader(cfg.shaderDirectory, kernel), *quality.skinning, scene,
+                         (quality.temporalScale != TemporalScale::off || (quality.photometric && quality.upscale.has_value())),
+                         directPose ? vertices : wgpu::Buffer{});
         }
         if (quality.lobes || !seeing.empty())
             noColourImage = image({1, 1, 1}, HDR, wgpu::TextureUsage::TextureBinding, "Empty image");
@@ -4124,6 +4128,9 @@ bool Pipeline::coatMapsLimited() const noexcept {
 }
 DeviceLimits Pipeline::limits() const noexcept {
     return impl_->largest();
+}
+bool Pipeline::directSkinning() const noexcept {
+    return impl_->skins.direct();
 }
 std::optional<std::uint64_t> Pipeline::localMemoryHeadroom() const noexcept {
     return std::nullopt;

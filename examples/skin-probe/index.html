@@ -22,14 +22,24 @@ pre{margin:8px;white-space:pre-wrap}
   window.addEventListener('unhandledrejection', e => window.errors.push('Rejection: ' + (e.reason?.message ?? e.reason)));
   window.ready = (async () => {
     const query = new URLSearchParams(location.search);
-    const cpu = query.has('cpu'), motion = query.has('motion');
+    const cpu = query.has('cpu'), motion = query.has('motion'), direct = !cpu && query.has('direct');
+    const compact = !cpu && query.has('compact'), pairs = query.has('pairs');
+    const sharedFull = query.has('shared-full'), fixedRest = query.has('fixed-rest');
+    if ([query.has('compact'), pairs, sharedFull].filter(Boolean).length > 1)
+      throw new Error('Choose one of compact, pairs or shared-full');
+    if (fixedRest && !sharedFull) throw new Error('fixed-rest requires shared-full');
+    // Bits 0-1 choose the GPU output. Bit 2 selects four slots. Bit 3 gives both modes the longer right chain.
+    // Bits 4 and 5 give both modes repeated weights and matching immutable rest shapes.
+    const mode = (cpu ? 0 : direct ? 2 : 1) | (compact ? 4 : 0) | (pairs ? 8 : 0)
+                 | (sharedFull ? 16 : 0) | (fixedRest ? 32 : 0);
     if (!navigator.gpu) throw new Error('WebGPU unavailable');
     const adapter = await navigator.gpu.requestAdapter({powerPreference:'high-performance'});
     if (!adapter || adapter.info.isFallbackAdapter !== false) throw new Error('Hardware WebGPU required');
     const gpu = await adapter.requestDevice();
     gpu.addEventListener('uncapturederror', e => window.errors.push('WebGPU: ' + e.error.message));
     gpu.lost.then(info => window.errors.push('Device lost: ' + info.message));
-    const info = {mode: cpu ? 'cpu' : 'gpu', motion, vendor: adapter.info.vendor, architecture: adapter.info.architecture,
+    const info = {mode: cpu ? 'cpu' : 'gpu', motion, direct, compact, pairs, sharedFull, fixedRest,
+                  vendor: adapter.info.vendor, architecture: adapter.info.architecture,
                   device: adapter.info.device, description: adapter.info.description,
                   isFallbackAdapter: adapter.info.isFallbackAdapter};
     Module.preinitializedWebGPUDevice = gpu;
@@ -54,9 +64,13 @@ pre{margin:8px;white-space:pre-wrap}
         busy = true;
         try {
           const before = stderr.length;
-          if (!drawFrame(cpu ? 0 : 1, index))
+          if (!drawFrame(mode, index))
             throw new Error(`Frame ${index} failed: ${stderr.slice(before).join(' ') || 'unknown error'}`);
           await gpu.queue.onSubmittedWorkDone();
+          if (index === 0 && sharedFull && !cpu) {
+            info.skin = {weightRows: Module._probeWeightRows(), restRows: Module._probeRestRows(),
+                         skinBytes: Module._probeSkinBytes()};
+          }
           await new Promise(requestAnimationFrame);
           if (window.errors.length) throw new Error(window.errors.join('; '));
           ++next;

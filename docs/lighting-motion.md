@@ -52,7 +52,7 @@ For a separate coverage comparison, set `switchQuality = true` in the starter an
 
 ## Cost
 
-The smaller viewport reduces scene shading. Shadow maps, resolve, display and HUD retain their sizes. The `surface` request uses the same storage and capability checks as `automatic`. The ordinary pair of colour histories still takes 33.18 MB at 1080p. Each opted-in camera or monitor reserves an extra pair, regardless of scene scale. Check `active.historyBytes` after each draw.
+The smaller viewport reduces scene shading. Shadow maps, resolve, display and HUD retain their sizes. The `surface` request uses the same storage and capability checks as `automatic`. The ordinary pair of colour histories still takes 33.18 MB at 1080p. Direct3D 12 budgets offscreen pairs up front. Without prepared upscaling it allocates them on first temporal use. Check `active.historyBytes` after each draw.
 
 | History | Extra pair at 1080p | What you get |
 | --- | ---: | --- |
@@ -68,6 +68,8 @@ Create the Pipeline at load. Keep the loading screen up until the first frame co
 ## Limits
 
 Use High, one sample, native or 67% and automatic history. Distant antennae can merge even at native. At 67%, windows soften ([sharpen](finish.md#sharpen-the-picture) them), stripes flicker and curved lights step or pulse. The smaller history loses detail and cannot accumulate separate surfaces. At 50% thin slats can disappear. Four samples can flash at the image border. Try `Sampling::single` with four samples if you can tolerate steps.
+
+[Compare resolutions](../examples/sponza-gi/README.md#measure-reconstruction-cost) on Windows. Inspect resets at native resolution. [Check unchanged pixels](../examples/sponza-gi/README.md#check-a-lossless-change) between builds.
 
 Rails can look thinner. A thin wire that sets off by itself can leave a faint copy for eight frames. Outlines still step in motion in front of the [atmosphere](weather.md) and where they cross smoke or glass. `TemporalScale::off` lets thin lines flicker. At 67% with one sample, if every marked draw needs `solidFallback`, you get `stock` at full size to avoid flashing lamps. You lose the shading savings. Lamps can still glint on other paths. Edges that a see-through object just crossed take about 20 frames to settle. A moving actor keeps the whole view from holding. After a cut `active.recovering` marks a new cycle. Check [known limits](progress.md#watch-the-same-shot-beside-the-reference) on bright edges after stopping.
 

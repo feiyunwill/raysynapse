@@ -85,10 +85,6 @@ struct PipelineVendors final : VendorSession {
 constexpr auto READ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr auto DRAWING = D3D12_RESOURCE_STATE_RENDER_TARGET;
 constexpr auto PRESENTING = D3D12_RESOURCE_STATE_PRESENT;
-constexpr UINT64 minimumHistory(UINT64 w, UINT64 h) {
-    constexpr UINT64 alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
-    return 2 * ((w * h * 8 + alignment - 1) / alignment) * alignment;
-}
 // What one view may spend while every pending pair still fits the target cap and the adapter
 // budget. Zero leaves that view on the stock resolve.
 constexpr UINT64 historyAllowance(UINT64 cap, UINT64 headroom, UINT64 pending) {
@@ -479,7 +475,7 @@ struct TransportStates {
         return desc;
     }
     // Vertex streams of a camera program: the scene, thin widths in slot 1, baked light in slot 2, the number of
-    // each object in slot 3.
+    // each object in slot 3. Sky and lamps use their own views in slots 4 and 5.
     static std::vector<D3D12_INPUT_ELEMENT_DESC> streams(const D3D12_INPUT_LAYOUT_DESC& scene, bool widths,
                                                          bool bakedLight) {
         std::vector<D3D12_INPUT_ELEMENT_DESC> out(scene.pInputElementDescs,
@@ -493,8 +489,8 @@ struct TransportStates {
                 add(1 + axis, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, axis * 16);
         if (bakedLight) {
             add(3, DXGI_FORMAT_R32_UINT, 2, offsetof(render::BakedLight, bounce));
-            add(4, DXGI_FORMAT_R8G8B8A8_UNORM, 2, offsetof(render::BakedLight, lamps));
-            add(5, DXGI_FORMAT_R32_FLOAT, 2, offsetof(render::BakedLight, sky));
+            add(4, DXGI_FORMAT_R8G8B8A8_UNORM, d3d12::Geometry::LAMPS, 0);
+            add(5, DXGI_FORMAT_R32_FLOAT, d3d12::Geometry::SKY, 0);
         }
         return out;
     }
@@ -1270,6 +1266,7 @@ struct Pipeline::Impl {
                    .startVendors = d3d12::PipelineVendors::start}),
           scene(scene), skin(scene) {
         using namespace d3d12;
+        detail::checkSkinSource(scene, quality.skinning, quality.computeBend);
         moving = detail::movingShaders(config.shaderDirectory, quality);
         seeing = detail::seeingShaders(config.shaderDirectory, quality);
         lobedHosts = detail::lobedShaders(config.shaderDirectory, quality);
@@ -1408,7 +1405,8 @@ struct Pipeline::Impl {
         geometry.compression.forceUncompressed = config.forceUncompressedTextures;
         geometry.upload(context, heap, scene, bindings,
                         {.reserved = firstMaterial, .hitRecords = trace, .bakedLight = quality.bakedLight,
-                         .lobes = lobeMaps});
+                         .lobes = lobeMaps,
+                         .writableVertices = quality.skinning && quality.skinning->output() == render::Skinning::Output::scene});
         if (terrainHost >= 0) {
             terrainLayers.create(context, geometry.compression, terrainLayers.base);
             terrainLayers.views(*context.gpu.Get(), heap);
@@ -1493,8 +1491,6 @@ struct Pipeline::Impl {
             bends.create(context, config.shaderDirectory, pose, pose.size());
         }
         if (quality.skinning) {
-            if (quality.computeBend)
-                throw std::invalid_argument("GPU skinning and bends cannot share the deformation tail");
             if (quality.skinning->vertices()) // A setup that takes actors later may start empty.
                 (void)skin.bindPose();
             skins.create(context, config.shaderDirectory, *quality.skinning, scene,
@@ -1949,17 +1945,19 @@ struct Pipeline::Impl {
             return next;
         });
     }
-    std::optional<UINT64> localHeadroom() const noexcept {
+    std::optional<UINT64> localHeadroom(UINT64 reserved = 0) const noexcept {
         DXGI_QUERY_VIDEO_MEMORY_INFO info{};
         if (FAILED(context.adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) || !info.Budget)
             return std::nullopt;
-        return info.Budget - std::min(info.CurrentUsage, info.Budget);
+        const auto room = info.Budget - std::min(info.CurrentUsage, info.Budget);
+        return room - std::min(room, reserved);
     }
     // A failed DXGI query cannot establish headroom for the larger tier.
-    d3d12::TemporalPair prepareHistory(unsigned w, unsigned h, UINT64 budget, UINT64& charge) const {
+    d3d12::TemporalPair prepareHistory(unsigned w, unsigned h, UINT64 budget, UINT64& charge,
+                                       bool defer = false, UINT64 reserved = 0) const {
         using namespace d3d12;
         TemporalPair pair;
-        const auto headroom = localHeadroom();
+        const auto headroom = localHeadroom(reserved);
         budget = std::min(budget, headroom.value_or(budget));
         // A separate committed allocation is rounded up for each member.
         const auto alignment = UINT64(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT);
@@ -1976,6 +1974,10 @@ struct Pipeline::Impl {
         if (size > budget)
             return pair;
         charge = size;
+        if (defer) {
+            pair.plan = {bytes, size};
+            return pair;
+        }
         pair = historyPair(bytes, upscalePrepared);
         if (!pair.bytes) {
             charge = 0;
@@ -1999,7 +2001,7 @@ struct Pipeline::Impl {
         pair.allocationBytes = 2 * context.gpu->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
         return pair;
     }
-    WindowReflection reflectWindow(unsigned w, unsigned h) {
+    WindowReflection reflectWindow(unsigned w, unsigned h, UINT64 reserved = 0) {
         using namespace d3d12;
         WindowReflection next;
         if (!profile.screenReflections)
@@ -2010,7 +2012,7 @@ struct Pipeline::Impl {
         next.mirror.prepareTrace(context, w, h);
         if (mirrors)
             next.mirror.prepare(context, w, h, primary.profile.sceneSamples, reverse,
-                                localHeadroom().value_or(targetMemoryLimit), temporalMirror);
+                                localHeadroom(reserved).value_or(targetMemoryLimit), temporalMirror);
         return next;
     }
     // At a view's edit boundary, after its preceding submission has finished.
@@ -2059,7 +2061,7 @@ struct Pipeline::Impl {
         remaining = std::min(remaining, localHeadroom().value_or(remaining));
         if (profile.temporalScale != TemporalScale::off) {
             const auto keepsStock = [&](std::size_t i) { return stock.empty() || stock[i] != 0; };
-            UINT64 pending = 0;
+            UINT64 pending = 0, planned = 0;
             for (std::size_t i = 0; i != next.size(); ++i)
                 if (keepsStock(i)) pending += minimumHistory(next[i].shape.width, next[i].shape.height);
             for (std::size_t i = 0; i != next.size(); ++i) {
@@ -2067,8 +2069,12 @@ struct Pipeline::Impl {
                 auto& view = next[i];
                 pending -= minimumHistory(view.shape.width, view.shape.height);
                 UINT64 charge = 0;
+                // Provider fallback checks resident pairs before prepareDetail.
+                // Keep those eager, and budget all others in the same order.
                 view.temporal = prepareHistory(view.shape.width, view.shape.height,
-                                               historyAllowance(remaining, remaining, pending), charge);
+                                               historyAllowance(remaining, remaining, pending), charge, !upscalePrepared,
+                                               upscalePrepared ? 0 : planned + pending);
+                planned += view.temporal.plan.charge;
                 view.imageBytes += charge;
                 remaining -= charge;
             }
@@ -2387,10 +2393,11 @@ struct Pipeline::Impl {
                 windowImages(second, w, h, alternate->profile.sceneSamples);
         }
         TemporalPair history;
+        const auto planned = views ? views->pendingHistory() : 0;
         if (primary.states.historyState) {
             checkExtent(w, h);
             UINT64 charge = 0;
-            history = prepareHistory(w, h, UINT64(256) << 20, charge);
+            history = prepareHistory(w, h, UINT64(256) << 20, charge, false, planned);
         }
         // Only presentTargets clears the window. The hint matches its usual opaque black.
         const auto hint = displayHint(display.hdr());
@@ -2410,7 +2417,7 @@ struct Pipeline::Impl {
         }
         if (profile.screenReflections) {
             windowReflection = {}; // Make room first, as for the images above.
-            adoptReflection(reflectWindow(w, h), w, h);
+            adoptReflection(reflectWindow(w, h, planned), w, h);
         }
         windowViews(lazyRaster() ? *raster : primary);
         growColour(w, h);
@@ -2672,7 +2679,7 @@ struct Pipeline::Impl {
             in.ambient += fogSky * effects.environmentScale;
         in.gain = frame.reserved[1].x;
         in.cut = packet.effectCut;
-        in.volume = air.buffer().GetGPUVirtualAddress();
+        in.volume = &air.buffer();
         in.parts = parts;
         if (effects.openSky.enabled() && openSky.ready()) {
             in.around = &openSky.shares();
@@ -3212,7 +3219,8 @@ struct Pipeline::Impl {
             else
                 bends.encode(list, *geometry.vertices.Get(), skin.offset(), packet.bend, false);
             if (deformed)
-                transition(list, *geometry.vertices.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+                transition(list, *geometry.vertices.Get(),
+                           skins.direct() ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_COPY_DEST,
                            D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER |
                                D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
         } else {
@@ -4600,6 +4608,9 @@ bool Pipeline::coatMapsLimited() const noexcept {
 DeviceLimits Pipeline::limits() const noexcept {
     return {UINT32_MAX, UINT32_MAX, D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION}; // A vertex buffer view counts its bytes in 32 bits.
 }
+bool Pipeline::directSkinning() const noexcept {
+    return impl_->skins.direct();
+}
 std::optional<std::uint64_t> Pipeline::localMemoryHeadroom() const noexcept {
     return impl_->localHeadroom();
 }
@@ -5115,7 +5126,14 @@ bool Pipeline::prepareDetail(unsigned target) {
     if (target == UINT32_MAX)
         return impl_->temporal.bytes != 0;
     const auto& configured = impl_->views;
-    return configured && target < configured->targets.size() && configured->targets[target].temporal.bytes != 0;
+    if (!configured || target >= configured->targets.size())
+        return false;
+    auto& view = configured->targets[target];
+    if (!view.temporal.plan.perBuffer)
+        return view.temporal.bytes != 0;
+    const auto others = configured->pendingHistory() - view.temporal.plan.charge;
+    return view.prepareDetail(impl_->localHeadroom(others).value_or(view.temporal.plan.charge),
+                              [&](UINT64 bytes) { return impl_->historyPair(bytes, true); });
 }
 bool Pipeline::mirrorAvailable(unsigned target) const noexcept {
     if (target == UINT32_MAX)
@@ -5128,7 +5146,7 @@ std::uint64_t Pipeline::targetStorage(unsigned index) const noexcept {
     const auto& configured = impl_->views;
     if (!configured || index >= configured->targets.size()) return 0;
     const auto part = index + 1 < impl_->upscales.size() ? impl_->upscales[index + 1].part.get() : nullptr;
-    return configured->targets[index].imageBytes + impl_->scatter.bytes(1 + index) + (part ? part->bytes() : 0);
+    return configured->targets[index].residentBytes() + impl_->scatter.bytes(1 + index) + (part ? part->bytes() : 0);
 }
 void Pipeline::presentTargets(const Hud& hud, glm::vec4 clear) {
     impl_->presentTargets(hud, clear);

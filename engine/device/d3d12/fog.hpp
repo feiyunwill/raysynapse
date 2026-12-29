@@ -1,8 +1,8 @@
 #pragma once
 // Volumetric fog of the D3D12 Pipeline. Each view slot keeps two froxel buffers, this frame's
 // lit medium and the last one, so a render target never reprojects the window's fog. This
-// frame's raw samples and the integrated volume the scene reads, an AirVolume, are shared and
-// rebuilt for every view. Everything here exists only with Quality::fogTile. See docs/fog.md.
+// frame's raw samples occupy the froxel range of AirVolume until integration needs it. A view
+// without history goes straight to integration, so it needs separate scratch. See docs/fog.md.
 
 #include "../fog.hpp"
 #include "../hud.hpp"
@@ -10,6 +10,7 @@
 #include <array>
 #include <cstring>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace engine::gpu::d3d12 {
@@ -88,7 +89,7 @@ class FogPass {
         glm::vec3 ambient{0};
         float gain = 1;
         bool cut = false;
-        GpuAddress volume = 0;            // Open for unordered writes, with room for froxelBytes and the parts behind them.
+        ID3D12Resource* volume = nullptr; // Open for unordered writes, with room for froxelBytes and the parts behind them.
         std::uint32_t parts = 0;          // Bits of those, AirTable::bits.
         ID3D12Resource* around = nullptr; // Gives the ambient light in 12 bytes, unless null. A copy source.
         UINT64 aroundAt = 0;
@@ -118,21 +119,24 @@ class FogPass {
             view.stored = false;
             view.grid = {}; // A failed allocation starts again.
         }
-        // History is made on the first frame that can keep it for the next: a view drawn once,
-        // or cut every frame, never holds it.
+        const auto froxels = [&] {
+            return context.buffer(bytes, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, L"Fog froxels",
+                                  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        };
+        // A view drawn once or cut every frame never holds history. On its first steady frame
+        // promote matching scratch into the pair. Both buffers are published together on success.
         if (!view.cut && !view.scatter[0]) {
-            for (auto& buffer : view.scatter)
-                buffer = context.buffer(bytes, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, L"Fog froxels",
-                                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+            auto first = froxels();
+            auto second = raw && raw->GetDesc().Width == bytes ? std::move(raw) : froxels();
+            view.scatter = {std::move(first), std::move(second)};
             view.grid = grid;
             view.stored = false;
         }
         const bool keeping = view.scatter[0] != nullptr;
-        if (!raw || raw->GetDesc().Width < bytes) {
+        if (!keeping && (!raw || raw->GetDesc().Width < bytes)) {
             if (raw)
                 context.drain();
-            raw = context.buffer(bytes, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, L"Fog samples",
-                                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+            raw = froxels();
         }
         const bool history = !view.cut && view.stored;
         auto constants = detail::fogFrame(fog, grid, tile, size, camera, history ? &view.memory.basis : nullptr,
@@ -163,11 +167,14 @@ class FogPass {
         ID3D12Resource* previous = keeping ? view.scatter[1 - view.parity].Get() : nullptr;
         for (auto* texture : in.textures)
             transition(list, *texture, pixel, pixel | compute);
-        transition(list, *raw.Get(), D3D12_RESOURCE_STATE_COMMON, uav);
+        const auto volume = in.volume->GetGPUVirtualAddress();
+        auto* samples = keeping ? in.volume : raw.Get();
+        const auto sampleAddress = keeping ? volume + detail::fogSampleOffset : samples->GetGPUVirtualAddress();
         if (keeping) {
             transition(list, *previous, D3D12_RESOURCE_STATE_COMMON, compute);
             transition(list, *current, D3D12_RESOURCE_STATE_COMMON, uav);
-        }
+        } else
+            transition(list, *samples, D3D12_RESOURCE_STATE_COMMON, uav);
         list.SetComputeRootSignature(root.Get());
         list.SetComputeRootConstantBufferView(0, in.frame);
         list.SetComputeRootConstantBufferView(1, from);
@@ -177,19 +184,23 @@ class FogPass {
             list.SetComputeRootDescriptorTable(4, in.pageAtlas);
         }
         list.SetComputeRootDescriptorTable(5, in.sunMap);
-        list.SetComputeRootUnorderedAccessView(7, raw->GetGPUVirtualAddress());
-        list.SetComputeRootUnorderedAccessView(11, in.volume); // For the shadow of clouds.
+        // Inject writes one uint2 per froxel. Cloud sampling reads only the header and the
+        // cloud table after that range. No invocation reads a neighbour until the next pass.
+        list.SetComputeRootUnorderedAccessView(7, sampleAddress);
+        list.SetComputeRootUnorderedAccessView(11, volume);
         list.SetPipelineState(inject.Get());
         list.Dispatch((grid.x + 7) / 8, (grid.y + 7) / 8, grid.z);
-        transition(list, *raw.Get(), uav, compute);
-        ID3D12Resource* lit = raw.Get();
+        transition(list, *samples, uav, compute);
+        ID3D12Resource* lit = samples;
         if (keeping) { // Without history buffers the samples go straight to the integration.
             list.SetComputeRootShaderResourceView(6, previous->GetGPUVirtualAddress());
-            list.SetComputeRootShaderResourceView(8, raw->GetGPUVirtualAddress());
+            list.SetComputeRootShaderResourceView(8, sampleAddress);
             list.SetComputeRootUnorderedAccessView(9, current->GetGPUVirtualAddress());
             list.SetPipelineState(temporal.Get());
             list.Dispatch((grid.x + 7) / 8, (grid.y + 7) / 8, grid.z);
             transition(list, *current, uav, compute);
+            // All temporal reads, including the neighbourhood clamp, precede integration.
+            transition(list, *in.volume, compute, uav);
             lit = current;
         }
         list.SetComputeRootShaderResourceView(10, lit->GetGPUVirtualAddress());
@@ -220,7 +231,7 @@ class FogPass {
         const auto& view = views.at(slot);
         return view.scatter[0] ? 2 * view.scatter[0]->GetDesc().Width : 0;
     }
-    // Bytes shared by every view: the samples of this frame.
+    // Shared scratch retained for views without a history pair.
     [[nodiscard]] UINT64 volumeBytes() const { return raw ? raw->GetDesc().Width : 0; }
 
   private:

@@ -18,23 +18,19 @@ Headers: `engine/device/upscaling.hpp`
 ### `engine::gpu::UpscaleModeSupport` — One queried mode, indexed by UpscaleMode (including off) in availability.modes. Dimensions are pixels. estimatedBytes includes provider/bridge resources when known, zero means unreported.
 - `bool available = false`
 - `UpscaleReason reason = UpscaleReason::notPrepared`
-- `unsigned width = 0`
-- `unsigned height = 0`
+- `unsigned width = 0`; `unsigned height = 0`
 - `std::uint64_t estimatedBytes = 0`
 
 ### `engine::gpu::UpscaleAvailability` — Owned snapshot, valid after a later query or resize.
 - `bool available = false`
 - `UpscaleReason reason = UpscaleReason::notPrepared`
-- `std::string detail`
-- `std::string providerVersion`
+- `std::string detail`; `std::string providerVersion`
 - `UpscaleActive provider = UpscaleActive::off`
 - `std::array<UpscaleModeSupport, 6> modes{}`
 
 ### `engine::gpu::UpscaleSupport`
-- `UpscaleAvailability dlss`
-- `UpscaleAvailability fsrRuntime`
-- `UpscaleAvailability fsr`
-- `UpscaleAvailability temporal`
+- `UpscaleAvailability dlss`; `UpscaleAvailability fsrRuntime`
+- `UpscaleAvailability fsr`; `UpscaleAvailability temporal`
 
 ### `engine::gpu::UpscaleState`
 - `Upscale requested{}`
@@ -45,8 +41,7 @@ Headers: `engine/device/upscaling.hpp`
 - `unsigned width = 0` — Actual scene viewport, in pixels.
 - `unsigned height = 0`
 - `unsigned outputWidth = 0` — Reconstructed picture before HUD.
-- `unsigned outputHeight = 0`
-- `unsigned sceneSamples = 0`
+- `unsigned outputHeight = 0`; `unsigned sceneSamples = 0`
 - `unsigned requestedSamples = 0`
 - `UpscaleFormatTier formatTier = UpscaleFormatTier::none`
 - `std::uint64_t historyFrames = 0` — Successfully submitted frames since reset.

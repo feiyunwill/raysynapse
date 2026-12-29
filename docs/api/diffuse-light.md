@@ -12,8 +12,7 @@ Headers: `engine/device/light-points.hpp`, `engine/device/ambient-occlusion.hpp`
 - `enum class engine::gpu::OcclusionQuality { low, medium, high, traced }` — Directions and steps on each side: low 4 x 9, medium 6 x 10, high 8 x 20 per light point, or low 2 x 4, medium 3 x 6, high 4 x 10 per pixel where a view has no light points. It needs DiffuseLight::probes.
 
 ### `engine::gpu::LightPointState` — What the last view read at light points. False for a term that is off or was read at every pixel.
-- `bool probes = false`
-- `bool occlusion = false`
+- `bool probes = false`; `bool occlusion = false`
 - `bool panel = false` — The traced pass sampled the rectangular emitter separately from the other bounce light.
 
 ### `engine::gpu::AmbientOcclusion` — Darkens ambient, environment, probe and bounce light where nearby geometry hides the sky.

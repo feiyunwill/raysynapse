@@ -62,6 +62,13 @@ float fieldAperture(float tilt,float width,float mean,float narrow,float reach,f
     confidence*=1.-smoothstep(1./128.,1./64.,mean);
     return confidence*smoothstep(4.*spacing,6.*spacing,reach);
 }
+// Excess of linear interpolation above a blend in square-root space.
+// Both inputs are weighted sums. Leave the result unnormalised so it
+// receives the same level weight as the sky moments. Equal probes and
+// a single contributing probe have zero excess.
+float fieldSkyExcess(float sum,float roots,float weights) {
+    return max(0.,sum-roots*roots/max(weights,1.e-9));
+}
 // A jittered sample can leave a convex ridge when both axes cross
 // a discontinuity. Use the geometric mean of their depth spreads
 // and of that spread with the projected curvature. A plane and a

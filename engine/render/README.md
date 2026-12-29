@@ -132,7 +132,11 @@ render::Scene makeStand(render::Scene prints) {
 
 The operation consumes the attachment, keeps the host's existing IDs and returns a [StaticRange](append.hpp). Each collection has a first index and count, such as `firstVertex` and `vertexCount`. Shared draw ranges stay shared. All worlds are recomputed from local transforms. Local visibility survives reparenting, and the next `updateVisibility` or `prepare` evaluates inherited visibility.
 
+Imported detail levels and cluster meshes survive assembly. The renderer updates the draw and vertex references of each level, keeps shared cluster pages and marks unclustered draws with `clusters::NONE` when either scene has a cluster lookup. Invalid level ranges or cluster references throw `std::invalid_argument` before either scene changes.
+
 Complete assembly before adding a deformation range or binding a renderer or editor. Appending can relocate scene storage. A `gpu::Pipeline` accepts static meshes appended later through [`Pipeline::edit`](../device/README.md#edit-a-scene-under-its-pipeline). Reserve geometry space in advance when loading a large host. Each call checks both scenes' topology, texture references, transforms and triangle ranges. Aliasing, invalid bindings or parents, and existing deformation state throw `std::invalid_argument` before consuming either scene. Validate vertex attributes and texture payloads in your loader.
+
+Use [instanceStatic](../../docs/meshes.md#repeat-an-imported-assembly) before binding to repeat one of those ranges under many parents. Each result names the original bulk data and its own nodes and draws. The batch validates the scene once, keeps child relationships, and recomputes world transforms from locals. Append a separate mesh for independent vertex or baked light edits.
 
 ### Facing the camera
 

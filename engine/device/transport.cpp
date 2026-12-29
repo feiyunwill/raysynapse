@@ -1497,6 +1497,7 @@ SceneStorage Pipeline::edit(const render::SceneEdit& change) {
         throw std::logic_error("Edit the scene between frames");
     const auto& scene = renderer.source();
     render::checkPoser(scene, skinningSetup);
+    detail::checkSkinWrites(skinningSetup, change.vertices);
     detail::checkThinLayout(scene, thinVertices, change, thinRanges);
     preparedOptions.call(detail::Option::Pipeline_edit);
     detail::checkBaked(scene, bakedLight, change.vertices);

@@ -337,6 +337,14 @@ void order() {
         return j;
     };
     f.jobs = {job(9, true), job(8, true), job(7, false), job(5, true), job(1, true)};
+    expect(!f.needsSceneCopy(), "smoke without heat haze needs no HDR scene copy");
+    f.jobs[2].view.up.w = 1;
+    expect(!f.needsSceneCopy(), "haze outside the camera does not request the scene");
+    f.jobs.back().view.up.w = .01f;
+    expect(f.needsSceneCopy(), "even the last group in front of glass can need the scene");
+    f.jobs.back().view.up.w = 0;
+    f.jobs.front().view.up.w = .1f;
+    expect(f.needsSceneCopy(), "haze behind glass also needs the scene");
     const std::array<unsigned, 4> ids{0, 1, 2, 3};
     const std::array<float, 4> at{10, 6, 5.5f, 3};
     std::string said;
@@ -354,6 +362,7 @@ void order() {
     expect(play({}, 0) == "0-5 ", "without surfaces one pass is enough: " + said);
     expect(play(ids, 2) == "abc3-4 d4-5 ", "those behind glass are done: " + said);
     f.jobs.clear();
+    expect(!f.needsSceneCopy(), "no scene copy without volumes");
     expect(play(ids, 0) == "abcd", "without volumes the surfaces draw as ever");
 
     std::vector<detail::VolumeRect> rects{{{0, 0}, {10, 10}}, {{20, 0}, {30, 10}}, {{9, 9}, {21, 12}}, {{50, 50}, {50, 60}}, {{40, 40}, {45, 45}}};

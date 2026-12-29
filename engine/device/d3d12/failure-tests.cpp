@@ -5,7 +5,9 @@
 #endif
 #include "geometry.hpp"
 #include "skinning.hpp"
+#include "targets.hpp"
 #include "timing.hpp"
+#include "../../render/bindings.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -180,6 +182,82 @@ void memory() {
     one.Reset(), two.Reset();
     report = context.memory();
     require(report.uses.size() == 1 && report.peak > report.bytes, "what is gone leaves the list");
+    require(report.workingSet && *report.workingSet > 0 && report.peakWorkingSet >= report.workingSet &&
+            report.peakCommit >= report.program && report.failedResourceAllocations == 0, "Windows process high water marks");
+    {
+        const auto up = context.buffer(4096, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD, L"Copy");
+        const auto down = context.buffer(4096, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_HEAP_TYPE_READBACK, L"Copy");
+        const auto withCopies = context.memory();
+        require(withCopies.transfers && withCopies.transfers->upload >= 4096 && withCopies.transfers->readback >= 4096 &&
+                withCopies.bytes == report.bytes + withCopies.transfers->upload + withCopies.transfers->readback,
+                "transfer totals agree with default plus upload and readback heaps");
+    }
+    const auto after = context.memory();
+    require(after.bytes == report.bytes && after.transfers && !after.transfers->upload && !after.transfers->readback &&
+            after.transfers->peakUpload > 0 && after.transfers->peakReadback > 0, "retiring both copies preserves their peaks");
+}
+
+// Charge a pending pair to the target budget without reporting it as resident.
+void targetDetail() {
+    Context context({.software = true, .follow = true});
+    constexpr auto flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    constexpr UINT64 base = 1 << 20;
+    TargetView target;
+    target.shape.width = 64;
+    target.shape.height = 32;
+    target.write = 1;
+    const auto plan = [&](UINT64 stride) {
+        const auto bytes = UINT64(target.shape.width) * target.shape.height * stride;
+        const auto desc = bufferDesc(bytes, flags);
+        const auto charge = 2 * context.gpu->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+        target.temporal = {};
+        target.temporal.plan = {bytes, charge};
+        target.imageBytes = base + charge;
+        require(!context.memory().bytes && !target.temporal.bytes && target.residentBytes() == base,
+                "a plan is not a resident history");
+        return charge;
+    };
+    unsigned calls = 0;
+    const auto make = [&](UINT64 bytes) {
+        ++calls;
+        TemporalPair pair;
+        for (auto& side : pair.data)
+            side = context.buffer(bytes, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, L"Temporal detail", flags);
+        pair.bytes = bytes * 2;
+        pair.allocationBytes = context.memory().bytes;
+        return pair;
+    };
+    for (const UINT64 stride : {8u, 40u}) {
+        const auto charge = plan(stride);
+        const auto before = calls;
+        require(target.prepareDetail(charge, make) && target.prepareDetail(0, make) && calls == before + 1,
+                "one pair across repeated temporal views");
+        require(target.imageBytes == base + charge && context.memory().bytes == charge && target.write == 1 &&
+                    target.temporal.enhanced == (stride == 40) && !target.temporal.plan.perBuffer,
+                "the first draw keeps the chosen history, budget and colour index");
+    }
+    const auto minimum = minimumHistory(target.shape.width, target.shape.height);
+    plan(40);
+    require(target.prepareDetail(minimum, make) && !target.temporal.enhanced && target.residentBytes() == base + minimum,
+            "reduced headroom still fits the output pair");
+    plan(40);
+    require(!target.prepareDetail(minimum - 1, make) && target.imageBytes == base && !context.memory().bytes,
+            "without room even for output, leave the budget to other views");
+    const auto charge = plan(40);
+    try {
+        target.prepareDetail(charge, [](UINT64) -> TemporalPair { throw std::runtime_error("interrupted"); });
+        require(false, "history creation exception was swallowed");
+    } catch (const std::runtime_error& error) {
+        require(std::string_view(error.what()) == "interrupted", "unexpected history creation error");
+    }
+    require(target.imageBytes == base + charge && target.temporal.plan.perBuffer, "an exception preserves the plan");
+    require(!target.prepareDetail(charge, [](UINT64) { return TemporalPair{}; }) && !target.prepareDetail(charge, make) &&
+                target.imageBytes == base && !context.memory().bytes,
+            "a refusal releases only the reservation and keeps stock until a reset");
+    target.shape.width *= 2;
+    const auto resized = plan(8);
+    require(target.prepareDetail(resized, make) && target.temporal.bytes == UINT64(128) * 32 * 16,
+            "a replacement has a fresh plan at the new size");
 }
 
 // Read the first and last indices and both sides of the break between two copies.
@@ -207,7 +285,13 @@ void sceneUpload() {
         scene.indices[split - 1] = 2;
         scene.indices.back() = 2;
         scene.baked.push_back({.bounce = 27, .sky = .25f});
-        geometry.upload(context, heap, scene, maps, {.bakedLight = large});
+        geometry.upload(context, heap, scene, maps, {.bakedLight = large, .writableVertices = large});
+        require(bool(geometry.vertices->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) == large &&
+                    !(geometry.indices->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
+                "only a requested vertex buffer accepts pose writes");
+        require((geometry.vertices->GetGPUVirtualAddress() + sizeof(render::Vertex)) %
+                        D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT == 0,
+                "a one-vertex prefix preserves the root UAV alignment");
         const auto report = context.memory();
         require(std::ranges::none_of(report.uses, [](const auto& use) { return use.kind == render::MemoryKind::transfer; }),
                 "all startup staging is released");
@@ -231,6 +315,118 @@ void sceneUpload() {
             require(!std::memcmp(mapped.data() + 16, light.data(), sizeof(light)), "the baked light tail is neutral");
         }
         context.diagnostics();
+    }
+}
+
+// Compare every light, including the neutral suffix and the holes between
+// published edits. An unlisted change in Scene::baked must stay on the CPU.
+void bakedLamps() {
+    using Light = render::BakedLight;
+    using Range = render::SceneEdit::Range;
+    constexpr unsigned count = 65536;
+    enum class Fixture { belowThreshold, tinted, neutral };
+    enum class Storage { interleaved, constant, stream };
+    Context context({.software = true, .follow = true});
+    for (auto fixture : {Fixture::belowThreshold, Fixture::tinted, Fixture::neutral}) {
+        Descriptors heap;
+        Geometry geometry;
+        render::Scene scene;
+        scene.vertices.resize(fixture == Fixture::belowThreshold ? count - 1 : count);
+        scene.indices = {0, 1, 2};
+        scene.materials.emplace_back();
+        const auto maps = render::bindMaterials(scene);
+        scene.baked.resize(count - 3);
+        scene.baked[1] = {.bounce = 27, .sky = .25f};
+        scene.baked[127] = {.bounce = 81, .sky = .625f};
+        if (fixture == Fixture::tinted)
+            scene.baked.back().lamps = {255, 255, 255, 254};
+        auto expected = scene.baked;
+        geometry.upload(context, heap, scene, maps, {.bakedLight = true});
+        require(scene.baked == expected, "upload preserves CPU baked light");
+        expected.resize(scene.vertices.size());
+        const auto verify = [&](Storage storage) {
+            const bool split = storage != Storage::interleaved, constant = storage == Storage::constant;
+            const size_t stride = split ? 8 : sizeof(Light);
+            const size_t bytes = stride * expected.size();
+            const size_t lampBytes = split ? (constant ? 4 : 4 * expected.size()) : 0;
+            const size_t sky = split ? 4 : 8;
+            require(geometry.baked && geometry.bakedView.BufferLocation == geometry.baked->GetGPUVirtualAddress() &&
+                        geometry.bakedView.StrideInBytes == stride && geometry.bakedView.SizeInBytes == bytes &&
+                        geometry.skyView.BufferLocation == geometry.bakedView.BufferLocation + sky &&
+                        geometry.skyView.StrideInBytes == stride && geometry.skyView.SizeInBytes == bytes - sky &&
+                        bool(geometry.lamps) == split,
+                    "baked light view matches the live vertices");
+            if (split)
+                require(geometry.lampsView.BufferLocation == geometry.lamps->GetGPUVirtualAddress() &&
+                            geometry.lampsView.StrideInBytes == (constant ? 0u : 4u) &&
+                            geometry.lampsView.SizeInBytes == lampBytes &&
+                            (!constant || geometry.lamps->GetDesc().Width == 4),
+                        "one shared white word or one lamp word per vertex");
+            else
+                require(geometry.lampsView.BufferLocation == geometry.bakedView.BufferLocation + 4 &&
+                            geometry.lampsView.StrideInBytes == stride && geometry.lampsView.SizeInBytes == bytes - 4,
+                        "interleaved lamp view selects the middle word");
+            require(geometry.bakedCapacity == geometry.baked->GetDesc().Width + (split ? geometry.lamps->GetDesc().Width : 0),
+                    "baked capacity counts both streams once");
+            const auto result = context.buffer(bytes + lampBytes, D3D12_RESOURCE_STATE_COPY_DEST,
+                                               D3D12_HEAP_TYPE_READBACK, L"Baked light check");
+            const auto allocator = context.allocator();
+            const auto list = context.commandList(*allocator.Get());
+            list->CopyBufferRegion(result.Get(), 0, geometry.baked.Get(), 0, bytes);
+            if (split)
+                list->CopyBufferRegion(result.Get(), bytes, geometry.lamps.Get(), 0, lampBytes);
+            context.wait(context.submit(*list.Get()));
+            const Mapping mapped(*result.Get(), {0, bytes + lampBytes});
+            for (size_t i = 0; i < expected.size(); ++i) {
+                Light got;
+                const auto* row = mapped.data() + i * stride;
+                if (split) {
+                    std::memcpy(&got.bounce, row, 4);
+                    std::memcpy(&got.sky, row + 4, 4);
+                    std::memcpy(got.lamps.data(), mapped.data() + bytes + (constant ? 0 : i * 4), 4);
+                } else {
+                    std::memcpy(&got, row, sizeof(got));
+                }
+                if (got != expected[i])
+                    throw std::runtime_error("Wrong baked light at vertex " + std::to_string(i));
+            }
+            require(!geometry.collect(context), "completed lamp edits retire their buffers");
+            context.diagnostics();
+        };
+        if (fixture != Fixture::neutral) {
+            verify(Storage::interleaved);
+            continue;
+        }
+        verify(Storage::constant);
+        const auto edit = [&](const auto& ranges) {
+            const auto cpu = scene.baked;
+            const auto result = geometry.edit(context, heap, scene, {.vertices = ranges});
+            require(cpu == scene.baked, "lamp edits preserve the CPU light data");
+            expected.resize(scene.vertices.size());
+            for (const auto& range : ranges)
+                for (auto i = range.first; i < range.first + range.count; ++i)
+                    expected[i] = i < cpu.size() ? cpu[i] : Light{};
+            return result;
+        };
+        scene.vertices[9].position.x = 2;
+        edit(std::array{Range{9, 1}});
+        verify(Storage::constant);
+
+        scene.baked[1].lamps = {1, 2, 3, 4};
+        scene.baked[127].lamps = {5, 6, 7, 8}; // Pending in the gap.
+        scene.baked.back() = {.bounce = 77, .lamps = {9, 10, 11, 12}, .sky = .5f};
+        edit(std::array{Range{1, 2}, Range{count - 4, 4}});
+        verify(Storage::stream);
+
+        scene.vertices.resize(count + 5);
+        scene.baked.resize(count + 3);
+        scene.baked.back() = {.bounce = 123, .lamps = {13, 14, 15, 16}, .sky = .125f};
+        require(edit(std::array{Range{count, 5}}).grew, "growing geometry keeps the promoted lamp stream");
+        verify(Storage::stream);
+
+        scene.baked[1].lamps = Light{}.lamps;
+        edit(std::array{Range{1, 1}, Range{127, 1}});
+        verify(Storage::stream);
     }
 }
 
@@ -295,7 +491,7 @@ void deferredImage() {
     }
 }
 
-void skinRetry() {
+void skinRetry(render::Skinning::Weights format) {
     render::Scene scene;
     scene.draws.resize(1);
     scene.deform = {0, 0, 0};
@@ -304,14 +500,18 @@ void skinRetry() {
     for (auto& weight : weights)
         weight.weights[0] = 1;
     const render::SkinActor actor{scene.vertices, weights, 1, 0};
-    render::Skinning setup(scene, std::span(&actor, 1), render::Skinning::Rest::scene);
+    render::Skinning setup(scene, std::span(&actor, 1), render::Skinning::Rest::scene,
+                           render::Skinning::Output::separate, format);
     SkinUpdates uploads;
     const auto plan = [&] {
         uploads.begin(); // No commit between calls simulates an abandoned command list.
         return uploads.plan(setup);
     };
-    require(plan() && plan(), "retry the first upload when no data reached the device");
+    const auto needsWeights = [&] { return uploads.needsWeights(setup, setup.vertices()); };
+    require(plan() && needsWeights() && plan() && needsWeights(),
+            "retry both streams when no data reached the device");
     uploads.committed();
+    require(!needsWeights() && uploads.needsWeights(setup, 0), "fixed weights stay valid in the same buffers only");
     require(setup.restart(0), "reset motion before drawing the uploaded character");
     require(!plan() && uploads.pieces.empty() && !plan() && uploads.pieces.empty(),
             "retrying a pose keeps the completed upload");
@@ -321,7 +521,7 @@ void skinRetry() {
     for (const auto& change : changes) {
         shape[change.first].position.x = 1;
         require(setup.reshape(0, shape, std::span(&change, 1)), "reshape one vertex");
-        require(!plan(), "a partial reshape does not upload the whole tail");
+        require(!plan() && !needsWeights(), "a partial reshape uploads only the changed rest vertices");
     }
     uploads.begin();
     uploads.committed(); // An intervening view without a pose must not adopt the abandoned changes.
@@ -335,18 +535,35 @@ void skinRetry() {
     }
     uploads.committed();
     require(!plan() && uploads.pieces.empty(), "do not replay submitted changes");
+    for (int i = 0; i < 300; ++i) {
+        shape[0].position.x += 1;
+        require(setup.reshape(0, shape), "reshape until the change history expires");
+    }
+    require(plan() && !needsWeights(), "expired history resends all rest vertices but keeps fixed weights");
     uploads.submitted.reset();
-    require(plan() && uploads.pieces.size() == 1 && uploads.pieces.front().count == 3,
-            "replacement storage needs all vertices after an abandoned copy");
+    require(plan() && needsWeights() && uploads.pieces.size() == 1 && uploads.pieces.front().count == 3,
+            "replacement storage needs both streams after an abandoned copy");
+
+    render::Skinning growing(scene);
+    const auto id = growing.add(actor);
+    SkinUpdates live;
+    (void)live.plan(growing);
+    live.committed();
+    require(growing.remove(id), "free the actor slot");
+    weights[0].joints[0] = 1;
+    const render::SkinActor other{scene.vertices, weights, 2, 0};
+    require(growing.add(other) == id && !live.plan(growing) && !live.pieces.empty() &&
+                live.needsWeights(growing, growing.vertices()),
+            "a new actor in a reused slot needs new weights");
 }
 
-void fixedSkin() {
+void fixedSkin(render::Skinning::Output destination, size_t weightBytes = 64) {
     Context context({.software = true, .follow = true});
     const auto before = context.latest();
     constexpr size_t limit = 32u << 20;
-    constexpr size_t stride = sizeof(render::Vertex) + sizeof(render::SkinInfluence);
+    const size_t stride = sizeof(render::Vertex) + weightBytes;
     const size_t split = (limit - context.reach(D3D12_HEAP_TYPE_UPLOAD)) / stride;
-    constexpr size_t count = limit / stride + 7;
+    const size_t count = limit / stride + 7;
     render::Scene scene;
     scene.draws.resize(1);
     scene.deform = {0, 0, 0};
@@ -354,8 +571,8 @@ void fixedSkin() {
     std::vector<render::SkinWeights> weights(count);
     for (size_t i = 0; i < count; ++i) {
         scene.vertices[i].position.x = float(i);
-        weights[i].weights[0] = 1;
-        weights[i].joints[0] = uint32_t(i % 5);
+        weights[i].weights[7] = 1;
+        weights[i].joints[7] = uint32_t(i % 5);
     }
     {
         render::Scene triangle;
@@ -371,8 +588,16 @@ void fixedSkin() {
         growing.follow();
         require(!SkinStorage::initial(context, growing).source, "a growing setup stays on the frame path");
     }
-    const render::SkinActor actor{scene.vertices, weights, 5, 0};
-    const render::Skinning fixed(scene, std::span(&actor, 1), render::Skinning::Rest::scene);
+    if (weightBytes == 48) {
+        // Distinct counts on either side of the staging refill. The highest
+        // global joint appears in both halves of a packed word.
+        weights[split - 1] = {{65535, 3, 0, 0, 1, 0, 5, 65535}, {.23f, .11f, 0, 0, .15f, 0, .3f, .2101f}};
+        weights[split] = {{65535, 65535, 1, 0, 3, 1, 2, 4}, {.1f, .2f, .15f, .15f, .075f, .125f, .03f, .1701f}};
+    }
+    const render::SkinActor actor{scene.vertices, weights, weightBytes == 48 ? 65536u : 5u, 0};
+    using Weights = render::Skinning::Weights;
+    const render::Skinning fixed(scene, std::span(&actor, 1), render::Skinning::Rest::scene, destination,
+                                 weightBytes == 64 ? Weights::full : Weights::compact);
     ++scene.deform.revision;
     try {
         (void)SkinStorage::initial(context, fixed);
@@ -383,11 +608,14 @@ void fixedSkin() {
     require(context.latest() == before && !context.memory().bytes, "no refused or editable upload reached the queue");
     const auto data = SkinStorage::initial(context, fixed);
     require(context.latest() == before + 2 && context.finished(context.latest()), "both skin uploads completed");
+    const bool direct = destination == render::Skinning::Output::scene;
     require(data.source->GetDesc().Width == fixed.rest().size_bytes() &&
-                data.influences->GetDesc().Width == fixed.influences().size_bytes() &&
-                data.scratch->GetDesc().Width == fixed.rest().size_bytes(), "fixed skin storage fits the actual count");
+                fixed.compactWeights() == (weightBytes == 32) && fixed.weightStride() == weightBytes &&
+                data.influences->GetDesc().Width == count * weightBytes &&
+                (direct ? !data.scratch : data.scratch && data.scratch->GetDesc().Width == fixed.rest().size_bytes()),
+            "fixed skin storage fits the actual count, with a separate result only when requested");
     const auto report = context.memory();
-    require(report.peak <= report.bytes + limit && report.uses.size() == 3, "bounded skin staging is gone");
+    require(report.peak <= report.bytes + limit && report.uses.size() == (direct ? 2u : 3u), "bounded skin staging is gone");
     const std::array<size_t, 4> probes{0, split - 1, split, count - 1};
     const auto allocator = context.allocator();
     const auto list = context.commandList(*allocator.Get());
@@ -397,14 +625,26 @@ void fixedSkin() {
         list->CopyBufferRegion(result.Get(), i * stride, data.source.Get(),
                                probes[i] * sizeof(render::Vertex), sizeof(render::Vertex));
         list->CopyBufferRegion(result.Get(), i * stride + sizeof(render::Vertex), data.influences.Get(),
-                               probes[i] * sizeof(render::SkinInfluence), sizeof(render::SkinInfluence));
+                               probes[i] * weightBytes, weightBytes);
     }
     context.wait(context.submit(*list.Get()));
     const Mapping mapped(*result.Get(), {0, stride * probes.size()});
     for (size_t i = 0; i < probes.size(); ++i) {
         const auto* at = mapped.data() + i * stride;
+        const render::detail::SkinFour four{{uint32_t(probes[i] % 5)}, {1}};
+        const auto row = fixed.influence(probes[i]);
+        render::detail::SkinPairs paired;
+        const void* expected = &row;
+        if (weightBytes == 32)
+            expected = &four;
+        if (weightBytes == 48) {
+            std::memcpy(paired.weights, row.weights, sizeof(row.weights));
+            for (unsigned j = 0; j < 4; ++j)
+                paired.joints[j] = row.joints[2 * j] | (row.joints[2 * j + 1] << 16);
+            expected = &paired;
+        }
         require(!std::memcmp(at, &fixed.rest()[probes[i]], sizeof(render::Vertex)) &&
-                    !std::memcmp(at + sizeof(render::Vertex), &fixed.influences()[probes[i]], sizeof(render::SkinInfluence)),
+                    !std::memcmp(at + sizeof(render::Vertex), expected, weightBytes),
                 "both streams survived staging reuse at the boundary");
     }
     context.diagnostics();
@@ -447,10 +687,16 @@ int main() {
     try {
         lose();
         memory();
+        targetDetail();
         sceneUpload();
+        bakedLamps();
         deferredImage();
-        skinRetry();
-        fixedSkin();
+        skinRetry(render::Skinning::Weights::full);
+        skinRetry(render::Skinning::Weights::compact);
+        fixedSkin(render::Skinning::Output::separate);
+        fixedSkin(render::Skinning::Output::scene);
+        fixedSkin(render::Skinning::Output::scene, 32);
+        fixedSkin(render::Skinning::Output::scene, 48);
         messages();
         ahead();
     } catch (const std::exception& problem) {

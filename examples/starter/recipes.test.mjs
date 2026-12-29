@@ -16,6 +16,7 @@ import { serveFolder } from './package.mjs';
 import { diffStateKeys, stateExample } from './schema-validate.mjs';
 import { compileScript } from './script.mjs';
 import { activate, findEmscripten, findSlang, findVisualStudio, which } from '../../tools/toolchain.mjs';
+import trackFiles, { playerReady, remainingPlayerTime, testGroups } from '../../tools/run-tests.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const recipesDir = join(root, 'docs/recipes');
@@ -126,6 +127,39 @@ ${stageCalls}
   writeFileSync(join(projectDir, 'CMakeLists.txt'), cmake, 'utf8');
   return { cppFiles, slangShaders };
 }
+
+test('recipe groups run each check once and keep both compilers, both players and loading separate', () => {
+  const file = join(import.meta.dirname, 'recipes.test.mjs');
+  const groups = testGroups(['other.test.mjs', file], root);
+  assert.deepEqual(groups.shift(), { files: ['other.test.mjs'] });
+  assert.deepEqual(testGroups([]), []);
+  assert.equal(groups.length, 6);
+  assert.equal(groups.filter(g => g.player).length, 2);
+  const names = [...readFileSync(file, 'utf8').matchAll(/^test\('([^']+)'/gm)].map(m => m[1]);
+  const assigned = new Set();
+  for (const name of [...names, 'a new recipe assertion']) {
+    const selected = groups.filter(g => g.match ? new RegExp(g.match).test(name) : !new RegExp(g.skip).test(name));
+    assert.equal(selected.length, 1, name);
+    assert.deepEqual(selected[0].files, [file]);
+    if (selected[0].match) {
+      assert(!assigned.has(selected[0]), name);
+      assigned.add(selected[0]);
+    }
+  }
+  assert.equal(assigned.size, 5);
+});
+
+test('only the first report of a player passing half the recipes starts a second bounded period', async () => {
+  const event = message => ({ type: 'test:stdout', data: { message } });
+  const report = await Array.fromAsync(trackFiles([event('building'), event(`running\r\n${playerReady}\r\n`)]));
+  assert.equal(report.length, 1);
+  assert.match(report[0], /^READY\t\d+\n$/);
+  assert.equal(remainingPlayerTime('START\tfile\n', 100, 110), 0);
+  const log = 'READY\t40\nREADY\t95\n';
+  assert.equal(remainingPlayerTime(log, 100, 110), 30);
+  assert.equal(remainingPlayerTime(log, 100, 141), 0);
+  assert.equal(remainingPlayerTime(log, 100, 20), 100);
+});
 
 test('docs/recipes/ meets count (>= 25), <= 60 line budget, sections, index, game.json and shot-script validation', (t) => {
   const recipes = loadRecipes();
@@ -1052,8 +1086,9 @@ export function assertRecipeFrame(state, r, native) {
     assert.deepEqual({ playing, music, musicNext, problems }, { playing: 2, music: 'strings', musicNext: '', problems: [] });
   } else if (r.id === 'show-the-sounds') {
     const alarm = state.game.sound.voices.find((v) => v.sound === 'alarm');
+    assert(alarm?.why, 'The silent alarm must give a reason');
     assert.equal(alarm.heard, false);
-    assert(state.hud.lines.some((l) => l.includes(`alarm  ${alarm.why}`)), JSON.stringify(state.hud.lines));
+    assert(state.hud.lines.includes(`alarm  ${alarm.why}`), JSON.stringify({ alarm, lines: state.hud.lines }));
   } else if (r.id === 'steps-and-engine') {
     const { playing, files, problems } = state.game.sound;
     assert.deepEqual({ files, problems }, { files: 4, problems: [] });
@@ -1079,6 +1114,18 @@ export function assertRecipeFrame(state, r, native) {
     assert(state.hud.lines.some((l) => l.includes('Collected 0 / 3')), JSON.stringify(state.hud.lines));
   }
 }
+
+test('show-the-sounds requires the HUD and state to give the same reason on startup and after opening', () => {
+  const check = (why, shown = why, heard = false) => assertRecipeFrame({
+    camera: {}, stats: { draws: 1 }, game: { sound: { voices: [{ sound: 'alarm', heard, why }] } },
+    hud: { hostOverlay: true, problemChannel: true, lines: ['help', `alarm  ${shown}`] },
+  }, { id: 'show-the-sounds' }, true);
+  check('The sound is starting');
+  check('Its volume is 0');
+  assert.throws(() => check('Its volume is 0', 'The sound is starting'), /Its volume is 0/);
+  assert.throws(() => check(''), /must give a reason/);
+  assert.throws(() => check('Its volume is 0', 'Its volume is 0', true));
+});
 
 test('day-and-night reports shared and automatic light and exposes reduced coverage', () => {
   const recipe = { id: 'day-and-night' };
@@ -1114,7 +1161,7 @@ export async function playWebRecipes(project, allRecipes = loadRecipes()) {
       ...(process.env.RAYSYNAPSE_CHROMIUM_EXECUTABLE || process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
         ? { executablePath: executable } : { channel: 'chromium' }),
     });
-    for (const recipe of allRecipes) {
+    for (const [index, recipe] of allRecipes.entries()) {
       const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
       const errors = [];
       page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
@@ -1132,6 +1179,7 @@ export async function playWebRecipes(project, allRecipes = loadRecipes()) {
       assert.deepEqual(errors, [], recipe.id);
       console.log('WebGPU', JSON.stringify(info[2]), recipe.id, frames, 'frames');
       await page.close();
+      if (index + 1 === Math.ceil(allRecipes.length / 2)) console.log(playerReady);
     }
   } finally {
     if (browser) await browser.close();
@@ -1196,6 +1244,7 @@ export function playWindowsRecipes(project, allRecipes = loadRecipes()) {
     const state = runMode(r.id, true, r.id === 'loading-state' ? 240 : r.id === 'upscaling' ? 60 : 10);
     assertRecipeFrame(state, r, true);
     tested.add(r.id);
+    if (tested.size === Math.ceil(allRecipes.length / 2)) console.log(playerReady);
   }
   assert.equal(tested.size, allRecipes.length, 'Every recipe in docs/recipes/ must be exercised on hardware');
 

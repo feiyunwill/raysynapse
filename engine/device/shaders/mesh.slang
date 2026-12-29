@@ -534,7 +534,11 @@ float3 litSurface(Surface s,Instance a,float3 view,float3 source) {
 #ifdef PHOTOMETRIC
 // Integrate radiance across the pixel instead of broadening the directional
 // specular tail twice. Each stratum selects the mip of its own footprint.
-float3 keyFootprint(Surface s,Instance a,float3 normal,float4 tangent,float2 st,float2 du,float2 dv,bool front,float3 view,float3 source) {
+float3 keyFootprint(Surface s,Instance a,float3 normal,float4 tangent,float2 st,float2 du,float2 dv,bool front,float3 view,float3 source
+#ifdef SUN_ROWS
+                    ,bool plain=false
+#endif
+) {
     float3 n=unit(normal);
     float3 t=unit(tangent.xyz-n*dot(n,tangent.xyz));
     float3 b=cross(n,t)*tangent.w;
@@ -547,12 +551,23 @@ float3 keyFootprint(Surface s,Instance a,float3 normal,float4 tangent,float2 st,
 #endif
     const int dim=5;
     du/=dim; dv/=dim;
+#ifdef SUN_ROWS
+    if(plain) a.detail.z=0.;
+    // Five independent texture pairs per iteration, still in row order.
+    [loop] for (int row=0;row<dim;++row) [ForceUnroll] for (int col=0;col<dim;++col) {
+        int j=row*dim+col;
+#else
     [loop] for (int j=0;j<dim*dim;++j) {
+#endif
         float2 uv=st+du*(float(j%dim)-.5*(dim-1))+dv*(float(j/dim)-.5*(dim-1));
         float3 m=normalMap.SampleGrad(wrap,uv,du,dv).xyz*2-1;
         s.n=unit(n*m.z+(m.x*t+m.y*b)*a.surface.z)*(front?1:-1);
         s.rough=saturate(a.surface.x*orm.SampleGrad(wrap,uv,du,dv).g);
-        s.brush=materialBrush(a.detail,s.n,t,tangent.w*(front?1:-1));
+        s.brush=
+#ifdef SUN_ROWS
+            plain?float4(0.):
+#endif
+            materialBrush(a.detail,s.n,t,tangent.w*(front?1:-1));
 #ifdef LOBES
         lobeBrush(s.rough,s.brush,s.lobe,a.detail);
 #endif

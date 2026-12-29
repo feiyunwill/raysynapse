@@ -5,6 +5,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include <array>
 #include <limits>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -237,24 +238,14 @@ class Player {
         std::vector<Transform> local;
         std::vector<float> weights;
     };
-    struct Weight {
-        uint32_t binding;
-        float factor;
-    };
-    struct SkinRun {
-        size_t end;
-        uint8_t count;
-    };
+    struct Tables;
     const Rig* rig = nullptr;
     Cursor current, outgoing;
     Pose pose, source;
     double fade = 0, elapsed = 0;
     bool frozen = false, held = false;
     std::vector<glm::mat4> world, palette;
-    std::vector<Vertex> morphed;
-    std::vector<float> packed;
-    std::vector<Weight> active;
-    std::vector<SkinRun> runs;
+    std::shared_ptr<const Tables> tables;
     std::vector<uint8_t> layerMask;
     size_t morphBegin = 0, morphEnd = 0;
     glm::vec3 lower{0}, upperBound{0};

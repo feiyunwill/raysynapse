@@ -67,8 +67,7 @@ Note: Internal serialization helpers (`Description`, `PackStamp`, `serializeStat
 ### `host::Lost` — Thrown when a reload leaves no renderer. Everything else a reload throws keeps the game running.
 
 ### `host::Observed` — Lightweight per-frame capture guard owned by Game.
-- `bool active = false`
-- `bool hasCamera = false`
+- `bool active = false`; `bool hasCamera = false`
 - `engine::render::Perspective camera{}`
 - `engine::gpu::Lighting lighting{}`
 - `engine::gpu::FrameStats::Totals stats{}`
@@ -76,8 +75,7 @@ Note: Internal serialization helpers (`Description`, `PackStamp`, `serializeStat
 - `unsigned cascades = 0`
 - `bool autoExposure = false`
 - `bool ambientOcclusion = false` — Effects::ambientOcclusion of the last drawn frame.
-- `bool screenReflections = false`
-- `bool fog = false`
+- `bool screenReflections = false`; `bool fog = false`
 - `engine::gpu::FrameStats::Totals* statsPtr() noexcept` — Returns a totals pointer for Pipeline::draw / renderTo while capturing, or nullptr in normal play.
 - `void record(const engine::render::Perspective& cam, const engine::gpu::Lighting& light, unsigned sunCascades = 0, bool autoExp = false, std::uint32_t locals = 0) noexcept` — Record camera, lighting and counts when using Pipeline::renderTo / present instead of Observed::draw.
 - `template <class Policy> void draw(engine::gpu::Pipeline& pipeline, const engine::render::ViewInput& view, const engine::gpu::Lighting& light, const engine::gpu::Effects& effects, const Policy& policy, unsigned sunCascades = 0)` — Draw to the window and record camera, frame stats and active local light count when capturing.
@@ -125,8 +123,7 @@ Note: Internal serialization helpers (`Description`, `PackStamp`, `serializeStat
 - `engine::stage::Stage stage`
 - `std::vector<Model> models` — The player first, then the scenery.
 - `glm::vec3 sky{.3f, .45f, .7f}` — From game.json. ./dev updates them while the game runs.
-- `glm::vec3 sunToward{.5f, 1, .45f}`
-- `glm::vec3 sunLight{3.4f, 3.1f, 2.7f}`
+- `glm::vec3 sunToward{.5f, 1, .45f}`; `glm::vec3 sunLight{3.4f, 3.1f, 2.7f}`
 - `std::vector<Words> text`
 - `std::unique_ptr<engine::stage::Level> level` — The level game.json names, built from levels/ (docs/levels.md). Null without one.
 - `std::string levelName`

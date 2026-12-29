@@ -235,6 +235,7 @@ struct Mixer::Impl {
     std::vector<Spoken> spoken;
     std::vector<core::Event> events;
     core::Snapshot snapshot;
+    OutputState output; // The device report for this frame, shared by the HUD and state readers.
     std::vector<Problem> problems;
     std::uint64_t bytes = 0;
     std::uint32_t session = 0; // Of the mixer that was told everything.
@@ -263,6 +264,7 @@ struct Mixer::Impl {
         chance.seed(config.seed);
         limits.voices = config.voices + FADING;
         backend = config.output ? config.output : speakers(limits);
+        output = backend->state();
         copies.resize(limits.voices);
         slots.resize(limits.sounds);
         for (auto i = limits.voices; i-- > 0;)
@@ -534,7 +536,7 @@ struct Mixer::Impl {
         }
     }
     void chooseEars() {
-        const bool now = config.headphones == Headphones::on || (config.headphones == Headphones::automatic && backend->state().headphones);
+        const bool now = config.headphones == Headphones::on || (config.headphones == Headphones::automatic && output.headphones);
         if (now != std::exchange(headphones, now))
             core::put(words, Op::ears, core::Ears{now, std::max(config.heard, 1u)});
     }
@@ -915,10 +917,10 @@ struct Mixer::Impl {
     }
     float strength(const Copy& c) const { return std::max(20 * std::log10(std::max(loud(c), 1e-6f)), -120.f); }
     // The first reason that keeps a copy silent. Empty: the mixer plays it.
-    std::string silence(std::uint32_t index, Status status, const std::string& reason) const {
+    std::string silence(std::uint32_t index) const {
         const auto& c = copies[index];
-        if (status != Status::playing && status != Status::offline)
-            return reason.empty() ? std::string("The sound is ") + statusName(status) : reason;
+        if (output.status != Status::playing && output.status != Status::offline)
+            return output.reason.empty() ? std::string("The sound is ") + statusName(output.status) : output.reason;
         if (!slots[c.slot].ready)
             return "It is still loading";
         if (c.start.held)
@@ -1319,7 +1321,7 @@ float Mixer::beat() const {
     const auto& m = *impl;
     if (!m.tune || m.tune->about.tempo <= 0 || m.snapshot.tune != m.tune->tune)
         return 0;
-    return std::max((float(m.snapshot.place) / core::RATE - m.backend->state().latency - m.tune->about.first) * m.tune->about.tempo / 60, 0.f);
+    return std::max((float(m.snapshot.place) / core::RATE - m.output.latency - m.tune->about.first) * m.tune->about.tempo / 60, 0.f);
 }
 
 bool Mixer::vary(std::string_view text, const Vary& how) {
@@ -1482,7 +1484,7 @@ std::array<float, 15> Mixer::lips(Voice voice) {
     // the time that passed since play().
     constexpr double AHEAD = .05; // A mouth moves before it is heard, and Face takes a moment to follow.
     double at = double(c->start.from) + c->age;
-    if (m.backend->live()) {
+    if (m.session) {
         const auto w = std::ranges::find_if(m.snapshot.watched, [&](const auto& o) { return o.voice == voice.slot && o.version == voice.version; });
         if (w == std::end(m.snapshot.watched)) { // It has just started, or others took its place and one of them has ended.
             if (std::ranges::any_of(m.snapshot.watched, [](const auto& o) { return o.voice == UINT32_MAX; }))
@@ -1491,7 +1493,7 @@ std::array<float, 15> Mixer::lips(Voice voice) {
         }
         if (m.snapshot.resting)
             return shut;
-        at = double(w->frame) / core::RATE - double(m.backend->state().latency) * double(c->start.pitch);
+        at = double(w->frame) / core::RATE - double(m.output.latency) * double(c->start.pitch);
     }
     at = (at + AHEAD) / double(Mouth::STEP); // The first shape is that of time 0.
     const auto steps = s.mouth.size() / Mouth::SHAPES;
@@ -1722,6 +1724,8 @@ void Mixer::restart() {
 void Mixer::update(float seconds) {
     auto& m = *impl;
     m.collect();
+    // The device can open or disappear between two reads, even during one draw.
+    m.output = m.backend->state();
     const auto live = m.backend->live();
     if (live && live != m.session) { // A browser opened its sound, or opened it again.
         m.words.clear();
@@ -1752,12 +1756,12 @@ void Mixer::update(float seconds) {
 
 State Mixer::state() const {
     const auto& m = *impl;
-    const auto output = m.backend->state();
+    const auto& output = m.output;
     State s;
     s.status = output.status, s.reason = output.reason, s.device = output.device, s.latency = output.latency, s.gaps = output.gaps;
     s.playing = std::uint32_t(m.copies.size() - m.spare.size());
     s.skipped = m.skipped, s.replaced = m.replaced;
-    if (m.backend->live()) {
+    if (m.session) {
         s.heard = m.snapshot.heard, s.peak = m.snapshot.peak;
         s.limited = m.snapshot.reduction < 1 ? 20 * std::log10(std::max(m.snapshot.reduction, 1e-6f)) : 0.f;
         s.ducked = m.snapshot.duck < 1 ? 20 * std::log10(std::max(m.snapshot.duck, 1e-6f)) : 0.f;
@@ -1783,7 +1787,6 @@ State Mixer::state() const {
 }
 std::vector<Heard> Mixer::voices() const {
     const auto& m = *impl;
-    const auto output = m.backend->state();
     std::vector<Heard> out;
     for (std::uint32_t i = 0; i < m.copies.size(); ++i) {
         const auto& c = m.copies[i];
@@ -1793,7 +1796,7 @@ std::vector<Heard> Mixer::voices() const {
         h.voice = {i, c.version, m.owner}, h.file = m.files[c.file].name, h.group = m.buses[c.start.group].name, h.level = m.strength(c);
         if (c.placed)
             h.at = c.at, h.distance = glm::distance(m.ears.body.value_or(m.ears.position), c.at);
-        h.why = m.silence(i, output.status, output.reason);
+        h.why = m.silence(i);
         h.heard = h.why.empty();
         out.push_back(std::move(h));
     }
@@ -1819,14 +1822,13 @@ std::string Mixer::why(std::string_view text) const {
     const auto& f = m.files[index];
     if (f.stage == Info::Stage::failed)
         return f.problem;
-    const auto output = m.backend->state();
     const Impl::Copy* best = nullptr;
     std::string silent;
     for (std::uint32_t i = 0; i < m.copies.size(); ++i) {
         const auto& c = m.copies[i];
         if (!c.used || c.leaving || (c.file != index && c.name != index))
             continue;
-        auto reason = m.silence(i, output.status, output.reason);
+        auto reason = m.silence(i);
         if (reason.empty())
             return "It is heard, at " + Impl::about(m.strength(c), " dB");
         if (!best || m.loud(c) > m.loud(*best))

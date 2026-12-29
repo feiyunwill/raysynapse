@@ -9,7 +9,10 @@ import { plainLoops, withoutIndents } from '../engine/device/plain-loops.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const compiler = process.env.SLANGC ?? join(root, 'out/tools/slang-2026.24/bin', process.platform === 'win32' ? 'slangc.exe' : 'slangc');
-const base = 'e0e60887'; // The last version without the option. An absent one must equal it.
+const base = 'e0e60887', introduced = 'fb513d6b';
+// Include later tiled shadows and grid lighting in both sides. A pinned
+// revision keeps the control independent of the current checkout.
+const lighting = 'e170db0d';
 const folder = join(root, 'out/upscaling-camera-contracts');
 const skip = !existsSync(compiler) ? 'Set SLANGC to the local compiler; nothing is downloaded'
   : !existsSync(join(root, '.git')) ? 'The pinned base source is available only in a checkout' : false;
@@ -31,16 +34,21 @@ test('absent camera WGSL equals the base; optional cameras apply bias with the s
   const started = Date.now(), pinned = join(folder, 'base');
   rmSync(pinned, { recursive: true, force: true });
   mkdirSync(folder, { recursive: true });
-  // Compile the actual base includes, not a reconstruction that removes the
-  // new #ifdef. Copies and compiled outputs stay under out/.
-  const paths = run('git', ['ls-tree', '-r', '--name-only', base, '--', 'engine/device/shaders', 'engine/materials', 'engine/render'])
+  const paths = run('git', ['ls-tree', '-r', '--name-only', lighting, '--', 'engine/device/shaders', 'engine/materials', 'engine/render'])
     .stdout.trim().split('\n').filter(path => /\.(?:slang|inl)$/.test(path));
   assert.ok(paths.includes('engine/device/shaders/transport.slang'));
   for (const path of paths) {
     const file = join(pinned, path);
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, run('git', ['show', `${base}:${path}`]).stdout);
+    writeFileSync(file, run('git', ['show', `${lighting}:${path}`]).stdout);
   }
+  // Reverse the exact historical camera change in the control copy only.
+  // Never strip branches based on the code currently under test.
+  const patch = join(folder, 'camera.patch');
+  run('git', ['diff', '--no-ext-diff', `--output=${patch}`, base, introduced, '--',
+    ...['mesh', 'transport', 'sky'].map(name => `engine/device/shaders/${name}.slang`)]);
+  assert.match(readFileSync(patch, 'utf8'), /\+#ifdef UPSCALE_CAMERA/);
+  run('git', ['apply', '--no-index', '--reverse', '--directory=out/upscaling-camera-contracts/base', patch]);
   const rows = [
     { name: 'scene', entry: 'psScene', flags: [] },
     { name: 'pages', entry: 'psScene', flags: ['SHADOW_PAGES', 'CENTER_PAGES'] },
@@ -62,7 +70,7 @@ test('absent camera WGSL equals the base; optional cameras apply bias with the s
   };
   for (const row of rows) {
     const before = compile(pinned, row, 'base'), current = compile(root, row, 'ordinary'), biased = compile(root, row, 'biased');
-    assert.equal(current, before, `${row.name}: absent-option emitted text differs from ${base}`);
+    assert.equal(current, before, `${row.name}: absent-option emitted text differs from ${base} with lighting at ${lighting}`);
     assert.deepEqual(bindings(biased), bindings(current), `${row.name}: the bias changes resource slots`);
     assert.doesNotMatch(current, /textureSampleBias\(/, `${row.name}: ordinary camera acquired bias`);
     assert.ok([...biased.matchAll(/textureSampleBias\(/g)].length >= (row.entry === 'psScene' ? 3 : 1),

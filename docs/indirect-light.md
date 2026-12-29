@@ -65,7 +65,7 @@ Restage [`diffuse-snapshot` and `diffuse-field` together](progress.md#reuse-geom
 
 In the [light room](../examples/light-room/README.md) press **6** twice for probes and **Space** to slide the block. Watch the wall. A covered probe can move outside the box and retrace its rays. Press **6** again for [traced contact](ambient-occlusion.md#contact-shadows-for-probes).
 
-[Check sky leaks](../examples/sponza-gi/README.md#look-under-the-arcade) beneath [small skylights](progress.md#check-the-support-for-a-small-skylight). Watch ridges for brightness steps. Views share unbaked probes for `Lighting::ambient` and environment light. Updates pause after 400 unchanged frames. Rapid [long jumps](progress.md#keep-light-in-its-own-room) can look dim until probes refill.
+[Check sky leaks](../examples/sponza-gi/README.md#look-under-the-arcade) beneath [small skylights](progress.md#check-the-support-for-a-small-skylight). [Disagreement limits spill](progress.md#blend-sky-under-small-openings). [Brightness steps](progress.md#keep-the-ceiling-shadow-steady) remain. Views share unbaked probes for `Lighting::ambient` and environment light. Updates pause after 400 unchanged frames. [Long jumps](progress.md#keep-light-in-its-own-room) can look dim until probes refill.
 
 **Light points** share probes across nearby pixels. Textures, normals and shadows retain full resolution. `pipeline.lightPoints()` reports the active path. Set `fx.lightPoints = engine::gpu::LightPoints::everyPixel;` to compare.
 

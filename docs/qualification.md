@@ -28,4 +28,6 @@ Use the [work order](roadmap.md#work-order) during development. Run the smallest
 
 ## Longer-term checks
 
+For residency and recovery, use the [standalone regression](../engine/device/d3d12/README.md#watch-for-stalls). Run at least two consecutive healthy recreations and two controlled application removals separately. Repeat with a longer recreation loop and run the streaming workload under the watchdog for at least 3,600 seconds. Compare the same phase after warmup, including label counts, upload and readback peaks, retired storage, process memory, handles, time and allocation failures. Require the first restored frame and subsequent accumulated frames to match their controls. Preserve the first failure, logs and stacks. Recreating a healthy device alone says nothing about removal handling. This small offscreen workload supplements the shared release gate.
+
 Freeze the workload, site scale, camera routes, quality references, GPU class and budgets before each Phase 3 or 4 study. Keep current thresholds for the same workload. Include finite memory, eviction, slow or failed reads, recovery and matched disabled baselines. Do not extrapolate performance to untested adapters.

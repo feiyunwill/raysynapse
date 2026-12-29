@@ -5,6 +5,8 @@ RWStructuredBuffer<uint> lightSet : register(u0);
 #ifndef SKY_WALK
 #define HORIZON 1
 #define AT_POINTS 1
+#else
+#define POINT_SKY 1
 #endif
 #include "diffuse-grid.slang"
 #ifdef CONTACT_QUERY
@@ -105,6 +107,12 @@ void checkWalk() {
         float tilt=float(k)*.01;
         if(fieldAperture(tilt,.25,.005,.8,8.,1.)*fieldSkyRim(tilt,.25,.8,8.,1.)!=0.) ++failures;
     }
+    // No support, one probe, then two equal probes at quarter sky.
+    if(fieldSkyExcess(0.,0.,0.)!=0. || fieldSkyExcess(.0625,.125,.25)!=0. ||
+       fieldSkyExcess(.25,.5,1.)!=0.) ++failures;
+    // A quarter-open probe and a closed one, equally weighted. Both
+    // the linear and squared-root blends scale with the level weight.
+    if(fieldSkyExcess(.125,.25,1.)!=.0625 || fieldSkyExcess(.0625,.125,.5)!=.03125) ++failures;
     // A planar sample, a valley and a single edge preserve support.
     if(fieldRidgeSupport(0.,1.,float2(1.,1.))!=1. || fieldRidgeSupport(-1.,1.,float2(1.,1.))!=1. ||
        fieldRidgeSupport(1.,1.,float2(1.,0.))!=1. || fieldRidgeSupport(1.,1.,float2(0.,1.))!=1. ||
@@ -123,6 +131,30 @@ void checkWalk() {
         float fade=fieldApertureTransmission(1.,.5*(fieldSkyReach+fieldSkyCorner),b);
         if(!(strong>=0. && strong<=weak && weak<=1. && strong<=fade && fade<=1.)) ++failures;
     }
+    // A hit on visit 192 keeps full weight. The last visit can
+    // neither cast a new shadow nor erase one from an earlier hit.
+    float start=fieldSkyCorner;
+    float halfway=.5*(fieldSkyReach+fieldSkyCorner);
+    if(!skyVisibility(1.,191u,.5,start) || start!=fieldSkyReach) ++failures;
+    start=fieldSkyCorner;
+    if(!skyVisibility(1.,223u,.5,start) || abs(start-halfway)>.00001) ++failures;
+    if(!skyVisibility(1.,255u,.25,start) || abs(start-halfway)>.00001) ++failures;
+    start=fieldSkyCorner;
+    if(!skyVisibility(1.,255u,.25,start) || start!=fieldSkyCorner) ++failures;
+    // A miss must leave the entire ray open. A confirmed triangle
+    // can limit the light even before finding the closest surface.
+    float3 unused;
+    bool ignored;
+    float partial=5.*fieldSkyCorner;
+    if(pointTrace(0u,miss,from,d,partial,1u,false,false,unused,ignored,5.)!=miss-1u ||
+       partial!=5.*fieldSkyCorner) ++failures;
+    if(pointTrace(0u,miss,from,d,partial,5u,false,false,unused,ignored,5.)!=miss-1u ||
+       partial!=4.) ++failures;
+    if(pointTrace(0u,miss,from,d,partial,6u,false,false,unused,ignored,5.)!=1u ||
+       partial!=5.*fieldSkyReach) ++failures;
+    partial=8.*fieldSkyCorner;
+    if(pointTrace(0u,miss,from,d,partial,2u,false,false,unused,ignored,8.)!=0u ||
+       partial!=8.*fieldSkyReach) ++failures;
     // The box starts at 5.5 m. An any-hit box keeps the old ray limit,
     // but an aperture ray needs the actual distance even on an early exit.
     float limit=10.;

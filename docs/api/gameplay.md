@@ -55,8 +55,7 @@ Headers: `engine/render/gameplay.hpp`
 
 ### `engine::render::game::Picker` — Indexed nearest-triangle picking over one World. Storage is sized at construction and reused, so refit(), rebuild() and queries do not allocate except to report an error.
   - **`struct Stats`**
-  - `std::size_t draws = 0`
-  - `std::size_t nodes = 0`
+  - `std::size_t draws = 0`; `std::size_t nodes = 0`
   - `std::size_t depth = 0`
   - `std::uint64_t revision = 0`
   - `bool stale = true`

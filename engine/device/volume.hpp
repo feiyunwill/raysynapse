@@ -291,12 +291,15 @@ struct VolumeJob {
     bool visible = false;
     VolumeRect rect{};       // Scene pixels that its box covers.
     float distance = 0;      // To its middle along the view, as blended surfaces are sorted.
+    [[nodiscard]] bool bends() const { return visible && view.up.w > 0; }
 };
 struct VolumeFrame {
     std::vector<VolumeJob> jobs; // Farthest first.
     unsigned layerScale = 1;
     bool follows = false; // A lamp takes the light of a flame.
     [[nodiscard]] bool any() const { return std::ranges::any_of(jobs, &VolumeJob::visible); }
+    // The join samples the scene only through heat haze. Include every group on either side of glass.
+    [[nodiscard]] bool needsSceneCopy() const { return std::ranges::any_of(jobs, &VolumeJob::bends); }
 };
 // Blended surfaces and the jobs from `first` on, back to front. Volumes with no surface between them come together.
 // `distance` gives the one of a surface, `surfaces` takes a run of `ids` and `volumes` the first and the last job.

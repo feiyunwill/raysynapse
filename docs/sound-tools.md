@@ -22,6 +22,8 @@ for (const auto& v : sounds.voices())
 
 The list has every sound that has started and not ended, the ones you hear first. `why` is empty for those. The recipe [show the sounds](recipes/show-the-sounds.md) writes the names on screen where the sounds are.
 
+Call `sounds.update(seconds)` once per frame before drawing the list. The mixer reads the device at construction and once per update. If the speakers open, fail or change while you draw, `state()`, `voices()`, `why()` and `json()` report the change together at the next update. To compare the list with a capture, read both before editing voices or updating again.
+
 ### Hear a file when you save it
 
 Run `./dev`, or `./dev --web` for the browser, and save over a file in `sounds/`. It plays from its next start, and what plays now goes on. The starter does it with one line in `Game::reload`:
