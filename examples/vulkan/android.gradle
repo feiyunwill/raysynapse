@@ -16,11 +16,11 @@ def gpuAssets = layout.buildDirectory.dir(physical ? 'generated/physical' : 'gen
 android {
     namespace 'org.libsdl.app'
     compileSdk 35
-    ndkVersion '28.2.13676358'
+    ndkVersion '29.0.14206865'
 
     defaultConfig {
         applicationId 'org.raysynapse.frame'
-        minSdk 28
+        minSdk 29
         targetSdk 35
         versionCode 1
         versionName '1'

@@ -63,9 +63,11 @@ out/vk-photo/vulkan-frame --low 1 out/vk-photo/low.png
 
 ## Android
 
-This is a debug APK recipe for arm64-v8a with API level 28 or higher and a Vulkan 1.1 GPU. Use a local [SDL 3.2.28 source tree](https://github.com/libsdl-org/SDL/tree/release-3.2.28/android-project), its matching Java activity, JDK 17, Android SDK 35, [NDK r28c](https://github.com/android/ndk/releases/tag/r28c) and platform tools. Put host CMake 3.28–3.31, Ninja and `slangc` on PATH and set `ANDROID_HOME` to the SDK.
+This is a debug APK recipe for arm64-v8a with [Android 10 or later and a Vulkan 1.1 GPU](https://developer.android.com/games/develop/vulkan/native-engine-support). The renderer also checks the physical device at startup. Use a local [SDL 3.2.28 source tree](https://github.com/libsdl-org/SDL/tree/release-3.2.28/android-project), its matching Java activity, JDK 17, Android SDK 35, [NDK r29](https://github.com/android/ndk/releases/tag/r29) and platform tools. Put host CMake 3.28–3.31, Ninja and `slangc` on PATH and set `ANDROID_HOME` to the SDK.
 
-In a POSIX shell at the checkout root, take a fresh copy of the [SDL Android project](https://wiki.libsdl.org/SDL3/README-android). Only the copy gets this example's [Gradle file](android.gradle).
+Use the [pinned Gradle setup](android.gradle) with NDK `29.0.14206865`. The console uses floating-point `std::from_chars`, which requires a [recent libc++](https://libcxx.llvm.org/Status/Cxx17.html). Thermal status is optional on API 29. Test on a physical phone before relying on this experimental setup.
+
+In a POSIX shell at the checkout root, [prepare a fresh copy](android.cmake) of the [SDL Android project](https://wiki.libsdl.org/SDL3/README-android). Only the copy gets the example's [Gradle file](android.gradle) and a manifest requiring Vulkan 1.1. Use a new empty directory each time.
 
 ```sh
 export RAYSYNAPSE_ROOT="$PWD"
@@ -73,8 +75,7 @@ export SDL_ROOT=/absolute/path/to/SDL-release-3.2.28
 export RS_CMAKE_VERSION="$(cmake --version | awk 'NR == 1 {print $3}')"
 mkdir -p out
 android_dir="$(mktemp -d "$PWD/out/vulkan-android.XXXXXX")"
-cp -R "$SDL_ROOT/android-project/." "$android_dir/"
-cp examples/vulkan/android.gradle "$android_dir/app/build.gradle"
+cmake "-DDESTINATION=$android_dir" -P examples/vulkan/android.cmake
 cd "$android_dir"
 sh gradlew :app:assembleDebug
 unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -E 'lib(SDL3|main).so|forward-(vs|ps).spv'
@@ -106,8 +107,19 @@ On API 30 and newer, the [host](thermal.hpp) checks the [Android thermal status]
 
 ## Check the result
 
-The log names the actual adapter. The window build also names the SDL video driver. [SDL supplies the instance extensions](https://wiki.libsdl.org/SDL3/SDL_Vulkan_GetInstanceExtensions) and [creates the surface](https://wiki.libsdl.org/SDL3/SDL_Vulkan_CreateSurface). The renderer calls the supplied destroy function before the host closes the window. The host updates the pixel dimensions on resize and drops the device on a background event so it can recreate it on return.
+The log names the actual adapter. The window build also names the SDL video driver. [SDL supplies the instance extensions](https://wiki.libsdl.org/SDL3/SDL_Vulkan_GetInstanceExtensions) and [creates the surface](https://wiki.libsdl.org/SDL3/SDL_Vulkan_CreateSurface). The renderer calls the supplied destroy function before the host closes the window. The host updates the pixel dimensions on resize.
+
+An [SDL event watch](https://wiki.libsdl.org/SDL3/SDL_AddEventWatch) records a pause even if the event loop blocks until resume. On the next poll the render thread releases the stale device, clears touch and movement input and waits for a live foreground window. A lost surface triggers one recreation attempt. A second loss before a successful submission ends the check with the driver error.
+
+To simulate pause, rapid resume, termination and the retry limit without a phone or GPU, use the desktop SDL build configured above.
+
+```sh
+cmake --build out/vulkan-frame --target vulkan-lifecycle-tests
+out/vulkan-frame/vulkan-lifecycle-tests
+```
+
+When Android rotates an identity swapchain, a repeated `VK_SUBOPTIMAL_KHR` triggers a surface check before acquiring the next image. An unchanged rotation and extent can reuse the swapchain while identity and transfer support remain available. Out-of-date images still force recreation. Check both portrait and landscape on a phone.
 
 A PNG records the source image before presentation. Check the physical display separately, including resize, rotation and a trip to the home screen. Linux window systems, Android packaging, phone lifecycle and sustained performance still need real-device checks. See the [device guide](../../engine/device/README.md) for the experimental Vulkan limits.
 
-If SDL cannot create a surface, verify the video driver and Vulkan window support. A GPU must support a graphics and compute queue and the window must accept an RGBA8 or BGRA8 blit. For a missing shader, rebuild the target and check the matching files beside the executable or inside the APK. If the driver loses the surface outside the normal pause sequence, relaunch the check.
+If SDL cannot create a surface, verify the video driver and Vulkan window support. A GPU must support a graphics and compute queue and the window must accept an RGBA8 or BGRA8 blit. For a missing shader, rebuild the target and check the matching files beside the executable or inside the APK. If the driver repeatedly loses the surface, relaunch the check and record the log.

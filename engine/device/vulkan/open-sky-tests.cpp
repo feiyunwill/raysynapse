@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // A lit foreground occludes the lower sky. Widths around 256 exercise the
 // switch from the shared panorama to a cloud history owned by this camera.
-#include "test-scene.hpp"
+#include "test-sky.hpp"
 #include <chrono>
 #include <cstdio>
 #include <string>
@@ -35,6 +35,7 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
     const auto draw = [&](const char* name, bool cut = true) {
         view.cut = cut;
         const auto start = std::chrono::steady_clock::now();
+        unsigned pending = 0;
         for (;;) {
             pipeline.draw(view, light, effects);
             const auto& state = pipeline.openSkyState();
@@ -45,12 +46,15 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
                 throw std::runtime_error(prefix + name + " wrong sky state " + state.reason);
             if (!state.cloudsComing)
                 break;
+            ++pending;
             // D3D12 creates cloud pipelines asynchronously. Keep the shot
             // and its clock fixed until their first completed sky.
             if (std::chrono::steady_clock::now() - start > std::chrono::seconds(90))
                 throw std::runtime_error(prefix + name + " cloud programs not ready");
             std::this_thread::sleep_for(std::chrono::milliseconds(4));
         }
+        if (pending)
+            std::printf("%s%s drew %u views while preparing clouds\n", prefix.c_str(), name, pending);
         capture(name);
     };
     std::printf("%s on %s\n", prefix.c_str(), pipeline.adapter().c_str());
@@ -72,6 +76,7 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
     sky = day;
     draw("noon");
     if (!clearOnly) {
+        gpu::test::settleClearAir(pipeline, view, light, effects);
         sky.clouds = {.cover = .8f, .heaps = .45f, .height = 1200, .thickness = 1100};
         draw("clouds");
         const auto cloudBytes = pipeline.openSkyState().bytes;

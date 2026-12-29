@@ -15,7 +15,7 @@
 #include <iostream>
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
-#else
+#elif defined(_WIN32)
 #include <windows.h>
 #ifdef ENGINE_STUDIO_BENCHMARK
 #include "benchmark.hpp"
@@ -41,7 +41,7 @@ class Studio {
 #ifdef ENGINE_MATERIAL_EDITOR
     materials::Editor author{finishes, "studio", "cards", true};
 #endif
-    explicit Studio(const fs::path& directory, void* window = nullptr)
+    explicit Studio(const fs::path& directory, void* window = nullptr, bool software = false)
         : cards(render::appendStatic(scene, assets::loadScene(directory / "studio.pack"), 0)),
           config{
               .width = 360,
@@ -49,6 +49,7 @@ class Studio {
               .shaderDirectory = directory / "shaders",
               .window = window,
               .canvas = "#proof",
+              .softwareAdapter = software,
 #ifdef ENGINE_MATERIAL_MAPS
               .materialMaps = true,
 #endif
@@ -205,6 +206,10 @@ int main(int argc, char** argv) try {
     const auto output = argc > 1 ? fs::path(argv[1]) : fs::current_path();
     fs::create_directories(output);
     const auto directory = fs::absolute(argv[0]).parent_path();
+    const auto flag = [&](std::string_view name) {
+        return argc > 2 && std::find(argv + 2, argv + argc, name) != argv + argc;
+    };
+    const bool software = flag("--software");
     if (argc > 2 && std::string_view(argv[2]) == "--benchmark") {
 #ifdef ENGINE_STUDIO_BENCHMARK
         if (argc != 5)
@@ -217,8 +222,8 @@ int main(int argc, char** argv) try {
     }
     if (argc > 2 && std::string_view(argv[2]) == "--map-versions") {
 #ifdef ENGINE_MATERIAL_MAPS
-        LightingStudio studio(directory, gpu::Tracing::raster, false, false,
-                              {.photometric = true, .materialMaps = true});
+        LightingStudio studio(directory, gpu::Tracing::raster, flag("--debug"), false,
+                              {.photometric = true, .materialMaps = true}, software);
         for (unsigned step = 0; step < 5; ++step) {
             studio.drawVersion(step);
             studio.capture(output / ("version-" + std::to_string(step) + ".png"));
@@ -228,6 +233,7 @@ int main(int argc, char** argv) try {
         throw std::runtime_error("Rebuild with ENGINE_MATERIAL_MAPS=ON");
 #endif
     }
+#ifdef _WIN32
     // Exercise presentation and fence reuse independently of PNG readback.
     const std::unique_ptr<std::remove_pointer_t<HWND>, decltype(&DestroyWindow)> window(
         CreateWindowExW(0, L"STATIC", L"Colour proofs", WS_POPUP, 0, 0, 360, 240, nullptr, nullptr,
@@ -236,12 +242,13 @@ int main(int argc, char** argv) try {
     if (!window)
         throw std::runtime_error("Cannot create test surface");
     {
-        Studio presented(directory, window.get());
+        Studio presented(directory, window.get(), software);
         for (unsigned i = 0; i < 7; ++i)
             presented.draw(i);
     }
+#endif
     {
-        Studio studio(directory);
+        Studio studio(directory, nullptr, software);
         for (unsigned i = 0; i < 7; ++i) {
             studio.draw(i);
             studio.capture(output / ("frame-" + std::to_string(i) + ".png"));
@@ -253,12 +260,9 @@ int main(int argc, char** argv) try {
         }
 #endif
     }
-    const auto flag = [&](std::string_view name) {
-        return argc > 2 && std::find(argv + 2, argv + argc, name) != argv + argc;
-    };
     for (auto tracing :
          {gpu::Tracing::raster, flag("--require-rays") ? gpu::Tracing::required : gpu::Tracing::automatic}) {
-        LightingStudio room(directory, tracing, flag("--debug"));
+        LightingStudio room(directory, tracing, flag("--debug"), false, {}, software);
         if (tracing != gpu::Tracing::raster && !room.tracing())
             break;
         const auto prefix = room.tracing() ? "ray-" : "light-";
@@ -267,7 +271,7 @@ int main(int argc, char** argv) try {
             room.capture(output / (prefix + std::to_string(i) + ".png"));
         }
         for (const bool compute : {false, true}) {
-            LightingStudio bending(directory, tracing, flag("--debug"), compute);
+            LightingStudio bending(directory, tracing, flag("--debug"), compute, {}, software);
             const auto name = std::string(compute ? "bend-compute-" : "bend-control-") + prefix;
             for (unsigned i = 0; i < LightingStudio::bendCount; ++i) {
                 bending.drawBend(i);

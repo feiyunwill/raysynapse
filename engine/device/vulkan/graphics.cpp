@@ -259,8 +259,9 @@ Program graphics(VkDevice d, const Graphics& g) {
     } else if (g.dual && g.blended)
         colors[1].colorWriteMask = 0;
     const bool coverage = g.upscale && g.blended;
-    if (coverage) {
-        auto& mask = colors[2];
+    if (coverage || g.maskMaximum) {
+        auto& mask = colors[coverage ? 2 : 0];
+        mask.blendEnable = VK_TRUE;
         mask.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT;
         mask.srcColorBlendFactor = mask.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
         mask.colorBlendOp = VK_BLEND_OP_MAX;
@@ -293,14 +294,31 @@ Program graphics(VkDevice d, const Graphics& g) {
                          &info);
 }
 
-VkFormat depthFormat(const Context& context) {
-    for (auto format : {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM}) {
-        VkFormatProperties properties{};
-        vkGetPhysicalDeviceFormatProperties(context.physical, format, &properties);
-        if (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
-            return format;
+DepthSupport depthSupport(const Context& context, VkFormat format, VkImageUsageFlags usage) {
+    VkFormatProperties properties{};
+    vkGetPhysicalDeviceFormatProperties(context.physical, format, &properties);
+    VkImageFormatProperties image{};
+    const auto status = vkGetPhysicalDeviceImageFormatProperties(
+        context.physical, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, 0, &image);
+    if (status == VK_ERROR_FORMAT_NOT_SUPPORTED)
+        return {};
+    check(status, "Query Vulkan depth image support");
+    return {properties.optimalTilingFeatures, image.sampleCounts};
+}
+VkFormat depthFormat(const Context& context, DepthProfile request) {
+    const auto selected = chooseDepth(request, [&](VkFormat format, VkImageUsageFlags usage) {
+        return depthSupport(context, format, usage);
+    });
+    if (selected == VK_FORMAT_UNDEFINED) {
+        std::string message = request.requireD32 ? "Vulkan D32 depth" : "Vulkan depth";
+        message += " unavailable at " + std::to_string(request.samples) + "x";
+        if (request.usage & VK_IMAGE_USAGE_SAMPLED_BIT)
+            message += " with sampling";
+        if (request.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
+            message += " and shadow page copies";
+        throw std::invalid_argument(message);
     }
-    throw std::runtime_error("No supported Vulkan depth attachment format");
+    return selected;
 }
 Pass overlayPass(VkDevice d, VkFormat format, VkImageLayout layout) {
     const VkAttachmentDescription color{0,

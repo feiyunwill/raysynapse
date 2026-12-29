@@ -11,10 +11,11 @@ import { parts as ofBase } from '../packages/raysynapse/pack-shaders.mjs';
 
 const project = fileURLToPath(new URL('staging', import.meta.url));
 const cmake = spawnSync('cmake', ['--version']).status === 0;
-const lists = browser => {
+const lists = (browser, vulkan = false) => {
   const folder = mkdtempSync(join(tmpdir(), 'raysynapse-staging-'));
   try {
-    const run = spawnSync('cmake', ['-S', project, '-B', folder, `-DBROWSER=${browser ? 'ON' : 'OFF'}`], { encoding: 'utf8' });
+    const run = spawnSync('cmake', ['-S', project, '-B', folder, `-DBROWSER=${browser ? 'ON' : 'OFF'}`,
+      `-DENGINE_EXPERIMENTAL_VULKAN=${vulkan ? 'ON' : 'OFF'}`], { encoding: 'utf8' });
     assert.equal(run.status, 0, run.stderr);
     return Object.fromEntries([...run.stdout.matchAll(/^-- (none|last|first|twice): (.*)$/gm)].map(([, name, files]) => [name, files.trim().split(' ')]));
   } finally {
@@ -43,6 +44,20 @@ test('Only a game that stages ray shadows gets cameras that read rays', { skip: 
   }
   assert(!last.some(f => /rays-.*scene-ps/.test(f)), 'rays need shadow pages');
   assert(last.includes('behind-depth-ps.dxil') && !last.includes('rays-behind-depth-ps.dxil'), 'a program that shades nothing has no second one');
+});
+
+test('Vulkan stages one ray mask reader per centre-page camera in every order', { skip: !cmake && 'needs CMake' }, () => {
+  const { none, last, first, twice } = lists(false, true);
+  assert(!none.some(f => f.includes('rays-')));
+  const base = cameras(none);
+  for (const name of ['physical', 'grid-physical', 'baked-physical', 'material-host', 'grid-material-host',
+    'baked-material-host', 'lobes', 'material-kept-lobes-packed', 'material-seeing'])
+    assert(base.includes(name + '-center-pages-ps.spv'), name);
+  const readers = base.map(f => 'rays-' + f);
+  for (const [name, files] of Object.entries({ last, first, twice })) {
+    assert.deepEqual(files.filter(f => f.includes('rays-')).sort(), readers, name);
+    assert(files.includes('ray-first.spv'), name);
+  }
 });
 
 test('A browser gets no such cameras', { skip: !cmake && 'needs CMake' }, () => {

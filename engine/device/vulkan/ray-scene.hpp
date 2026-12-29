@@ -5,6 +5,12 @@
 #include "../ray-shadows.hpp"
 
 namespace engine::gpu::vk {
+struct RayInputs {
+    std::span<const render::shadows::State> casters;
+    std::span<const uint8_t> levels;
+    std::span<const clusters::Choice> choices;
+};
+
 // One bottom-level tree per distinct range of indices. The top-level tree
 // uses original draw IDs and includes shadow casters outside the camera.
 class RayScene {
@@ -15,9 +21,8 @@ class RayScene {
     };
     explicit RayScene(Context&);
     ~RayScene();
-    Look prepare(const Geometry&, std::span<const render::Instance>,
-                 std::span<const render::shadows::State> casters, std::span<const uint8_t> levels,
-                 const Effects&);
+    Look prepare(const Geometry&, std::span<const render::Instance>, const RayInputs&,
+                 std::span<const uint8_t> solidHosts, const Effects&);
     // Full transport reserves all immutable draw ranges before selecting its
     // profile. Every hit remains a candidate for per-pixel alpha testing.
     void reserveHits(const Geometry&);

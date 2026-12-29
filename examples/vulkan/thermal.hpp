@@ -5,7 +5,7 @@
 #include <android/thermal.h>
 
 namespace cosmos {
-// Keep minSdk 28. Only API 30 and newer export the native thermal manager.
+// Keep minSdk 29. Only API 30 and newer export the native thermal manager.
 class Thermal {
   public:
     Thermal() {

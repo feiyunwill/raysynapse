@@ -205,7 +205,10 @@ struct Varying {
     // Keep pixel-centre derivatives and motion independent of coverage.
     centroid float3 sunReceiver : TEXCOORD8;
 #endif
-#ifdef SURFACE_SAMPLES
+    // Vulkan links varyings by location. A baked host material can use the
+    // stock vertex shader even when its fragment shader skips surface history.
+#if defined(SURFACE_SAMPLES) || (defined(ENGINE_EXPERIMENTAL_VULKAN) && defined(BAKED_LIGHT))
+#define CARRY_LEADING_VERTEX 1
     nointerpolation uint leadingVertex : TEXCOORD10;
 #endif
 #ifdef BAKED_LIGHT
@@ -259,7 +262,7 @@ Varying vertexOf(Input v,uint object,Transform vp) {
 #endif
     if(packed) o.color=vertexColor(v.color);
     o.coveredTint=o.color;
-#ifdef SURFACE_SAMPLES
+#ifdef CARRY_LEADING_VERTEX
     o.leadingVertex=0u;
 #endif
 #endif

@@ -121,6 +121,7 @@ struct WeatherPass::State {
                          .samples = quality.sceneSamples == 4 ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT,
                          .compare = VK_COMPARE_OP_EQUAL,
                          .subpass = split ? 1u : 0u});
+        (void)depthFormat(ctx, {.usage = sampledDepthUsage, .requireD32 = true});
         shelter = shelterPass(d);
         wrap = sampler(d, VK_SAMPLER_ADDRESS_MODE_REPEAT,
                        ctx.features.samplerAnisotropy
@@ -133,16 +134,16 @@ struct WeatherPass::State {
         page = Buffer(ctx, sizeof(detail::PageFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
         bindBuffer(d, set, 0, uniform, page);
         bindSampler(d, set, 2, wrap);
-        const auto vs = load("page-vs.spv");
-        const auto ps = load("page-ps.spv");
-        casters.build(d,
+        MaterialShaders stages(d, config.shaderDirectory, quality);
+        const auto vs = stages("page-vs"), ps = stages("page-ps");
+        casters.build(stages,
                       {.pass = shelter,
                        .layout = layout,
                        .vs = vs,
                        .ps = ps,
                        .compare = VK_COMPARE_OP_GREATER,
                        .depthOnly = true},
-                      quality, config.shaderDirectory, "page", "page-ps");
+                      "page", "page-ps");
         computeBindings = descriptorLayout(d, {{3, texture, compute}, {21, storage, compute}});
         computeLayout = pipelineLayout(d, {computeBindings});
         packSet = allocate(d, pool, computeBindings);
@@ -156,9 +157,7 @@ struct WeatherPass::State {
     void prepareShelter(View& view, const detail::Constants& constants, const Geometry& geometry) {
         const auto d = context.device;
         if (!target) {
-            heights = Image(context, shelterSize, format,
-                            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                            VK_IMAGE_ASPECT_DEPTH_BIT);
+            heights = Image(context, shelterSize, format, sampledDepthUsage, VK_IMAGE_ASPECT_DEPTH_BIT);
             target = framebuffer(d, shelter, shelterSize, std::array{heights.view});
             bindTexture(d, packSet, 3, heights.view);
         }

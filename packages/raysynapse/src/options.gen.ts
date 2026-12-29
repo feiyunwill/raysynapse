@@ -175,8 +175,7 @@ export interface Quality {
   layerInspection: boolean;
   /**
    * No material will change its shader, blend or doubleSided, and no edit will bring a new
-   * combination of them. A combination that comes after all still draws, but the page can stand
-   * still for seconds.
+   * combination of them.
    * @defaultValue false
    */
   fixedMaterials: boolean;

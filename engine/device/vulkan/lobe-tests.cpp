@@ -12,7 +12,11 @@ namespace render = engine::render;
 namespace fs = std::filesystem;
 
 gpu::Quality quality(unsigned samples) {
-    return {.shadowResolution = 128, .sceneSamples = samples, .photometric = true, .lobes = true};
+    return {.shadowResolution = 128,
+            .sceneSamples = samples,
+            .photometric = true,
+            .fixedMaterials = samples == 4,
+            .lobes = true};
 }
 
 void checkState(const gpu::Pipeline& pipeline) {

@@ -4,11 +4,6 @@
 #include "ray-scene.hpp"
 
 namespace engine::gpu::vk {
-struct RayInputs {
-    std::span<const render::shadows::State> casters;
-    std::span<const uint8_t> levels;
-};
-
 // Inline ray queries run in two compute passes. The camera reads their
 // resolved masks in the same part of the light list as contact shadows.
 class RayShadowPass {

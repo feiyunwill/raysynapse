@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "depth-profile.hpp"
 #include "resources.hpp"
 #include <array>
 #include <utility>
@@ -87,6 +88,8 @@ struct Graphics {
     bool upscale = false; // Biased camera. Blended draws also write an RG8 coverage mask.
     bool resolveOnly = false; // Leave the stock temporal history clear.
     bool scatterSurface = false; // Also keep incident diffuse light and pigment.
+    bool rayShadows = false;     // Colour programs read the ray mask of a supported camera.
+    bool maskMaximum = false;    // Accumulate reactive and transparency responses in RG8.
 };
 Program graphics(VkDevice device, const Graphics& g);
 Program computePipeline(VkDevice, VkPipelineLayout, VkShaderModule);
@@ -96,7 +99,8 @@ void dispatch(VkCommandBuffer, VkPipelineLayout, VkPipeline, VkDescriptorSet, ui
 void storageTransition(VkCommandBuffer, VkImage, bool writing);
 constexpr VkFormat output = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr VkFormat hdr = VK_FORMAT_R16G16B16A16_SFLOAT;
-VkFormat depthFormat(const Context&);
+DepthSupport depthSupport(const Context&, VkFormat, VkImageUsageFlags);
+VkFormat depthFormat(const Context&, DepthProfile = {});
 // The optional second attachment stores motion, light flux or temporal history.
 // Without independentBlend, a second subpass blends into the first attachment alone.
 // An optional third subpass masks stale motion on blended emitters.

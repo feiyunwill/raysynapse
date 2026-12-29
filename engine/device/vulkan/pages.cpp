@@ -107,13 +107,16 @@ struct Pages::State {
             extent.width > ctx.properties.limits.maxFramebufferWidth ||
             extent.height > ctx.properties.limits.maxFramebufferHeight)
             throw std::length_error("Shadow pages exceed Vulkan device limits");
-        constexpr auto format = VK_FORMAT_D32_SFLOAT;
-        active = Image(ctx, extent, format,
-                       VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                           (quality.movingShadows ? transfer : 0),
-                       aspect, 1, count);
+        // Keep D32 for reversed page depth. Linear comparison sampling does not
+        // require ordinary linear filtering. The other page sampler is nearest.
+        const auto usage = sampledDepthUsage | (quality.movingShadows ? transfer : 0);
+        const auto format = depthFormat(ctx, {.usage = usage, .requireD32 = true});
+        constexpr VkImageUsageFlags copy = transfer | VK_IMAGE_USAGE_SAMPLED_BIT;
         if (quality.movingShadows)
-            still = Image(ctx, extent, format, transfer | VK_IMAGE_USAGE_SAMPLED_BIT, aspect, 1, count);
+            (void)depthFormat(ctx, {.usage = copy, .requireD32 = true});
+        active = Image(ctx, extent, format, usage, aspect, 1, count);
+        if (quality.movingShadows)
+            still = Image(ctx, extent, format, copy, aspect, 1, count);
         VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         view.image = active.image;
         view.format = format;
@@ -154,15 +157,15 @@ struct Pages::State {
         bindBuffer(device, set, 1, storage, geometry.instances);
         bindSampler(device, set, 2, wrap);
         layout = materialLayout(device, bindings, geometry);
-        const auto vs = shader(device, config.shaderDirectory / "page-vs.spv");
-        const auto ps = shader(device, config.shaderDirectory / "page-ps.spv");
+        MaterialShaders stages(device, config.shaderDirectory, quality);
+        const auto vs = stages("page-vs"), ps = stages("page-ps");
         const Graphics page{.pass = clear,
                             .layout = layout,
                             .vs = vs,
                             .ps = ps,
                             .compare = VK_COMPARE_OP_GREATER,
                             .depthOnly = true};
-        programs.build(device, page, quality, config.shaderDirectory, "page", "page-ps");
+        programs.build(stages, page, "page", "page-ps");
         collected.configure(page, bindings, quality, "page-ps", "page-ps", true);
         const auto cmd = ctx.begin();
         change(cmd, active, 0, count, VK_IMAGE_LAYOUT_UNDEFINED, read);

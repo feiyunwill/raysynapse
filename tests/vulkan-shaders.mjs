@@ -45,6 +45,10 @@ function check(file) {
       word(1) < 0x10000 || word(1) > (query ? 0x10400 : 0x10300) || !word(3) || word(4))
     throw new Error(query ? 'Expected SPIR-V 1.4 for Vulkan ray queries' :
       'Expected a SPIR-V module through 1.3 for Vulkan 1.1');
+  // A custom fragment can use the stock baked vertex shader. These
+  // cameras reserve the leading vertex slot even when it is unused.
+  const baked = file.includes('baked-') && /-(?:scene|center-pages|thin)-(?:vs|ps)\.spv$/.test(file);
+  const fields = new Map(), locations = new Map();
   const pressure = file === 'volume-diverge.spv' || file === 'volume-pressure.spv';
   const clouds = cloudCompute.has(file) || cloudFragment.has(file);
   const stores = fsrStores.get(file);
@@ -54,6 +58,14 @@ function check(file) {
   for (let i = 5; i < length;) {
     const count = word(i) >>> 16, op = word(i) & 0xffff;
     if (!count || i + count > length) throw new Error(`Invalid instruction length at word ${i}`);
+    if (baked && op === 5 && count >= 3) { // OpName
+      const start = (i + 2) * 4, end = module.indexOf(0, start);
+      if (end < start || end >= (i + count) * 4) throw new Error(`Invalid OpName at word ${i}`);
+      const field = /^(?:i|entryPointParam_vs\w+)\.(baked|lamps)$/.exec(module.toString('utf8', start, end));
+      if (field) fields.set(word(i + 1), field[1]);
+    }
+    if (baked && op === 71 && count === 4 && word(i + 2) === 30) // OpDecorate Location
+      locations.set(word(i + 1), word(i + 3));
     if (op === 17) { // OpCapability
       if (count !== 2) throw new Error(`Invalid OpCapability at word ${i}`);
       const id = word(i + 1);
@@ -130,6 +142,14 @@ function check(file) {
   if (camera && (!descriptorExtension || indexing.size !== indexedCaps.size ||
       perSample !== file.includes('-coverage-')))
     throw new Error('Expected indexed sampled textures and coverage matching the tracing camera');
+  for (const [id, field] of fields) {
+    const expected = field === 'baked' ? 10 : 11;
+    if (locations.get(id) !== expected)
+      throw new Error(`Baked varying ${field} uses location ${locations.get(id)}, expected ${expected}`);
+  }
+  if ((file === 'baked-scene-vs.spv' || file === 'rays-baked-material-ray_surface-occlusion-center-pages-ps.spv') &&
+      fields.size !== 2)
+    throw new Error('Expected the named baked and lamps varyings in the linked camera controls');
   return {perSample, extended, query, camera};
 }
 

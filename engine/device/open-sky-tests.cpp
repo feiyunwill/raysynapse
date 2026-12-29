@@ -1427,6 +1427,18 @@ void clouds() {
         expect(light.empty(), "no light in clouds before their programs");
         draw(0, false), draw(0, false);
         expect(light.size() == 48 && share() == 48 && !views.clouds.coming, "the first clouds have all of their light: " + std::to_string(share()));
+        const auto rayClock = [&] {
+            for (const auto& p : views.clouds.list.after)
+                if (p.program == CLOUD_MARCH) {
+                    SkyFrame constants;
+                    std::memcpy(&constants, views.clouds.list.constants.data() + p.uses[0].id, sizeof(constants));
+                    return constants.clock.z;
+                }
+            return -1.f;
+        };
+        expect(rayClock() == 0 && views.now.frame.clock.z > 0, "waiting for cloud programs uses no ray turns");
+        draw(0, false);
+        expect(rayClock() == 1, "the next march follows the first one");
         // Clouds come up in a clear sky. Half of their light is there when the camera cuts to another time.
         views.clouds = CloudWork(2), light.clear();
         day.clouds.cover = 0;

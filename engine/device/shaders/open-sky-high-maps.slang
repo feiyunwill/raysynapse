@@ -19,7 +19,13 @@ uint3 mixBits(uint3 v) { // After Jarzynski and Olano, Hash Functions for GPU Re
     return v;
 }
 float3 random3(int2 cell,int period,uint seed) {
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    // Keep the dividend non-negative when the flow crosses a map's edge.
+    int2 rem=abs(cell)%period;
+    int2 p=select(cell<0,select(rem==0,0,period-rem),rem);
+#else
     int2 p=((cell%period)+period)%period;
+#endif
     return float3(mixBits(uint3(uint(p.x),uint(p.y),seed))>>8u)/16777216.;
 }
 // Smooth noise around 0 that repeats after `period` cells and changes as `t` runs.

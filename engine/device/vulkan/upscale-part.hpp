@@ -6,6 +6,7 @@
 #include "../transport.hpp"
 
 namespace engine::gpu::vk {
+class OpenSkyPass;
 struct UpscaleFrame {
     float bias{};
     unsigned phase{};
@@ -15,12 +16,13 @@ struct UpscaleFrame {
 // The optional cameras keep the ordinary vertex program and descriptor layout.
 // Only blended draws write reactive/coverage values to the third attachment.
 struct UpscaleCamera {
-    Pass pass;
-    MaterialPass solids, blends, emitters, holes;
+    Pass pass, keep;
+    MaterialPass solids, blends, emitters, holes, scatter;
+    bool openSky{};
     std::optional<MaterialPass> pointSolids;
     UpscaleCamera(Context&, const std::filesystem::path&, const Quality&, Graphics base,
                   const std::string& vertex, const std::string& pixel, const std::string& host,
-                  VkRenderPass depth);
+                  VkRenderPass depth, VkPipelineLayout lobeLayout, VkRenderPass scatterPass);
 };
 
 class UpscalePart {
@@ -28,15 +30,21 @@ class UpscalePart {
     using Extent = upscaling::Extent;
     UpscalePart(Context&, const std::filesystem::path&, const Buffer& frame, const Image& color,
                 const Image& motion, const Image& depth, VkRenderPass direct, VkRenderPass linear,
-                const UpscaleCamera*, Extent render, Extent displaySize, UpscaleFormatTier, bool reflections);
+                const UpscaleCamera*, Extent render, Extent displaySize, UpscaleFormatTier, bool snapshot);
     ~UpscalePart();
     [[nodiscard]] bool matches(Extent render, Extent displaySize, UpscaleFormatTier,
-                               bool reflections) const noexcept;
+                               bool snapshot) const noexcept;
     [[nodiscard]] VkExtent2D viewport() const noexcept;
     [[nodiscard]] bool active() const noexcept;
     [[nodiscard]] uint64_t bytes() const noexcept;
-    // End the opaque pass first. Leaves the camera's transparent pass open.
-    void beginMasks(VkCommandBuffer, VkImageView reflected, bool reuse) const;
+    // The mask persists across translucent passes. One render-grid snapshot
+    // serves reflections, clouds and finally the opaque camera in that order.
+    void masks(VkCommandBuffer, VkImageView reflected, bool reuse) const;
+    void clouds(VkCommandBuffer, const OpenSkyPass*, bool reset);
+    void snapshot(VkCommandBuffer) const;
+    void beginMasks(VkCommandBuffer, bool resume = false) const;
+    void composite(VkCommandBuffer) const;
+    void save(VkCommandBuffer, VkImageView reflected) const;
     [[nodiscard]] VkImageView previous() const noexcept;
     // The FSR result carries physical axial depth in alpha at display size.
     [[nodiscard]] const Image& feedback() const noexcept;

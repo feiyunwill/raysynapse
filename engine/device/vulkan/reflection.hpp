@@ -11,7 +11,7 @@ class ReflectionPass {
   public:
     ReflectionPass(Context&, const Config&, const Quality&, VkSampler clamp, VkImageView empty,
                    VkDescriptorSetLayout sceneBindings, VkDescriptorSet scene, std::span<const Slot> slots,
-                   VkRenderPass, VkFormat depthType);
+                   VkRenderPass, VkFormat depthType, VkImageUsageFlags depthUsage);
     VkDescriptorSet surfaceSet{}, mirrorSet{};
     [[nodiscard]] VkDeviceSize mirrorBytes(unsigned width, unsigned height) const noexcept;
 
@@ -54,7 +54,8 @@ class ReflectionPass {
     VkRenderPass scenePass;
     VkFormat depthFormat;
     VkSampleCountFlagBits samples;
-    bool reversed, sampledDepth, mirrored;
+    VkImageUsageFlags depthUsage;
+    bool reversed, mirrored;
     Buffer surfaceFrame, constants, mirrorFrame;
     Pool pool;
     std::vector<VkCopyDescriptorSet> copies;

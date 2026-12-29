@@ -241,37 +241,70 @@ function paintedMaterial(load) {
   }
 }
 
-function thinGeometry(load) {
-  // Integrate red radiance after undoing the sRGB and tone curves. Native
-  // and split bands can distribute the same light over different pixels.
-  function energy(image, x, y, expected, rows = 1) {
-    let total = 0;
-    for (let v = y; v < y + rows; ++v)
-      for (let u = x - 2; u < x + 2; ++u) {
-        const code = image.data[4 * (v * image.width + u)] / 255;
-        const mapped = code <= .04045 ? code / 12.92 : Math.pow((code + .055) / 1.055, 2.4);
-        total += mapped / (1 - mapped);
-      }
-    if (Math.abs(total - expected) > .015)
-      throw new Error(`${image.path} expected red energy ${expected} near (${x},${y}), got ${total}`);
+// Integrate red radiance after undoing the sRGB and tone curves. Native
+// and split bands can distribute the same light over different pixels.
+function wireEnergy(image, x, y, expected, rows = 1) {
+  let total = 0;
+  for (let v = y; v < y + rows; ++v)
+    for (let u = x - 2; u < x + 2; ++u) {
+      const code = image.data[4 * (v * image.width + u)] / 255;
+      const mapped = code <= .04045 ? code / 12.92 : Math.pow((code + .055) / 1.055, 2.4);
+      total += mapped / (1 - mapped);
+    }
+  if (Math.abs(total - expected) > .015)
+    throw new Error(`${image.path} expected red energy ${expected} near (${x},${y}), got ${total}`);
+}
+
+function upscaleMaterials(load) {
+  const get = name => load(`upscale-materials-${name}`);
+  const black = [0, 0, 0, 255], blue = [0, 0, sdr(.96), 255];
+  checkPixel(get('opaque'), 118, 128, black, 'solid pane before transmission');
+  for (const image of [get('glass'), get('warm'), get('restore')]) {
+    checkPixel(image, 118, 128, blue, 'wall through the glass');
+    const i = 4 * (128 * image.width + 218);
+    if (image.data[i] < 145 || image.data[i + 2] > 4)
+      throw new Error(`${image.path} missing depth lookup on the host surface`);
   }
+  const shift = get('shift');
+  for (const x of [118, 218]) {
+    const i = 4 * (128 * shift.width + x);
+    if (shift.data[i + 1] < 145 || shift.data[i] > 35 || shift.data[i + 2] > 35)
+      throw new Error(`${shift.path} missing green wall at x=${x}`);
+  }
+  const blend = get('blend'), i = 4 * (128 * blend.width + 266);
+  if (blend.data[i] < 90 || blend.data[i + 2] < 100)
+    throw new Error(`${blend.path} missing mixed host surface and blue background`);
+  for (const image of [get('edge'), get('skin')])
+    if (image.data[4 * (128 * image.width + 118)] < 80)
+      throw new Error(`${image.path} missing scattering surface`);
+  for (const image of [get('wire'), get('wire-warm')]) {
+    wireEnergy(image, 192, 84, .25);
+    checkPixel(image, 192, 128, [0, 188, 188, 255], 'screen hides subpixel wire');
+  }
+  const moved = get('wire-shift');
+  wireEnergy(moved, 192, 84, 0);
+  wireEnergy(moved, 256, 84, .25);
+  wireEnergy(moved, 256, 128, .25);
+}
+
+function thinGeometry(load) {
   for (const samples of [1, 4]) {
     const get = name => load(`thin-${samples}-${name}`);
     const marked = get('marked'), first = get('first');
     compare(marked, get('recovered'), 0);
     compare(first, get('reset'), 0);
-    energy(get('ordinary'), 80, 84, 0);
+    wireEnergy(get('ordinary'), 80, 84, 0);
     for (const image of [marked, first, get('hold'), get('move'), get('continuous')]) {
       const dx = image.path.endsWith('-move.png') ? 16 : 0;
-      if (dx) energy(image, 80, 84, 0);
+      if (dx) wireEnergy(image, 80, 84, 0);
       for (const shift of [dx, 160]) {
-        energy(image, 80 + shift, 84, .1875);
-        energy(image, 114 + shift, 84, .375);
-        energy(image, 150 + shift, 66, .25 * .375, 4);
+        wireEnergy(image, 80 + shift, 84, .1875);
+        wireEnergy(image, 114 + shift, 84, .375);
+        wireEnergy(image, 150 + shift, 66, .25 * .375, 4);
         checkPixel(image, 97 + shift, 44, [188, 0, 0, 255], 'ordinary cap in mixed draw');
       }
       checkPixel(image, 80 + dx, 128, [0, 188, 188, 255], 'foreground screen');
-      energy(image, 240, 128, .1875);
+      wireEnergy(image, 240, 128, .1875);
     }
   }
 }
@@ -480,6 +513,35 @@ function weather(load) {
   }
 }
 
+function upscaleVolumes(load) {
+  for (const profile of ['forward', 'reverse']) {
+    const get = name => load(`upscale-volumes-${profile}-${name}`);
+    const off = get('off'), cold = get('cold'), warm = get('warm');
+    const hold = get('hold'), sparks = get('sparks'), rising = get('rising');
+    compare(off, get('clear'), 0);
+    // The front cyan pane is drawn after the smoke. The rear blue pane
+    // must survive the opaque snapshot and the interruption of blending.
+    for (const image of [off, cold, warm, hold, sparks, rising]) {
+      checkPixel(image, 116, 150, [0, 0, 0, 255], 'outside the gas');
+      const front = 4 * (128 * image.width + 207);
+      const back = 4 * (128 * image.width + 169);
+      if (image.data[front + 1] < 130 || image.data[front + 2] < 130 ||
+          image.data[back + 2] < 130 || image.data[back + 1] > 45)
+        throw new Error(`${image.path} missing tinted glass around the volume`);
+    }
+    let lit = 0, changed = 0;
+    for (let y = 138; y < 162; ++y)
+      for (let x = 178; x < 195; ++x) {
+        const i = 4 * (y * off.width + x);
+        if (off.data[i] > 2) throw new Error(`${off.path} fire present without the source`);
+        if (cold.data[i] > 80 && cold.data[i] > cold.data[i + 2] + 25) ++lit;
+        if (Math.abs(warm.data[i] - cold.data[i]) > 4) ++changed;
+      }
+    if (lit < 50 || changed < 30)
+      throw new Error(`${cold.path} only ${lit} warm pixels and ${changed} changes`);
+  }
+}
+
 function volumes(load) {
   for (const profile of ['1-full', '4-full', '1-reduced']) {
     const get = name => load(`volume-${profile}-${name}`);
@@ -542,6 +604,45 @@ function fog(load) {
         throw new Error(`${image.path} local fog did not dim the wall at (${x},128)`);
       checkPixel(image, 192, 128, [188, 188, 188, 255], 'wall outside the local fog');
     }
+  }
+}
+
+function upscaleAir(load) {
+  function changed(a, b, y0, y1, minimum) {
+    let count = 0;
+    for (let i = y0 * a.width * 4; i < y1 * a.width * 4; i += 4) {
+      if (Math.abs(a.data[i] - b.data[i]) > 4 || Math.abs(a.data[i + 1] - b.data[i + 1]) > 4 ||
+          Math.abs(a.data[i + 2] - b.data[i + 2]) > 4) ++count;
+    }
+    if (count < minimum)
+      throw new Error(`${a.path} vs ${b.path} only ${count} changed pixels in rows ${y0}–${y1 - 1}`);
+  }
+  for (const profile of ['forward', 'reverse']) {
+    const get = (name, ...extent) => load(`upscale-air-${profile}-${name}`, ...extent);
+    const day = get('day'), night = get('night');
+    changed(day, night, 0, 72, 1500);
+    compare(day, get('restored'), 2);
+    const off = get('off'), clear = get('clear'), high = get('high');
+    checkPixel(off, 192, 36, [0, 0, 0, 255], 'sky disabled');
+    compare(off, get('disabled'), 2);
+    changed(off, clear, 0, 72, 1500);
+    changed(clear, high, 0, 72, 1500);
+    const drift = get('drift'), cut = get('cut'), low = get('low'), held = get('held');
+    changed(high, drift, 0, 72, 100);
+    changed(high, cut, 0, 72, 100);
+    changed(cut, low, 0, 72, 1500);
+    for (const image of [day, clear, high, drift, cut, low, held, get('small', 381, 256)]) {
+      let lit = 0;
+      for (let i = 0; i < 4 * 72 * image.width; i += 4)
+        if (image.data[i] + image.data[i + 1] + image.data[i + 2] > 30) ++lit;
+      if (lit < image.width * 36) throw new Error(`${image.path} missing daylight`);
+    }
+    const dry = get('dry'), wet = get('wet'), mist = get('mist'), rain = get('rain');
+    changed(dry, wet, 180, 246, 1500);
+    changed(wet, mist, 0, 72, 1500);
+    changed(mist, rain, 0, 256, 200);
+    changed(rain, get('tick'), 0, 256, 200);
+    compare(rain, get('replay'), 2);
   }
 }
 
@@ -640,6 +741,74 @@ function lightPoints(load) {
           throw new Error(`${image.path} missing dark card or lit receiver`);
       }
     }
+  }
+}
+
+function upscaleSamples(load) {
+  const get = name => load('upscale-samples-' + name);
+  const native = get('native'), normalized = get('normalized'), retained = get('retained');
+  const scaled = get('scaled'), initial = get('initial');
+  compare(native, get('restored'), 0);
+  compare(native, get('saved'), 0);
+  compare(native, retained, 0);
+  compare(retained, get('retained-off'), 0);
+  compare(normalized, get('normalized-again'), 0);
+  compare(initial, get('again'), 0);
+  compare(scaled, get('cutouts'), 0);
+  for (const image of [native, normalized, scaled, initial, get('held')]) {
+    checkPixel(image, 77, 64, [0, 0, 0, 255], 'mask hole');
+    checkPixel(image, 236, 117, [188, 0, 0, 255], 'red foreground');
+    const card = 4 * (64 * image.width + 46);
+    const blend = 4 * (117 * image.width + 110);
+    if (image.data[card] < 180 || image.data[card + 1] < 170 || image.data[card + 2] < 180 ||
+        image.data[blend + 1] - image.data[blend] < 20 || image.data[blend] < 140)
+      throw new Error(`${image.path} missing the opaque stripe or its translucent green overlay`);
+  }
+  // With the 4x-only program disabled the hidden magenta still enters
+  // ordinary bilinear filtering on the white side of the alpha threshold.
+  for (const image of [native, normalized])
+    checkPixel(image, 58, 64, [188, 166, 188, 255], 'ordinary cutout filter');
+  // Count intermediate red values only where the slanted edge crosses
+  // black holes. In the 1x view every pixel here is solid red or clear.
+  for (const image of [native, normalized]) {
+    let edge = 0;
+    for (let y = 65; y < 170; ++y) {
+      for (let x = 200; x < 280; ++x) {
+        if (x >= 220 && x < 263) continue;
+        const i = 4 * (y * image.width + x);
+        if (image.data[i] > 4 && image.data[i] < 184) ++edge;
+      }
+    }
+    if (image === native ? edge < 30 : edge !== 0)
+      throw new Error(`${image.path} got ${edge} partially covered pixels at the red edge`);
+  }
+}
+
+function upscaleClusters(load) {
+  function primary(image, x, y, channel) {
+    const i = 4 * (y * image.width + x);
+    const rgb = image.data.subarray(i, i + 3);
+    if (rgb.some((n, k) => k === channel ? n < 100 : n > 4))
+      throw new Error(`${image.path} failed cluster cut at (${x},${y}), RGB ${[...rgb]}`);
+  }
+  for (const profile of ['forward', 'reverse']) {
+    const get = (name, ...extent) => load(`upscale-clusters-${profile}-${name}`, ...extent);
+    const native = get('native'), scaled = get('scaled'), fine = get('fine'), moved = get('moved');
+    // At 6.75 pixels the fine red quad fits only the native camera.
+    // The FSR camera sees the coarse green triangle on its smaller grid.
+    for (const image of [native, fine, get('held')]) {
+      primary(image, 192, 128, 0);
+      primary(image, 124, 70, 0);
+    }
+    primary(scaled, 192, 128, 1);
+    primary(scaled, 124, 70, -1);
+    primary(get('ordinary'), 192, 128, 2);
+    primary(moved, 124, 70, -1);
+    primary(moved, 304, 70, 0);
+    compare(native, get('disabled'), 0);
+    compare(fine, get('restored'), 2);
+    compare(scaled, get('again'), 2);
+    for (const name of ['resized', 'warm']) primary(get(name, 307, 209), 153, 104, 0);
   }
 }
 
@@ -799,6 +968,32 @@ function reflections(load) {
     checkMirror(resize, 1, 0);
     checkMirror(small('resized'), 1, 1);
     checkMirror(small('ready'), 1, 1);
+  }
+}
+
+function upscalePlanar(load) {
+  for (const profile of ['forward', 'reverse']) {
+    const get = (name, ...extent) => load(`upscale-planar-${profile}-${name}`, ...extent);
+    const off = get('off'), screen = get('screen'), first = get('first'), cut = get('cut');
+    checkMirror(off, -1, 0);
+    checkMirror(screen, -1, 0);
+    compare(off, screen, 2);
+    for (const image of [first, get('hold'), cut]) checkMirror(image, -1, -1);
+    compare(first, cut, 2);
+    const settled = get('settled'), fire = get('fire'), burn = get('burn');
+    for (const image of [get('move'), settled, fire, burn, get('compact')]) checkMirror(image, 1, 1);
+    for (const name of ['resized', 'warm']) checkMirror(get(name, 307, 209), 1, 1);
+    // The projected burner is centred near (192,74), well above both
+    // the marker and its reflection. It must survive composition with FSR.
+    for (const image of [fire, burn]) {
+      let lit = 0;
+      for (let y = 44; y < 102; ++y)
+        for (let x = 152; x < 232; ++x) {
+          const i = 4 * (y * image.width + x);
+          if (image.data[i] > settled.data[i] + 8) ++lit;
+        }
+      if (lit < 80) throw new Error(`${image.path} only ${lit} burner pixels above the mirror`);
+    }
   }
 }
 
@@ -1184,22 +1379,76 @@ function pages(load) {
   if (edges < 20) throw new Error(`${hard.path} hard filtering affected only ${edges} pixels`);
 }
 
-function rayShadows(load, software) {
-  // Perspective projection on the receiver. The sun is (1,.25,1) and the
-  // caster moves from +.4 to -.4, .65 in front of this plane.
-  function shadow(image, x, shaded) {
-    const u = Math.floor(image.width / 2 + x * image.height / 3);
-    const v = Math.floor(image.height / 2 + .0625 * image.height / 3);
-    const i = 4 * (v * image.width + u);
-    const [r, g, b] = image.data.subarray(i, i + 3);
-    if (Math.abs(r - g) > 4 || Math.abs(b - g) > 4 || (shaded ? g > 105 || g < 30 : g < 125))
-      throw new Error(`${image.path} expected ${shaded ? 'shadow' : 'light'} at (${u},${v}), got ${r},${g},${b}`);
+// Perspective projection on the receiver. The sun is (1,.25,1) and the
+// caster moves from +.4 to -.4, .65 in front of this plane.
+function rayReceiver(image, x, shaded) {
+  const u = Math.floor(image.width / 2 + x * image.height / 3);
+  const v = Math.floor(image.height / 2 + .0625 * image.height / 3);
+  const i = 4 * (v * image.width + u);
+  const [r, g, b] = image.data.subarray(i, i + 3);
+  if (Math.abs(r - g) > 4 || Math.abs(b - g) > 4 || (shaded ? g > 105 || g < 30 : g < 125))
+    throw new Error(`${image.path} expected ${shaded ? 'shadow' : 'light'} at (${u},${v}), got ${r},${g},${b}`);
+}
+
+function upscaleRays(load, software) {
+  for (const profile of ['forward', 'reverse']) {
+    const get = (name, ...extent) => load(`upscale-rays-${profile}-${name}`, ...extent);
+    const maps = get('maps'), contacts = get('contacts'), on = get(software ? 'fallback' : 'on');
+    rayReceiver(get('off'), -.25, false);
+    for (const image of [maps, contacts, on, get('warm'), get('resized', 307, 209), get('disabled', 307, 209)])
+      rayReceiver(image, -.25, true);
+    rayReceiver(get('moved'), -1.05, true);
+    rayReceiver(on, -1.05, false);
+    if (software) {
+      compare(contacts, on, 2);
+      continue;
+    }
+    // A traced edge must change in the final picture, independently of
+    // whether the contact pass alone altered any of the receiver.
+    let changes = 0;
+    for (let y = 96; y < 169; ++y) for (let x = 138; x < 203; ++x) {
+      const i = 4 * (y * on.width + x) + 1;
+      if (Math.abs(on.data[i] - contacts.data[i]) > 4) ++changes;
+    }
+    if (changes < 20) throw new Error(`${on.path} ray filtering left the upscaled shadow unchanged`);
   }
+}
+
+function rayShadows(load, software) {
   for (const samples of [1, 4]) {
     const get = (name, ...args) => load(`ray-shadow-${samples}-${name}`, ...args);
     const maps = get('maps');
-    shadow(get('off'), -.25, false);
-    shadow(maps, -.25, true);
+    // Keep the receiver's green channel independent of the host shader's
+    // tint. At 1x it receives probe light, at 4x it uses baked vertices.
+    const wall = (image, x, shaded) => {
+      const u = Math.floor(image.width / 2 + x * image.height / 3);
+      const v = Math.floor(image.height / 2 + .0625 * image.height / 3);
+      const i = 4 * (v * image.width + u);
+      const [r, g] = image.data.subarray(i, i + 2);
+      if ((shaded ? g > 110 : g < 125) || (samples === 4 && r !== 0))
+        throw new Error(`${image.path} unexpected lighting or host tint at (${u},${v}): ${r},${g}`);
+      // The baked .02 bounce lights even the centre of the shadow. A misplaced
+      // vertex varying can preserve the host tint while dropping this light.
+      if (shaded && samples === 4 && g < maps.data[i + 1] + 4)
+        throw new Error(`${image.path} missing baked light on the shaded receiver at (${u},${v})`);
+    };
+    wall(get('light-off'), -.25, false);
+    const litMap = get('light-maps');
+    wall(litMap, -.25, true);
+    for (const name of software ? ['light-unsupported'] : ['light-on', 'light-pixel']) {
+      const image = get(name);
+      wall(image, -.25, true);
+      wall(image, -1.05, false);
+      if (software) continue;
+      let changes = 0;
+      for (let y = 96; y < 169; ++y) for (let x = 138; x < 203; ++x) {
+        const i = 4 * (y * image.width + x) + 1;
+        if (Math.abs(image.data[i] - litMap.data[i]) > 4) ++changes;
+      }
+      if (changes < 20) throw new Error(`${image.path} missing ray-filtered edge on lit receiver`);
+    }
+    rayReceiver(get('off'), -.25, false);
+    rayReceiver(maps, -.25, true);
     compare(maps, get('fallback'), 0);
     if (software) {
       compare(maps, get('unsupported'), 0);
@@ -1207,11 +1456,11 @@ function rayShadows(load, software) {
     }
     const on = get('on'), moved = get('moved');
     for (const image of [on, get('resized', 307, 209), get('reference')]) {
-      shadow(image, -.25, true);
-      shadow(image, -1.05, false);
+      rayReceiver(image, -.25, true);
+      rayReceiver(image, -1.05, false);
     }
-    shadow(moved, -1.05, true);
-    shadow(moved, -.25, false);
+    rayReceiver(moved, -1.05, true);
+    rayReceiver(moved, -.25, false);
     for (const name of ['held', 'rejected', 'restored', 'recovered']) compare(on, get(name), 0);
     compare(maps, get('disabled'), 0);
     let edges = 0;
@@ -1397,6 +1646,37 @@ function debugShapes(load) {
   }
 }
 
+// The standalone studio uses a different viewport and names from the
+// synthetic controls. Require all members of each group that was requested.
+function studio(folder, load) {
+  const has = name => existsSync(join(folder, name + '.png'));
+  const read = (name, wide = false) => load(name, wide ? 480 : 360, wide ? 270 : 240);
+  const changed = (a, b) => {
+    if (a.data.equals(b.data)) throw new Error(`${b.path} made no change from ${a.path}`);
+  };
+  if (has('version-0')) {
+    const versions = Array.from({length: 5}, (_, i) => read(`version-${i}`));
+    changed(versions[0], versions[1]);
+    for (let i = 2; i < versions.length; ++i) compare(versions[i - 2], versions[i], 0);
+  }
+  if (!has('frame-0')) return;
+  const cards = Array.from({length: 7}, (_, i) => read(`frame-${i}`, i === 5));
+  changed(cards[0], cards[1]);
+  compare(cards[0], cards[6], 0);
+  if (has('frame-7') || has('frame-8') || has('version-0')) {
+    changed(cards[0], read('frame-7'));
+    compare(cards[0], read('frame-8'), 0);
+  }
+  for (const kind of has('ray-0') ? ['light', 'ray'] : ['light']) {
+    const shots = Array.from({length: 32}, (_, i) => read(`${kind}-${i}`, i === 13));
+    changed(shots[0], shots[1]);
+    compare(shots[1], shots[3], 0);
+    compare(shots[12], shots[14], 0);
+    for (let i = 0; i < 9; ++i)
+      compare(read(`bend-control-${kind}-${i}`), read(`bend-compute-${kind}-${i}`), 0);
+  }
+}
+
 function check(folder) {
   const images = new Map();
   function load(name, width = 384, height = 256) {
@@ -1408,6 +1688,7 @@ function check(folder) {
     images.set(name, image);
     return image;
   }
+  if (existsSync(join(folder, 'frame-0.png')) || existsSync(join(folder, 'version-0.png'))) studio(folder, load);
   if (existsSync(join(folder, 'forward.png'))) forward(folder, load);
   if (existsSync(join(folder, 'stream-initial.png'))) streaming(load);
   if (existsSync(join(folder, 'temporal-native-start.png'))) temporal(load);
@@ -1417,13 +1698,18 @@ function check(folder) {
   if (existsSync(join(folder, 'upscale-display-forward-sharp.png'))) upscaleDisplay(load);
   if (existsSync(join(folder, 'baked-off.png'))) baked(load);
   if (existsSync(join(folder, 'clusters-1-fine.png'))) clusters(load);
+  if (existsSync(join(folder, 'upscale-samples-native.png'))) upscaleSamples(load);
+  if (existsSync(join(folder, 'upscale-clusters-forward-native.png'))) upscaleClusters(load);
   if (existsSync(join(folder, 'indirect-1-empty.png'))) indirect(load);
   if (existsSync(join(folder, 'diffuse-off.png'))) diffuse(load);
   if (existsSync(join(folder, 'points-1-off.png'))) lightPoints(load);
   if (existsSync(join(folder, 'upscale-lighting-forward-clear.png'))) upscaleLighting(load);
+  if (existsSync(join(folder, 'upscale-air-forward-day.png'))) upscaleAir(load);
   if (existsSync(join(folder, 'fog-1-off.png'))) fog(load);
+  if (existsSync(join(folder, 'upscale-volumes-forward-off.png'))) upscaleVolumes(load);
   if (existsSync(join(folder, 'volume-1-full-off.png'))) volumes(load);
   if (existsSync(join(folder, 'thin-1-ordinary.png'))) thinGeometry(load);
+  if (existsSync(join(folder, 'upscale-materials-opaque.png'))) upscaleMaterials(load);
   if (existsSync(join(folder, 'material-1-empty.png'))) paintedMaterial(load);
   if (existsSync(join(folder, 'terrain-1-default.png'))) terrain(load);
   if (existsSync(join(folder, 'lobe-1-packed-off.png'))) lobes(load);
@@ -1434,10 +1720,13 @@ function check(folder) {
   if (existsSync(join(folder, 'weather-1-dry.png'))) weather(load);
   if (existsSync(join(folder, 'reflection-1-off.png'))) reflections(load);
   if (existsSync(join(folder, 'planar-1-off.png'))) planar(load);
+  if (existsSync(join(folder, 'upscale-planar-forward-off.png'))) upscalePlanar(load);
   if (existsSync(join(folder, 'hidden-1-off-cold.png'))) hidden(load);
   if (existsSync(join(folder, 'pipeline-stock-off.png'))) pipeline(load);
   if (existsSync(join(folder, 'state-initial.png'))) state(folder, load);
   if (existsSync(join(folder, 'page-off.png'))) pages(load);
+  if (existsSync(join(folder, 'upscale-rays-forward-off.png')))
+    upscaleRays(load, existsSync(join(folder, 'upscale-rays-forward-fallback.png')));
   if (existsSync(join(folder, 'ray-shadow-1-off.png')))
     rayShadows(load, existsSync(join(folder, 'ray-shadow-1-unsupported.png')));
   if (existsSync(join(folder, 'ray-transport-1-auto.png')))

@@ -567,6 +567,23 @@ detail::FlashHead OpenSkyPass::strike() const {
 bool OpenSkyPass::mayFlash() const {
     return state->work.clouds.mayFlash;
 }
+OpenSkyPass::CloudInputs OpenSkyPass::cloudInputs() const {
+    const auto& p = *state;
+    const auto& c = p.work.clouds;
+    CloudInputs in;
+    if (!c.on || !c.own || c.high == detail::CLOUD_NOTHING)
+        return in;
+    in.active = true;
+    in.sky = &p.frames;
+    in.high = &c.highConstants;
+    in.used = glm::vec2(c.over.used);
+    const std::array<uint32_t, CloudInputs::count> sources{
+        c.high, detail::HIGH_AIR, detail::HIGH_FIBRES, detail::HIGH_CELLS, detail::HIGH_WIDE, detail::HIGH_OPTICS};
+    for (unsigned i = 0; i != sources.size(); ++i)
+        in.images[i] = p.graph->view(sources[i]);
+    return in;
+}
+
 bool OpenSkyPass::marched() const {
     return state->work.clouds.marched;
 }

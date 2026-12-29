@@ -199,7 +199,14 @@ HighIce highIceAt(HighRay r) {
         float level=log2(max(1.,foot*(size.x/HIGH_TILE)));
         [unroll] for(int i=0;i<HIGH_SHEETS;++i) {
             float t=o.far+(.5*high.ice.y-high.ice.y*(i+.5)/HIGH_SHEETS)/o.slope*sign(o.mu);
-            float v=fibres.SampleLevel(wrap,(place+r.d.xz*t+float2(high.sheetsX[i],high.sheetsZ[i]))/HIGH_TILE,level)[i];
+            float2 uv=(place+r.d.xz*t+float2(high.sheetsX[i],high.sheetsZ[i]))/HIGH_TILE;
+#ifdef WEB
+            float v=fibres.SampleLevel(wrap,uv,level)[i];
+#else
+            // Keep the same two footprints as the other backends. A fractional D3D12 sample can weight them differently.
+            float lower=floor(level);
+            float v=lerp(fibres.SampleLevel(wrap,uv,lower)[i],fibres.SampleLevel(wrap,uv,lower+1.)[i],level-lower);
+#endif
             o.thick+=v*v;
         }
         o.thick*=share*high.ice.z*HIGH_MOST;

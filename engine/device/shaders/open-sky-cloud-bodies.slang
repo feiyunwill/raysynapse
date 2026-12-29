@@ -44,7 +44,10 @@ float bumps(float3 p,int around,uint salt) {
         uint3 v=noiseDice(cell+int3(x,y,z),around,salt);
         float3 r=float3(v>>8u)/16777216.;
         float3 d=float3(x,y,z)+.5+(r-.5)*.9-f;
-        float size=lerp(.75,1.15,frac(r.x*97.+r.y*61.));
+        // r has a 24-bit denominator. Keep all its fractional bits in frac(97*x + 61*y)
+        // so contraction cannot change the radius, then the stored byte of a noise texel.
+        uint radius=((v.x>>8u)*97u+(v.y>>8u)*61u)&0xffffffu;
+        float size=lerp(.75,1.15,float(radius)/16777216.);
         sum+=exp((size*size-dot(d,d))/k);
     }
     return sqrt(max(0.,k*log(max(sum,1.))))/1.15;

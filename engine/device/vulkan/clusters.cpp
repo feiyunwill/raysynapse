@@ -533,19 +533,24 @@ void ClusterPass::submitted() noexcept {
 struct ClusterDraw::State {
     Graphics profile{};
     VkDescriptorSetLayout frame{};
-    std::string stock, host, air;
+    std::string stock, host, camera;
     bool page{};
     std::vector<std::string> shaders;
     // Set 2 holds either the host's resources or the lobe maps. The independent
     // and packed shaders share that layout, but not the same pipeline.
     enum Variant { ordinary, independent, packed };
     std::array<Layout, 2> layouts;
-    std::vector<std::array<std::array<Program, 4>, 3>> programs;
+    using Variants = std::array<std::array<Program, 4>, 3>;
+    std::vector<Variants> programs, biased;
 
     Program& pipeline(VkDevice device, const std::filesystem::path& directory, const Geometry& geometry,
-                      VkDescriptorSetLayout corners, int id, bool two, bool layer, Variant variant) {
+                      VkDescriptorSetLayout corners, int id, bool two, bool layer, Variant variant,
+                      bool upscale) {
+        auto& cache = upscale ? biased : programs;
+        if (cache.empty())
+            cache.resize(1 + shaders.size());
         auto& program =
-            programs.at(id < 0 ? 0u : unsigned(id) + 1)[variant][unsigned(two) + 2 * unsigned(layer)];
+            cache.at(id < 0 ? 0u : unsigned(id) + 1)[variant][unsigned(two) + 2 * unsigned(layer)];
         const bool mapped = !page && variant != ordinary;
         auto& layout = layouts[mapped];
         if (program)
@@ -581,12 +586,17 @@ struct ClusterDraw::State {
             if (name == terrainLayersShader && stem.starts_with("occlusion-"))
                 stem.erase(0, 10);
             prefix = "material-" + name + "-";
-            pixel = air + prefix + stem;
+            pixel = camera + prefix + stem;
         }
         // Cluster selection requires shadow pages. The scatter MRT already
         // names its packed pixel program, and the caster uses no map set.
         if (variant != ordinary && !g.scatterSurface)
-            pixel = page ? "lobes-page-ps" : MaterialPass::lobeCamera(air, prefix, variant == packed, true);
+            pixel =
+                page ? "lobes-page-ps" : MaterialPass::lobeCamera(camera, prefix, variant == packed, true);
+        // The FSR camera changes texture bias in the fragment program.
+        // Keep the vertex pulling and corner layout of the same cluster.
+        if (upscale && !pixel.empty())
+            pixel = "upscale-camera-" + pixel;
         const auto path = (g.bakedLight ? "baked-" : "") + vertex + ".spv";
         const auto vertexShader = shader(device, directory / path);
         Module fragment;
@@ -616,9 +626,8 @@ void ClusterDraw::configure(Graphics profile, VkDescriptorSetLayout frame, const
     p.host = std::move(host);
     p.page = page;
     p.shaders = quality.shaders;
-    if (!profile.depthOnly)
-        p.air = quality.weather ? "weather-" : quality.openSky ? "sky-" : "";
-    p.programs.resize(1 + p.shaders.size());
+    if (!profile.depthOnly && !page)
+        p.camera = MaterialPass::camera(quality, profile.rayShadows).name({});
 }
 
 std::span<const unsigned> ClusterDraw::draw(VkCommandBuffer cmd, ClusterPass& picks, const Geometry& geometry,
@@ -648,7 +657,7 @@ std::span<const unsigned> ClusterDraw::draw(VkCommandBuffer cmd, ClusterPass& pi
                                                               : State::ordinary;
         const auto& program =
             state->pipeline(p.context.device, picks.directory, geometry, p.corners, m.shader, m.doubleSided,
-                            selection.layer && !state->profile.depthOnly, variant);
+                            selection.layer && !state->profile.depthOnly, variant, selection.upscale);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, program);
         const auto bind = [&](unsigned at, VkDescriptorSet set) {
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, state->layouts[mapped], at, 1, &set,

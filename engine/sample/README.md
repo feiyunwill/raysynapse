@@ -1,5 +1,7 @@
 # Standalone photometric meter
 
+For [experimental Vulkan captures](../device/README.md#studio-captures-on-vulkan), leave the benchmark option off. The standalone meter currently requires D3D12 or WebGPU.
+
 Follow [Build the studio](../device/README.md#build-the-studio) and set
 `ENGINE_STUDIO_BENCHMARK=ON` to build the optional `engine-meter` target.
 Use a fresh output directory for each run. A Windows example from the

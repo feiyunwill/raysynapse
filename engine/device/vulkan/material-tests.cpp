@@ -31,6 +31,8 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples) 
                             .occlusionCulling = false,
                             .shaders = {"painted"},
                             .hostPictures = {{4, 4, gpu::Picture::rgba8}, {4, 4, gpu::Picture::r8}},
+                            // The edited scene later needs a blended draw and the host's other side.
+                            .fixedMaterials = samples == 4,
                             .sunCache = false});
     if (samples == 4)
         pipeline.setSunCascades(1, 5);

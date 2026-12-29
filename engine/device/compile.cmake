@@ -31,10 +31,24 @@ function(engine_shader output directory name source entry stage)
     if(ENGINE_EXPERIMENTAL_VULKAN)
         set(shaderTarget spirv)
     endif()
-    get_filename_component(folder "${source}" DIRECTORY)
-    file(GLOB deps CONFIGURE_DEPENDS "${folder}/*.slang" "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/shaders/*.slang"
-        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../materials/*.slang")
     set(file "${directory}/${name}.${format}")
+    # Track actual includes for native Ninja builds. A change to a single
+    # cloud kernel should not recompile every material and ray variant.
+    set(depOptions)
+    set(depCommand)
+    set(shaderOutput "${file}")
+    if(CMAKE_GENERATOR STREQUAL "Ninja" AND NOT EMSCRIPTEN)
+        # Slang escapes drive letters in the target name. Keep the output
+        # relative so CMake and Ninja agree on the left side of the depfile.
+        file(RELATIVE_PATH shaderOutput "${CMAKE_CURRENT_BINARY_DIR}" "${file}")
+        set(deps "${source}")
+        set(depOptions -depfile "${file}.d")
+        set(depCommand DEPFILE "${file}.d")
+    else()
+        get_filename_component(folder "${source}" DIRECTORY)
+        file(GLOB deps CONFIGURE_DEPENDS "${folder}/*.slang" "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/shaders/*.slang"
+            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../materials/*.slang")
+    endif()
     cmake_path(GET file PARENT_PATH place) # A name can begin with a folder.
     set(options -target "${shaderTarget}" -matrix-layout-column-major -O2 ${flags} ${ARGN})
     if(RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND (source MATCHES "/ambient-occlusion[.]slang$" OR
@@ -46,9 +60,9 @@ function(engine_shader output directory name source entry stage)
     add_custom_command(OUTPUT "${file}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${place}"
         COMMAND "${SLANGC}" "${source}" -stage "${stage}" -entry "${entry}"
-            -I "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../.." ${options} -o "${file}"
+            -I "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../.." ${options} ${depOptions} -o "${shaderOutput}"
         ${finish}
-        DEPENDS ${deps} ${loops} ${ENGINE_SHADER_DEPENDS} VERBATIM)
+        DEPENDS ${deps} ${loops} ${ENGINE_SHADER_DEPENDS} ${depCommand} VERBATIM)
     # Optional camera sampling for temporal upscalers. Store recipes only; an
     # absent option neither compiles nor downloads a changed camera program.
     # One-sample cameras retain their ordinary output unless the blended
@@ -80,7 +94,7 @@ function(engine_shader output directory name source entry stage)
     endif()
     # Ray-traced shadows take time in every pixel even while they are off, so only the cameras of a target that
     # stages them read rays. See engine_stage_ray_shadows. The bare program of a stock camera comes along.
-    if(NOT EMSCRIPTEN AND (NOT ENGINE_EXPERIMENTAL_VULKAN OR name STREQUAL "physical-center-pages-ps") AND
+    if(NOT EMSCRIPTEN AND
        entry STREQUAL "psScene" AND "-DPHOTOMETRIC=1" IN_LIST ARGN AND "-DCENTER_PAGES=1" IN_LIST ARGN AND
        NOT "-DBARE_CAMERA=1" IN_LIST ARGN AND NOT "-DSURFACE_ONLY=1" IN_LIST ARGN AND NOT "-DRAY_SHADOWS=1" IN_LIST ARGN AND
        NOT "-DUPSCALE_CAMERA=1" IN_LIST ARGN AND

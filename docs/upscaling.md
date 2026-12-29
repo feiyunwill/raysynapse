@@ -15,8 +15,9 @@ Follow the [native build](../engine/device/README.md#try-experimental-vulkan) an
 | Vulkan path | What to expect |
 | --- | --- |
 | Built-in FSR 3.1 | Needs independent blending and D32 depth. Wide storage costs more memory. Selection checks hardware limits, the reported local budget and other views. |
-| [Fallbacks](progress.md#vulkan-reconstruction-and-simulation) | Small views can use temporal reconstruction. Disabling jitter can select spatial resizing. Ray tracing, virtual geometry, thin foreground, scene readers, volumes, open sky and weather keep native size. |
-| Refused allocation | Switch Off and reapply to retry. Check `reason`, `detail` and `gpuBytes`. |
+| Reconstructed effects | Test [thin surfaces and scene readers](../engine/device/vulkan/upscale-materials-tests.cpp), [volumes](../engine/device/vulkan/upscale-volumes-tests.cpp), [reflections](../engine/device/vulkan/upscale-planar-tests.cpp), [virtual geometry](../engine/device/vulkan/upscale-clusters-tests.cpp), [ray shadows](../engine/device/vulkan/upscale-ray-tests.cpp) or [sky and weather](../engine/device/vulkan/upscale-air-tests.cpp) separately. Held clouds can still differ from D3D12. |
+| [Fallbacks](progress.md#vulkan-reconstruction-and-simulation) | Small views can use temporal reconstruction. Disabling jitter can select spatial resizing. Full ray transport, per-sample cutouts, custom resolve and cameras without a compatible single-sample profile need native size. Check [sample switches](../engine/device/vulkan/upscale-samples-tests.cpp). |
+| Refused allocation | A failed optional raster switch keeps the last submitted picture. Check `heldLastPicture`, `reason`, `detail` and `gpuBytes`. Change mode or resize to retry. |
 | Vendor runtimes | Both report `backendUnavailable`. |
 
 ### In your C++ loop

@@ -35,7 +35,7 @@ class TransportPasses {
     bool prepareDetail(unsigned target);
     [[nodiscard]] bool supportsUpscale() const noexcept;
     uint64_t prepareUpscale(unsigned slot, upscaling::Extent render, upscaling::Extent displaySize,
-                            UpscaleFormatTier tier, uint64_t budgetBytes);
+                            UpscaleFormatTier tier, uint64_t budgetBytes, bool snapshot = false);
     void releaseUpscale(unsigned slot);
     [[nodiscard]] uint64_t upscaleBytes(unsigned slot) const noexcept;
     void configureTemporal(detail::Constants&, unsigned slot, const TemporalState&, bool unchangedSurfaces,

@@ -316,8 +316,9 @@ RayScene::RayScene(Context& ctx) : state(std::make_unique<State>(ctx)) {}
 RayScene::~RayScene() = default;
 
 RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const render::Instance> instances,
-                                 std::span<const render::shadows::State> casters,
-                                 std::span<const uint8_t> levels, const Effects& effects) try {
+                                 const RayInputs& inputs, std::span<const uint8_t> solidHosts,
+                                 const Effects& effects) try {
+    const auto& [casters, levels, choices] = inputs;
     auto& p = *state;
     auto& ctx = p.context;
     p.begin();
@@ -328,7 +329,8 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
         return {.full = true, .reason = "Waiting to retry Vulkan ray-query allocation"};
     }
     const auto& scene = geometry.source;
-    if (casters.size() != scene.draws.size() || instances.size() != scene.draws.size())
+    if (casters.size() != scene.draws.size() || instances.size() != scene.draws.size() ||
+        (!choices.empty() && choices.size() != scene.draws.size()))
         throw std::invalid_argument("Vulkan ray casters and instances must follow the scene draws");
     if (scene.vertices.empty() || scene.indices.empty())
         return {.reason = "No shadow-casting triangles"};
@@ -352,12 +354,17 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
             render::lobes::shadowStrength(material.lobes.transmission, instance.surface.y) == 0)
             continue;
         const bool cut = material.cutoff > 0 && instance.surface.w > 0;
-        if (cut && instance.surface.w > instance.base.a)
+        if (material.shader < 0 && cut && instance.surface.w > instance.base.a)
             continue;
-        // A texture hole or a host vertex program cannot be represented by
-        // an opaque triangle. Keep these casters in the shadow maps.
+        // Only a static, opaque host shader can share the original triangles.
+        // Fine geometry in streamed cluster pages remains in the shadow maps.
+        const bool host =
+            material.shader >= 0 && (instance.surface.w > 0 || size_t(material.shader) >= solidHosts.size() ||
+                                     !solidHosts[size_t(material.shader)]);
+        const auto mesh = choices.empty() ? clusters::NONE : choices[id].mesh;
+        const bool streaming = mesh != clusters::NONE && !scene.clusters.meshes.at(mesh)->away.empty();
         const auto faces = draw.indexCount / 3;
-        if (cut || material.shader >= 0 || !faces || draw.indexCount % 3 || id > 0xffffffu ||
+        if (cut || host || streaming || !faces || draw.indexCount % 3 || id > 0xffffffu ||
             faces > ctx.rays.limits.maxPrimitiveCount ||
             p.visible.size() >= ctx.rays.limits.maxInstanceCount) {
             result.mapped = true;
@@ -560,9 +567,8 @@ uint64_t RayScene::triangles() const noexcept {
 struct RayScene::State {};
 RayScene::RayScene(Context&) {}
 RayScene::~RayScene() = default;
-RayScene::Look RayScene::prepare(const Geometry&, std::span<const render::Instance>,
-                                 std::span<const render::shadows::State>, std::span<const uint8_t>,
-                                 const Effects&) {
+RayScene::Look RayScene::prepare(const Geometry&, std::span<const render::Instance>, const RayInputs&,
+                                 std::span<const uint8_t>, const Effects&) {
     return {.reason = "Vulkan headers lack KHR ray queries"};
 }
 void RayScene::bind(VkDescriptorSet, unsigned) const {}

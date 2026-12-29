@@ -24,6 +24,7 @@ void publish(VkCommandBuffer cmd, bool final) {
 struct RayShadowPass::State {
     Context& context;
     RayScene scene;
+    std::vector<uint8_t> solidHosts;
     Buffer constants, work;
     SetLayout bindings;
     Layout layout;
@@ -32,8 +33,12 @@ struct RayShadowPass::State {
     VkDescriptorSet set{};
     VkExtent2D groups{};
 
-    State(Context& ctx, const Config& config, unsigned samples) : context(ctx), scene(ctx) {
+    State(Context& ctx, const Config& config, const Quality& quality) : context(ctx), scene(ctx) {
 #if ENGINE_VULKAN_RAY_QUERY
+        for (const auto& name : quality.shaders)
+            solidHosts.push_back(detail::neverDiscards(config.shaderDirectory, name) &&
+                                 !detail::movesVertices(config.shaderDirectory, name));
+        const auto samples = quality.sceneSamples;
         constexpr auto acceleration = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
         const auto device = ctx.device;
         bindings = descriptorLayout(device, {{0, uniform, compute},
@@ -52,7 +57,7 @@ struct RayShadowPass::State {
         bindBuffer(device, set, 0, uniform, constants);
 #else
         (void)config;
-        (void)samples;
+        (void)quality;
         throw std::logic_error("Vulkan ray-query headers unavailable");
 #endif
     }
@@ -63,12 +68,11 @@ RayShadowPass::RayShadowPass(Context& ctx, const Config& config, const Quality& 
         fallback = "Vulkan ray queries and acceleration structures are unavailable";
     else if (!q.shadowPages)
         fallback = "Rays need shadow pages. Set Quality::sunCascades or Quality::shadowPages";
-    else if (q.directionalRefinement || q.pageFilter != PageFilter::soft || q.differentialMotion ||
-             q.jointFiltering || q.sampleCutouts || q.atmosphere || q.openSky || q.weather || q.bakedLight ||
-             q.diffuseGrid || q.ambientOcclusion || q.indirectSurfaces || q.lobes || !q.shaders.empty() || thin)
-        fallback = "Vulkan ray shadows need a stock photometric camera with soft centre pages";
+    else if (q.directionalRefinement || q.differentialMotion || q.jointFiltering || q.sampleCutouts || thin)
+        fallback = "Vulkan ray shadows need centre pages without differential motion, joint filtering, "
+                   "per-sample cutouts or thin features";
     else
-        state = std::make_unique<State>(ctx, config, q.sceneSamples);
+        state = std::make_unique<State>(ctx, config, q);
 }
 RayShadowPass::~RayShadowPass() = default;
 
@@ -104,7 +108,7 @@ VkDeviceSize RayShadowPass::prepare(const Geometry& geometry, std::span<const re
     }
     if (lights.size_bytes() > first)
         throw std::logic_error("Vulkan ray shadows overlap the light list");
-    const auto casting = p.scene.prepare(geometry, instances, inputs.casters, inputs.levels, effects);
+    const auto casting = p.scene.prepare(geometry, instances, inputs, p.solidHosts, effects);
     prepared = true;
     if (!casting.ready) {
         last.reason = casting.reason.empty() ? "The trees of the scene are being built" : casting.reason;

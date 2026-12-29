@@ -1,6 +1,6 @@
 # Ray-traced shadows
 
-Ray-traced shadows follow the exact shape of what throws them. A foot meets the ground, rough stone gets every small shadow, and edges grow softer with distance. The sun and up to four lamps have them, on Windows with a graphics card that can trace rays. Every other device draws the same scene with shadow maps and contact shadows.
+Ray-traced shadows follow the exact shape of what throws them. A foot meets the ground, rough stone gets every small shadow, and edges grow softer with distance. The sun and up to four lamps can use them on Direct3D 12 and [experimental Vulkan](../engine/device/README.md#try-experimental-vulkan). Every other device draws the same scene with shadow maps and contact shadows.
 
 ## Turn it on
 
@@ -59,7 +59,7 @@ The Windows build compiles a second version of each camera program with shadow p
 
 ## Limits
 
-- **Windows only, with a card that can trace.** The game does not have to ask. `rayShadows().reason` says why the maps drew.
+- **Hardware support.** Use DXR on Windows or Vulkan 1.2 with ray queries and acceleration structures. Vulkan uses the centre filter on shadow pages. Try the [paired checks](../engine/device/vulkan/ray-shadow-tests.cpp) for material, grid and baked lighting cameras. `rayShadows().reason` says why the maps drew.
 - **The maps still draw.** Hair, light through thin leaves and what comes in during a load read them. Set `movingShadows` to keep them cheap.
 - **A scene comes in over some frames.** The card builds half a million triangles a frame, and the maps draw until all of it is there. A new object below that size has its shadow in its first frame.
 - **Some objects keep their maps.** Rays see neither how a host shader bends grass or cuts holes, nor the finest pieces of a [model that streams](virtual-geometry.md#read-the-detail-while-you-play). While such an object casts, the maps count as well, so no shadow is missing.

@@ -2,9 +2,18 @@
 #pragma once
 
 #include <span>
+#include <stdexcept>
 #include <vulkan/vulkan.h>
 
 namespace engine::gpu {
+// The native window no longer backs this surface. Release the device and
+// create a new one on the render thread after a live window is available.
+// Ordinary resizes and an out-of-date swapchain do not throw this exception.
+class VulkanSurfaceLost final : public std::runtime_error {
+  public:
+    using std::runtime_error::runtime_error;
+};
+
 // Optional Config::vulkanSurface. The host owns the window and its event loop. The
 // descriptor, extension names and user pointer are borrowed during construction.
 // Keep the window alive until the device is destroyed. VK_KHR_surface is implicit.

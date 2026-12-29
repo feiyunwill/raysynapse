@@ -3,7 +3,7 @@
 
 namespace engine::gpu::vk {
 namespace {
-constexpr auto markUsage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+constexpr auto markUsage = sampledDepthUsage;
 constexpr auto colorUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
 constexpr auto shapeFormat = VK_FORMAT_R8G8_UNORM;
 constexpr auto distanceFormat = VK_FORMAT_R8G8B8A8_UNORM;
@@ -15,16 +15,10 @@ constexpr auto texture = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
 constexpr auto filter = VK_DESCRIPTOR_TYPE_SAMPLER;
 
 VkFormat markFormat(const Context& context, VkSampleCountFlagBits samples) {
-    for (auto format : {VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT}) {
-        VkImageFormatProperties limits{};
-        const auto status = vkGetPhysicalDeviceImageFormatProperties(
-            context.physical, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, markUsage, 0, &limits);
-        if (status == VK_ERROR_FORMAT_NOT_SUPPORTED)
-            continue;
-        check(status, "Query Vulkan outline depth and stencil support");
-        if (limits.sampleCounts & samples)
+    const DepthProfile request{markUsage, samples};
+    for (auto format : {VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT})
+        if (request.accepts(depthSupport(context, format, markUsage)))
             return format;
-    }
     throw std::invalid_argument("No sampled Vulkan depth/stencil format for Quality::outlineSamples");
 }
 

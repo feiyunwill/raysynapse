@@ -4,6 +4,7 @@
 #include "graphics.hpp"
 #include "../pipeline.hpp"
 #include "../sky-work.hpp"
+#include "../upscaling/cloud-inputs.hpp"
 
 namespace engine::gpu::vk {
 class OpenSkyPass {
@@ -28,6 +29,8 @@ class OpenSkyPass {
     [[nodiscard]] glm::vec3 lightning() const;
     [[nodiscard]] detail::FlashHead strike() const;
     [[nodiscard]] bool mayFlash() const;
+    using CloudInputs = upscaling::CloudInputs<VkImageView, const Buffer*>;
+    [[nodiscard]] CloudInputs cloudInputs() const;
     [[nodiscard]] bool marched() const;
     [[nodiscard]] bool cloudy() const;
     [[nodiscard]] bool waits() const;

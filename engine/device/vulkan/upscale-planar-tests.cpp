@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: MIT
+// A planar mirror sees the current marker, including its first moved frame.
+// A small volume above the marker also uses the upscaler's shared snapshot.
+#include "reflection-scene.hpp"
+#include <chrono>
+#include <cstdio>
+#include <string>
+#include <thread>
+
+namespace {
+namespace gpu = engine::gpu;
+namespace render = engine::render;
+namespace fs = std::filesystem;
+using Technique = gpu::ReflectionTechnique;
+using Level = gpu::ReflectionQuality;
+
+void check(const gpu::Config& config, const fs::path& output, bool reverse) {
+    auto scene = gpu::test::markerOverFloor();
+    const gpu::ReflectionPlane floor{.center = {0, -.55f, .25f}, .halfExtent = {2.5f, 1.75f}};
+    constexpr gpu::Upscale request{gpu::UpscaleMode::quality, gpu::UpscaleTechnique::fsr};
+    // Leave temporalScale off. The upscaler alone must reserve mirror history.
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .photometric = true,
+                            .reversedDepth = reverse,
+                            .virtualGeometry = 0,
+                            .occlusionCulling = false,
+                            .volumes = 1,
+                            .volumeCells = 16384,
+                            .screenReflections = true,
+                            .upscale = request,
+                            .reflectionPlanes = {&floor, 1}});
+    const std::string prefix = reverse ? "upscale-planar-reverse-" : "upscale-planar-forward-";
+    std::printf("%s on %s\n", prefix.c_str(), pipeline.adapter().c_str());
+    auto view = gpu::test::camera(config);
+    view.sampling = render::Sampling::temporal;
+    const gpu::Lighting light{.clear = {0, 0, 0, 1}, .ambient = glm::vec3(0), .radiance = glm::vec3(0)};
+    gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
+    unsigned frame = 0;
+    const auto draw = [&](const char* name, bool right, Technique expected, bool cut, bool moving = false,
+                          bool smoke = false) {
+        scene.nodes[1].local[3].x = right ? .52f : -.52f;
+        scene.updateWorld();
+        view.time = float(++frame) / 60;
+        view.cut = cut;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        for (;;) {
+            gpu::FrameStats::Totals stats{};
+            pipeline.draw(view, light, effects, render::ScenePolicy{}, nullptr, &stats);
+            const auto& up = pipeline.upscaleState();
+            if (!up.preparing && stats.views) {
+                if (up.heldLastPicture || up.active != gpu::UpscaleActive::fsr31 || up.requested != request ||
+                    up.reason != gpu::UpscaleReason::none || up.width != 2 * view.width / 3 ||
+                    up.height != 2 * view.height / 3 || up.outputWidth != view.width ||
+                    up.outputHeight != view.height || !up.historyFrames || (cut && !up.reset) ||
+                    (!cut && !smoke && up.reset) || !up.gpuBytes)
+                    throw std::runtime_error(prefix + name + " did not render with FSR 3.1");
+                break;
+            }
+            if (!up.preparing || std::chrono::steady_clock::now() >= deadline)
+                throw std::runtime_error(prefix + name + " failed to prepare FSR 3.1. " + up.detail);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        const auto mirror = pipeline.reflectionState();
+        const auto volume = pipeline.volumeState();
+        std::printf("%s%s, %s, moving %u, %u volumes drawn\n", prefix.c_str(), name,
+                    gpu::reflectionName(mirror.technique), unsigned(mirror.movingMirror), volume.drawn);
+        if (mirror.technique != expected ||
+            mirror.plane != (expected == Technique::planar ? 0u : UINT32_MAX) ||
+            mirror.draws != (expected == Technique::off ? 0u : 1u) || mirror.movingMirror != moving ||
+            mirror.glassFallback || mirror.probe || volume.drawn != unsigned(smoke))
+            throw std::runtime_error(prefix + name + " unexpected mirror or volume state");
+        pipeline.capture(output / (prefix + name + ".png"));
+    };
+    pipeline.setVolumes({}, 0);
+    draw("off", false, Technique::off, true);
+    effects.reflections = 1;
+    effects.screenReflections.quality = Level::low;
+    draw("screen", false, Technique::screen, true);
+    effects.screenReflections.quality = Level::high;
+    draw("first", false, Technique::planar, true);
+    draw("hold", false, Technique::planar, false);
+    draw("move", true, Technique::planar, false, true);
+    draw("settled", true, Technique::planar, false);
+
+    const gpu::VolumeSource source{.a = {-.18f, .51f, .6f},
+                                   .b = {.18f, .51f, .6f},
+                                   .radius = .2f,
+                                   .strength = 2,
+                                   .fuel = .15f,
+                                   .heat = 1.3f,
+                                   .breakup = 0};
+    const gpu::Volume fire{.id = 7,
+                           .lower = {-.4f, .24f, .2f},
+                           .upper = {.4f, 1.84f, 1},
+                           .sources = std::span(&source, 1),
+                           .turbulence = 0,
+                           .roll = 0,
+                           .flame = {.haze = 0},
+                           .steady = true};
+    pipeline.setVolumes(std::span(&fire, 1), 0);
+    draw("fire", true, Technique::planar, false, false, true);
+    pipeline.setVolumes(std::span(&fire, 1), 1. / 60);
+    draw("burn", true, Technique::planar, false, false, true);
+    pipeline.setVolumes({}, 0);
+    effects.screenReflections.quality = Level::medium;
+    draw("compact", true, Technique::planar, true);
+    effects.screenReflections.quality = Level::high;
+    draw("cut", false, Technique::planar, true);
+    pipeline.resize(307, 209);
+    view.width = 307;
+    view.height = 209;
+    view.camera.aspect = float(view.width) / float(view.height);
+    draw("resized", true, Technique::planar, true);
+    draw("warm", true, Technique::planar, false);
+}
+} // namespace
+
+int main(int argc, char** argv) try {
+    const auto config = gpu::test::captureConfig(argc, argv);
+    for (bool reverse : {false, true})
+        check(config, argv[2], reverse);
+    return 0;
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "Upscale planar test failed. %s\n", e.what());
+    return 1;
+}

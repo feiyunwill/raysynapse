@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "transport-passes.hpp"
+#include "device-watch.hpp"
+#include "raster-switch.hpp"
+#include <type_traits>
 #include "ray-shadow-pass.hpp"
 #include "ray-transport.hpp"
 #include "capture.hpp"
@@ -79,7 +82,7 @@ struct Pipeline::Impl {
     std::vector<uint8_t> modes;
     Hud hud;
     bool drawn = false, beside = false;
-    std::optional<LostDevice> loss;
+    vk::DeviceWatch<vk::Context> watch{context};
     DeviceLimits limits;
     Output request;
     OutputState display{.format = "Vulkan RGBA8 SDR"};
@@ -90,6 +93,7 @@ struct Pipeline::Impl {
         UpscaleReason reason = UpscaleReason::none;
         std::string detail;
     };
+    vk::RasterSwitch raster;
     Refusal mainRefusal;
     std::vector<Refusal> targetRefusals;
     UpscaleFormatTier tier = UpscaleFormatTier::none;
@@ -102,6 +106,8 @@ struct Pipeline::Impl {
         auto chosen = context.evaluate(next);
         try {
             passes->configureOutput(chosen);
+        } catch (const DeviceLost&) {
+            throw; // Trying to restore a stopped device could mask the original failure.
         } catch (...) {
             auto restore = request;
             restore.hdr = display.hdr ? Hdr::always : Hdr::off;
@@ -189,10 +195,6 @@ struct Pipeline::Impl {
             std::fprintf(stderr, "%s\n", e.what());
         }
     }
-    void require() const {
-        if (loss)
-            throw DeviceLost(*loss);
-    }
 };
 
 Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
@@ -245,18 +247,10 @@ std::string Pipeline::adapter() const {
     return impl_->context.properties.deviceName;
 }
 std::optional<LostDevice> Pipeline::lost() const {
-    return impl_->loss;
+    return impl_->watch.report();
 }
 void Pipeline::loseDevice() {
-    if (!impl_->loss) {
-        LostDevice lost;
-        lost.adapter = adapter();
-        lost.reason = "VK_ERROR_DEVICE_LOST";
-        impl_->context.describe(lost);
-        lost.meaning = "the application simulated a Vulkan device loss";
-        lost.message = "Recreate the pipeline";
-        impl_->loss = std::move(lost);
-    }
+    impl_->watch.simulate();
 }
 DeviceLimits Pipeline::limits() const noexcept {
     return impl_->limits;
@@ -269,7 +263,7 @@ TextureStats Pipeline::textureStats() const {
     return impl_->geometry->textures.stats;
 }
 std::optional<std::uint64_t> Pipeline::localMemoryHeadroom() const noexcept {
-    return impl_->loss ? std::nullopt : impl_->context.headroom();
+    return impl_->watch.stopped() ? std::nullopt : impl_->context.headroom();
 }
 render::MemoryReport Pipeline::memory() const {
     render::MemoryReport report;
@@ -302,10 +296,10 @@ bool Pipeline::cloudsArrive(unsigned target) const {
 }
 void Pipeline::finishVendorFrame() noexcept {}
 
-void Pipeline::resize(unsigned w, unsigned h) {
+void Pipeline::resize(unsigned w, unsigned h) try {
     if (!w || !h || w > limits().texture || h > limits().texture)
         throw std::invalid_argument("Invalid Vulkan drawable size");
-    impl_->require();
+    impl_->watch.require();
     if (hdrRequested)
         impl_->evaluate(impl_->request);
     if (w == width && h == height)
@@ -315,31 +309,37 @@ void Pipeline::resize(unsigned w, unsigned h) {
     height = impl_->config.height = h;
     impl_->drawn = false;
     reset();
+} catch (const DeviceLost& e) {
+    impl_->watch.stop(e);
 }
 
-bool Pipeline::switchRaster() {
-    impl_->require();
-    auto q = impl_->quality;
-    q.shadowResolution = spareRaster->shadowResolution;
-    q.sceneSamples = spareRaster->sceneSamples;
-    q.alternateRaster = activeRaster;
+bool Pipeline::switchRaster() try {
+    impl_->watch.require();
     impl_->context.wait();
-    auto next = std::make_unique<vk::TransportPasses>(impl_->context, impl_->config, q, *impl_->geometry,
-                                                      impl_->thin, impl_->pages.get());
-    next->configureOutput(impl_->display);
-    next->configureViews(activeViews);
-    if (!targets.empty())
-        next->setTargets(targets, *impl_->geometry);
-    next->retainLights(*impl_->passes);
-    impl_->passes = std::move(next);
-    impl_->quality = std::move(q);
-    impl_->drawn = false;
-    return true;
+    return impl_->raster.attempt(direct.upscale.get(), {width, height}, [&] {
+        auto q = impl_->quality;
+        q.shadowResolution = spareRaster->shadowResolution;
+        q.sceneSamples = spareRaster->sceneSamples;
+        q.alternateRaster = activeRaster;
+        auto next = std::make_unique<vk::TransportPasses>(impl_->context, impl_->config, q, *impl_->geometry,
+                                                          impl_->thin, impl_->pages.get());
+        next->configureOutput(impl_->display);
+        next->configureViews(activeViews);
+        if (!targets.empty())
+            next->setTargets(targets, *impl_->geometry);
+        next->retainLights(*impl_->passes);
+        static_assert(std::is_nothrow_move_assignable_v<Quality>);
+        impl_->passes = std::move(next);
+        impl_->quality = std::move(q);
+        impl_->drawn = false;
+    });
+} catch (const DeviceLost& e) {
+    impl_->watch.stop(e);
 }
-SceneStorage Pipeline::store(const render::SceneEdit& edit) {
+SceneStorage Pipeline::store(const render::SceneEdit& edit) try {
     if (!editable())
         throw std::logic_error("Scene edits need raster rendering without compute bends or map replacement");
-    impl_->require();
+    impl_->watch.require();
     checkVulkan(impl_->scene, impl_->quality);
     impl_->context.wait();
     vk::SceneUpdate update(impl_->context, *impl_->geometry, impl_->scene, edit, impl_->quality,
@@ -351,10 +351,12 @@ SceneStorage Pipeline::store(const render::SceneEdit& edit) {
     impl_->geometry = std::move(update.next);
     impl_->modes = std::move(modes);
     return update.storage;
+} catch (const DeviceLost& e) {
+    impl_->watch.stop(e);
 }
-void Pipeline::setMaterialMaps(std::span<const MaterialMap> maps) {
+void Pipeline::setMaterialMaps(std::span<const MaterialMap> maps) try {
     prepareMaps(maps);
-    impl_->require();
+    impl_->watch.require();
     auto& g = *impl_->geometry;
     impl_->context.wait();
     if (maps.empty())
@@ -365,6 +367,8 @@ void Pipeline::setMaterialMaps(std::span<const MaterialMap> maps) {
     }
     g.useEdited = true;
     commitMaps(maps);
+} catch (const DeviceLost& e) {
+    impl_->watch.stop(e);
 }
 bool Pipeline::selectResidentMaps(bool enabled) {
     auto& g = *impl_->geometry;
@@ -378,20 +382,24 @@ void Pipeline::storeHud(const Hud& hud, std::span<const uint8_t> declared) {
     detail::checkHud(hud.quads(), impl_->modes, declared, impl_->geometry->textures.formats);
     impl_->hud = hud;
 }
-void Pipeline::configureTargets(std::span<const RenderTarget> list) {
-    impl_->require();
+void Pipeline::configureTargets(std::span<const RenderTarget> list) try {
+    impl_->watch.require();
     std::vector<Impl::Refusal> fresh(upscaleInitial ? list.size() : 0);
     impl_->passes->setTargets(list, *impl_->geometry);
     impl_->targetRefusals.swap(fresh);
+} catch (const DeviceLost& e) {
+    impl_->watch.stop(e);
 }
-void Pipeline::presentTargets(const Hud& hud, glm::vec4 clear) {
+void Pipeline::presentTargets(const Hud& hud, glm::vec4 clear) try {
     validateLighting({.clear = clear});
-    impl_->require();
+    impl_->watch.require();
     impl_->context.wait();
     impl_->followDisplay();
     impl_->passes->present(hud, clear, *impl_->geometry);
     impl_->beside = false;
     impl_->drawn = true;
+} catch (const DeviceLost& e) {
+    impl_->watch.stop(e);
 }
 std::uint64_t Pipeline::targetStorage(unsigned i) const noexcept {
     if (i >= targets.size())
@@ -411,28 +419,27 @@ void Pipeline::reportTemporal(TemporalState& state) const noexcept {
     impl_->passes->reportTemporal(state);
 }
 void Pipeline::configureViews(const ViewProfile& profile) {
-    impl_->passes->configureViews(profile);
+    impl_->watch.run([&] { impl_->passes->configureViews(profile); });
 }
 bool Pipeline::prepareDetail(unsigned target) {
-    return impl_->passes->prepareDetail(target);
+    return impl_->watch.run([&] { return impl_->passes->prepareDetail(target); });
 }
 bool Pipeline::mirrorAvailable(unsigned target) const noexcept {
     return impl_->passes->mirrorAvailable(target);
 }
 void Pipeline::applyOutput(const Output& o) {
-    impl_->require();
-    impl_->evaluate(o);
+    impl_->watch.run([&] { impl_->evaluate(o); });
 }
 OutputState Pipeline::outputState() const {
     return impl_->display;
 }
 std::optional<ExposureReading> Pipeline::reading(unsigned slot) const {
-    return impl_->passes->reading(slot);
+    return impl_->watch.run([&] { return impl_->passes->reading(slot); });
 }
 
 bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects& effects,
                       FrameStats::Totals* stats) try {
-    impl_->require();
+    impl_->watch.require();
     auto& g = *impl_->geometry;
     impl_->context.wait();
     const bool directView = packet.target == UINT32_MAX;
@@ -496,15 +503,15 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
         packet.upscalePrepared &&
         (packet.upscale.active == UpscaleActive::fsr31 ||
          (packet.upscale.active == UpscaleActive::single && packet.upscale.render != packet.upscale.output));
-    impl_->passes->render(packet, frame, exposed, effects, g, {packet.casters, packet.rayLevels},
-                          directView ? &impl_->hud : nullptr, packet.lightWords, slot, stats,
-                          packet.effectCut, packet.shadowWords, packet.debug, packet.outline,
-                          vk::DiffuseWork{packet, impl_->quality.diffuseGrid ? diffuseEnd(diffuseMost)
-                                                                             : render::lights::MAX_BYTES},
-                          packet.camera, packet.captureFront(), packet.panes, &packet.hidden, packet.mirror,
-                          packet.mirrorDraws, vk::VolumeWork{packet.volumes, packet.lamps, &impl_->scene},
-                          impl_->extension.get(), packet.field, packet.weather, picks,
-                          enlarged ? &scale : nullptr, &packet.temporal);
+    impl_->passes->render(
+        packet, frame, exposed, effects, g, {packet.casters, packet.rayLevels, packet.choices},
+        directView ? &impl_->hud : nullptr, packet.lightWords, slot, stats, packet.effectCut,
+        packet.shadowWords, packet.debug, packet.outline,
+        vk::DiffuseWork{packet,
+                        impl_->quality.diffuseGrid ? diffuseEnd(diffuseMost) : render::lights::MAX_BYTES},
+        packet.camera, packet.captureFront(), packet.panes, &packet.hidden, packet.mirror, packet.mirrorDraws,
+        vk::VolumeWork{packet.volumes, packet.lamps, &impl_->scene}, impl_->extension.get(), packet.field,
+        packet.weather, picks, enlarged ? &scale : nullptr, &packet.temporal);
     if (packet.volumes && !packet.volumes->empty())
         volumeLayer = impl_->passes->volumeLayer();
     const auto* sky = impl_->passes->sky();
@@ -538,20 +545,21 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
         activeRays.reason = "Quality::rayShadows is off";
     return true;
 } catch (const DeviceLost& e) {
-    impl_->loss = e.report();
-    throw;
+    impl_->watch.stop(e);
 }
 
 void Pipeline::capture(const std::filesystem::path& path) const {
-    impl_->require();
-    if (!impl_->drawn)
-        throw std::logic_error("Draw a frame before Vulkan capture");
-    vk::capture(impl_->context, impl_->passes->display(), path, impl_->display.paperWhite);
+    impl_->watch.run([&] {
+        if (!impl_->drawn)
+            throw std::logic_error("Draw a frame before Vulkan capture");
+        vk::capture(impl_->context, impl_->passes->display(), path, impl_->display.paperWhite);
+    });
 }
 
 const char* Pipeline::geometryWaits(unsigned slot, glm::uvec2 pixels, std::uint64_t detail,
                                     std::size_t objects, bool) {
-    return impl_->picks->reserve(slot, pixels, detail, objects, geometryStale);
+    return impl_->watch.run(
+        [&] { return impl_->picks->reserve(slot, pixels, detail, objects, geometryStale); });
 }
 bool Pipeline::geometryBegun() const {
     return true;
@@ -566,7 +574,7 @@ std::uint64_t Pipeline::geometryBytes() const {
     return impl_->picks->bytes();
 }
 const clusters::Counts& Pipeline::geometryCounts(unsigned slot) const {
-    return impl_->picks->counts(slot);
+    return impl_->watch.run([&]() -> const clusters::Counts& { return impl_->picks->counts(slot); });
 }
 std::span<const clusters::Counts> Pipeline::geometryFinished(unsigned) const {
     return impl_->picks->finished();
@@ -575,18 +583,20 @@ const char* Pipeline::cullingWaits(unsigned) {
     return impl_->passes->visibility() ? nullptr : impl_->cullingFallback.c_str();
 }
 std::span<const unsigned> Pipeline::cullingCounts(unsigned slot) const {
-    static constexpr std::array<unsigned, hidden::COUNTS> empty{};
-    if (auto* visibility = impl_->passes->visibility())
-        return visibility->counts(slot);
-    return empty;
+    return impl_->watch.run([&]() -> std::span<const unsigned> {
+        static constexpr std::array<unsigned, hidden::COUNTS> empty{};
+        if (auto* visibility = impl_->passes->visibility())
+            return visibility->counts(slot);
+        return empty;
+    });
 }
 std::uint64_t Pipeline::cullingBytes() const {
     if (const auto* visibility = impl_->passes->visibility())
         return visibility->bytes();
     return 0;
 }
-bool Pipeline::resizePages(unsigned count, unsigned size, bool optional) {
-    impl_->require();
+bool Pipeline::resizePages(unsigned count, unsigned size, bool optional) try {
+    impl_->watch.require();
     impl_->context.wait();
     auto q = impl_->quality;
     q.shadowPages = count;
@@ -608,34 +618,32 @@ bool Pipeline::resizePages(unsigned count, unsigned size, bool optional) {
             return false;
         throw;
     }
-}
-bool Pipeline::pollField(uint64_t tag, std::span<glm::vec4> destination) try {
-    impl_->require();
-    if (!impl_->extension)
-        throw std::invalid_argument("No field was reserved on the Vulkan pipeline");
-    return impl_->extension->poll(tag, destination);
 } catch (const DeviceLost& e) {
-    impl_->loss = e.report();
-    throw;
+    impl_->watch.stop(e);
+}
+bool Pipeline::pollField(uint64_t tag, std::span<glm::vec4> destination) {
+    return impl_->watch.run([&] {
+        if (!impl_->extension)
+            throw std::invalid_argument("No field was reserved on the Vulkan pipeline");
+        return impl_->extension->poll(tag, destination);
+    });
 }
 std::uint64_t Pipeline::layTerrain(unsigned material, unsigned slot, const detail::TerrainPack& pack) {
-    impl_->require();
-    return impl_->geometry->terrain->place(material, slot, pack);
+    return impl_->watch.run([&] { return impl_->geometry->terrain->place(material, slot, pack); });
 }
 std::uint64_t Pipeline::paintTerrain(unsigned slot, uint32_t x, uint32_t y, uint32_t widthInCells,
                                      uint32_t heightInCells, std::span<const uint8_t> pixels) {
-    impl_->require();
-    return impl_->geometry->terrain->paint(slot, x, y, widthInCells, heightInCells, pixels);
+    return impl_->watch.run(
+        [&] { return impl_->geometry->terrain->paint(slot, x, y, widthInCells, heightInCells, pixels); });
 }
 void Pipeline::paintPicture(unsigned id, const PictureRect& r, std::span<const uint8_t> pixels,
                             unsigned stride) {
-    impl_->require();
-    impl_->geometry->pictures->paint(id, r, pixels, stride);
+    impl_->watch.run([&] { impl_->geometry->pictures->paint(id, r, pixels, stride); });
 }
 upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput input,
                                            UpscaleState& state) try {
     auto& p = *impl_;
-    p.require();
+    p.watch.require();
     const unsigned slot = target == UINT32_MAX ? 0u : target + 1;
     auto& refusal = slot ? p.targetRefusals.at(target) : p.mainRefusal;
     const auto edits = (slot ? views[target]->history.upscale : direct.upscale)->edits;
@@ -645,22 +653,16 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
     input.limits = p.compute;
     input.tier = p.passes->supportsUpscale() ? p.tier : UpscaleFormatTier::none;
     const auto& q = p.quality;
-    const bool nativeOnly = !q.photometric || activeRaster.sceneSamples != 1 || upscaleSceneReaders ||
-                            !lobedHosts.empty() || p.trace || p.picks || q.rayShadows || q.scatterBlur ||
-                            stripWidths || solidWidths || !p.scene.thin.empty() || q.lobes ||
-                            !planes.empty() || q.weather || q.openSky || q.atmosphere || q.volumes ||
-                            q.sampleCutouts || p.extension;
+    const bool nativeOnly =
+        !q.photometric || activeRaster.sceneSamples != 1 || p.trace || q.sampleCutouts || p.extension;
     if (nativeOnly) {
         input.allowSuperResolution = false;
         input.requiresNativeSize = true;
         if (!input.combinationDetail)
             input.combinationDetail =
                 "This Vulkan camera needs native-size colour or depth. Use a single-sample photometric "
-                "raster camera without auxiliary depth or scene readers.";
+                "raster camera without full ray tracing, masked samples or a custom resolve.";
     }
-    // Only the reflected-light mask needs its own snapshot. Blended materials
-    // contribute to the coverage attachment in their own pass.
-    input.compositeSnapshot = activeViews.screenReflections;
     auto& support = state.support;
     for (auto* vendor : {&support.dlss, &support.fsrRuntime}) {
         vendor->provider = vendor == &support.dlss ? UpscaleActive::dlss : UpscaleActive::fsr31Runtime;
@@ -697,7 +699,7 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
     if (choice.active == UpscaleActive::fsr31) {
         try {
             p.passes->prepareUpscale(slot, choice.render, choice.output, choice.formatTier,
-                                     input.availableBytes);
+                                     input.availableBytes, input.compositeSnapshot);
         } catch (const DeviceLost&) {
             throw;
         } catch (const vk::OutOfMemory& e) {
@@ -759,7 +761,6 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
                            : upscaling::choiceDetail(input, choice, support);
     return choice;
 } catch (const DeviceLost& e) {
-    impl_->loss = e.report();
-    throw;
+    impl_->watch.stop(e);
 }
 } // namespace engine::gpu

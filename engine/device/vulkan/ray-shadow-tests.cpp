@@ -16,7 +16,7 @@ struct Casters : render::ScenePolicy {
     }
 };
 
-void check(const gpu::Config& config, const fs::path& output, unsigned samples) {
+void check(const gpu::Config& config, const fs::path& output, unsigned samples, bool combined) {
     auto scene = gpu::test::receiverAndBlocker();
     auto& card = scene.nodes[1].local;
     card[0] = {.18f, 0, 0, 0};
@@ -27,7 +27,7 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples) 
     const gpu::Lighting light{.ambient = glm::vec3(.08f), .direction = {1, .25f, 1}};
     gpu::Effects effects{.extent = 3, .indirect = 0, .reflections = 0};
     const auto options = render::shadows::Options::sun(1, 5);
-    const auto prefix = "ray-shadow-" + std::to_string(samples) + "-";
+    const auto prefix = "ray-shadow-" + std::to_string(samples) + (combined ? "-light-" : "-");
     gpu::Quality quality{.shadowResolution = 128,
                          .sceneSamples = samples,
                          .photometric = true,
@@ -38,7 +38,25 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples) 
                          .occlusionCulling = false,
                          .sunCache = false};
     effects.rayShadows = {.enabled = true, .lamps = 0, .rays = 8};
-    {
+    if (combined) {
+        // Both views need the solid host caster in the acceleration structure.
+        // One reads probes and AO before the ray mask in the light list.
+        // The other reads baked vertices in a tinted host camera program.
+        quality.shaders = {"ray_surface"};
+        scene.materials[1].shader = 0;
+        quality.ambientOcclusion = true;
+        effects.ambientOcclusion.enabled = true;
+        if (samples == 1) {
+            quality.diffuseGrid = true;
+            quality.diffuseDraws = 8;
+            effects.indirect = 1;
+            effects.diffuseLight = gpu::DiffuseLight::probes;
+        } else {
+            quality.bakedLight = true;
+            scene.materials[0].shader = 0;
+            scene.baked.assign(scene.vertices.size(), render::bakeLight(glm::vec3(.02f), 1.f));
+        }
+    } else {
         gpu::Pipeline map(scene, config, quality);
         map.setShadowPages(options);
         try {
@@ -75,6 +93,13 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples) 
             result.lamps || (trace && (result.triangles != 2 || !result.bytes)) ||
             result.reason.empty() != (trace || !effects.rayShadows.enabled))
             throw std::runtime_error(std::string("Unexpected ray shadow state for ") + name);
+        if (combined) {
+            const bool points = effects.lightPoints == gpu::LightPoints::automatic;
+            const auto technique = samples == 1 ? gpu::DiffuseTechnique::probes : gpu::DiffuseTechnique::off;
+            if (pipeline.lightPoints() != gpu::LightPointState{points && samples == 1, points} ||
+                pipeline.diffuseLight() != technique || pipeline.diffuseLimited())
+                throw std::runtime_error(prefix + name + " lost light points or diffuse lighting");
+        }
         save(name);
     };
     effects.shadows = false;
@@ -88,6 +113,11 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples) 
         return;
     }
     draw("on", true);
+    if (combined) {
+        effects.lightPoints = gpu::LightPoints::everyPixel;
+        draw("pixel", true);
+        return;
+    }
     draw("held", true);
     effects.rayShadows.rays = 0;
     try {
@@ -120,8 +150,10 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples) 
 
 int main(int argc, char** argv) try {
     const auto config = gpu::test::captureConfig(argc, argv);
-    for (unsigned samples : {1u, 4u})
-        check(config, argv[2], samples);
+    for (unsigned samples : {1u, 4u}) {
+        check(config, argv[2], samples, false);
+        check(config, argv[2], samples, true);
+    }
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Ray shadow test failed. %s\n", error.what());

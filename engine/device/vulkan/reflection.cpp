@@ -43,14 +43,12 @@ void transition(VkCommandBuffer cmd, const Image& color, const Image& depth, VkI
 
 ReflectionPass::ReflectionPass(Context& ctx, const Config& config, const Quality& quality, VkSampler clamp,
                                VkImageView empty, VkDescriptorSetLayout sceneBindings, VkDescriptorSet scene,
-                               std::span<const Slot> slots, VkRenderPass renderPass, VkFormat depthType)
+                               std::span<const Slot> slots, VkRenderPass renderPass, VkFormat depthType,
+                               VkImageUsageFlags usageFlags)
     : device(ctx.device), sceneSet(scene), linear(clamp), blank(empty), scenePass(renderPass),
       depthFormat(depthType),
       samples(quality.sceneSamples == 4 ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT),
-      reversed(quality.reversedDepth),
-      sampledDepth(quality.ambientOcclusion || quality.volumes || quality.lobes ||
-                   (quality.upscale && quality.sceneSamples == 1) ||
-                   !detail::seeingShaders(config.shaderDirectory, quality).empty()),
+      depthUsage(usageFlags), reversed(quality.reversedDepth),
       mirrored(quality.reflectionTechnique == ReflectionTechnique::automatic &&
                !quality.reflectionPlanes.empty()),
       surfaceFrame(ctx, sizeof(detail::Constants), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT),
@@ -112,7 +110,11 @@ ReflectionPass::ReflectionPass(Context& ctx, const Config& config, const Quality
     reduce = load(pyramidLayout, "reflect-reduce.spv");
     reset = load(tileLayout, "reflect-reset.spv");
     const bool four = samples == VK_SAMPLE_COUNT_4_BIT;
-    if (mirrored && quality.temporalScale != TemporalScale::off) {
+    // The FSR camera also resolves its virtual view before reducing
+    // the mirror, even with no stock temporal scale selected.
+    const bool resolveMirror = quality.temporalScale != TemporalScale::off ||
+                               (quality.photometric && quality.upscale.has_value());
+    if (mirrored && resolveMirror) {
         historyBindings = descriptorLayout(device, {{0, uniform, compute},
                                                     {1, texture, compute},
                                                     {2, texture, compute},
@@ -212,9 +214,7 @@ struct ReflectionPass::Camera::VirtualView {
         constexpr auto attachments = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
         radiance = Image(ctx, extent, hdr, attachments, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, pass.samples);
         motion = Image(ctx, extent, hdr, attachments, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, pass.samples);
-        depth = Image(ctx, extent, pass.depthFormat,
-                      VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                          (pass.sampledDepth ? VK_IMAGE_USAGE_SAMPLED_BIT : 0),
+        depth = Image(ctx, extent, pass.depthFormat, pass.depthUsage,
                       VK_IMAGE_ASPECT_DEPTH_BIT, 1, 1, pass.samples);
         const auto d = ctx.device;
         frame = framebuffer(d, pass.scenePass, extent, std::array{radiance.view, motion.view, depth.view});

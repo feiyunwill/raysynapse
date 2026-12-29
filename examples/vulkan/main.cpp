@@ -15,6 +15,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <SDL3/SDL_vulkan.h>
+#include "lifecycle.hpp"
 #endif
 #ifdef VULKAN_PHYSICAL
 #include "physical.hpp"
@@ -156,6 +157,13 @@ void run(int argc, char** argv) {
     struct Quit {
         ~Quit() { SDL_Quit(); }
     } quit;
+    cosmos::Lifecycle lifecycle;
+    if (!SDL_AddEventWatch(cosmos::Lifecycle::watch, &lifecycle))
+        throw std::runtime_error(SDL_GetError());
+    struct Watch {
+        cosmos::Lifecycle* state;
+        ~Watch() { SDL_RemoveEventWatch(cosmos::Lifecycle::watch, state); }
+    } watch{&lifecycle};
     const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
         SDL_CreateWindow("Pocket Cosmos", int(config.width), int(config.height),
                          SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE),
@@ -169,7 +177,6 @@ void run(int argc, char** argv) {
     const gpu::VulkanSurface surface{{names, count}, window.get(), create, destroy};
     config.vulkanSurface = &surface;
     config.shaderDirectory = shaderDirectory();
-    bool paused = false;
 #endif
 
     auto scene = model_viewer::orrery();
@@ -180,38 +187,13 @@ void run(int argc, char** argv) {
     render::Renderer<> renderer(scene);
     std::unique_ptr<gpu::Device> device; // Destroyed before the SDL window.
 #endif
-    for (unsigned drawn = 0; !frames || drawn < frames;) {
-#ifndef VULKAN_OFFSCREEN
-        SDL_Event event;
-        while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
-                return;
-#ifdef VULKAN_PHYSICAL
-            if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE)
-                return;
-            viewer.input(event, float(config.width) / float(config.height));
-#endif
-            if (event.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
-                device.reset();
-                paused = true;
-            }
-            if (event.type == SDL_EVENT_DID_ENTER_FOREGROUND)
-                paused = false;
-        }
-        int width = 0, height = 0;
-        if (!paused && !SDL_GetWindowSizeInPixels(window.get(), &width, &height))
-            throw std::runtime_error(SDL_GetError());
-        if (width <= 0 || height <= 0 || (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED)) {
-            SDL_Delay(20);
-            continue;
-        }
-        if (config.width != unsigned(width) || config.height != unsigned(height)) {
-            config.width = unsigned(width);
-            config.height = unsigned(height);
+    const auto submit = [&](unsigned width, unsigned height) {
+        if (config.width != width || config.height != height) {
+            config.width = width;
+            config.height = height;
             if (device)
                 device->resize(config.width, config.height);
         }
-#endif
         if (!device) {
 #ifdef VULKAN_PHYSICAL
             device = std::make_unique<gpu::Pipeline>(scene, config, viewer.quality());
@@ -235,6 +217,11 @@ void run(int argc, char** argv) {
 #endif
 #endif
         }
+#ifndef VULKAN_OFFSCREEN
+        // A pause may also have arrived while creating or resizing the device.
+        if (!lifecycle.current())
+            return false;
+#endif
 #ifdef VULKAN_PHYSICAL
         viewer.draw(*device, config);
 #else
@@ -245,8 +232,54 @@ void run(int argc, char** argv) {
                               .height = config.height});
         device->render(packet);
 #endif
-        ++drawn;
+        return true;
+    };
+#ifdef VULKAN_OFFSCREEN
+    for (unsigned drawn = 0; drawn < frames; ++drawn)
+        submit(config.width, config.height);
+#else
+    const auto release = [&] {
+        device.reset();
+#ifdef VULKAN_PHYSICAL
+        viewer.clearInput();
+#endif
+    };
+    for (unsigned drawn = 0; !frames || drawn < frames;) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+                return;
+#ifdef VULKAN_PHYSICAL
+            if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE)
+                return;
+            viewer.input(event, float(config.width) / float(config.height));
+#endif
+        }
+        const auto change = lifecycle.take();
+        if (change.stop)
+            return;
+        if (change.release)
+            release();
+        int width = 0, height = 0;
+        if (!change.pause && !SDL_GetWindowSizeInPixels(window.get(), &width, &height))
+            throw std::runtime_error(SDL_GetError());
+        if (width <= 0 || height <= 0 || (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED)) {
+            SDL_Delay(20);
+            continue;
+        }
+        try {
+            if (lifecycle.current() && submit(unsigned(width), unsigned(height))) {
+                lifecycle.submitted();
+                ++drawn;
+            }
+        } catch (const gpu::VulkanSurfaceLost& error) {
+            if (!lifecycle.retrySurface())
+                throw;
+            SDL_Log("Recreating Vulkan surface. %s", error.what());
+            release();
+        }
     }
+#endif
     if (argument < argc)
         device->capture(argv[argument]);
 }

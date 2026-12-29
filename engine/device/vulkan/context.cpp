@@ -13,6 +13,7 @@
 
 #include "context.hpp"
 #include "surface.hpp"
+#include "surface-transform.hpp"
 #include "../device.hpp"
 #include "../output.hpp"
 #include "../lost-device.hpp"
@@ -34,7 +35,8 @@ namespace engine::gpu::vk {
                        const Diagnostics* diagnostics) {
     if (result == VK_ERROR_DEVICE_LOST) {
         LostDevice lost;
-        lost.adapter = adapter;
+        if (adapter)
+            lost.adapter = adapter;
         lost.reason = "VK_ERROR_DEVICE_LOST";
         lost.meaning = "the Vulkan device stopped responding";
         lost.message = std::string(action) + " failed. Create a new device to continue";
@@ -53,6 +55,8 @@ namespace engine::gpu::vk {
     default: break;
     }
     auto message = std::string(action) + " failed (VkResult " + std::to_string(result) + "): " + reason;
+    if (result == VK_ERROR_SURFACE_LOST_KHR)
+        throw VulkanSurfaceLost(message);
     if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY)
         throw OutOfMemory(message);
     throw std::runtime_error(message);
@@ -130,6 +134,7 @@ int preference(VkPhysicalDeviceType type, const Config& config) {
 // display is in HDR mode. Only a native HWND identifies a monitor here.
 // Keep DXGI optional, including at link time. Never retain a host callback's user pointer.
 struct Context::Monitor {
+    SurfaceTransform transform;
     struct Reading {
         float peak = 0;
         const char* reason = "The host surface does not report an active HDR display";
@@ -265,6 +270,11 @@ void Context::createInstance(const Config& config) {
         surface = config.vulkanSurface->create(instance, config.vulkanSurface->user);
         if (!surface)
             throw std::runtime_error("Config::vulkanSurface could not create the window surface");
+#ifdef __ANDROID__
+        // Android platform headers are optional for callback-based hosts.
+        if (std::ranges::find(names, std::string_view{"VK_KHR_android_surface"}) != names.end())
+            monitor = std::make_unique<Monitor>();
+#endif
     }
 #ifdef _WIN32
     else if (config.window) {
@@ -596,6 +606,10 @@ bool Context::rebuild() {
         verify(vkCreateSemaphore(device, &semaphore, nullptr, &signal), "vkCreateSemaphore (present)");
         ready.push_back(signal);
     }
+#ifdef __ANDROID__
+    if (monitor)
+        monitor->transform.created(caps.currentTransform, info.preTransform);
+#endif
     dirty = false;
     return true;
 }
@@ -648,6 +662,12 @@ void Context::present(VkImage src, VkExtent2D extent) {
 
     if (diagnostics)
         diagnostics->inspect(); // Fail before acquiring a presentation image.
+    if (!dirty && monitor && monitor->transform.recheck()) {
+        VkSurfaceCapabilitiesKHR caps{};
+        verify(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical, surface, &caps),
+               "Recheck Vulkan surface orientation");
+        dirty = monitor->transform.changed(caps, drawable);
+    }
     // A surface may change while rendering. Retry acquisition once. A minimized or
     // rapidly changing window must not hold up the game loop indefinitely.
     for (unsigned attempt = 0;; ++attempt) {
@@ -666,7 +686,7 @@ void Context::present(VkImage src, VkExtent2D extent) {
             continue;
         }
         if (result == VK_SUBOPTIMAL_KHR)
-            dirty = true; // An image was acquired and must still be presented.
+            dirty = !monitor || monitor->transform.rebuild(result);
         else
             verify(result, "vkAcquireNextImageKHR");
         acquired = index;
@@ -737,7 +757,7 @@ void Context::submit() {
         if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)
             ++presented;
         if (result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR)
-            dirty = true;
+            dirty = dirty || !monitor || monitor->transform.rebuild(result);
         else
             verify(result, "vkQueuePresentKHR");
     }

@@ -359,7 +359,11 @@ class CloudWork {
         };
         const auto add = [&](const CloudFrame& f) { return list.add(grown(f)); };
         if (highs) highConstants = thin(s, frame);
-        Shared with{list.add(frame), add(cloud), list.add(lamp), highs ? list.add(highConstants) : 0u, lows, highs};
+        // Stamp, exposure history, dither and ray turns follow the same clock as cloudRay().
+        // Waiting for asynchronous pipelines or drawing a small panorama advances no rays.
+        auto rays = frame;
+        rays.clock.z = float(view.frames % 65536);
+        Shared with{list.add(rays), add(cloud), list.add(lamp), highs ? list.add(highConstants) : 0u, lows, highs};
         // Each weather is lit as if it was alone, so rays through it stay right while the picture goes over.
         for (std::uint32_t set = 0; set < 2 && lows; ++set) {
             auto& look = with.sets[set] = {with.shape, 0, CLOUD_SKYLIGHT, CLOUD_SHADOW, cloud.heaps.y};

@@ -15,7 +15,7 @@ constexpr auto readDepth = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 
 // Camera depth is both the fragment shader's input and the read-only
 // attachment that tests the far plane and the lightning geometry.
-Pass createOverlay(Context& ctx, VkSampleCountFlagBits samples) {
+Pass createOverlay(Context& ctx, VkSampleCountFlagBits samples, bool reversed) {
     const auto load = [&](VkFormat format) {
         return VkAttachmentDescription{0,
                                        format,
@@ -27,7 +27,8 @@ Pass createOverlay(Context& ctx, VkSampleCountFlagBits samples) {
                                        sampled,
                                        sampled};
     };
-    const VkAttachmentDescription attachments[]{load(hdr), load(hdr), load(depthFormat(ctx))};
+    const auto camera = depthFormat(ctx, {sampledDepthUsage, samples, reversed});
+    const VkAttachmentDescription attachments[]{load(hdr), load(hdr), load(camera)};
     const VkAttachmentReference colors[]{{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
                                          {1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}};
     const VkAttachmentReference depth{2, readDepth};
@@ -76,7 +77,7 @@ struct CloudLayer::State {
     State(Context& ctx, const Config& cfg, VkRenderPass scenePass, VkDescriptorSetLayout scene,
           VkSampleCountFlagBits samples, bool reversed, const Buffer& frames, const Buffer& over,
           VkSampler smooth)
-        : context(ctx), first(reversed ? 3 : 0), overlay(createOverlay(ctx, samples)) {
+        : context(ctx), first(reversed ? 3 : 0), overlay(createOverlay(ctx, samples, reversed)) {
         const auto d = ctx.device;
         pool = descriptorPool(d, 3, {{uniform, 6}, {filter, 3}, {texture, 9}, {storage, 1}});
         const auto bind = [&](Layer& layer, std::initializer_list<Slot> fields) {

@@ -36,7 +36,7 @@ class LightingStudio {
   public:
     static constexpr unsigned count = 32, bendCount = 9;
     LightingStudio(const std::filesystem::path& dir, gpu::Tracing tracing, bool debug = false,
-                   bool computeBend = false, gpu::Quality quality = {})
+                   bool computeBend = false, gpu::Quality quality = {}, bool software = false)
         : scene(assets::loadScene(dir / "studio.pack")),
           actor(animation::appendActor(scene, dir / "ribbon.rig")), compute(computeBend) {
         if (!player.bind(actor.rig) || !player.play(actor.rig.clip("bend"), false))
@@ -58,12 +58,18 @@ class LightingStudio {
                            .height = height,
                            .shaderDirectory = dir / "shaders",
                            .canvas = "#proof",
-                           .debug = debug};
+                           .debug = debug,
+                           .softwareAdapter = software};
         quality.shadowResolution = 512;
         quality.tracing = tracing;
         quality.computeBend = compute;
         pipe = std::make_unique<gpu::Pipeline>(scene, config, quality);
-        std::cout << (pipe->tracing() ? "DXR 1.1" : "Raster") << " on " << pipe->adapter() << '\n';
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+        constexpr auto rays = "Vulkan ray queries";
+#else
+        constexpr auto rays = "DXR 1.1";
+#endif
+        std::cout << (pipe->tracing() ? rays : "Raster") << " on " << pipe->adapter() << '\n';
     }
 #ifdef ENGINE_STUDIO_BENCHMARK
     const gpu::Pipeline& pipeline() const { return *pipe; }

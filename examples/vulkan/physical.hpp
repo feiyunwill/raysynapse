@@ -78,6 +78,12 @@ class Physical {
     }
 
 #ifndef VULKAN_OFFSCREEN
+    void clearInput() {
+        travel = 0;
+        finger = 0;
+        previous = 0;
+    }
+
     void input(const SDL_Event& event, float aspect) {
         if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
             switch (event.key.scancode) {
@@ -118,11 +124,8 @@ class Physical {
                 camera.adjustZoom(-event.tfinger.dy * 10.f);
         } else if (((event.type == SDL_EVENT_FINGER_UP || event.type == SDL_EVENT_FINGER_CANCELED) &&
                     finger == event.tfinger.fingerID) ||
-                   event.type == SDL_EVENT_WILL_ENTER_BACKGROUND ||
                    event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
-            travel = 0;
-            finger = 0;
-            previous = 0;
+            clearInput();
         }
     }
 #endif

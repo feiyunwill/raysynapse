@@ -2,64 +2,13 @@
 // A blue ordinary quad, a red square at full detail and a green triangle at a
 // coarse cut. A backend that keeps drawing the original mesh fails even when
 // both devices take the same fallback.
-#include "test-scene.hpp"
-
-#include <array>
+#include "cluster-panel.hpp"
 #include <cstdio>
-#include <cstring>
-#include <limits>
 
 namespace {
 namespace gpu = engine::gpu;
 namespace render = engine::render;
 namespace clusters = render::clusters;
-
-std::shared_ptr<clusters::Data> panel(bool tinted = true) {
-    auto data = std::make_shared<clusters::Data>();
-    constexpr glm::vec4 bounds{0, 0, 0, 1.42f};
-    data->head = {.origin = glm::vec3(-1),
-                  .step = .5f,
-                  .roots = 2,
-                  .depth = 1,
-                  .pages = 1,
-                  .clusters = 2,
-                  .triangles = 2};
-    data->records = {{.bounds = bounds, .sphere = bounds, .error = .05f, .count = clusters::GROUP | 1},
-                     {.bounds = bounds,
-                      .sphere = bounds,
-                      .error = (std::numeric_limits<float>::max)(),
-                      .count = clusters::GROUP | 1,
-                      .at = 1}};
-    data->words.resize(32);
-    const auto put = [&](unsigned slot, std::initializer_list<glm::uvec2> points,
-                         std::initializer_list<unsigned> triangles, unsigned tint) {
-        clusters::Cluster c{.bounds = bounds,
-                            .sphere = bounds,
-                            .error = slot ? .05f : 0.f,
-                            .size = unsigned(triangles.size()) | (unsigned(points.size()) << 16),
-                            .corner = unsigned(data->words.size()),
-                            .finer = slot ? 0u : clusters::NONE};
-        for (auto p : points)
-            data->words.insert(data->words.end(), {p.x | (p.y << 21), 2u << 10, 0u, 32767u, 0u, 0u,
-                                                   tinted ? tint : 0xffffffffu});
-        c.triangle = unsigned(data->words.size());
-        data->words.insert(data->words.end(), triangles);
-        std::memcpy(data->words.data() + 16 * slot, &c, sizeof(c));
-    };
-    put(0, {{0, 0}, {4, 0}, {4, 4}, {0, 4}}, {0x020100, 0x030200}, 0xff0000ffu);
-    put(1, {{0, 0}, {4, 0}, {2, 4}}, {0x020100}, 0xff00ff00u);
-    data->pages = {0, unsigned(data->words.size())};
-    clusters::check(*data);
-    return data;
-}
-
-struct Cut : render::ScenePolicy {
-    float error = 1;
-    void configure(unsigned, const render::Material&, render::DrawStyle& style) const {
-        style.clusters = error > 0 ? 0 : clusters::NONE;
-        style.clusterError = error;
-    }
-};
 
 void check(const gpu::Config& config, const std::filesystem::path& output, unsigned samples) {
     auto scene = gpu::test::receiverAndBlocker();
@@ -69,7 +18,7 @@ void check(const gpu::Config& config, const std::filesystem::path& output, unsig
     scene.materials = {{.name = "panel", .base = glm::vec4(1), .unlit = true}};
     for (auto& v : scene.vertices)
         v.color = {0, 0, 1, 1};
-    scene.clusters.meshes = {panel()};
+    scene.clusters.meshes = {gpu::test::clusterPanel()};
     scene.clusters.draws = {0};
     scene.updateWorld();
     gpu::Pipeline pipeline(scene, config,
@@ -89,7 +38,7 @@ void check(const gpu::Config& config, const std::filesystem::path& output, unsig
     const gpu::Lighting lighting{.clear = {0, 0, 0, 1}};
     const gpu::Effects effects{.feedback = 0, .reflections = 0, .shadows = true};
     const auto draw = [&](const char* name, float error) {
-        pipeline.draw(view, lighting, effects, Cut{.error = error});
+        pipeline.draw(view, lighting, effects, gpu::test::PanelCut{.error = error});
         pipeline.capture(output / (prefix + name + ".png"));
         const auto g = pipeline.virtualGeometry();
         if (g.technique != gpu::GeometryTechnique::clusters || g.draws != unsigned(error > 0) ||
@@ -143,7 +92,7 @@ void surfaces(const gpu::Config& config, const std::filesystem::path& output, un
     transform[3].x = .7f;
     scene.nodes.push_back({"window", -1, transform});
     scene.draws.push_back({2, 2, 0, 6, {-1, -1, 0}, {1, 1, 0}});
-    scene.clusters.meshes = {panel(false)};
+    scene.clusters.meshes = {gpu::test::clusterPanel(false)};
     scene.clusters.draws = {clusters::NONE, 0, 0};
     scene.updateWorld();
     gpu::Pipeline pipeline(scene, config,

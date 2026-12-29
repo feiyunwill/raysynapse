@@ -32,6 +32,11 @@ else()
         find_package(SDL3 3.2 CONFIG REQUIRED)
     endif()
     target_link_libraries(${player} PRIVATE SDL3::SDL3)
+    if(NOT ANDROID)
+        add_executable(vulkan-lifecycle-tests EXCLUDE_FROM_ALL lifecycle-tests.cpp)
+        target_compile_features(vulkan-lifecycle-tests PRIVATE cxx_std_23)
+        target_link_libraries(vulkan-lifecycle-tests PRIVATE SDL3::Headers)
+    endif()
     if(WIN32 AND TARGET SDL3::SDL3-shared)
         add_custom_command(TARGET ${player} POST_BUILD
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:SDL3::SDL3-shared>" "$<TARGET_FILE_DIR:${player}>"

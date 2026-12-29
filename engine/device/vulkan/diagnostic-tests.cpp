@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 // No Vulkan instance or real capture session is created.
-#include "diagnostics.hpp"
+#include "context.hpp"
+#include "depth-profile.hpp"
+#include "device-watch.hpp"
+#include "raster-switch.hpp"
+#include "surface.hpp"
+#include "surface-transform.hpp"
 #include "../capture-tool.hpp"
 #include "../lost-device.hpp"
 #include <bit>
@@ -15,6 +20,85 @@ using gpu::vk::Diagnostics;
 void require(bool ok, const char* text) {
     if (!ok)
         throw std::runtime_error(text);
+}
+
+void surfaceTransforms() {
+    using gpu::vk::SurfaceTransform;
+    constexpr auto identity = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    constexpr auto rotated = VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR;
+    constexpr auto suboptimal = VK_SUBOPTIMAL_KHR;
+    constexpr VkExtent2D drawable{1280, 720};
+    VkSurfaceCapabilitiesKHR caps{};
+    caps.currentTransform = rotated;
+    caps.currentExtent = drawable;
+    caps.supportedTransforms = identity | rotated;
+    caps.supportedUsageFlags = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+
+    SurfaceTransform transform;
+    require(transform.rebuild(suboptimal), "Desktop suboptimal no longer recreates the swapchain");
+    transform.created(identity, identity);
+    require(transform.rebuild(suboptimal), "Unrotated surface skipped a rebuild");
+    transform.created(rotated, rotated);
+    require(transform.rebuild(suboptimal), "Pre-rotated surface skipped a rebuild");
+    transform.created(rotated, identity);
+    for (auto present : {VK_SUCCESS, suboptimal}) {
+        require(!transform.rebuild(suboptimal) && !transform.rebuild(present) && transform.recheck(),
+                "Acquire notice lost before the next frame");
+        require(!transform.changed(caps, drawable) && !transform.recheck(),
+                "Unchanged compositor rotation caused a rebuild loop");
+    }
+    require(!transform.rebuild(suboptimal) && transform.rebuild(VK_ERROR_OUT_OF_DATE_KHR) &&
+                !transform.recheck(),
+            "SUBOPTIMAL masked an out-of-date swapchain");
+    require(!transform.rebuild(suboptimal) && transform.changed(caps, {720, 1280}),
+            "Rotation masked an extent change");
+    caps.currentTransform = VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR;
+    require(!transform.rebuild(suboptimal) && transform.changed(caps, drawable),
+            "A new transform with the same extent was ignored");
+    transform.created(caps.currentTransform, identity);
+    require(!transform.recheck() && !transform.rebuild(suboptimal) && !transform.changed(caps, drawable),
+            "Rebuilt swapchain did not remember its new orientation");
+    caps.supportedUsageFlags = 0;
+    require(!transform.rebuild(suboptimal) && transform.changed(caps, drawable),
+            "Surface lost blit support during rotation");
+}
+
+void depthProfiles() {
+    using namespace gpu::vk;
+    constexpr VkFormatFeatureFlags both =
+        VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    constexpr auto one = VK_SAMPLE_COUNT_1_BIT, four = VK_SAMPLE_COUNT_4_BIT;
+    const auto probe = [&](VkFormat format, VkImageUsageFlags usage) -> DepthSupport {
+        if (usage == VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)
+            return {VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT, one | four};
+        if (format == VK_FORMAT_D32_SFLOAT)
+            return {both, one};
+        return {both, one | four};
+    };
+    require(chooseDepth({.samples = four}, probe) == VK_FORMAT_D32_SFLOAT,
+            "An attachment-only camera unnecessarily required sampling");
+    require(chooseDepth({sampledDepthUsage, one}, probe) == VK_FORMAT_D32_SFLOAT,
+            "Did not prefer available D32 depth");
+    require(chooseDepth({sampledDepthUsage, four}, probe) == VK_FORMAT_X8_D24_UNORM_PACK32,
+            "Ignored exact sampled depth sample count or skipped D24");
+    require(chooseDepth({sampledDepthUsage, four, true}, probe) == VK_FORMAT_UNDEFINED,
+            "Silently reduced required D32 precision");
+    const auto limited = [&](VkFormat format, VkImageUsageFlags) -> DepthSupport {
+        if (format == VK_FORMAT_D32_SFLOAT)
+            return {VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT, four};
+        if (format == VK_FORMAT_X8_D24_UNORM_PACK32)
+            return {}; // Unsupported combined usage.
+        return {both, four};
+    };
+    require(chooseDepth({sampledDepthUsage, four}, limited) == VK_FORMAT_D16_UNORM,
+            "Sampled depth ignored missing optimal-tiling features");
+    constexpr auto copies = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    constexpr DepthProfile pages{sampledDepthUsage | copies, one, true};
+    require(!pages.accepts({both | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT, one}) &&
+                !pages.accepts({both | VK_FORMAT_FEATURE_TRANSFER_DST_BIT, one}) &&
+                pages.accepts(
+                    {both | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT, one}),
+            "Shadow pages need both copy directions but no ordinary linear sampler");
 }
 
 VkExtensionProperties extension(const char* name) {
@@ -132,6 +216,102 @@ void markers() {
     routes.close(VK_NULL_HANDLE);
 }
 
+// No Vulkan instance or graphics queue is needed. Inject real Vulkan
+// status codes where a resize, capture or readback first sees the loss.
+void deviceLoss() {
+    struct Device {
+        VkPhysicalDeviceProperties properties{};
+        Diagnostics diagnostics;
+        void describe(gpu::LostDevice& report) const { diagnostics.describe(report); }
+    } device;
+    std::snprintf(device.properties.deviceName, sizeof(device.properties.deviceName), "diagnostic GPU");
+    for (const char* action : {"vkDeviceWaitIdle (resize)", "vkMapMemory (capture)", "vkGetFenceStatus"}) {
+        gpu::vk::DeviceWatch watch(device);
+        require(!watch.stopped() && !watch.report(), "Device loss escaped its pipeline");
+        try {
+            watch.run([&] { gpu::vk::check(VK_ERROR_OUT_OF_DEVICE_MEMORY, action); });
+            throw std::logic_error("Allocation failure was swallowed");
+        } catch (const gpu::vk::OutOfMemory&) {
+        }
+        try {
+            watch.run([&] { gpu::vk::check(VK_ERROR_SURFACE_LOST_KHR, action); });
+            throw std::logic_error("Surface failure was swallowed");
+        } catch (const gpu::VulkanSurfaceLost&) {
+        }
+        require(!watch.stopped() && !watch.report(), "Non-device failure poisoned the pipeline");
+        device.diagnostics.begin();
+        device.diagnostics.pass(VK_NULL_HANDLE, "First frame");
+        device.diagnostics.submitted();
+        std::string first;
+        try {
+            watch.run([&] { gpu::vk::check(VK_ERROR_DEVICE_LOST, action); });
+            throw std::logic_error("Missing failure outside draw");
+        } catch (const gpu::DeviceLost& e) {
+            const auto& lost = e.report();
+            require(lost.adapter == device.properties.deviceName && lost.reason == "VK_ERROR_DEVICE_LOST" &&
+                        lost.message.find(action) != std::string::npos && !lost.located &&
+                        lost.waiting == std::vector<std::string>{"First frame"},
+                    "The first non-draw failure lost the device or submitted passes");
+            first = lost.json();
+        }
+        device.diagnostics.begin();
+        device.diagnostics.pass(VK_NULL_HANDLE, "Later operation");
+        device.diagnostics.submitted();
+        watch.simulate();
+        bool touched = false;
+        try {
+            watch.run([&] { touched = true; });
+            throw std::logic_error("A later call reached the stopped device");
+        } catch (const gpu::DeviceLost& e) {
+            require(!touched && e.report().json() == first, "A later call changed the first loss");
+        }
+        try {
+            watch.stop(gpu::DeviceLost(gpu::LostDevice{.reason = "another failure"}));
+        } catch (const gpu::DeviceLost& e) {
+            const auto saved = watch.report();
+            require(saved && saved->json() == first && e.report().json() == first,
+                    "Unwinding replaced the original failure");
+        }
+    }
+    // A report from Context::verify already has the right device and
+    // markers. Diagnostics for another call must not change its contents.
+    gpu::vk::DeviceWatch identified(device);
+    gpu::LostDevice original;
+    original.adapter = "GPU from vkGetFenceStatus";
+    original.reason = "VK_ERROR_DEVICE_LOST";
+    original.waiting = {"Original frame"};
+    try {
+        identified.run([&] { throw gpu::DeviceLost(original); });
+        throw std::logic_error("Lost an existing complete report");
+    } catch (const gpu::DeviceLost& e) {
+        const auto saved = identified.report();
+        require(saved && saved->json() == original.json() && e.report().json() == original.json(),
+                "The full report at the failure site must be preserved");
+    }
+    gpu::vk::DeviceWatch simulated(device);
+    simulated.simulate();
+    const auto saved = simulated.report();
+    require(saved && saved->meaning.find("simulated") != std::string::npos,
+            "The public loss simulation must also be persistent");
+}
+
+void surfaceLoss() {
+    for (const char* call : {"vkAcquireNextImageKHR", "vkQueuePresentKHR"}) {
+        try {
+            gpu::vk::check(VK_ERROR_SURFACE_LOST_KHR, call);
+            throw std::logic_error("Ignored Vulkan surface loss");
+        } catch (const gpu::VulkanSurfaceLost& e) {
+            require(std::string_view(e.what()).find(call) != std::string_view::npos,
+                    "Surface loss must name the failed call");
+        }
+    }
+    try {
+        gpu::vk::check(VK_ERROR_DEVICE_LOST, "vkQueueSubmit");
+        throw std::logic_error("Ignored a device loss");
+    } catch (const gpu::DeviceLost&) {
+    }
+}
+
 void capture() {
     for (unsigned count : {0u, 101u}) {
         try {
@@ -147,12 +327,66 @@ void capture() {
             require(!result && result.file.empty() && result.text.find("RenderDoc") != std::string::npos,
                     "No Vulkan capture session needs actionable guidance");
 }
+
+void rasterSwitch() {
+    using Reason = gpu::UpscaleReason;
+    gpu::vk::RasterSwitch raster;
+    gpu::upscaling::View view;
+    view.submitted = 2;
+    view.state.sceneSamples = 4;
+    view.state.historyFrames = 2;
+    unsigned builds = 0;
+    const auto refuse = [&] {
+        ++builds;
+        throw gpu::vk::OutOfMemory("test allocation");
+    };
+    for (int i = 0; i < 2; ++i) {
+        require(!raster.attempt(&view, {384, 256}, refuse), "Accepted a refused profile");
+        gpu::upscaling::abandoned(view);
+        const auto& s = view.state;
+        require(s.reason == Reason::memoryRefused && s.detail == "test allocation" && !s.preparing &&
+                    s.heldLastPicture && s.sceneSamples == 4 && s.historyFrames == 2 && builds == 1,
+                "Failed replacement lost the last picture or retried without an edit");
+    }
+    ++view.edits;
+    require(!raster.attempt(&view, {384, 256},
+                            [&] {
+                                ++builds;
+                                throw std::runtime_error("program");
+                            }) &&
+                view.state.reason == Reason::evaluationFailed && view.state.detail == "program" &&
+                builds == 2,
+            "Edited request did not retry after an allocation refusal");
+    require(raster.attempt(&view, {512, 288}, [&] { ++builds; }) && builds == 3,
+            "Resizing did not retry the rejected profile");
+    for (const auto code : {VK_ERROR_DEVICE_LOST, VK_ERROR_SURFACE_LOST_KHR}) {
+        bool propagated = false;
+        try {
+            raster.attempt(&view, {512, 288}, [&] { gpu::vk::fail(code, "switch", nullptr); });
+        } catch (const gpu::DeviceLost&) {
+            propagated = code == VK_ERROR_DEVICE_LOST;
+        } catch (const gpu::VulkanSurfaceLost&) {
+            propagated = code == VK_ERROR_SURFACE_LOST_KHR;
+        }
+        require(propagated, "An optional raster switch suppressed device or surface loss");
+    }
+    try {
+        raster.attempt(nullptr, {384, 256}, refuse);
+        throw std::logic_error("Required switches must report allocation failures");
+    } catch (const gpu::vk::OutOfMemory&) {
+    }
+}
 } // namespace
 
 int main() try {
+    surfaceTransforms();
+    depthProfiles();
     messages();
     features();
     markers();
+    surfaceLoss();
+    deviceLoss();
+    rasterSwitch();
     capture();
     std::puts("Vulkan diagnostic controls passed without a graphics device");
     return 0;

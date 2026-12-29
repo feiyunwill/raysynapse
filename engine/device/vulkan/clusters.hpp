@@ -56,6 +56,7 @@ class ClusterDraw {
         bool lobes, layer = false;
         const SceneCopy::Camera* copy = nullptr;
         std::span<const uint8_t> seeing{};
+        bool upscale = false;
     };
     // Draw the representatives of clustered objects. The caller still
     // draws the returned list with its ordinary instance and vertex streams.
