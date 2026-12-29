@@ -131,6 +131,16 @@ The Windows [recipe suite](../examples/starter/recipes.test.mjs) passed all 66 r
 
 The unpaced native harness could also change the reconstruction mode again before the camera programs finished compiling. Two isolated runs reported this wait and required three redraws each. The complete run required two. The harness now services pending draws on the same simulation tick, bounded by 600 attempts and ten seconds. Quality, Off and the corrected request must each complete. The last picture used built-in FSR 3.1 at 853 × 480 into 1280 × 720.
 
+### Browser coverage and remaining failure
+
+29 December 2026 · Emscripten 7.0.5 · Chromium · NVIDIA Lovelace
+
+All 66 recipe translation units compiled separately with Slang on both Windows and Emscripten. Both compiler checks rejected the negative control. On hardware WebGPU, seven moving frames per skin layout matched the CPU reference exactly for paired and compact weights with direct output, shared full precision with separate output, and shared full precision with fixed rest and direct output.
+
+The browser hardware run passed 62 recipes before `upscaling` failed. It drew Off during the Quality request and never recorded the required recovery picture. A diagnostic replay held the simulation at the first Quality request and yielded to the browser between draws. After 600 draws the view still reported pending preparation at tick 2. The shader group was present on the server. The captured status cannot distinguish a pending shader fetch, bridge, camera or FSR setup. Record each stage separately before changing the runtime or deadline. Browser upscaling and the rest of that run remain unqualified. The Windows result above applies only to Windows.
+
+The Windows-hosted browser site rebuild passed the licence checks for all six hosted games. Only Physics Yard included Jolt. The site and manual checks passed 31 of 32 tests. District's `game.data` measured 10,591,683 bytes in the default fast texture mode, 105,923 bytes above the 10 MiB download limit. The limit still applies. This run did not isolate the change responsible for the excess.
+
 ### One hour of streaming
 
 29 December 2026 · RTX 4090, D3D12 Release with the debug layer · [Run the recovery workload](../engine/device/d3d12/README.md#request-a-controlled-loss)

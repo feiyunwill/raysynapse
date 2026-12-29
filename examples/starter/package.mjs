@@ -125,8 +125,13 @@ const PARTS = [
     see: 'https://github.com/harfbuzz/harfbuzz/blob/main/COPYING' },
   { name: 'SheenBidi', terms: 'Apache-2.0', file: 'SheenBidi.txt', absent: (at) => !existsSync(at.fetched('sheenbidi')), from: (at) => join(at.fetched('sheenbidi'), 'LICENSE'),
     see: 'https://github.com/Tehreer/SheenBidi/blob/master/LICENSE' },
-  // Only a build with the physics module fetches it.
-  { name: 'Jolt Physics', terms: 'MIT', file: 'JoltPhysics.txt', absent: (at) => !existsSync(at.fetched('jolt')), from: (at) => join(at.fetched('jolt'), 'LICENSE'),
+  // A shared dependency folder can exist even when physics is off.
+  // A parent project can also enable the module outside the cache.
+  { name: 'Jolt Physics', terms: 'MIT', file: 'JoltPhysics.txt',
+    absent: (at) => !['engine/physics', 'renderer/physics'].some((folder) => existsSync(join(at.build, folder))) &&
+      (/^ENGINE_BUILD_PHYSICS:[^=]*=(?:OFF|FALSE|NO|0)\s*$/im.test(at.cache) ||
+        (!/^ENGINE_BUILD_PHYSICS:[^=]*=(?:ON|TRUE|YES|1)\s*$/im.test(at.cache) && !existsSync(at.fetched('jolt')))),
+    from: (at) => join(at.fetched('jolt'), 'LICENSE'),
     see: 'https://github.com/jrouwe/JoltPhysics/blob/v5.7.0/LICENSE' },
   // Its changed sources are part of the navigation module.
   { name: 'Recast Navigation, changed', terms: 'Zlib', file: 'Recast.txt', absent: (at) => !['engine/navigation', 'renderer/navigation'].some((folder) => existsSync(join(at.build, folder))),
@@ -192,7 +197,12 @@ export function writeNotices(folder, { project, title, web, renderer = resolve(i
     || join(build, `_deps/${name}-src`);
   mkdirSync(out, { recursive: true });
   const lines = [], missing = [];
-  for (const part of PARTS.filter((part) => (!part.web || web) && (!part.windows || !web) && !part.absent?.({ cache, build, fetched, web }))) {
+  const active = PARTS.filter((part) => (!part.web || web) && (!part.windows || !web) && !part.absent?.({ cache, build, fetched, web }));
+  // The site can stage two different builds into the same folder. Only
+  // remove files in the renderer's own list, preserving project licences.
+  const files = new Set(active.map((part) => part.file));
+  for (const part of PARTS) if (!files.has(part.file)) rmSync(join(out, part.file), { force: true });
+  for (const part of active) {
     let text = null;
     try {
       const source = part.from({ renderer, build, emscripten, fetched });
