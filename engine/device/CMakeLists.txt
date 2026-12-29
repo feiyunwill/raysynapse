@@ -111,6 +111,10 @@ set_property(TARGET engine-skinning-shaders PROPERTY FILES "${skin}")
 engine_shader(cull "${dir}" cull "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cull.slang" cullMain compute)
 add_custom_target(engine-culling-shaders DEPENDS "${cull}")
 set_property(TARGET engine-culling-shaders PROPERTY FILES "${cull}")
+if(TARGET engine-pipeline-cache-proof)
+    # The proof builds both a forward PSO and a compute PSO even in a targeted build.
+    add_dependencies(engine-pipeline-cache-proof engine-forward-shaders engine-culling-shaders)
+endif()
 set(advanced "${CMAKE_CURRENT_SOURCE_DIR}/shaders/transport.slang")
 # The farthest depth of ever larger squares, for the two after it, and Quality::occlusionCulling.
 set(pyramidSource "${CMAKE_CURRENT_SOURCE_DIR}/shaders/depth-pyramid.slang")
@@ -391,28 +395,38 @@ set_property(TARGET engine-atmosphere-shaders PROPERTY FILES "${sky}")
 
 # Output pass: automatic exposure and HDR display. The resolve writes linear
 # colour for it instead of display codes. Staged only by engine_stage_output.
+# The four atmosphere linear resolves stay in their own target so games without
+# engine_stage_atmosphere neither compile nor ship them; engine-output-shaders
+# keeps the full list for top-level builds and callers that inspect it directly.
 set(output "${CMAKE_CURRENT_SOURCE_DIR}/shaders/output.slang")
 engine_shader(meter "${dir}" output-meter "${output}" meterScene compute -DMETER=1)
 engine_shader(adapt "${dir}" output-adapt "${output}" adaptExposure compute -DADAPT=1)
 engine_shader(outputVS "${dir}" output-vs "${output}" vsOutput vertex -DDISPLAY=1)
 engine_shader(outputPS "${dir}" output-ps "${output}" psOutput fragment -DDISPLAY=1)
 set(outputs "${meter}" "${adapt}" "${outputVS}" "${outputPS}")
+set(outputAtmosphere)
 foreach(profile IN ITEMS physical atmosphere)
     set(flags -DPHOTOMETRIC=1 -DLINEAR_OUTPUT=1)
+    set(bucket outputs)
     if(profile STREQUAL "atmosphere")
         list(APPEND flags -DATMOSPHERE=1)
+        set(bucket outputAtmosphere)
     endif()
     engine_shader(one "${dir}" ${profile}-linear-resolve-ps "${resolve}" psResolve fragment ${flags})
     engine_shader(four "${dir}" ${profile}-linear-resolve4-ps "${resolve}" psResolve fragment ${flags} -DFOUR_SAMPLES=1)
-    list(APPEND outputs "${one}" "${four}")
+    list(APPEND ${bucket} "${one}" "${four}")
     engine_shader(temporal "${dir}" ${profile}-temporal-linear-resolve-ps "${resolve}" psResolve fragment
                   ${flags} -DRECONSTRUCTION=1)
     engine_shader(temporal4 "${dir}" ${profile}-temporal-linear-resolve4-ps "${resolve}" psResolve fragment
                   ${flags} -DRECONSTRUCTION=1 -DFOUR_SAMPLES=1)
-    list(APPEND outputs "${temporal}" "${temporal4}")
+    list(APPEND ${bucket} "${temporal}" "${temporal4}")
 endforeach()
-add_custom_target(engine-output-shaders DEPENDS ${outputs})
-set_property(TARGET engine-output-shaders PROPERTY FILES "${outputs}")
+add_custom_target(engine-output-physical-shaders DEPENDS ${outputs})
+set_property(TARGET engine-output-physical-shaders PROPERTY FILES "${outputs}")
+add_custom_target(engine-output-atmosphere-shaders DEPENDS ${outputAtmosphere})
+set_property(TARGET engine-output-atmosphere-shaders PROPERTY FILES "${outputAtmosphere}")
+add_custom_target(engine-output-shaders DEPENDS ${outputs} ${outputAtmosphere})
+set_property(TARGET engine-output-shaders PROPERTY FILES "${outputs};${outputAtmosphere}")
 # Bloom pyramid of the output pass. Staged only by engine_stage_bloom.
 set(bloom "${CMAKE_CURRENT_SOURCE_DIR}/shaders/bloom.slang")
 engine_shader(bloomDown "${dir}" bloom-down "${bloom}" bloomDown compute)

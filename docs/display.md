@@ -266,6 +266,7 @@ A host that never calls these functions keeps the original path and never loads 
 - **Every view draws again.** Each `renderTo` repeats the directional light pass, the scene and the resolve. A 480 × 720 view of one character is [a small part of a frame](progress.md#show-a-live-view-in-the-hud). Shrink or refresh larger views less often first. [FramePacer and scaledTarget](../engine/device/pacing.hpp) help choose a size.
 - **First use.** The first `setTargets` loads the HUD program and allocates the images, so call it while loading. On Windows each changed set waits for the GPU.
 - **HUD.** Consecutive calls with the same source share one draw. A quad uploads 96 bytes a frame. `displayStats()` reports the last frame.
+- **Output pass shaders.** A target needs both `engine_stage_output` and `engine_stage_atmosphere` to stage the four atmosphere linear resolve programs. Call them in either order. Earlier files can remain in native build folders. Stage packages into dedicated folders to avoid shipping unused programs.
 - **Spotlight shadows.** A 512 px page is 1 MiB of depth. A reserved pool gives every view a larger surface shader, even with no light chosen, so leave `shadowPages` at zero unless you need it. On Direct3D 12 it can [save time](progress.md#what-the-shadows-of-lamps-cost).
 
 <a id="memory-and-speed"></a>
