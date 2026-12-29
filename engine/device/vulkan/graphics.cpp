@@ -224,7 +224,7 @@ Program graphics(VkDevice d, const Graphics& g) {
         color.colorWriteMask = VK_COLOR_COMPONENT_R_BIT;
         color.srcColorBlendFactor = color.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
     }
-    std::array colors{color, color};
+    std::array colors{color, color, color, color};
     if (g.thin) {
         // The silhouette blends radiance but owns depth and motion.
         // The second single-sample coverage band accumulates in motion W.
@@ -248,7 +248,7 @@ Program graphics(VkDevice d, const Graphics& g) {
     } else if (g.dual && g.blended)
         colors[1].colorWriteMask = 0;
     VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    blend.attachmentCount = g.depthOnly ? 0 : g.dual ? 2 : 1;
+    blend.attachmentCount = g.depthOnly ? 0 : g.scatterSurface ? 4 : g.dual ? 2 : 1;
     blend.pAttachments = colors.data();
     constexpr VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
                                          VK_DYNAMIC_STATE_STENCIL_REFERENCE};

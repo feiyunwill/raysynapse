@@ -8,7 +8,7 @@ import {parseArgs} from 'node:util';
 
 const profiles = ['compare', 'pipeline', 'state', 'pages', 'sky', 'output', 'deformation', 'occlusion',
   'streaming', 'temporal', 'debug', 'outline', 'baked', 'diffuse', 'reflections', 'hidden', 'planar',
-  'light-points', 'fog', 'volumes', 'thin', 'material'];
+  'light-points', 'fog', 'volumes', 'thin', 'material', 'terrain', 'lobes', 'scatter', 'behind'];
 const usage = `node tests/vulkan-run.mjs <vulkan-device-dir> <new-output-dir> [--d3d12 <device-dir>]
   [--only <profile>] [--window] [--timing] [--software] [--json]
 Profiles include ${profiles.join(', ')}.

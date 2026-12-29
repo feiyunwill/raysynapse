@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: MIT
+// The material moves in mesh space. Its pixel shader samples the live
+// wall beyond it, or shows the measured distance to that wall in red.
+void materialVertex(MaterialVertexInput i, inout MaterialVertex v) {
+    v.position.x+=i.parameters.w;
+}
+
+void materialSurface(MaterialInput i, inout MaterialSurface s) {
+    s.color=0.;
+}
+
+float3 materialColor(MaterialInput i, MaterialSurface s, float3 view, float3 lit) {
+    if(i.parameters.x==1.) return behind(float2(.25,0.)).color;
+    if(i.parameters.x==2.) return behindAlong(float3(1.,0.,-1.),2.).color;
+    if(i.parameters.x==3.) {
+        Behind seen=behind();
+        return seen.distance==BEHIND_FAR ? float3(0.,0.,1.) : float3(seen.distance,seen.depth,0.);
+    }
+    return behind().color;
+}

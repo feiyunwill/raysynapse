@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "geometry.hpp"
+#include "lobes.hpp"
 #include "../transcode.hpp"
 #include <algorithm>
 #include <bit>
@@ -20,6 +21,7 @@ Geometry::Geometry(Context& context, render::Scene& scene, const Geometry* previ
             throw std::invalid_argument("A scene can only grow under its device");
         skin.rebind();
         pictures = previous->pictures;
+        terrain = previous->terrain;
     }
     if (draws.size() > context.properties.limits.maxStorageBufferRange / sizeof(render::Instance) ||
         scene.materials.size() > UINT32_MAX / 3 || scene.indices.size() > UINT32_MAX ||
@@ -157,6 +159,8 @@ SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& scene, 
     }
     storage.uploaded = bytes;
     next->textures = old.textures.edit(ctx, scene, config, edit.textures, storage.uploaded);
+    if (quality.lobes)
+        next->lobes = std::make_shared<LobeMaps>(ctx, scene, next->textures, config, old.lobes.get());
     next->original = next->bind(ctx, nullptr, config);
     if (bytes) {
         uploads = Buffer(ctx, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);

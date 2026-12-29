@@ -47,7 +47,9 @@ ReflectionPass::ReflectionPass(Context& ctx, const Config& config, const Quality
     : device(ctx.device), sceneSet(scene), linear(clamp), blank(empty), scenePass(renderPass),
       depthFormat(depthType),
       samples(quality.sceneSamples == 4 ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT),
-      reversed(quality.reversedDepth), sampledDepth(quality.ambientOcclusion || quality.volumes),
+      reversed(quality.reversedDepth),
+      sampledDepth(quality.ambientOcclusion || quality.volumes || quality.lobes ||
+                   !detail::seeingShaders(config.shaderDirectory, quality).empty()),
       mirrored(quality.reflectionTechnique == ReflectionTechnique::automatic &&
                !quality.reflectionPlanes.empty()),
       surfaceFrame(ctx, sizeof(detail::Constants), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT),

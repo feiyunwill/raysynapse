@@ -59,6 +59,8 @@ struct MemoryTypes {
     }
 };
 
+} // namespace
+
 VkFormat imageFormat(render::Format format) {
     using F = render::Format;
     switch (format) {
@@ -93,6 +95,7 @@ bool filterable(const Context& context, VkFormat format) {
                                             VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
     return (properties.optimalTilingFeatures & needed) == needed;
 }
+namespace {
 bool filterable(const Context& context, render::Format format) {
     return filterable(context, imageFormat(format));
 }

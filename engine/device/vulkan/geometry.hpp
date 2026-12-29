@@ -2,11 +2,13 @@
 #pragma once
 #include "graphics.hpp"
 #include "pictures.hpp"
+#include "terrain.hpp"
 #include "deform.hpp"
 #include "../transport.hpp"
 #include "../map-set.hpp"
 
 namespace engine::gpu::vk {
+class LobeMaps;
 struct Geometry {
     detail::SkinUpload skin;
     std::unique_ptr<Deform> deformation;
@@ -15,6 +17,8 @@ struct Geometry {
     std::vector<uint8_t> twoSided;
     const render::Scene& source; // Pipeline material routing can change between draws.
     std::shared_ptr<Pictures> pictures;
+    std::shared_ptr<TerrainLayers> terrain;
+    std::shared_ptr<LobeMaps> lobes;
     Buffer vertices, indices, instances, baked;
     size_t vertexBytes{}, indexBytes{}, bakedBytes{};
     TextureSet textures;

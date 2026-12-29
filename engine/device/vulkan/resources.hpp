@@ -87,6 +87,8 @@ struct Image {
 };
 
 [[nodiscard]] render::CompressionSupport support(const Context&);
+[[nodiscard]] VkFormat imageFormat(render::Format);
+[[nodiscard]] bool filterable(const Context&, VkFormat);
 
 // Contiguous uncompressed LUT or panorama, coarsest level last.
 [[nodiscard]] Image uploadedImage(Context&, VkExtent2D, uint32_t mips, VkFormat, std::span<const std::byte>);

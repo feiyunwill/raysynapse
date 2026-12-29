@@ -160,7 +160,8 @@ struct OutputPass::State {
         edges = sampler(d, VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT);
         window = colorPass(d, VK_FORMAT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         target = colorPass(d, VK_FORMAT_UNDEFINED, sampled);
-        linear = colorPass(d, VK_FORMAT_UNDEFINED, sampled, hdr, true);
+        linear = colorPass(d, VK_FORMAT_UNDEFINED, sampled, hdr, true, VK_SAMPLE_COUNT_1_BIT, false, false,
+                           false, false, {.reused = quality.lobes && quality.screenReflections});
         viewBindings = descriptorLayout(d, {{0, storage, fragment}});
         computeBindings = descriptorLayout(
             d, {{0, uniform, compute}, {1, texture, compute}, {2, storage, compute}, {3, storage, compute}});

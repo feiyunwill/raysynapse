@@ -35,6 +35,7 @@ class TransportPasses {
     [[nodiscard]] std::optional<ExposureReading> reading(unsigned view) const;
     [[nodiscard]] LightPointState points() const;
     [[nodiscard]] uint64_t pointBytes() const;
+    [[nodiscard]] ScatterMode scatterMode() const noexcept;
     [[nodiscard]] unsigned volumeLayer() const noexcept;
     [[nodiscard]] uint64_t volumeBytes() const noexcept;
     [[nodiscard]] bool contactShadows() const;

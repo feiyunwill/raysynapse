@@ -82,6 +82,7 @@ struct Graphics {
     bool volumeMarch = false;
     uint32_t cameraParts = 0; // Zero leaves the fragment shader's default mask unchanged.
     bool thin = false, splitCoverage = false;
+    bool scatterSurface = false; // Also keep incident diffuse light and pigment.
 };
 Program graphics(VkDevice device, const Graphics& g);
 Program computePipeline(VkDevice, VkPipelineLayout, VkShaderModule);

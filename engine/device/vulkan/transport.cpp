@@ -4,6 +4,7 @@
 #include "pages.hpp"
 #include "visibility.hpp"
 #include "thin.hpp"
+#include "lobes.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
 #include "../../materials/environment.hpp"
@@ -28,10 +29,6 @@ void checkVulkan(const render::Scene& scene, const Quality& q) {
         unavailable("Quality::openSky");
     if (q.weather)
         unavailable("Quality::weather");
-    if (std::ranges::find(q.shaders, terrainLayersShader) != q.shaders.end())
-        unavailable("terrain layers");
-    if (q.lobes || q.scatterBlur)
-        unavailable("Quality::lobes");
     if (q.indirectSurfaces)
         unavailable("indirect surfaces");
     if (q.upscale)
@@ -99,9 +96,18 @@ struct Pipeline::Impl {
         vkGetPhysicalDeviceProperties2(context.physical, &props);
         limits = {max.maxMemoryAllocationSize, context.properties.limits.maxStorageBufferRange,
                   context.properties.limits.maxImageDimension2D};
+        if (quality.lobes) {
+            // Reserve all three defaults before the geometry uploads its texture set.
+            (void)render::bindMaterials(scene);
+            (void)render::bindLobeMaps(scene);
+        }
         geometry = std::make_unique<vk::Geometry>(context, scene, config, quality.bakedLight);
+        if (quality.lobes)
+            geometry->lobes = std::make_shared<vk::LobeMaps>(context, scene, geometry->textures, config);
         if (!quality.hostPictures.empty())
             geometry->pictures = std::make_shared<vk::Pictures>(context, quality.hostPictures);
+        if (std::ranges::find(quality.shaders, terrainLayersShader) != quality.shaders.end())
+            geometry->terrain = std::make_shared<vk::TerrainLayers>(context, geometry->pictures.get());
         if (quality.skinning || quality.computeBend)
             geometry->deformation =
                 std::make_unique<vk::Deform>(context, config, quality, scene, geometry->skin);
@@ -133,8 +139,6 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
           checkVulkan(scene, quality);
           detail::checkPicturesRead(config.shaderDirectory, quality);
           (void)detail::movingShaders(config.shaderDirectory, quality);
-          if (!detail::seeingShaders(config.shaderDirectory, quality).empty())
-              unavailable("material shaders that sample behind the surface");
           return std::make_unique<Impl>(scene, config, quality);
       }()),
       renderer(scene), width(config.width), height(config.height),
@@ -156,6 +160,7 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
     solidWidths = impl_->thin.draws.solidFallback;
     radialWidths = impl_->thin.draws.radialCoverage;
     stripWidths = impl_->thin.enabled;
+    lobedHosts = detail::lobedShaders(config.shaderDirectory, quality);
     initShadows(scene, quality);
     // Profile replacements outlive the caller's span.
     impl_->quality.reflectionPlanes = planes;
@@ -202,7 +207,8 @@ double Pipeline::graphicsBytes() const {
     return double(memory().bytes);
 }
 bool Pipeline::coatMapsLimited() const noexcept {
-    return false;
+    const auto& maps = impl_->geometry->lobes;
+    return maps && maps->coatMapsLimited;
 }
 unsigned Pipeline::compiling() const noexcept {
     return 0;
@@ -396,6 +402,7 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     activeDiffuse = !packet.diffuseOffset ? DiffuseTechnique::off
                     : packet.diffuseField ? DiffuseTechnique::probes
                                           : DiffuseTechnique::surface;
+    activeScatter = impl_->passes->scatterMode();
     activePoints = impl_->passes->points();
     activeDiffuseBytes = packet.diffuseOffset && packet.diffuseField && !packet.diffuseReuse
                              ? detail::probeSnapshotBytes(packet.diffuseCells)
@@ -495,12 +502,14 @@ bool Pipeline::resizePages(unsigned count, unsigned size, bool optional) {
 bool Pipeline::pollField(uint64_t, std::span<glm::vec4>) {
     unavailable("field readback");
 }
-std::uint64_t Pipeline::layTerrain(unsigned, unsigned, const detail::TerrainPack&) {
-    unavailable("terrain layers");
+std::uint64_t Pipeline::layTerrain(unsigned material, unsigned slot, const detail::TerrainPack& pack) {
+    impl_->require();
+    return impl_->geometry->terrain->place(material, slot, pack);
 }
-std::uint64_t Pipeline::paintTerrain(unsigned, uint32_t, uint32_t, uint32_t, uint32_t,
-                                     std::span<const uint8_t>) {
-    unavailable("terrain layers");
+std::uint64_t Pipeline::paintTerrain(unsigned slot, uint32_t x, uint32_t y, uint32_t widthInCells,
+                                     uint32_t heightInCells, std::span<const uint8_t> pixels) {
+    impl_->require();
+    return impl_->geometry->terrain->paint(slot, x, y, widthInCells, heightInCells, pixels);
 }
 void Pipeline::paintPicture(unsigned id, const PictureRect& r, std::span<const uint8_t> pixels,
                             unsigned stride) {

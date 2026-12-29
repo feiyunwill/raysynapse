@@ -200,7 +200,7 @@ bool Pages::changed() const {
     return !state->changes.empty();
 }
 void Pages::encode(VkCommandBuffer cmd, const render::FramePacket<1>&, const detail::Constants& frame,
-                   const Geometry& geometry) {
+                   const Geometry& geometry, bool lobes) {
     auto& p = *state;
     if (p.changes.empty())
         return;
@@ -236,7 +236,7 @@ void Pages::encode(VkCommandBuffer cmd, const render::FramePacket<1>&, const det
             render::encodeInstances(
                 ranges, ids, geometry.runs,
                 [&](unsigned, unsigned material) {
-                    p.programs.bind(cmd, p.layout, geometry, material);
+                    p.programs.bind(cmd, p.layout, geometry, material, lobes);
                     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, 1, 1,
                                             &materials.at(material), 0, nullptr);
                 },

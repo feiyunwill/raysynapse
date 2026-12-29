@@ -96,10 +96,18 @@ float3 spread(Texture2D<float4> image,float2 position,float4 centre,uint profile
 // next texel to the right and below counts, so that the sampler does not blend two copies of either.
 float4 psHalve(float4 position : SV_Position) : SV_Target0 {
     int2 p=2*int2(position.xy);
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    // A Vulkan image fetch outside the last quad need not return zero.
+    uint w,h;
+    light.GetDimensions(w,h);
+#endif
     float4 sum=0;
     float count=0, least=1e9, most=0;
     [unroll] for(int k=0;k<9;++k) {
         int2 q=int2(k%3,k/3);
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+        if(any(p+q>=int2(w,h))) continue;
+#endif
         float4 l=light.Load(int3(p+q,0));
         if(l.a>0) {
             least=min(least,l.a);

@@ -228,6 +228,127 @@ function thinGeometry(load) {
   }
 }
 
+function terrain(load) {
+  for (const samples of [1, 4]) {
+    const get = name => load(`terrain-${samples}-${name}`);
+    const plain = get('default'), layers = get('layers'), paint = get('paint'), replaced = get('replaced');
+    compare(paint, get('rejected'), 0);
+    compare(layers, get('restored'), 0);
+    const patch = (image, x, y, mask) => {
+      const start = 4 * (y * image.width + x);
+      const rgb = image.data.subarray(start, start + 3);
+      if (mask.some((bright, i) => bright ? rgb[i] < 130 : rgb[i] > 80))
+        throw new Error(`${image.path} unexpected terrain at (${x},${y}): ${rgb.join(',')}`);
+    };
+    patch(plain, 20, 128, [1, 1, 1]);
+    patch(plain, 230, 128, [1, 1, 1]);
+    patch(layers, 20, 128, [1, 0, 0]);
+    patch(layers, 60, 128, [0, 1, 0]);
+    patch(layers, 108, 128, [0, 0, 1]);
+    patch(layers, 158, 128, [1, 1, 0]);
+    patch(paint, 84, 128, [0, 0, 1]);
+    patch(paint, 132, 128, [0, 1, 0]);
+    patch(replaced, 20, 128, [1, 0, 1]);
+    patch(layers, 230, 128, [0, 1, 1]);
+    if (samples === 4)
+      checkPixel(layers, 288, 128, [188, 0, sdr(.5), 255], 'independent host picture');
+    for (const image of [paint, replaced])
+      for (let y = 0; y < image.height; ++y) {
+        const start = 4 * (y * image.width + 192), end = 4 * ((y + 1) * image.width);
+        if (!layers.data.subarray(start, end).equals(image.data.subarray(start, end)))
+          throw new Error(`${image.path} changed the neighboring material on row ${y}`);
+      }
+  }
+}
+
+function lobes(load) {
+  for (const samples of [1, 4]) {
+    const get = name => load(`lobe-${samples}-${name}`);
+    const value = (image, x, channel = 0) => image.data[4 * (128 * image.width + x) + channel];
+    const off = get('packed-off'), on = get('packed-on');
+    compare(off, get('packed-restored'), 0);
+    compare(off, get('independent-off'), 0);
+    compare(off, get('independent-restored'), 0);
+    compare(on, get('independent-on'), 2);
+    // The sheen map is red. The specular tint on the second card is blue.
+    if (value(on, 124) - value(on, 124, 1) < 15 || value(on, 124) - value(off, 124) < 10)
+      throw new Error(`${on.path} red sheen absent on the left`);
+    if (value(on, 242, 2) - value(on, 242) < 20 || value(off, 242) - value(on, 242) < 10)
+      throw new Error(`${on.path} blue specular tint absent on the right`);
+    const plain = get('plain'), coat = get('coat');
+    // Equal distances to the highlight. Only the left half carries coat.
+    if (Math.abs(value(plain, 159) - value(plain, 224)) > 2 || value(coat, 159) - value(coat, 224) < 15)
+      throw new Error(`${coat.path} expected only the mapped half to carry the coat`);
+    const pane = get('pane');
+    compare(pane, get('red'), 0);
+    checkPixel(get('wall'), 192, 128, [188, 0, 0, 255], 'red wall');
+    checkPixel(get('opaque'), 192, 128, [0, 0, 0, 255], 'opaque control');
+    checkPixel(pane, 192, 128, [sdr(.96), 0, 0, 255], 'transmitted red');
+    checkPixel(get('green'), 192, 128, [0, sdr(.96), 0, 255], 'transmitted green');
+  }
+}
+
+function scattering(load) {
+  for (const samples of [1, 4]) {
+    const get = name => load(`scatter-${samples}-${name}`);
+    const edge = get('edge'), blur = get('blur'), moved = get('moved');
+    compare(get('stock'), get('off'), 0);
+    compare(edge, get('fallback'), 0);
+    compare(blur, get('restored'), 0);
+    const movedEdge = get('moved-edge'), movedStock = get('moved-stock');
+    if (samples === 1) compare(edge, get('independent'), 2);
+    // The projected shadow is centred at x=171. The wall scatters red
+    // over a longer distance than blue, visibly softening the border.
+    let red = 0, blue = 0;
+    for (let y = 110; y < 158; ++y)
+      for (let x = 132; x < 203; ++x) {
+        const i = 4 * (y * blur.width + x);
+        if (Math.abs(blur.data[i] - edge.data[i]) > 4) ++red;
+        if (Math.abs(blur.data[i + 2] - edge.data[i + 2]) > 4) ++blue;
+      }
+    if (red < 100 || red < blue + 50)
+      throw new Error(`${blur.path} expected stronger red diffusion, got ${red} red and ${blue} blue samples`);
+    const at = (image, x) => image.data[4 * (134 * image.width + x)];
+    if (at(movedEdge, 181) - at(edge, 181) < 20 || at(movedStock, 181) - at(get('stock'), 181) < 20)
+      throw new Error(`${moved.path} missing motion of the shadow without the blur`);
+    if (at(moved, 181) - at(blur, 181) < 20 || at(blur, 102) - at(moved, 102) < 20)
+      throw new Error(`${moved.path} missing motion of the softened shadow`);
+  }
+}
+
+function behind(load) {
+  const red = [188, 0, 0, 255], green = [0, 188, 0, 255], blue = [0, 0, 188, 255];
+  for (const samples of [1, 4]) {
+    const get = name => load(`behind-${samples}-${name}`);
+    for (const image of [get('wall'), get('through')]) {
+      checkPixel(image, 160, 128, red, 'left wall');
+      checkPixel(image, 224, 128, green, 'right wall');
+    }
+    const offset = get('offset');
+    compare(offset, get('restored'), 0);
+    for (const image of [offset, get('along')]) {
+      checkPixel(image, 160, 128, green, 'look to the right');
+      checkPixel(image, 96, 128, red, 'look within the left half');
+    }
+    checkPixel(get('blue'), 160, 128, blue, 'live colour copy');
+    const distance = get('distance'), moved = get('moved');
+    // Moving the window 64 pixels to the right uncovers the original wall.
+    // The sample at y=128 lies half a pixel below the eye axis. Behind::depth
+    // measures the downward component of the displacement in world metres.
+    const expected = (x, y = 128) => {
+      const down = (y + .5 - 128) / 256;
+      return [sdr(.6 * Math.hypot((x + .5 - 192) / 256, down, 1)), sdr(.6 * Math.max(0, down)), 0, 255];
+    };
+    checkPixel(distance, 96, 128, expected(96), 'through-window distance');
+    checkPixel(moved, 96, 128, red, 'displaced vertex uncovered the wall');
+    for (const image of [distance, moved]) {
+      for (const y of [92, 128, 164])
+        checkPixel(image, 160, y, expected(160, y), 'distance and drop to the wall');
+      checkPixel(image, 160, 40, blue, 'sky distance sentinel');
+    }
+  }
+}
+
 function volumes(load) {
   for (const profile of ['1-full', '4-full', '1-reduced']) {
     const get = name => load(`volume-${profile}-${name}`);
@@ -815,6 +936,10 @@ function check(folder) {
   if (existsSync(join(folder, 'volume-1-full-off.png'))) volumes(load);
   if (existsSync(join(folder, 'thin-1-ordinary.png'))) thinGeometry(load);
   if (existsSync(join(folder, 'material-1-empty.png'))) paintedMaterial(load);
+  if (existsSync(join(folder, 'terrain-1-default.png'))) terrain(load);
+  if (existsSync(join(folder, 'lobe-1-packed-off.png'))) lobes(load);
+  if (existsSync(join(folder, 'scatter-1-stock.png'))) scattering(load);
+  if (existsSync(join(folder, 'behind-1-wall.png'))) behind(load);
   if (existsSync(join(folder, 'reflection-1-off.png'))) reflections(load);
   if (existsSync(join(folder, 'planar-1-off.png'))) planar(load);
   if (existsSync(join(folder, 'hidden-1-off-cold.png'))) hidden(load);
