@@ -206,16 +206,11 @@ float2 fieldHalf(uint word) { return float2(f16tof32(word&65535u),f16tof32(word>
 #include "light-shape.slang"
 #ifndef DIFFUSE_CAPTURE
 // A probe can see both a wall and a skylight while the wall itself sits under a ledge.
-// Look up the end of the wall's sky segment in the probe's depth map. Leave moving
-// meshes to the current frame and keep this local correction out of the bounce loop.
-float fieldSkyWindow(uint slot,float3 probe,float3 p,float s,float3 slope,float narrow,float3 n) {
-    float3 d=slope/max(length(slope),1.e-9);
-    // An opening centred behind the surface can still light it at the rim.
-    // Fade the test over one angular texel to avoid mistaking the surface for a ledge.
-    float horizon=smoothstep(0.,.125,dot(n,d));
-    if(horizon<=0.) return 1.;
-    float3 q=(p-probe)/s,target=q+fieldSkyReach*d;
-    if(dot(target,target)<1.e-10) return 1.;
+// Test the probe's depth planes along one direction from the receiver.
+// A plane on a moving mesh might already be elsewhere.
+float fieldSkyPlanes(uint slot,float3 q,float s,float3 d,float distance,float margin) {
+    float3 target=q+distance*d;
+    if(dot(target,target)<1.e-10) return 0.;
     float2 uv=octahedral(target)*16.-.5;
     int2 lo=int2(floor(uv));
     float2 f=uv-float2(lo);
@@ -228,7 +223,25 @@ float fieldSkyWindow(uint slot,float3 probe,float3 p,float s,float3 slope,float 
         float range=f16tof32(plane&0x7fffu)/s;
         float3 hit=octahedron((float2(c)+.5)/16.)*range-q;
         float2 b=select(off==1,f,1.-f);
-        crossing+=b.x*b.y*fieldSkyCrossing(hit,m,range,d);
+        crossing+=b.x*b.y*fieldSkyCrossing(hit,m,range,d,margin);
+    }
+    return crossing;
+}
+// A segment can pass through an overhang and end in the clear. Also look
+// halfway along it. Extrapolate a plane there only if it blocks the segment
+// even after allowing for the angular spread of the opening.
+float fieldSkyWindow(uint slot,float3 probe,float3 p,float s,float3 slope,float mean,float narrow,float3 n) {
+    float size=length(slope);
+    float3 d=slope/max(size,1.e-9);
+    // An opening centred behind the surface can still light it at the rim.
+    float horizon=smoothstep(0.,.125,dot(n,d));
+    if(horizon<=0.) return 1.;
+    float3 q=(p-probe)/s;
+    float crossing=fieldSkyPlanes(slot,q,s,d,fieldSkyReach,0.);
+    // Root mean square chord from a sky ray to the mean direction.
+    float spread=fieldSkySpread(size,mean);
+    [branch] if(crossing<1. && spread<1.) {
+        crossing=max(crossing,fieldSkyPlanes(slot,q,s,d,.5*fieldSkyReach,spread));
     }
     return lerp(1.,fieldSkyTransmission(crossing,narrow),horizon);
 }
@@ -389,7 +402,7 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
                 float4 shape=fieldShape(GRID[slot+shapeWord]);
 #ifndef DIFFUSE_CAPTURE
                 [branch] if(w>0. && h.x>0. && shape.z>.25) {
-                    float sky=fieldSkyWindow(slot,probe,p,s,float3(h.y,j),shape.z,n);
+                    float sky=fieldSkyWindow(slot,probe,p,s,float3(h.y,j),h.x,shape.z,n);
                     h*=sky;
                     j*=sky;
                 }

@@ -71,6 +71,44 @@ All 14 receiver counts match the earlier verdict on both backends. Main at `77e0
 
 All eight body misses match main at `9c4f4c49`. Pixels over three codes on Windows and WebGPU were 10/12 at rest, 8/7 sharp, 32/40 moving, 35/40 on CPU, 1/1 for star-CPU and 12/9 for lit-fine. Lit-star reached 0.22% against 0.16% for detail levels, both peaking at 5.8. Rising baked light had nine affected blocks against six for the sun. The limit allows two more.
 
+## Catch a ceiling between samples
+
+29 December 2026 · P4.1 · [Replay under the arcade](../examples/sponza-gi/README.md#look-under-the-arcade) · [Earlier sky test](#check-the-sky-from-the-wall)
+
+One patch in the upper arcade of Intel Sponza received 0.074 units of sky light where the full meshes blocked almost all of it. A ray from the receiver hit a ceiling after 0.78 m. One nearby probe supplied 94% of the weight. From that probe the end of the short test segment lay past the ceiling.
+
+[DDGI](https://jcgt.org/published/0008/02/01/) and [RTXGI](https://github.com/NVIDIAGameWorks/RTXGI-DDGI/blob/main/rtxgi-sdk/shaders/ddgi/Irradiance.hlsl) weight probes using stored distance information. [Streaming probe visibility](https://arxiv.org/pdf/2103.05875#page=5) describes the cost of retaining it. [Lumen](https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-technical-details-in-unreal-engine) can miss occluders when a trace ends too early. Our test keeps the same reach. It reads the same probe's depth planes from another angle and affects only sky reaching the receiver.
+
+We test four planes at the projected endpoint and up to four at the projected midpoint. At both positions we ask whether the plane crosses the full segment. Use the larger weighted crossing to avoid counting the same surface twice. The extra lookup alone wrongly darkened another opening by 0.012 in a CPU replay. For the midpoint only, subtract `sqrt(max(0, 2 − 2|slope| / mean))` from the facing cosine. This is the root mean square chord from a sky ray to the mean direction. It bounds how much the dot product could change within that chord, though some rays lie outside it. A wide opening gives less reason to believe a grazing blocker.
+
+### Linear reference under the arches
+
+The [same diagnostic](#reference-measurements) compares 16 × 16 patch averages to independent full-mesh path estimates. Each patch has equal weight. The first four cameras repeat the [distance test](#sponza-reference-patches). A fifth looks along a shaded arcade and was chosen before rendering the trial. Its reference used 1,024 paths per pixel, 8,388,608 in total. The table shows summed absolute luminance errors after 96 draws, before contact and temporal filtering, compared with `3b0db5ca`. Incident light excludes direct sunlight.
+
+| Patches | Sky before → after | Incident before → after |
+| --- | ---: | ---: |
+| Forward and reverse, 23 | 0.2611 → 0.2561 | 0.5170 → 0.5119 |
+| Upper arcade, 56 | 0.5992 → 0.5145 | 0.7822 → 0.6975 |
+| Across the aisle, 32 | 0.3732 → 0.3423 | 0.6144 → 0.5838 |
+| Along the aisle, 32 | 0.0736 → 0.0736 | 0.3888 → 0.3888 |
+
+False sky at (572, 228) in the upper arcade fell from 0.0739 to 0.0008. Across the aisle one patch lost 0.0014 too much sky. Two slivers of sky in the last camera stayed too dim at 0.125 and 0.047 against 0.153 and 0.089. The new test preserved both. Overall sky error fell 9.2% and incident error fell 5.2%. Reflected light was unchanged. Finite angular resolution and a single direction for separate openings still limit this method.
+
+### Cost and motion under the arcade
+
+On the RTX 4090, D3D12 software traversal, the reverse 1920 × 1080 camera used texture colour, normal filtering and temporal supersampling. Three alternating pairs each used 96 warmup frames and 48 serialized GPU measurements per mode. Times exclude presentation and readback. The ambient comparison averaged 3.906 → 3.904 ms. Diffuse storage stayed at 64,694,784 bytes with the same ray budget.
+
+| Mode | Mean ms before → after | p95 ms | p99 ms | Worst ms |
+| --- | ---: | ---: | ---: | ---: |
+| Probes | 5.618 → 5.665 | 6.854 → 7.003 | 7.151 → 7.820 | 7.898 → 8.261 |
+| With traced contact | 7.746 → 7.829 | 9.103 → 9.453 | 9.638 → 10.003 | 9.913 → 10.398 |
+
+The (572, 228) 16 × 16 patch averaged 46.5 → 30.9 display codes with probes. Independent review found a continuous shadow under the arch. The rear niche is still very dark. A streak at (560, 150) in the side aisle had 0.0463 reflected luminance against 0.0047 from 262,144 paths. It was unchanged. Investigate reflected light across adjacent surfaces next.
+
+All 34 saved GI-off pairs matched on the 960 × 540 walk. Review found three isolated curtain edge pixels differing by over 64 RGB8 codes. Recording the intervening frames around ticks 48, 197 and 226 with the same route narrowed the largest difference to one draw. After the cut at tick 225, red at (780, 115) went 217 → 215 → 77 before and 217 → 84 → 75 after. Both versions shimmer. With `--taa` omitted that pixel stayed at 90 before and 89 after. Across the three 21 × 21 neighbourhoods the largest single-sample difference was four codes. Temporal sampling remains a risk. Uninterrupted play still needs review.
+
+The [light room](../examples/kit-check/indirect-images.mjs) passed repeat, closed sky and traversal checks including DXR on D3D12 and software traversal on hardware WebGPU. The fourteen saved images per API matched the previous result on that API. The browser build also includes the whitespace change in `14698855`.
+
 ## Estimate the distance to reflected light
 
 29 December 2026 · P4.1 · [Replay](../examples/sponza-gi/README.md#compare-nearby-reflections) · [Earlier sky test](#check-the-sky-from-the-wall)

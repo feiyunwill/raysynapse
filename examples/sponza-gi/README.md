@@ -68,6 +68,17 @@ Keep the exposure fixed. Check `off.png` for identical pixels, then inspect the 
 
 Repeat the reverse view with `--taa --filter-normals --timings 48` on a timestamp build. Keep the same warmup, exposure and texture settings. Compare `probes.png` and `contact.png` with the same modes on the earlier build. Inspect the stone below the upper arches, the upper right curtain and the partially lit floor. A ledge should darken the wall beneath it without dimming the entire arcade. Check `off.png` separately. See the [measurements and remaining leaks](../../docs/progress.md#check-the-sky-from-the-wall).
 
+## Look under the arcade
+
+With the same pack and player, point the camera along the side aisle.
+
+```powershell
+& $player "$d/sponza.pack" "$d/arcade" --eye -1.85 1.68 4.4 --target 6.9 3.9 3.75 --sun 0.37 1 -0.15 --ambient 2.7 --energy 36 --width 1280 --height 720 --fov 58.512001 --warmup 96 --texture-mips --filter-normals
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/arcade"
+```
+
+Compare `off.png` and `probes.png` at the same exposure. Look for bounced light on the brick and stone beneath the ceiling. Small openings should still admit sky. The check confirms the run and its settings. It cannot tell whether a bright area comes from sky or a reflection. For that distinction see the [linear measurements](../../docs/progress.md#catch-a-ceiling-between-samples).
+
 ## Replay a light change
 
 From the same directory as the still test, run

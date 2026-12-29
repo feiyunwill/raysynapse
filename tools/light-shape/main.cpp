@@ -13,7 +13,7 @@ int main() {
         const char* name;
         float limit;
     } cases[lights] = {{"even light", .003f}, {"half a sky", .02f}, {"a tilted opening", .05f}, {"ground under a sky", .02f}, {"two openings", .25f}};
-    std::vector<Vector<float, 4>> results(2 * lights * normals + 5);
+    std::vector<Vector<float, 4>> results(2 * lights * normals + 7);
     GlobalParams_0 buffers{{results.data(), results.size()}};
     ComputeVaryingInput groups{{0, 0, 0}, {lights, normals, 1}};
     shapeSample(&groups, nullptr, &buffers);
@@ -50,6 +50,11 @@ int main() {
     failures += !(fit.x == .75f && fit.y == 0 && fit.z == 0 && fit.w == 0);
     failures += !(std::abs(gain.x - .64f) < .001f && gain.y == 1 && gain.z == .5f && gain.w == 1);
     failures += !(fade.x == 1 && fade.y == .5f && fade.z == 0 && fade.w == 0);
+    const auto &spread = results[2 * lights * normals + 5], &middle = results[2 * lights * normals + 6];
+    std::printf("light-shape: spread %.3f, midpoint %.3f, grazing %.3f, behind %.3f\n", spread.y, middle.x,
+                middle.y, middle.w);
+    failures += !(spread.x == 0 && spread.y == .5f && spread.z == 0 && spread.w >= 1);
+    failures += !(middle.x == 1 && middle.y == 0 && middle.z == 0 && middle.w == 0);
     if (!failures) std::puts("light-shape: passed");
     return failures != 0;
 }

@@ -54,6 +54,15 @@ void shapeSample(uint3 id:SV_DispatchThreadID) {
                             fieldRangeGain(up,up,1.,1.),fieldRangeGain(up,up,1.,0.));
         results[644]=float4(fieldRangeWeight(1.,0.),fieldRangeWeight(1.,1./32.),
                             fieldRangeWeight(1.,1./16.),fieldRangeWeight(1.,1.));
+        // All rays parallel, a known cone, half precision overshoot and balanced sky.
+        float spread=fieldSkySpread(.4375,.5);
+        results[645]=float4(fieldSkySpread(.5,.5),spread,fieldSkySpread(.5001,.5),fieldSkySpread(0.,0.));
+        // A nearby ceiling still blocks the opening. The same plane farther
+        // away or tilted may miss its rim. A plane behind the receiver still misses.
+        results[646]=float4(fieldSkyCrossing(.25*up,-up,1.,up,spread),
+                            fieldSkyCrossing(.25*up,float3(.8660254,-.5,0.),1.,up,spread),
+                            fieldSkyCrossing(.4*up,-up,1.,up,spread),
+                            fieldSkyCrossing(-.25*up,-up,1.,up,spread));
     }
     uint at=2u*(64u*id.x+id.y);
     results[at]=float4(got.rgb,narrow);

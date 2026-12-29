@@ -8,10 +8,15 @@ static const float3 fieldGrey=float3(.2126,.7152,.0722);
 // and the receiver sees its front. Soften both tests for the 8-bit octahedral normal and
 // half distance. Normal error matters more as the hit moves away from the receiver.
 static const float fieldSkyReach=.70710678;
-float fieldSkyCrossing(float3 hit,float3 normal,float range,float3 direction) {
-    float side=-dot(hit,normal),facing=-dot(normal,direction);
+float fieldSkyCrossing(float3 hit,float3 normal,float range,float3 direction,float margin=0.) {
+    float side=-dot(hit,normal),facing=-dot(normal,direction)-margin;
     float uncertainty=max(1.e-5,.02*dot(abs(hit),1.)+.001*range);
     return smoothstep(0.,uncertainty,side)*smoothstep(0.,uncertainty,fieldSkyReach*facing-side);
+}
+// The mean squared distance from a unit sky ray to the normalized
+// mean direction is 2 - 2 * |first moment| / open fraction.
+float fieldSkySpread(float size,float mean) {
+    return sqrt(max(0.,2.-2.*size/max(mean,1.e-6)));
 }
 float fieldSkyTransmission(float crossing,float narrow) {
     // Discount isolated taps near an edge. A broad sky has no single opening to test.
