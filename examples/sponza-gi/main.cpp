@@ -13,6 +13,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -43,6 +44,7 @@ The output directory must be new. report.json records the actual technique per v
   --height H         Height in pixels (720)
   --warmup N         Draw 0..400 frames per mode before capture (32)
   --route            Also capture a fixed 30 Hz walk, sun switch, cut and turn (up to 1920x1080 pixels)
+  --relight-energy N With --route, restore this positive sun radiance from tick 193 (default --energy)
   --recover-edges    Try native restart samples at 67% with --taa --output-history
   --group-sun        Move fitted shadow maps in larger steps (experimental)
   --contact          Also capture probes plus traced ambient occlusion in contact.png
@@ -64,6 +66,7 @@ struct Options {
     vec3 eye{-8.80743f, 1.59221947f, -.85825783f}, target{-3.00422025f, 2.762083f, .237373278f};
     vec3 sun{-28.18274f, 42.39006f, -5.39046f};
     float fov = 58.512f, energy = 8, ambient = .3f, exposure = 1, contrast = 1;
+    std::optional<float> relightEnergy;
     unsigned width = 1280, height = 720, warmup = 32, timings = 0;
     bool taa = false, filterNormals = false, route = false, lastOnly = false, filmic = false;
     bool luminanceShoulder = false;
@@ -102,6 +105,11 @@ Options options(int argc, char** argv) {
             o.sun = xyz();
         else if (flag == "--energy")
             o.energy = number(0.f, 10000.f);
+        else if (flag == "--relight-energy") {
+            o.relightEnergy = number(0.f, 10000.f);
+            if (*o.relightEnergy == 0.f)
+                throw std::invalid_argument("--relight-energy expects a positive value to trigger the light change");
+        }
         else if (flag == "--ambient")
             o.ambient = number(0.f, 10000.f);
         else if (flag == "--exposure")
@@ -165,6 +173,8 @@ Options options(int argc, char** argv) {
         throw std::invalid_argument("Reduced resolution and --output-history require --taa");
     if (o.lastOnly && (!o.route || !o.timings))
         throw std::invalid_argument("--last-only requires --route and --timings");
+    if (o.relightEnergy && !o.route)
+        throw std::invalid_argument("--relight-energy requires --route");
     if (o.route) {
         if (o.width * o.height > 1920u * 1080u)
             throw std::invalid_argument("--route accepts up to 2,073,600 pixels. Reduce --width or --height");
@@ -261,7 +271,10 @@ void route(std::ostream& report, const fs::path& still, gpu::Pipeline& pipeline,
         view.time = float(tick) / 30;
         view.cut = tick == 225;
         light.direction = tick < 258 ? sun : turned;
-        light.radiance = vec3(tick >= 161 && tick <= 192 ? 0.f : o.energy);
+        // A small positive control at the same tick preserves the light change.
+        // Staying at zero would leave the previous camera history in place.
+        const float energy = tick >= 193 ? o.relightEnergy.value_or(o.energy) : o.energy;
+        light.radiance = vec3(tick >= 161 && tick <= 192 ? 0.f : energy);
         pipeline.draw(view, light, effects);
         const auto state = pipeline.temporalState();
         if (pipeline.diffuseLight() != active || pipeline.diffuseLimited() != limited ||
@@ -350,6 +363,8 @@ void capture(std::ostream& report, const fs::path& output, const fs::path& shade
     report << ",\"renderPercent\":" << o.renderPercent << ",\"outputHistory\":" << o.outputHistory;
     if (o.route)
         report << ",\"routeHz\":30";
+    if (o.relightEnergy)
+        report << ",\"relightEnergy\":" << *o.relightEnergy;
     if (o.lastOnly)
         report << ",\"lastOnly\":true";
     quality.diffuseDraws = 2048;
