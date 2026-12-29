@@ -230,5 +230,5 @@ test('The check of the installed package asks for every stock effect', () => {
   const own = ['shaders', 'resolve', 'field', 'field_graph', 'field_program'];
   const effects = [...read('stage.cmake').matchAll(/^function\(engine_stage_(\w+)/gm)].map(([, name]) => name);
   assert(effects.length > 30);
-  assert.deepEqual(effects.filter(name => !own.includes(name) && !asked.includes(`\nengine_stage_${name}(`)), []);
+  assert.deepEqual(effects.filter(name => !own.includes(name) && !new RegExp(`^[ \\t]*engine_stage_${name}\\(`, 'm').test(asked)), []);
 });

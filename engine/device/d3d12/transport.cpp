@@ -2367,12 +2367,10 @@ struct Pipeline::Impl {
             return detail::transmissive(material, route);
         });
     }
-    // Grow the shared transmission copy to cover a view. Builds the replacement before draining
-    // so an allocation failure leaves the existing image and descriptors intact.
-    void growColour(unsigned w, unsigned h) {
-        if (!colour || colour->fits(w, h))
+    // Drain the queue, swap in a prepared transmission copy and rebind every live descriptor table.
+    void adoptColour(d3d12::SceneColour::Allocation&& next) {
+        if (!colour || !next)
             return;
-        auto next = colour->prepare(context, w, h);
         context.drain();
         colour->adopt(std::move(next));
         colour->views(context, heap);
@@ -2382,6 +2380,13 @@ struct Pipeline::Impl {
                 colour->views(context, target.heap);
         if (sets && sets->budget.active())
             colour->views(context, sets->budget.active()->heap);
+    }
+    // Grow the shared transmission copy to cover a view. Builds the replacement before draining
+    // so an allocation failure leaves the existing image and descriptors intact.
+    void growColour(unsigned w, unsigned h) {
+        if (!colour || colour->fits(w, h))
+            return;
+        adoptColour(colour->prepare(context, w, h));
     }
     void windowViews(const Raster& set) {
         using namespace d3d12;
@@ -2415,6 +2420,11 @@ struct Pipeline::Impl {
             UINT64 charge = 0;
             history = prepareHistory(w, h, UINT64(256) << 20, charge, false, planned);
         }
+        SceneColour::Allocation nextColour;
+        if (sceneUsesColour() && !colour->fits(w, h)) {
+            checkExtent(w, h);
+            nextColour = colour->prepare(context, w, h);
+        }
         // Only presentTargets clears the window. The hint matches its usual opaque black.
         const auto hint = displayHint(display.hdr());
         display.resize(context, rtvs, w, h, &hint);
@@ -2436,8 +2446,9 @@ struct Pipeline::Impl {
             adoptReflection(reflectWindow(w, h, planned), w, h);
         }
         windowViews(lazyRaster() ? *raster : primary);
-        if (sceneUsesColour())
-            growColour(w, h);
+        // Adopt after display.resize; retain the explicit drain because Display::resize only drains
+        // when images[0] is live (not on first resize or after an earlier failed display resize).
+        adoptColour(std::move(nextColour));
         scatter.release(0); // It also reads the old motion image.
         // Display::resize drained the queue before releasing the old targets.
         // Spare tables get a fresh prefix on the next edit.
