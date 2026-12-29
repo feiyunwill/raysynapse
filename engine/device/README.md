@@ -2,7 +2,7 @@
 
 Start with [the starter frame loop](../../examples/starter/template/main.cpp) for a lit game. If you already have a renderer, [choose how much of the frame RaySynapse owns](../../docs/game-api.md#which-draw-call-should-i-use).
 
-Link `engine::device` for [Direct3D 12](d3d12/README.md) on Windows or [WebGPU](webgpu/README.md) with Emscripten. Choose the API that fits your frame loop.
+Link `engine::device` for [Direct3D 12](d3d12/README.md) on Windows or [WebGPU](webgpu/README.md) with Emscripten. For a native source build you can also [try experimental Vulkan](#try-experimental-vulkan). Choose the API that fits your frame loop.
 
 | API | Supply each frame | Rendering |
 |---|---|---|
@@ -18,6 +18,26 @@ With a photometric Pipeline you can also light a room with [local probes](../../
 Try [debug lines or per-view triangle ordering](../../docs/draw-tools.md) with the same camera. See [live mesh changes](../../docs/streaming.md) for staging limits and map ownership. Target views use fixed texture bindings. Use a single direct draw for live texture overrides.
 
 On Windows `Config::preferLowPower` asks DXGI to try power-saving adapters first. The default prefers high performance. On WebGPU the host requests the adapter before device creation. Pass `powerPreference: "low-power"` to `requestAdapter` there. Verify the selected hardware in either case. See the [two-player timing guide](../../examples/game/measure/README.md).
+
+## Try experimental Vulkan
+
+Set `ENGINE_EXPERIMENTAL_VULKAN` before adding the engine in a **separate native build directory**. CMake warns about the experiment and selects Vulkan for `engine::device`. A regular Windows build still uses D3D12. Browser builds use WebGPU and reject this option. The installed SDK and studio do not offer Vulkan yet.
+
+Start with the [runnable desktop and Android example](../../examples/vulkan/README.md). You need a Vulkan 1.1 loader and headers, a graphics and compute queue, and the host Slang compiler on PATH. To use the forward path from an existing CMake target named `player`, add the following.
+
+```cmake
+set(ENGINE_EXPERIMENTAL_VULKAN ON)
+add_subdirectory(raysynapse/engine renderer)
+target_link_libraries(player PRIVATE engine::device)
+engine_stage_forward(player)
+```
+
+Set `Config::shaderDirectory` to the staged `shaders` directory beside the executable. Vulkan loads the shared Slang shaders as SPIR-V files with a `.spv` extension. Stage `engine_stage_culling(player)` for GPU-driven forward draws, `engine_stage_hud(player)` for the HUD or `engine_stage_pipeline(player)` for the lighting pipeline. A photometric pipeline also needs `engine_stage_photometric(player)`. Rebuild after changing shader profiles. Keep each backend's staged files with the matching executable.
+
+- Leave the window and surface empty for offscreen rendering. On Windows supply an HWND in `Config::window`. For another window system, include [surface.hpp](vulkan/surface.hpp) and supply `Config::vulkanSurface`. The host supplies instance extension names, creates a surface on the renderer's instance and keeps the window alive until teardown. Provide a destroy callback for window libraries that own that step. The renderer owns the surface, device, swapchain and synchronization. Resize using the drawable size in pixels. Stop drawing when minimized. Recreate the device when the native window is replaced.
+- Inspect `adapter()` after construction. CPU Vulkan is an explicit diagnostic via `Config::softwareAdapter`. Set `Config::debug` only with the Khronos validation layer installed. A missing loader, surface or shader is an error. Rebuild the correct profile or install the missing dependency before retrying.
+- Try indexed meshes, mapped materials, target views, a HUD and a PNG capture first. The pipeline also draws a reflective shadow map, photometric lighting, cached shadow pages, temporal history and 1x or 4x coverage. Stage the corresponding programs for [skinning](../../docs/skinning.md), sky and atmosphere, SDR metering, bloom and focus. See the [paired test targets](CMakeLists.txt) for the staging calls. The experimental renderer waits for its last submission before reusing frame data. Budget for replacement resources during scene or profile changes.
+- Vulkan currently presents SDR. Ordinary detail levels and view culling remain available when virtual geometry or occlusion culling is requested. Automatic tracing uses raster shadows. Required ray queries, enhanced reconstruction, dynamic weather, custom materials and other unported options give an explicit error. Turn off the named option or use the existing device build. Check the [test log and remaining work](../../docs/progress.md#bring-up-native-vulkan) before choosing a shipping target.
 
 ## Add effects and batching
 

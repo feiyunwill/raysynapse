@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: MIT
+#include "occlusion.hpp"
+
+namespace engine::gpu::vk {
+namespace {
+constexpr auto uniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+constexpr auto storage = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+constexpr auto texture = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+constexpr auto compute = VK_SHADER_STAGE_COMPUTE_BIT;
+
+void publish(VkCommandBuffer cmd) {
+    VkMemoryBarrier memory{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    memory.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    memory.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1,
+                         &memory, 0, nullptr, 0, nullptr);
+}
+} // namespace
+
+Occlusion::Occlusion(Context& ctx, const Config& config, unsigned samples)
+    : empty(ctx, 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) {
+    constexpr std::array<unsigned, 4> zero{};
+    empty.write(zero.data(), sizeof(zero));
+    const auto d = ctx.device;
+    bindings = descriptorLayout(d, {{0, uniform, compute},
+                                    {1, texture, compute},
+                                    {2, texture, compute},
+                                    {3, storage, compute},
+                                    {4, storage, compute},
+                                    {5, storage, compute},
+                                    {7, VK_DESCRIPTOR_TYPE_SAMPLER, compute}});
+    layout = pipelineLayout(d, {bindings});
+    const auto program = [&](std::string pass) {
+        const auto name = "ambient-occlusion-" + pass + (samples == 4 ? "4.spv" : ".spv");
+        return computePipeline(d, layout, shader(d, config.shaderDirectory / name));
+    };
+    horizon = program("horizon");
+    filter = program("filter");
+    VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    info.addressModeU = info.addressModeV = info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    nearest = Sampler::make(d, "Create Vulkan depth gather sampler", vkCreateSampler, &info);
+}
+
+void Occlusion::Camera::prepare(const Occlusion& programs, Context& ctx, const render::FrameView& view,
+                                detail::Constants& frame, const Effects& effects, bool cut, bool reverse,
+                                const Image& depth, const Image& motion, VkDescriptorSet scene) {
+    const auto d = ctx.device;
+    const auto [width, height] = depth.extent;
+    // The shared fallback uses the high horizon tier when there are no probe trees.
+    settings = detail::supportedOcclusion(effects.ambientOcclusion, false);
+    step = detail::occlusionStep(track, settings, width, height, cut, view.reset,
+                                 detail::occlusionCamera(view.inverseVP, glm::vec3(view.eyeTime)),
+                                 view.sampling == render::Sampling::temporal);
+    if (!step.run) {
+        track.valid = false;
+        bindBuffer(d, scene, 13, storage, programs.empty);
+        return;
+    }
+    if (!pool) {
+        const VkDeviceSize count = detail::occlusionRaw(width, height, false);
+        const VkDeviceSize bytes = (count + detail::occlusionHeader) * 4;
+        detail::requireBuffer(bytes, ctx.properties.limits.maxStorageBufferRange,
+                              "Vulkan ambient occlusion fields");
+        uniforms = Buffer(ctx, sizeof(detail::OcclusionFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+        scratch = Buffer(ctx, count * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Buffer::Placement::local);
+        for (auto& field : fields)
+            field = Buffer(ctx, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Buffer::Placement::local);
+        auto next =
+            descriptorPool(d, 2, {{uniform, 2}, {texture, 4}, {storage, 6}, {VK_DESCRIPTOR_TYPE_SAMPLER, 2}});
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto set = sets[i] = allocate(d, next, programs.bindings);
+            bindBuffer(d, set, 0, uniform, uniforms);
+            bindTexture(d, set, 1, depth.view);
+            bindTexture(d, set, 2, motion.view);
+            bindBuffer(d, set, 3, storage, scratch);
+            bindBuffer(d, set, 4, storage, fields[1 - i]);
+            bindBuffer(d, set, 5, storage, fields[i]);
+            bindSampler(d, set, 7, programs.nearest);
+        }
+        pool = std::move(next);
+    }
+    frame.occlusion = detail::occlusionConstant(step, settings, width, height);
+    bindBuffer(d, scene, 13, storage, step.apply ? fields[step.read] : programs.empty);
+    const auto lens = detail::occlusionFrame(frame.vp, glm::vec3(frame.eyeTime),
+                                             {frame.jitter.z, frame.jitter.w}, width, height, settings,
+                                             step.history, step.history, unsigned(frame.temporal.y), reverse);
+    uniforms.write(&lens, sizeof(lens));
+}
+
+void Occlusion::Camera::encode(const Occlusion& programs, VkCommandBuffer cmd, VkExtent2D extent) {
+    if (!step.run)
+        return;
+    const auto x = (extent.width + 7) / 8, y = (extent.height + 7) / 8;
+    dispatch(cmd, programs.layout, programs.horizon, sets[step.write], x, y);
+    publish(cmd);
+    dispatch(cmd, programs.layout, programs.filter, sets[step.write], x, y);
+    publish(cmd);
+    detail::occlusionRecorded(track, settings, extent.width, extent.height, step);
+}
+
+Contacts::Contacts(Context& ctx, const Config& config, VkFormat depth, VkSampleCountFlagBits samples)
+    : device(ctx.device),
+      stride((std::max)(VkDeviceSize(256), ctx.properties.limits.minUniformBufferOffsetAlignment)) {
+    const VkAttachmentDescription z{0,
+                                    depth,
+                                    samples,
+                                    VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                    VK_ATTACHMENT_STORE_OP_STORE,
+                                    VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                                    VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                                    VK_IMAGE_LAYOUT_UNDEFINED,
+                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkAttachmentReference attachment{0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.pDepthStencilAttachment = &attachment;
+    const VkSubpassDependency ready{0,
+                                    VK_SUBPASS_EXTERNAL,
+                                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                                    VK_ACCESS_SHADER_READ_BIT};
+    VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    info.attachmentCount = info.subpassCount = info.dependencyCount = 1;
+    info.pAttachments = &z;
+    info.pSubpasses = &subpass;
+    info.pDependencies = &ready;
+    depthPass = Pass::make(device, "Create Vulkan contact depth pass", vkCreateRenderPass, &info);
+    bindings =
+        descriptorLayout(device, {{0, uniform, compute}, {1, texture, compute}, {3, storage, compute}});
+    layout = pipelineLayout(device, {bindings});
+    const auto kernel = [&](std::string pass) {
+        const auto name = "contact-" + pass + (samples == VK_SAMPLE_COUNT_4_BIT ? "4.spv" : ".spv");
+        return computePipeline(device, layout, shader(device, config.shaderDirectory / name));
+    };
+    clear = kernel("clear");
+    march = kernel("shadows");
+    uniforms = Buffer(ctx, stride * capacity, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+    pool = descriptorPool(device, capacity, {{uniform, capacity}, {texture, capacity}, {storage, capacity}});
+    for (unsigned i = 0; i < capacity; ++i) {
+        sets[i] = allocate(device, pool, bindings);
+        bindBuffer(device, sets[i], 0, uniform, uniforms, i * stride, sizeof(detail::ContactFrame));
+    }
+}
+
+VkDeviceSize Contacts::prepare(const Effects& effects, detail::Constants& frame, VkExtent2D extent,
+                               bool reverse, std::span<const uint32_t> lights,
+                               std::span<const uint32_t> pages, VkDeviceSize limit) {
+    auto wanted = detail::contactShown(effects, frame, pages);
+    // Keep a stable boundary independent of this frame's light binning. When
+    // space runs short, the sun keeps its shade and lamps use their maps.
+    constexpr auto first = render::lights::MAX_BYTES;
+    const auto end = [&](bool lamps) {
+        return first + detail::contactBytes(extent.width, extent.height, lamps);
+    };
+    wanted.lamps = wanted.lamps && end(true) <= limit;
+    wanted.sun = wanted.sun && end(false) <= limit;
+    active = wanted.any();
+    plan = {};
+    if (!active)
+        return 0;
+    if (lights.size_bytes() > first)
+        throw std::invalid_argument("Vulkan contact shadow storage overlaps the light list");
+    plan = detail::contactView(frame, effects, wanted, lights, pages, extent.width, extent.height, reverse,
+                               first / 4);
+    for (unsigned i = 0; i < (std::max)(plan.count, 1u); ++i)
+        uniforms.write(&plan.frames[i], sizeof(detail::ContactFrame), size_t(i * stride));
+    return end(wanted.lamps);
+}
+
+void Contacts::bind(const Image& depth, const Buffer& lights) {
+    for (unsigned i = 0; i < (std::max)(plan.count, 1u); ++i) {
+        bindTexture(device, sets[i], 1, depth.view);
+        bindBuffer(device, sets[i], 3, storage, lights);
+    }
+}
+
+void Contacts::begin(VkCommandBuffer cmd, VkFramebuffer frame, VkExtent2D extent, bool reverse) const {
+    VkClearValue clearDepth{};
+    clearDepth.depthStencil.depth = reverse ? 0.f : 1.f;
+    VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    pass.renderPass = depthPass;
+    pass.framebuffer = frame;
+    pass.renderArea.extent = extent;
+    pass.clearValueCount = 1;
+    pass.pClearValues = &clearDepth;
+    vkCmdBeginRenderPass(cmd, &pass, VK_SUBPASS_CONTENTS_INLINE);
+    const VkViewport viewport{0, float(extent.height), float(extent.width), -float(extent.height), 0, 1};
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &pass.renderArea);
+}
+
+void Contacts::encode(VkCommandBuffer cmd, const Image& depth) const {
+    constexpr auto row = detail::contactRow;
+    const auto& first = plan.frames[0];
+    const auto words = first.layout.y * first.layout.z * unsigned(first.lamp.z);
+    dispatch(cmd, layout, clear, sets[0], row, ((words + 63) / 64 + row - 1) / row);
+    publish(cmd);
+    for (unsigned i = 0; i < plan.count; ++i) {
+        const auto lines = detail::contactLines(plan.frames[i]);
+        dispatch(cmd, layout, march, sets[i], row, (lines + row - 1) / row);
+        publish(cmd);
+    }
+    // Reuse prepass depth in the camera pass, after the last march has sampled it.
+    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    barrier.image = depth.image;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    barrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    barrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    barrier.dstAccessMask =
+        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &barrier);
+}
+} // namespace engine::gpu::vk

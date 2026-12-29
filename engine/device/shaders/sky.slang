@@ -67,7 +67,15 @@ SkyResult psSky(SkyVarying i) {
     float width,height,levels;
     skyPicture.GetDimensions(0,width,height,levels);
     // One level for the angle a pixel covers. The step of longitude at the seam plays no part.
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    // Slang 2026.24 raises this entry point to SPIR-V 1.4 for ddx/ddy.
+    // Emit the same fragment derivatives directly for Vulkan 1.1.
+    float3 dx=spirv_asm { result:$$float3 = OpDPdx $d; };
+    float3 dy=spirv_asm { result:$$float3 = OpDPdy $d; };
+    float angle=max(length(dx),length(dy));
+#else
     float angle=max(length(ddx(d)),length(ddy(d)));
+#endif
     float level=max(0.,log2(max(1e-8,angle*height/SKY_PI)));
     float2 uv=float2(.5+atan2(d.z,d.x)/(2.*SKY_PI),acos(clamp(d.y,-1.,1.))/SKY_PI);
     uv.y=clamp(uv.y,.5/height,1.-.5/height);

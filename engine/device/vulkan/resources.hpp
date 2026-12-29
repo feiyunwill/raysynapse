@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "../device.hpp"
+#include "context.hpp"
+#include <cstddef>
+#include <memory>
+#include <span>
+#include <vector>
+
+namespace engine::gpu::vk {
+// The context outlives its resources. The caller waits for any GPU access before
+// replacing a resource, reading a transfer result or overwriting mapped bytes.
+struct Charge {
+    render::detail::MemoryBook* book{};
+    size_t index{};
+    VkDeviceSize bytes{};
+    Charge() = default;
+    Charge(const Charge&)=delete;
+    Charge& operator=(const Charge&)=delete;
+    ~Charge() { if (book) book->remove(index, bytes); }
+    void add(Context& context, VkDeviceSize size, render::MemoryKind kind, const char* name) {
+        if (!context.memory) return;
+        index = context.memory->add(name, kind, size);
+        bytes = size;
+        book = &*context.memory;
+    }
+    void swap(Charge& other) noexcept {
+        std::swap(book,other.book);
+        std::swap(index,other.index);
+        std::swap(bytes,other.bytes);
+    }
+};
+struct Buffer {
+    enum class Placement { mapped, local };
+    VkBuffer buffer{};
+    VkDeviceSize size{};
+
+    Buffer() = default;
+    Buffer(Context&, VkDeviceSize size, VkBufferUsageFlags usage, Placement placement = Placement::mapped);
+    ~Buffer();
+    Buffer(Buffer&&) noexcept;
+    Buffer& operator=(Buffer&&) noexcept;
+    void write(const void* src, size_t bytes, size_t offset = 0);
+    void read(void* dst, size_t bytes, size_t offset = 0) const;
+
+  private:
+    VkDevice device{};
+    VkDeviceMemory memory{};
+    Charge charge;
+    std::byte* mapped{};
+    VkDeviceSize atom{}; // Zero for coherent memory.
+
+    void swap(Buffer&) noexcept;
+    [[nodiscard]] VkMappedMemoryRange range(size_t offset, size_t bytes) const;
+};
+
+struct Image {
+    VkImage image{};
+    VkImageView view{};
+    VkExtent2D extent{};
+    VkFormat format{};
+
+    Image() = default;
+    Image(Context&, VkExtent2D, VkFormat, VkImageUsageFlags,
+          VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT, uint32_t mips = 1, uint32_t layers = 1,
+          VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT, VkImageCreateFlags flags = 0);
+    ~Image();
+    Image(Image&&) noexcept;
+    Image& operator=(Image&&) noexcept;
+
+  private:
+    friend struct TextureSet;
+    struct Memory;
+    VkDevice device{};
+    std::shared_ptr<Memory> memory;
+    void swap(Image&) noexcept;
+    void create(Context&, VkExtent2D, VkFormat, VkImageUsageFlags, uint32_t mips, uint32_t layers,
+                VkSampleCountFlagBits, VkImageCreateFlags);
+    void bind(std::shared_ptr<Memory>, VkDeviceSize offset, VkImageAspectFlags aspect, uint32_t mips,
+              uint32_t layers);
+};
+
+[[nodiscard]] render::CompressionSupport support(const Context&);
+
+// Contiguous uncompressed LUT or panorama, coarsest level last.
+[[nodiscard]] Image uploadedImage(Context&, VkExtent2D, uint32_t mips, VkFormat, std::span<const std::byte>);
+
+// Fully uploaded in source order. Distinct optimal images can share an allocation,
+// but never overlap. The input and transfer buffers are released before return.
+struct TextureSet {
+    TextureStats stats;
+    std::vector<Image> images;
+    std::vector<render::Format> formats;
+
+    TextureSet() = default;
+    TextureSet(Context&, const render::Scene&, const Config&);
+    TextureSet(Context&, std::span<const render::Texture>, const Config&);
+    TextureSet(Context&, std::span<const render::Texture* const>, const Config&);
+
+  private:
+    void upload(Context&, std::span<const render::Texture* const>, const Config&);
+};
+} // namespace engine::gpu::vk

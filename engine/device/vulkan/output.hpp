@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "graphics.hpp"
+#include "../transport.hpp"
+
+namespace engine::gpu::vk {
+// A view resolves to linear colour only while it needs a display effect.
+// Its exposure and history scale persist across changes to those effects.
+class OutputPass {
+  public:
+    OutputPass(Context&, const Config&, const Quality&, VkDescriptorSetLayout resolveBindings);
+    ~OutputPass();
+    float begin(unsigned slot, float hostGain, bool cut, const Effects&);
+    std::optional<ExposureReading> reading(unsigned slot);
+    void forget(unsigned slot);
+    [[nodiscard]] VkRenderPass hudPass() const;
+    bool prepare(unsigned slot, const Effects&, detail::Constants&, const Image& color,
+                 const std::array<Image, 2>& history);
+    // Leaves the final display pass open for the caller's HUD.
+    void encode(VkCommandBuffer, unsigned slot, unsigned write, VkDescriptorSet source);
+    void submitted(unsigned slot);
+
+  private:
+    struct State;
+    std::unique_ptr<State> state;
+};
+} // namespace engine::gpu::vk

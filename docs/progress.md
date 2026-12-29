@@ -2,6 +2,38 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Bring up native Vulkan
+
+29 December 2026 · P1.3, P3.1, P3.5 · Experimental · Base `8bf1b9c5` · [Device guide](../engine/device/README.md#try-experimental-vulkan) · [Native host](../examples/vulkan/README.md)
+
+A native source build can select Vulkan explicitly. Reuse the public scene, camera, light, skin upload, culling plan, shadow scheduler, temporal history and Slang programs. Keep the existing Windows and browser devices as controls. Inspect the active adapter before comparing. CPU Vulkan is a diagnostic.
+
+**Repeat the small checks.** Use a Visual Studio developer shell, Ninja, a Vulkan SDK, Slang on PATH and the repository's Node dependencies. Use separate build trees. A parent that adds `engine` as a subdirectory can also build just these targets. Point the [comparison command](../tests/vulkan-run.mjs) to the directories containing the executables and their shaders. Keep each run in a fresh folder.
+
+```sh
+cmake -S engine -B out/vk -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DENGINE_EXPERIMENTAL_VULKAN=ON -DENGINE_MATERIAL_MAPS=ON
+cmake -S engine -B out/dx -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DENGINE_BUILD_DEVICE=ON -DENGINE_MATERIAL_MAPS=ON
+cmake --build out/vk --target engine-vulkan-pages -j 2
+cmake --build out/dx --target engine-vulkan-pages -j 2
+node tests/vulkan-run.mjs out/vk/device out/vk-proof/pages --d3d12 out/dx/device --only pages
+```
+
+For the milestone run build all eight targets listed by `node tests/vulkan-run.mjs --help` in both trees with the prefix `engine-vulkan-`. Also build `engine-vulkan-window` in the Vulkan tree on Windows. Run `node tests/vulkan-run.mjs out/vk/device out/vk-proof/all --d3d12 out/dx/device --window`. The output folder holds logs, images and a results file. Any failed control stops the run and preserves its files. Compare decoded RGBA and require a visible response to the feature switch, a clean reset and an exact repeated frame.
+
+To rerun the analysis on existing captures use `node tests/vulkan-images.mjs out/vk-proof/all/vulkan/pages out/vk-proof/all/d3d12/pages`. Inspect the compiled shader requirements with `node tests/vulkan-shaders.mjs out/vk/device/shaders`. For a separate host use the [offscreen build](../examples/vulkan/README.md#desktop).
+
+**Combined check.** Windows, GeForce RTX 4090, driver 616.92. With `ENGINE_MATERIAL_MAPS` enabled, `node tests/vulkan-run.mjs out/vk/device out/vk-proof/checkpoint-1 --d3d12 out/dx/engine/device --window` checked 90 staged SPIR-V modules, 103 pairs across eight image groups and both window paths. The maximum difference over all four channels was 1/255. The local D3D12 control used an external CMake parent with the engine in its `engine` subdirectory. This is a fixed-frame comparison on one adapter. Hardware WebGPU and timing still need independent runs.
+
+**First results.** A hidden HWND and a host-created surface each accepted 18 presentations through two resizes. Readback comes from the source image before presentation. The forward host drew Pocket Cosmos at 1280 × 720. The first 10 forward pairs, 21 lighting pairs and 13 state pairs matched D3D12 exactly. State checks include an explicit simulated device loss, material replacement, a camera feed and recreation. Device and transcoder unit tests passed.
+
+The first shadow-page run reported hits and draws but showed no difference between enabled and disabled shadows. Enabling the receiver's table lookup fixed that failure. All 11 subsequent pairs in `vk-pages-b` and `dx-pages` matched exactly, including one cached static caster with one moving draw and a full redraw. Explicitly packing the four comparison bits also removed an accidental SPIR-V integer dot product extension. A later depth-state change broke forward occlusion on Windows and Linux. The expanded lighting fixture found per-sample cutout and texture filtering differences. Named depth-state arguments restored forward occlusion. Interpolating the cutout inputs at the actual sample and matching the supported anisotropic sampler brought all 34 lighting pairs within 1/255. The eight sky and atmosphere pairs, eleven SDR finish pairs and seven deformation pairs matched exactly. Nine ambient occlusion and contact shadow pairs passed within 1/255. Both devices refused a target group above the 768 MiB HDR attachment budget without changing tracked storage. Recheck the SPIR-V version as well as the picture. The first sky fragment used SPIR-V 1.4 until it emitted the derivative instructions directly.
+
+**Linux diagnostic.** An Ubuntu 22.04 build under WSL with GCC 11.4 ran the forward example using Mesa llvmpipe 22.2.5. Without an explicit CPU request it refused the adapter. One and three draws gave the same RGBA bytes. The Vulkan 1.4.313 validation layer reported no errors for the forward frame. Older layer 1.3.204 did not recognize the Slang source metadata. In `linux-3` four of 921,600 pixels exceeded 2/255 against the Windows GPU frame, with a maximum difference of 112 at a pedestal edge. Keep this failure open. The Linux CPU run also passed all 11 shadow-page comparisons within 1/255. The first lighting tests missed a solid grey field where a cutout should have shown stripes. The D3D12 comparison caught it. The standalone check now samples both a white stripe and a hole. Turning off anisotropic filtering for the Mesa 22.2.5 llvmpipe CPU diagnostic restored the stripes. Fine texture filtering and isolated shadow edges still differ beyond tolerance. A software adapter cannot establish Linux hardware performance or presentation.
+
+**Qualification remains open.** Check the opt-in source host on a Linux GPU under X11 and Wayland and on an Android phone through rotation, pause, surface replacement and resume. Test device loss and fallback, image stability in motion, startup, sustained frame cost and peak memory before qualifying either platform. Continue through camera effects, animation, GPU visibility and virtual geometry, custom materials, lighting and reconstruction, optional acceleration, studio and SDK integration. Use the same feature-off fixtures, host content and quality settings on D3D12 and hardware WebGPU. Keep experimental status until all comparable paths and capability fallbacks have passed.
+
+The [Khronos synchronization examples](https://docs.vulkan.org/guide/latest/synchronization_examples.html) cover the resource hazards. The [presentation guidance](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html) explains why the signal semaphore follows the acquired image. The Windows build used [Vulkan Headers 1.4.328](https://github.com/KhronosGroup/Vulkan-Headers/releases/tag/v1.4.328), source archive SHA-256 `75fe4d82d41381229ea7dea2892e3344f500fd5de62e8994f79f4979f432a261`, and the system loader. See [notices](../NOTICES.md#optional-vulkan-source-build).
+
 ## Check a skylight above the horizon
 
 29 December 2026 · P4.1 · Base `315b8339` · [Ledge test](#check-the-sky-from-the-wall) · [Capture command](../examples/sponza-gi/README.md#compare-hardware-and-software)

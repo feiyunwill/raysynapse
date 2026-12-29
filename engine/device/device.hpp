@@ -51,14 +51,18 @@ struct VendorUpscaling {
     std::filesystem::path nvidiaRuntime, amdRuntime; // Absolute folders with upscale-runtime.json.
 };
 
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+struct VulkanSurface;
+#endif
+
 struct Config {
     // Initial drawable size in pixels. In a browser the canvas takes this size, also when a second
     // Pipeline starts on it. Pass its current size there, or a page that watches it sees a new window.
     unsigned width, height;
-    std::filesystem::path shaderDirectory;  // Directory containing staged .dxil (Windows) or .wgsl (Web) shaders.
+    std::filesystem::path shaderDirectory;  // Directory containing staged .dxil (Windows) or .wgsl (Web) or .spv (experimental Vulkan) shaders.
     void* window = nullptr; // A borrowed HWND on Windows. Null selects offscreen rendering.
     std::string canvas = "#view";           // CSS selector for the WebGPU canvas on the web.
-    // Windows only: check every call with the debug layer of Windows Graphics Tools. What it finds goes to the
+    // Enable the Khronos validation layer on Vulkan or Windows Graphics Tools on D3D12. What it finds goes to the
     // active render::Log, or to the standard error output. An error throws. In a debugger it stops at the call.
     bool debug = false;
     // With `debug`: also check what shaders read and write. Very slow.
@@ -68,7 +72,7 @@ struct Config {
     bool markPasses = false;
     // Keep a list of what lies in graphics memory, by name, for Pipeline::memory(). See docs/memory.md.
     bool trackMemory = false;
-    // Windows only: draw with the processor (WARP), for a test on a computer without a graphics card. Very slow.
+    // Request WARP on D3D12 or an explicit CPU Vulkan adapter for diagnostics. Very slow.
     bool softwareAdapter = false;
     // Offscreen clear hint in scene units. Match Lighting::clear or the clear passed to present.
     // The D3D12 HDR output encodes the hint at the configured paper white.
@@ -91,6 +95,11 @@ struct Config {
     // Leave it off in a game: a shader that the graphics driver refuses on the spot takes the graphics card away.
     bool repeatable = false;
     VendorUpscaling vendorUpscaling{};
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    // Experimental Vulkan source builds only (ENGINE_EXPERIMENTAL_VULKAN). Borrowed during construction.
+    // Leave empty for offscreen or a Windows HWND. Keep the host window alive through device teardown.
+    const VulkanSurface* vulkanSurface = nullptr;
+#endif
 };
 
 // How the programs that draw the scene came out. See Pipeline::programState.

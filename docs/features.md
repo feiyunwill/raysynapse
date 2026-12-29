@@ -2,6 +2,8 @@
 
 Use the [starter](../examples/starter/README.md) to play, then [choose your features](choose.md) to change the picture. The [game API](game-api.md) lists the exact staging, lifetime and rejection rules. The library's bare Quality and Effects structs use different defaults.
 
+The matrix covers the Windows D3D12 and browser WebGPU builds. [Native Vulkan](../engine/device/README.md#try-experimental-vulkan) is an opt-in source experiment. See the [checks by feature and platform](progress.md#bring-up-native-vulkan) for its current reach.
+
 ## Starter tiers
 
 For an existing C++ project, [install the SDK](distribution.md) and pick the modules you need. The [installed example](../examples/installed/README.md) shows the forward path on both devices. A package only stages the shader profiles the application requests.

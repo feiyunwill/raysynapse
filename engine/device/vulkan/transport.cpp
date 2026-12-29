@@ -1,0 +1,460 @@
+// SPDX-License-Identifier: MIT
+#include "transport-passes.hpp"
+#include "capture.hpp"
+#include "pages.hpp"
+#include "../../materials/sky.hpp"
+#include "../../render/atmosphere.hpp"
+#include "../../materials/environment.hpp"
+#include "../lost-device.hpp"
+#include <cstdio>
+
+namespace engine::gpu {
+namespace {
+[[noreturn]] void unavailable(std::string_view option) {
+    throw std::invalid_argument("Experimental Vulkan does not implement " + std::string(option) +
+                                " yet. Disable it or build the default device.");
+}
+// Validate the public contract before creating any resources. Do not silently drop
+// an effect that would change the picture. Geometry and visibility have their
+// existing, observable fallback paths in Pipeline.
+void checkVulkan(const render::Scene& scene, const Quality& q) {
+    if (q.tracing == Tracing::required)
+        unavailable("required ray queries");
+    if (q.openSky)
+        unavailable("Quality::openSky");
+    if (q.weather)
+        unavailable("Quality::weather");
+    if (!q.shaders.empty() || !q.hostPictures.empty())
+        unavailable("custom surface shaders");
+    if (q.lobes || q.scatterBlur)
+        unavailable("Quality::lobes");
+    if (q.rayShadows)
+        unavailable("ray shadows");
+    if (q.fogTile || q.volumes)
+        unavailable("volumetric fog or volumes");
+    if (q.outlineSamples || q.debugDraw)
+        unavailable("extended finish passes");
+    if (q.screenReflections || q.indirectSurfaces || !q.reflectionPlanes.empty())
+        unavailable("screen reflections or indirect surfaces");
+    if (q.diffuseGrid || q.bakedLight)
+        unavailable("diffuse grid or baked light");
+    if (q.temporalScale != TemporalScale::off || q.upscale)
+        unavailable("detail reconstruction or upscaling");
+    if (q.resolve || q.field.enabled())
+        unavailable("custom resolve or fields");
+    if (!scene.thin.empty())
+        unavailable("thin features");
+#ifndef ENGINE_MATERIAL_MAPS
+    if (q.materialMaps)
+        throw std::invalid_argument("Build with ENGINE_MATERIAL_MAPS to enable map replacement");
+#endif
+    render::checkPoser(scene, q.skinning);
+    detail::checkShaders(scene, 0);
+    detail::checkBaked(scene, false);
+}
+
+std::vector<uint8_t> hudModes(const vk::TextureSet& textures) {
+    std::vector<uint8_t> modes;
+    modes.reserve(textures.formats.size());
+    for (const auto format : textures.formats)
+        modes.push_back(detail::hudMode(format));
+    return modes;
+}
+} // namespace
+
+struct Pipeline::Impl {
+    vk::Context context;
+    render::Scene& scene;
+    Config config;
+    Quality quality;
+    // The host may release its environment at constructor return. Keep the two
+    // atlases available to build another raster profile or a replacement scene.
+    std::optional<materials::Environment> environment, probe;
+    std::optional<materials::SkyPicture> sky;
+    std::optional<render::atmosphere::Atlas> atmosphere;
+    std::unique_ptr<vk::Geometry> geometry;
+    std::unique_ptr<vk::Pages> pages;
+    std::unique_ptr<vk::TransportPasses> passes;
+    std::vector<uint8_t> modes;
+    Hud hud;
+    bool drawn = false, beside = false;
+    std::optional<LostDevice> loss;
+    DeviceLimits limits;
+
+    Impl(render::Scene& source, const Config& cfg, const Quality& options)
+        : context(cfg), scene(source), config(cfg), quality(options) {
+        config.vulkanSurface = nullptr;
+        if (quality.environment)
+            quality.environment = &environment.emplace(*quality.environment);
+        if (quality.probeEnvironment)
+            quality.probeEnvironment = &probe.emplace(*quality.probeEnvironment);
+        if (quality.sky)
+            quality.sky = &sky.emplace(*quality.sky);
+        if (quality.atmosphere)
+            quality.atmosphere = &atmosphere.emplace(*quality.atmosphere);
+        VkPhysicalDeviceMaintenance3Properties max{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
+        VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &max};
+        vkGetPhysicalDeviceProperties2(context.physical, &props);
+        limits = {max.maxMemoryAllocationSize, context.properties.limits.maxStorageBufferRange,
+                  context.properties.limits.maxImageDimension2D};
+        replace({});
+    }
+
+    ~Impl() {
+        try {
+            context.wait();
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "%s\n", e.what());
+        }
+    }
+    void require() const {
+        if (loss)
+            throw DeviceLost(*loss);
+    }
+    SceneStorage replace(std::span<const RenderTarget> targets) {
+        require();
+        context.wait();
+        const auto old = geometry ? geometry->vertices.size + geometry->indices.size : 0;
+        auto next = std::make_unique<vk::Geometry>(context, scene, config);
+        if (quality.skinning || quality.computeBend)
+            next->deformation = std::make_unique<vk::Deform>(context, config, quality, scene, next->skin);
+        auto nextModes = hudModes(next->textures);
+        std::unique_ptr<vk::Pages> pool;
+        if (quality.shadowPages)
+            pool = std::make_unique<vk::Pages>(context, config, quality, *next);
+        auto programs = std::make_unique<vk::TransportPasses>(context, config, quality, *next, pool.get());
+        if (!targets.empty())
+            programs->setTargets(targets, *next);
+        const auto bytes = next->vertices.size + next->indices.size;
+        passes = std::move(programs);
+        pages = std::move(pool);
+        geometry = std::move(next);
+        modes = std::move(nextModes);
+        drawn = false;
+        return {.uploaded = bytes + geometry->textures.stats.gpuBytes,
+                .reserved = bytes,
+                .skinning = geometry->deformation ? geometry->deformation->skinBytes() : 0,
+                .grew = bytes > old};
+    }
+};
+
+Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
+    : upscaleRequestedSamples(quality.sceneSamples),
+      upscalePreparedOffRaster(detail::startRaster(detail::prepareQuality(quality, scene.thin.empty()))),
+      impl_([&] {
+          detail::resolveShadowFallback(quality, false);
+          checkVulkan(scene, quality);
+          return std::make_unique<Impl>(scene, config, quality);
+      }()),
+      renderer(scene), width(config.width), height(config.height),
+      bendSize(quality.computeBend ? impl_->geometry->skin.bindPose().size() : 0),
+      photometric(quality.photometric) {
+    outputPass = quality.outputPass;
+    bloomPyramid = quality.bloomPyramid;
+    focusReserved = quality.focusBlur;
+    initShadows(scene, quality);
+    geometryAsked = quality.virtualGeometry != 0;
+    if (geometryAsked)
+        geometryReason = "Experimental Vulkan uses the ordinary detail levels";
+    if (quality.occlusionCulling)
+        cullingReason = "Experimental Vulkan uses view culling";
+    initializeUpscale(quality, false);
+}
+Pipeline::~Pipeline() = default;
+std::string Pipeline::adapter() const {
+    return impl_->context.properties.deviceName;
+}
+std::optional<LostDevice> Pipeline::lost() const {
+    return impl_->loss;
+}
+void Pipeline::loseDevice() {
+    if (!impl_->loss) {
+        LostDevice lost;
+        lost.adapter = adapter();
+        lost.reason = "VK_ERROR_DEVICE_LOST";
+        lost.meaning = "the application simulated a Vulkan device loss";
+        lost.message = "Recreate the pipeline";
+        impl_->loss = std::move(lost);
+    }
+}
+DeviceLimits Pipeline::limits() const noexcept {
+    return impl_->limits;
+}
+TextureStats Pipeline::textureStats() const {
+    return impl_->geometry->textures.stats;
+}
+std::optional<std::uint64_t> Pipeline::localMemoryHeadroom() const noexcept {
+    return std::nullopt;
+}
+render::MemoryReport Pipeline::memory() const {
+    render::MemoryReport report;
+    if (const auto& book = impl_->context.memory)
+        book->write(report);
+    return report;
+}
+double Pipeline::graphicsBytes() const {
+    return double(memory().bytes);
+}
+bool Pipeline::coatMapsLimited() const noexcept {
+    return false;
+}
+unsigned Pipeline::compiling() const noexcept {
+    return 0;
+}
+ProgramState Pipeline::programState() const {
+    return {};
+}
+bool Pipeline::tracing() const {
+    return false;
+}
+bool Pipeline::raysReady() const {
+    return false;
+}
+bool Pipeline::cloudsArrive(unsigned) const {
+    return false;
+}
+void Pipeline::finishVendorFrame() noexcept {}
+
+void Pipeline::resize(unsigned w, unsigned h) {
+    if (!w || !h || w > limits().texture || h > limits().texture)
+        throw std::invalid_argument("Invalid Vulkan drawable size");
+    impl_->require();
+    if (w == width && h == height)
+        return;
+    impl_->passes->resize({w, h});
+    width = impl_->config.width = w;
+    height = impl_->config.height = h;
+    impl_->drawn = false;
+    reset();
+}
+
+bool Pipeline::switchRaster() {
+    impl_->require();
+    auto q = impl_->quality;
+    q.shadowResolution = spareRaster->shadowResolution;
+    q.sceneSamples = spareRaster->sceneSamples;
+    q.alternateRaster = activeRaster;
+    impl_->context.wait();
+    auto next = std::make_unique<vk::TransportPasses>(impl_->context, impl_->config, q, *impl_->geometry,
+                                                      impl_->pages.get());
+    if (!targets.empty())
+        next->setTargets(targets, *impl_->geometry);
+    impl_->passes = std::move(next);
+    impl_->quality = std::move(q);
+    impl_->drawn = false;
+    return true;
+}
+SceneStorage Pipeline::store(const render::SceneEdit&) {
+    if (!editable())
+        throw std::logic_error("Scene edits need raster rendering without compute bends or map replacement");
+    checkVulkan(impl_->scene, impl_->quality);
+    const auto storage = impl_->replace(targets);
+    if (shadowSet)
+        shadowSet->reset();
+    reset();
+    return storage;
+}
+void Pipeline::setMaterialMaps(std::span<const MaterialMap> maps) {
+    prepareMaps(maps);
+    impl_->require();
+    auto& g = *impl_->geometry;
+    impl_->context.wait();
+    if (maps.empty())
+        g.edited = {};
+    else {
+        const detail::MapSet plan(g.maps.size(), maps);
+        g.edited = g.bind(impl_->context, &plan, impl_->config);
+    }
+    g.useEdited = true;
+    commitMaps(maps);
+}
+bool Pipeline::selectResidentMaps(bool enabled) {
+    auto& g = *impl_->geometry;
+    if (g.edited.sets.empty())
+        return false;
+    g.useEdited = enabled;
+    return true;
+}
+
+void Pipeline::storeHud(const Hud& hud, std::span<const uint8_t> declared) {
+    detail::checkHud(hud.quads(), impl_->modes, declared, impl_->geometry->textures.formats);
+    impl_->hud = hud;
+}
+void Pipeline::configureTargets(std::span<const RenderTarget> list) {
+    impl_->require();
+    impl_->passes->setTargets(list, *impl_->geometry);
+}
+void Pipeline::presentTargets(const Hud& hud, glm::vec4 clear) {
+    validateLighting({.clear = clear});
+    impl_->require();
+    impl_->context.wait();
+    impl_->passes->present(hud, clear, *impl_->geometry);
+    impl_->beside = false;
+    impl_->drawn = true;
+}
+std::uint64_t Pipeline::targetStorage(unsigned i) const noexcept {
+    if (i >= targets.size())
+        return 0;
+    return uint64_t(targets[i].width) * targets[i].height * (20u * activeRaster.sceneSamples + 16u + 4u);
+}
+void Pipeline::chargeViewStorage(RasterStorage&) const noexcept {}
+void Pipeline::reportTemporal(TemporalState& state) const noexcept {
+    state.historyBytes = uint64_t(state.width) * state.height * 16u;
+}
+void Pipeline::configureViews(const ViewProfile& profile) {
+    if (profile.temporalScale != TemporalScale::off || profile.screenReflections)
+        unavailable("enhanced view profiles");
+}
+bool Pipeline::prepareDetail(unsigned) {
+    return false;
+}
+bool Pipeline::mirrorAvailable(unsigned) const noexcept {
+    return false;
+}
+void Pipeline::applyOutput(const Output& o) {
+    if (o.hdr == Hdr::always)
+        unavailable("forced HDR output");
+}
+OutputState Pipeline::outputState() const {
+    return {.format = "Vulkan RGBA8 SDR",
+            .reason = hdrRequested ? "Experimental Vulkan presents SDR only" : ""};
+}
+std::optional<ExposureReading> Pipeline::reading(unsigned slot) const {
+    return impl_->passes->reading(slot);
+}
+
+bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects& effects,
+                      FrameStats::Totals* stats) try {
+    impl_->require();
+    auto& g = *impl_->geometry;
+    impl_->context.wait();
+    const bool directView = packet.target == UINT32_MAX;
+    const auto slot = directView ? 0u : packet.target + 1;
+    auto exposed = light;
+    exposed.exposure = impl_->passes->beginExposure(slot, light.exposure, packet.hostCut, effects);
+    auto frame =
+        detail::constants(packet, exposed, effects, activeRaster.shadowResolution, g.skin.firstDraw());
+    frame.temporal.x = std::min(frame.temporal.x, packet.memory);
+    frame.scene.x = float(activeRaster.sceneSamples);
+    frame.direction.w = float(packet.shadeOffset);
+    if (photometric) {
+        detail::configurePhotometry(frame, effects, impl_->quality.environment != nullptr,
+                                    packet.hasLocalLights(), packet.reconstructSpots, false);
+        if (packet.plainSpots)
+            frame.reserved[0].x = 2;
+        frame.radiance.w = detail::layerWord(light, packet.layeredLamps);
+    }
+    if (reversedDepth)
+        detail::reverseDepth(frame, packet.clipPlanes);
+    if (g.deformation)
+        g.deformation->prepare(impl_->context, g.skin, packet.bend, packet.pose, effects,
+                               packet.view.reset && (directView || !impl_->beside),
+                               bool(batch) && !(directView && packet.view.reset));
+    g.upload(packet.instances);
+    if (impl_->pages)
+        impl_->pages->prepare(packet.shadowWords, packet.changes);
+    impl_->passes->render(packet, frame, exposed, effects, g, directView ? &impl_->hud : nullptr,
+                          packet.lightWords, slot, stats, packet.effectCut, packet.shadowWords);
+    g.skin.committed();
+    activeContact = impl_->passes->contactShadows();
+    activeContactLamps = impl_->passes->contactLamps();
+    if (g.deformation)
+        g.deformation->committed();
+    impl_->beside = impl_->beside || directView;
+    activeLayer = PictureLayer(effects.finish.debug);
+    if (directView)
+        impl_->drawn = true;
+    activeRays = {};
+    if (effects.rayShadows.enabled)
+        activeRays.reason = "Experimental Vulkan uses raster shadows";
+    return true;
+} catch (const DeviceLost& e) {
+    impl_->loss = e.report();
+    throw;
+}
+
+void Pipeline::capture(const std::filesystem::path& path) const {
+    impl_->require();
+    if (!impl_->drawn)
+        throw std::logic_error("Draw a frame before Vulkan capture");
+    vk::capture(impl_->context, impl_->passes->display(), path);
+}
+
+// Optional passes are never selected by the quality validator above. Keep
+// public state consistent with the ordinary raster path and reject direct
+// requests for resources that have no allocation.
+const char* Pipeline::geometryWaits(unsigned, glm::uvec2, std::uint64_t, std::size_t, bool) {
+    return geometryReason.c_str();
+}
+bool Pipeline::geometryBegun() const {
+    return false;
+}
+const clusters::Room& Pipeline::geometryRoom() const {
+    static const clusters::Room empty(0);
+    return empty;
+}
+unsigned Pipeline::geometryHolds(std::size_t, unsigned) {
+    return 0;
+}
+std::uint64_t Pipeline::geometryBytes() const {
+    return 0;
+}
+const clusters::Counts& Pipeline::geometryCounts(unsigned) const {
+    static constexpr clusters::Counts empty{};
+    return empty;
+}
+std::span<const clusters::Counts> Pipeline::geometryFinished(unsigned) const {
+    return {};
+}
+const char* Pipeline::cullingWaits(unsigned) {
+    return cullingReason.c_str();
+}
+std::span<const unsigned> Pipeline::cullingCounts(unsigned) const {
+    return {};
+}
+std::uint64_t Pipeline::cullingBytes() const {
+    return 0;
+}
+bool Pipeline::resizePages(unsigned count, unsigned size, bool optional) {
+    impl_->require();
+    impl_->context.wait();
+    auto q = impl_->quality;
+    q.shadowPages = count;
+    q.pageSize = size;
+    try {
+        auto pool = std::make_unique<vk::Pages>(impl_->context, impl_->config, q, *impl_->geometry);
+        auto next = std::make_unique<vk::TransportPasses>(impl_->context, impl_->config, q, *impl_->geometry,
+                                                          pool.get());
+        if (!targets.empty())
+            next->setTargets(targets, *impl_->geometry);
+        impl_->passes = std::move(next);
+        impl_->pages = std::move(pool);
+        impl_->quality = std::move(q);
+        impl_->drawn = false;
+        return true;
+    } catch (const DeviceLost&) {
+        throw;
+    } catch (const std::runtime_error&) {
+        if (optional)
+            return false;
+        throw;
+    }
+}
+bool Pipeline::pollField(uint64_t, std::span<glm::vec4>) {
+    unavailable("field readback");
+}
+std::uint64_t Pipeline::layTerrain(unsigned, unsigned, const detail::TerrainPack&) {
+    unavailable("terrain layers");
+}
+std::uint64_t Pipeline::paintTerrain(unsigned, uint32_t, uint32_t, uint32_t, uint32_t,
+                                     std::span<const uint8_t>) {
+    unavailable("terrain layers");
+}
+void Pipeline::paintPicture(unsigned, const PictureRect&, std::span<const uint8_t>, unsigned) {
+    unavailable("host pictures");
+}
+upscaling::Choice Pipeline::prepareUpscale(unsigned, upscaling::PlanInput, UpscaleState&) {
+    unavailable("upscaling");
+}
+} // namespace engine::gpu

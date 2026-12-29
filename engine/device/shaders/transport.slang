@@ -972,7 +972,13 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
     pointView.parallel=parallel;
 #endif
 #ifdef SAMPLE_CUTOUTS
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    // Varying already supplies UV, tint and depth at the active sample.
+    // Adding the raster offset again would double the cutout's footprint.
+    float2 offset=float2(0.);
+#else
     float2 offset=sampleOffset(sampleID);
+#endif
     float4 position=atSample(float4(i.uv,parallel?axialDepth:0.,1)/i.viewDepth,offset);
     float4 tint=atSample(i.color/i.viewDepth,offset);
     if(position.w<=0) discard;

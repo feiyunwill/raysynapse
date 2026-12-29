@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#include "geometry.hpp"
+
+namespace engine::gpu::vk {
+// Retain a layer per page across frames. The shared CPU scheduler selects
+// the changed layers and the static and moving caster lists for each.
+class Pages {
+  public:
+    Pages(Context&, const Config&, const Quality&, const Geometry&);
+    ~Pages();
+    void bind(VkDescriptorSet) const;
+    void prepare(std::span<const uint32_t>, std::span<const render::shadows::Update>);
+    void encode(VkCommandBuffer, const render::FramePacket<1>&, const detail::Constants&, const Geometry&);
+
+  private:
+    struct State;
+    std::unique_ptr<State> state;
+};
+} // namespace engine::gpu::vk

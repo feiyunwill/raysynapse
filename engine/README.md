@@ -17,7 +17,7 @@ The host supplies all content. Use [particle emitters](../docs/fx-runtime.md), [
 | [`engine::render`](render/README.md) | Always | Scene, camera, frame preparation, indexed passes and [heightfield terrain](../docs/terrain.md) with GLM only |
 | [`engine::assets`](assets/README.md) | `ENGINE_BUILD_ASSETS` | Read generated packs and static glTF converted offline |
 | [`engine::assets-stream`](../docs/loading.md) | Assets, link explicitly | Load packs in the background where threads are available, and [the detail of models and images](../docs/virtual-geometry.md#read-the-detail-while-you-play) while you play. Cooperative decode can take a full frame |
-| [`engine::device`](device/README.md) | `ENGINE_BUILD_DEVICE` | Direct3D 12 or WebGPU, Slang shaders, lighting and presentation |
+| [`engine::device`](device/README.md) | `ENGINE_BUILD_DEVICE` | Direct3D 12 or WebGPU, Slang shaders, lighting and presentation. [Experimental native Vulkan](device/README.md#try-experimental-vulkan) selects the device with `ENGINE_EXPERIMENTAL_VULKAN`. |
 | [`engine::text`](../docs/text.md) | `ENGINE_BUILD_TEXT` | TrueType and OpenType text for the HUD. Unicode, fallback fonts and line wrapping |
 | [`engine::shaping`](../docs/text.md#write-in-any-script) | `ENGINE_BUILD_SHAPING` | Arabic, Hebrew, the scripts of India, Thai, Khmer and others for `engine::text`, with ligatures and accents |
 | [`engine::input`](../docs/input.md) | `ENGINE_BUILD_INPUT` | Actions from keyboard, mouse, gamepads and touch, with prompts and rumble, on Windows and in the browser |

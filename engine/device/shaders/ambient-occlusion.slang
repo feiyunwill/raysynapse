@@ -8,6 +8,9 @@
 // AT_POINTS: rays start at the light points of the view (points.slang) and not at every pixel. SMOOTH
 // evens them out between points and FILTER reads the points around a pixel, then its history.
 
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#include "vulkan-half.slang"
+#endif
 #include "horizon.slang"
 #ifdef AT_POINTS
 #ifdef FILTER

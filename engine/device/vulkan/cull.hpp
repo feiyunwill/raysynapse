@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "graphics.hpp"
+#include "../cull.hpp"
+
+namespace engine::gpu::vk {
+// The same conservative bounds, draw runs and firstInstance layout as WebGPU.
+// The host keeps material order. The GPU only zeros invisible commands' instance counts.
+class CullPass {
+  public:
+    CullPass(Context&, const std::filesystem::path& shaderDirectory, const render::Scene&,
+             const Buffer& instances, std::span<const render::Draw> uploaded);
+    // After waiting for the last submission, before starting the render pass.
+    // Returns one material lookup ID per indirect command or one ID per direct draw.
+    [[nodiscard]] std::span<const unsigned> prepare(const render::FramePacket<>& packet,
+                                                    unsigned firstSkinDraw);
+    void encode(VkCommandBuffer) const;
+    [[nodiscard]] bool indirect() const { return active; }
+    void draw(VkCommandBuffer, size_t index) const;
+
+  private:
+    const render::Scene* scene;
+    std::span<const render::Draw> draws;
+    size_t capacity;
+    Buffer params, bounds, commands, arguments;
+    SetLayout bindings;
+    Layout layout;
+    Program program;
+    Pool pool;
+    VkDescriptorSet set{};
+    cull::Plan plan;
+    std::vector<cull::Bounds> table;
+    std::vector<unsigned> selected;
+    bool active = false, dirty = true, warned = false;
+};
+} // namespace engine::gpu::vk

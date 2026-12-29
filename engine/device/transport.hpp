@@ -235,6 +235,20 @@ inline std::vector<uint8_t> movingShaders(const std::filesystem::path& directory
 
 // Throws when a material selects a shader the pipeline does not have.
 void checkShaders(const render::Scene& scene, std::size_t count);
+template <class Normal>
+void checkOverrides(std::span<const MaterialMap> maps, size_t count, Normal hasNormal) {
+    if (!count)
+        throw std::logic_error("Enable material maps at construction");
+    if (maps.size() > count * 3)
+        throw std::invalid_argument("Too many material maps");
+    for (const auto& map : maps) {
+        if (map.material >= count)
+            throw std::invalid_argument("Invalid material slot");
+        if (map.channel == Channel::normal && !hasNormal(map.material))
+            throw std::invalid_argument("Assign an initial normal before overriding it");
+    }
+}
+
 // The forward Device: throws naming the material and the MaterialLobes field for transmission,
 // ior, sheen or specular, which it would not draw. glTF anisotropy draws as the stock brush.
 void checkForwardLobes(const render::Scene& scene);

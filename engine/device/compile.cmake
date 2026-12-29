@@ -1,6 +1,8 @@
 # Shared by the stock forward pass and host pipelines. Passes may add -D flags.
 function(engine_shader output directory name source entry stage)
     find_program(SLANGC slangc REQUIRED NO_CMAKE_FIND_ROOT_PATH)
+    set(loops)
+    set(finish)
     if(EMSCRIPTEN)
         set(format wgsl)
         set(flags -DWEB=1)
@@ -8,18 +10,26 @@ function(engine_shader output directory name source entry stage)
         find_program(ENGINE_NODE node REQUIRED NO_CMAKE_FIND_ROOT_PATH)
         set(loops "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/plain-loops.mjs")
         set(finish COMMAND "${ENGINE_NODE}" "${loops}" "${directory}/${name}.${format}")
+    elseif(ENGINE_EXPERIMENTAL_VULKAN)
+        # Share the explicit sets and pipeline constants of the WEB profile. Slang's HLSL
+        # semantics subtract the draw base. Our indices include firstInstance and firstVertex.
+        set(format spv)
+        set(flags -profile spirv_1_3 -DWEB=1 -DENGINE_EXPERIMENTAL_VULKAN=1
+            -DSV_InstanceID=SV_VulkanInstanceID -DSV_VertexID=SV_VulkanVertexID)
     else()
         set(format dxil)
         set(flags -profile sm_6_5)
-        set(loops)
-        set(finish)
+    endif()
+    set(shaderTarget "${format}")
+    if(ENGINE_EXPERIMENTAL_VULKAN)
+        set(shaderTarget spirv)
     endif()
     get_filename_component(folder "${source}" DIRECTORY)
     file(GLOB deps CONFIGURE_DEPENDS "${folder}/*.slang" "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/shaders/*.slang"
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../materials/*.slang")
     set(file "${directory}/${name}.${format}")
     cmake_path(GET file PARENT_PATH place) # A name can begin with a folder.
-    set(options -target "${format}" -matrix-layout-column-major -O2 ${flags} ${ARGN})
+    set(options -target "${shaderTarget}" -matrix-layout-column-major -O2 ${flags} ${ARGN})
     if(RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND (source MATCHES "/ambient-occlusion[.]slang$" OR
        (source MATCHES "/transport[.]slang$" AND "-DDIFFUSE_GRID=1" IN_LIST ARGN AND "-DOCCLUSION=1" IN_LIST ARGN)))
         list(APPEND options -DRAYSYNAPSE_EXPERIMENTAL_PANEL_GI=1)
@@ -63,7 +73,7 @@ function(engine_shader output directory name source entry stage)
     endif()
     # Ray-traced shadows take time in every pixel even while they are off, so only the cameras of a target that
     # stages them read rays. See engine_stage_ray_shadows. The bare program of a stock camera comes along.
-    if(NOT EMSCRIPTEN AND entry STREQUAL "psScene" AND "-DPHOTOMETRIC=1" IN_LIST ARGN AND "-DCENTER_PAGES=1" IN_LIST ARGN AND
+    if(NOT EMSCRIPTEN AND NOT ENGINE_EXPERIMENTAL_VULKAN AND entry STREQUAL "psScene" AND "-DPHOTOMETRIC=1" IN_LIST ARGN AND "-DCENTER_PAGES=1" IN_LIST ARGN AND
        NOT "-DBARE_CAMERA=1" IN_LIST ARGN AND NOT "-DSURFACE_ONLY=1" IN_LIST ARGN AND NOT "-DRAY_SHADOWS=1" IN_LIST ARGN AND
        NOT "-DUPSCALE_CAMERA=1" IN_LIST ARGN AND
        NOT "-DSKY=1" IN_LIST ARGN AND NOT "-DWEATHER=1" IN_LIST ARGN) # These come last, for the cameras with rays too.
@@ -79,7 +89,7 @@ function(engine_shader output directory name source entry stage)
             set(eligible FALSE)
         endif()
     elseif(entry STREQUAL "vsScene" AND NOT "-DSHADOW_PAGES=1" IN_LIST ARGN)
-        if(EMSCRIPTEN OR "-DPRECISE_CAMERA=1" IN_LIST ARGN)
+        if(EMSCRIPTEN OR ENGINE_EXPERIMENTAL_VULKAN OR "-DPRECISE_CAMERA=1" IN_LIST ARGN)
             set(eligible TRUE)
         endif()
     endif()
@@ -110,7 +120,7 @@ function(engine_shader output directory name source entry stage)
     endif()
     # On Windows a stock camera with shadow pages has a second program for frames where only the
     # sun casts a shadow. The browser leaves the same code out with a pipeline constant.
-    if(NOT EMSCRIPTEN AND entry STREQUAL "psScene" AND "-DCENTER_PAGES=1" IN_LIST ARGN)
+    if(NOT EMSCRIPTEN AND NOT ENGINE_EXPERIMENTAL_VULKAN AND entry STREQUAL "psScene" AND "-DCENTER_PAGES=1" IN_LIST ARGN)
         set(extra ${ARGN})
         list(FILTER extra INCLUDE REGEX "^-D(MATERIAL|LOBES|SAMPLE_CUTOUTS|BARE_CAMERA|SURFACE_ONLY|SKY|WEATHER|UPSCALE_CAMERA|UPSCALE_BLEND)=1$")
         if(NOT extra)

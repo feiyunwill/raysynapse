@@ -3,7 +3,7 @@ target_sources(engine-device PRIVATE upscaling/plan.cpp)
 if(EMSCRIPTEN)
     # Separate archive objects keep the implementation out of an unprepared game.
     target_sources(engine-device PRIVATE webgpu/upscaling.cpp webgpu/upscale-part.cpp webgpu/upscale-load.cpp)
-else()
+elseif(NOT ENGINE_EXPERIMENTAL_VULKAN)
     # Native programs use the same staged Slang sources, compiled to DXIL.
     # Optional graph/camera objects are created only for a present upscale option.
     target_sources(engine-device PRIVATE d3d12/upscaling.cpp d3d12/upscale-part.cpp d3d12/upscale-camera.cpp d3d12/upscale/vendor-part.cpp)

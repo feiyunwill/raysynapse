@@ -1,0 +1,545 @@
+// SPDX-License-Identifier: MIT
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef VK_USE_PLATFORM_WIN32_KHR
+#define VK_USE_PLATFORM_WIN32_KHR
+#endif
+#endif
+
+#include "context.hpp"
+#include "surface.hpp"
+#include "../device.hpp"
+#include "../lost-device.hpp"
+#include "../../render/console.hpp"
+#include <algorithm>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace engine::gpu::vk {
+[[noreturn]] void fail(VkResult result, const char* action, const char* adapter) {
+    if (result == VK_ERROR_DEVICE_LOST) {
+        LostDevice lost;
+        lost.adapter = adapter;
+        lost.reason = "VK_ERROR_DEVICE_LOST";
+        lost.meaning = "the Vulkan device stopped responding";
+        lost.message = std::string(action) + " failed. Create a new device to continue";
+        throw DeviceLost(std::move(lost));
+    }
+    const char* reason = "check the Vulkan driver and the requested features";
+    switch (result) {
+    case VK_ERROR_INCOMPATIBLE_DRIVER: reason = "install a Vulkan 1.1 driver"; break;
+    case VK_ERROR_LAYER_NOT_PRESENT: reason = "install VK_LAYER_KHRONOS_validation or disable Config::debug"; break;
+    case VK_ERROR_EXTENSION_NOT_PRESENT: reason = "check the required Vulkan window and device extensions"; break;
+    case VK_ERROR_SURFACE_LOST_KHR: reason = "the window surface was lost. Recreate the device on a live window"; break;
+    case VK_ERROR_OUT_OF_DEVICE_MEMORY: reason = "out of device memory"; break;
+    case VK_ERROR_OUT_OF_HOST_MEMORY: reason = "out of host memory"; break;
+    default: break;
+    }
+    throw std::runtime_error(std::string(action) + " failed (VkResult " + std::to_string(result) + "): " + reason);
+}
+
+namespace {
+// The list can grow between Vulkan's count and fill calls.
+template<class T, class Query>
+std::vector<T> enumerate(const char* action, Query query) {
+    for (unsigned attempt = 0;; ++attempt) {
+        std::uint32_t count = 0;
+        check(query(&count, static_cast<T*>(nullptr)), action);
+        if (!count)
+            return {};
+        std::vector<T> items(count);
+        const auto result = query(&count, items.data());
+        if (result == VK_INCOMPLETE && attempt < 2)
+            continue;
+        check(result, action);
+        items.resize(count);
+        return items;
+    }
+}
+
+bool canPresent(VkPhysicalDevice physical) {
+    const auto extensions = enumerate<VkExtensionProperties>("vkEnumerateDeviceExtensionProperties",
+        [&](auto count, auto data) { return vkEnumerateDeviceExtensionProperties(physical, nullptr, count, data); });
+    return std::ranges::any_of(extensions, [](const auto& entry) {
+        return std::string_view(entry.extensionName) == VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    });
+}
+
+// The source already holds display values. Blitting into an sRGB format would apply the transfer function twice.
+VkFormat surfaceFormat(VkPhysicalDevice physical, VkSurfaceKHR surface) {
+    VkFormatProperties format{};
+    vkGetPhysicalDeviceFormatProperties(physical, VK_FORMAT_R8G8B8A8_UNORM, &format);
+    if (!(format.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT))
+        return VK_FORMAT_UNDEFINED;
+    const auto formats = enumerate<VkSurfaceFormatKHR>("vkGetPhysicalDeviceSurfaceFormatsKHR",
+        [&](auto count, auto data) { return vkGetPhysicalDeviceSurfaceFormatsKHR(physical, surface, count, data); });
+    for (const auto wanted : {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM}) {
+        vkGetPhysicalDeviceFormatProperties(physical, wanted, &format);
+        if (!(format.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT))
+            continue;
+        for (const auto& offered : formats)
+            if ((offered.format == wanted || offered.format == VK_FORMAT_UNDEFINED) &&
+                offered.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+                return wanted;
+    }
+    return VK_FORMAT_UNDEFINED;
+}
+
+int preference(VkPhysicalDeviceType type, const Config& config) {
+    if (config.softwareAdapter)
+        return type == VK_PHYSICAL_DEVICE_TYPE_CPU ? 1 : 0;
+    switch (type) {
+    case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return config.preferLowPower ? 2 : 3;
+    case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return config.preferLowPower ? 3 : 2;
+    case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: return 1;
+    default: return 0;
+    }
+}
+} // namespace
+
+void Context::createInstance(const Config& config) {
+    std::vector<const char*> names;
+    if (config.vulkanSurface || config.window)
+        names.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
+    if (config.vulkanSurface) {
+        if (!config.vulkanSurface->create)
+            throw std::invalid_argument("Config::vulkanSurface needs a create callback");
+        for (const char* name : config.vulkanSurface->extensions) {
+            if (!name || !*name)
+                throw std::invalid_argument("Config::vulkanSurface contains an empty extension name");
+            if (std::ranges::find(names, std::string_view(name)) == names.end())
+                names.push_back(name);
+        }
+    } else if (config.window) {
+#ifdef _WIN32
+        names.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
+#else
+        throw std::invalid_argument("Supply Config::vulkanSurface for a native window, or leave window null for offscreen rendering");
+#endif
+    }
+
+    VkApplicationInfo app{};
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app.pEngineName = "RaySynapse";
+    app.apiVersion = VK_API_VERSION_1_1;
+    const char* validation = "VK_LAYER_KHRONOS_validation";
+    VkInstanceCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    info.pApplicationInfo = &app;
+    info.enabledExtensionCount = static_cast<std::uint32_t>(names.size());
+    info.ppEnabledExtensionNames = names.data();
+    if (config.debug) {
+        info.enabledLayerCount = 1;
+        info.ppEnabledLayerNames = &validation;
+    }
+    // On failure Vulkan can leave its output parameter undefined. Only publish
+    // successful creations to release(), including during constructor unwinding.
+    VkInstance made{};
+    check(vkCreateInstance(&info, nullptr, &made), "vkCreateInstance");
+    instance = made;
+    if (config.vulkanSurface) {
+        destroySurface = config.vulkanSurface->destroy;
+        surface = config.vulkanSurface->create(instance, config.vulkanSurface->user);
+        if (!surface)
+            throw std::runtime_error("Config::vulkanSurface could not create the window surface");
+    }
+#ifdef _WIN32
+    else if (config.window) {
+        VkWin32SurfaceCreateInfoKHR window{};
+        window.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
+        window.hwnd = static_cast<HWND>(config.window);
+        window.hinstance = GetModuleHandleW(nullptr);
+        VkSurfaceKHR native{};
+        check(vkCreateWin32SurfaceKHR(instance, &window, nullptr, &native), "vkCreateWin32SurfaceKHR");
+        surface = native;
+    }
+#endif
+}
+
+void Context::createDevice(const Config& config) {
+    const auto candidates = enumerate<VkPhysicalDevice>("vkEnumeratePhysicalDevices",
+        [&](auto count, auto data) { return vkEnumeratePhysicalDevices(instance, count, data); });
+    int best = 0;
+    for (const auto candidate : candidates) {
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(candidate, &props);
+        const int score = preference(props.deviceType, config);
+        if (score <= best || props.apiVersion < VK_API_VERSION_1_1 || (surface && !canPresent(candidate)))
+            continue;
+        std::uint32_t count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(candidate, &count, nullptr);
+        std::vector<VkQueueFamilyProperties> families(count);
+        vkGetPhysicalDeviceQueueFamilyProperties(candidate, &count, families.data());
+        for (std::uint32_t index = 0; index < count; ++index) {
+            if (!(families[index].queueFlags & VK_QUEUE_GRAPHICS_BIT) || !(families[index].queueFlags & VK_QUEUE_COMPUTE_BIT))
+                continue;
+            if (surface) {
+                VkBool32 supported = VK_FALSE;
+                check(vkGetPhysicalDeviceSurfaceSupportKHR(candidate, index, surface, &supported),
+                      "vkGetPhysicalDeviceSurfaceSupportKHR");
+                if (!supported)
+                    continue;
+                VkSurfaceCapabilitiesKHR caps{};
+                check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(candidate, surface, &caps),
+                      "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+                if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) || surfaceFormat(candidate, surface) == VK_FORMAT_UNDEFINED)
+                    break;
+            }
+            physical = candidate;
+            properties = props;
+            family = index;
+            best = score;
+            break;
+        }
+    }
+    if (!physical) {
+        const auto type = config.softwareAdapter ? "CPU adapter" : "GPU";
+        throw std::runtime_error(std::string("No Vulkan 1.1 ") + type + " with a graphics and compute queue" +
+            (surface ? " and support for presenting RGBA8/BGRA8 window blits" : ""));
+    }
+
+    VkPhysicalDeviceFeatures supported{};
+    vkGetPhysicalDeviceFeatures(physical, &supported);
+    features.independentBlend = supported.independentBlend;
+    features.sampleRateShading = supported.sampleRateShading;
+    features.drawIndirectFirstInstance = supported.drawIndirectFirstInstance;
+    features.textureCompressionBC = supported.textureCompressionBC;
+    features.textureCompressionASTC_LDR = supported.textureCompressionASTC_LDR;
+    features.textureCompressionETC2 = supported.textureCompressionETC2;
+    features.samplerAnisotropy = supported.samplerAnisotropy;
+#ifdef VK_VERSION_1_2
+    // On this software driver an anisotropic sampler fills holes in cutouts
+    // during texture gathers. Its numeric driverVersion is just 1.
+    constexpr std::uint32_t mesaVendor = 0x10005; // VK_VENDOR_ID_MESA is absent from early Vulkan 1.2 headers.
+    if (features.samplerAnisotropy && properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU &&
+        properties.apiVersion >= VK_API_VERSION_1_2 && properties.vendorID == mesaVendor &&
+        std::string_view(properties.deviceName).starts_with("llvmpipe (")) {
+        VkPhysicalDeviceDriverProperties driver{};
+        driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+        VkPhysicalDeviceProperties2 details{};
+        details.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        details.pNext = &driver;
+        vkGetPhysicalDeviceProperties2(physical, &details);
+        const std::string_view version(driver.driverInfo);
+        if (std::string_view(driver.driverName) == "llvmpipe" &&
+            (version == "Mesa 22.2.5" || version.starts_with("Mesa 22.2.5 ("))) {
+            features.samplerAnisotropy = VK_FALSE;
+            render::writeLog(render::LogLevel::warning, "Vulkan",
+                             "Disabled anisotropic filtering on llvmpipe Mesa 22.2.5 to preserve cutout holes");
+        }
+    }
+#endif
+
+    const float priority = 1;
+    VkDeviceQueueCreateInfo queues{};
+    queues.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+    queues.queueFamilyIndex = family;
+    queues.queueCount = 1;
+    queues.pQueuePriorities = &priority;
+    const char* extension = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    VkDeviceCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    info.queueCreateInfoCount = 1;
+    info.pQueueCreateInfos = &queues;
+    info.pEnabledFeatures = &features;
+    if (surface) {
+        info.enabledExtensionCount = 1;
+        info.ppEnabledExtensionNames = &extension;
+    }
+    VkDevice made{};
+    verify(vkCreateDevice(physical, &info, nullptr, &made), "vkCreateDevice");
+    device = made;
+    vkGetDeviceQueue(device, family, 0, &queue);
+}
+
+Context::Context(const Config& config) : requested{config.width, config.height}, vsync(config.vsync) {
+    try {
+        if (config.trackMemory) memory.emplace();
+        createInstance(config);
+        createDevice(config);
+        VkCommandPoolCreateInfo poolInfo{};
+        poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        poolInfo.queueFamilyIndex = family;
+        poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+        VkCommandPool made{};
+        verify(vkCreateCommandPool(device, &poolInfo, nullptr, &made), "vkCreateCommandPool");
+        pool = made;
+        VkCommandBufferAllocateInfo allocation{};
+        allocation.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        allocation.commandPool = pool;
+        allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        allocation.commandBufferCount = 1;
+        verify(vkAllocateCommandBuffers(device, &allocation, &commands), "vkAllocateCommandBuffers");
+        VkFenceCreateInfo fence{};
+        fence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        VkFence signal{};
+        verify(vkCreateFence(device, &fence, nullptr, &signal), "vkCreateFence");
+        completed = signal;
+        if (surface) {
+            VkSemaphoreCreateInfo semaphore{};
+            semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+            VkSemaphore acquire{};
+            verify(vkCreateSemaphore(device, &semaphore, nullptr, &acquire), "vkCreateSemaphore (acquire)");
+            available = acquire;
+            rebuild();
+        }
+    } catch (...) {
+        release();
+        throw;
+    }
+}
+
+Context::~Context() { release(); }
+
+void Context::releaseSwapchain() noexcept {
+    for (auto signal : ready)
+        vkDestroySemaphore(device, signal, nullptr);
+    ready.clear();
+    images.clear();
+    if (swapchain)
+        vkDestroySwapchainKHR(device, swapchain, nullptr);
+    swapchain = VK_NULL_HANDLE;
+}
+
+void Context::release() noexcept {
+    if (device) {
+        vkDeviceWaitIdle(device);
+        releaseSwapchain();
+        vkDestroySemaphore(device, available, nullptr);
+        vkDestroyFence(device, completed, nullptr);
+        vkDestroyCommandPool(device, pool, nullptr);
+        vkDestroyDevice(device, nullptr);
+    }
+    if (surface) {
+        if (destroySurface)
+            destroySurface(instance, surface);
+        else
+            vkDestroySurfaceKHR(instance, surface, nullptr);
+    }
+    if (instance)
+        vkDestroyInstance(instance, nullptr);
+}
+
+void Context::resize(std::uint32_t width, std::uint32_t height) {
+    if (!surface || (!dirty && requested.width == width && requested.height == height))
+        return;
+    if (acquired != UINT32_MAX)
+        throw std::logic_error("Submit the acquired Vulkan image before resizing");
+    requested = {width, height};
+    rebuild();
+}
+
+void Context::rebuild() {
+    dirty = true;
+    if (!requested.width || !requested.height)
+        return;
+    VkSurfaceCapabilitiesKHR caps{};
+    verify(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical, surface, &caps), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+    // A minimized window can have no drawable extent. Keep the last swapchain until it returns.
+    if (!caps.maxImageExtent.width || !caps.maxImageExtent.height)
+        return;
+    auto size = caps.currentExtent;
+    if (size.width == UINT32_MAX) {
+        size.width = std::clamp(requested.width, caps.minImageExtent.width, caps.maxImageExtent.width);
+        size.height = std::clamp(requested.height, caps.minImageExtent.height, caps.maxImageExtent.height);
+    }
+    if (!size.width || !size.height)
+        return;
+    const auto format = surfaceFormat(physical, surface);
+    if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) || format == VK_FORMAT_UNDEFINED)
+        throw std::runtime_error("The Vulkan surface cannot receive RGBA8 or BGRA8 window blits");
+
+    VkSwapchainCreateInfoKHR info{};
+    info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+    info.surface = surface;
+    info.minImageCount = std::max(caps.minImageCount, 2u);
+    if (caps.maxImageCount)
+        info.minImageCount = std::min(info.minImageCount, caps.maxImageCount);
+    info.imageExtent = size;
+    info.imageFormat = format;
+    info.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    info.imageArrayLayers = 1;
+    info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    info.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+        ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : caps.currentTransform;
+    for (const auto alpha : {VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+                             VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR, VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR})
+        if (caps.supportedCompositeAlpha & alpha) {
+            info.compositeAlpha = alpha;
+            break;
+        }
+    info.clipped = VK_TRUE;
+    info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    if (!vsync) {
+        const auto modes = enumerate<VkPresentModeKHR>("vkGetPhysicalDeviceSurfacePresentModesKHR",
+            [&](auto count, auto data) { return vkGetPhysicalDeviceSurfacePresentModesKHR(physical, surface, count, data); });
+        if (std::ranges::find(modes, VK_PRESENT_MODE_IMMEDIATE_KHR) != modes.end())
+            info.presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+        else if (std::ranges::find(modes, VK_PRESENT_MODE_MAILBOX_KHR) != modes.end())
+            info.presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+    }
+
+    if (swapchain)
+        verify(vkDeviceWaitIdle(device), "vkDeviceWaitIdle (resize)");
+    info.oldSwapchain = swapchain;
+    VkSwapchainKHR next = VK_NULL_HANDLE;
+    const auto result = vkCreateSwapchainKHR(device, &info, nullptr, &next);
+    // Vulkan retires the old swapchain even if creation fails.
+    releaseSwapchain();
+    if (result == VK_ERROR_OUT_OF_DATE_KHR)
+        return;
+    verify(result, "vkCreateSwapchainKHR");
+    swapchain = next;
+    drawable = size;
+    images = enumerate<VkImage>("vkGetSwapchainImagesKHR",
+        [&](auto count, auto data) { return vkGetSwapchainImagesKHR(device, swapchain, count, data); });
+    ready.reserve(images.size());
+    VkSemaphoreCreateInfo semaphore{};
+    semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    for (std::size_t i = 0; i < images.size(); ++i) {
+        VkSemaphore signal = VK_NULL_HANDLE;
+        verify(vkCreateSemaphore(device, &semaphore, nullptr, &signal), "vkCreateSemaphore (present)");
+        ready.push_back(signal);
+    }
+    dirty = false;
+}
+
+bool Context::finished() const {
+    if (!pending)
+        return true;
+    const auto status = vkGetFenceStatus(device, completed);
+    if (status == VK_NOT_READY)
+        return false;
+    verify(status, "vkGetFenceStatus");
+    return true;
+}
+
+void Context::wait() {
+    if (pending) {
+        verify(vkWaitForFences(device, 1, &completed, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+        pending = false;
+    }
+}
+
+VkCommandBuffer Context::begin() {
+    if (acquired != UINT32_MAX)
+        throw std::logic_error("Submit the acquired Vulkan image before beginning a new frame");
+    wait();
+    // Discard any recording abandoned before acquisition, for example on a rejected draw.
+    recording = false;
+    verify(vkResetCommandPool(device, pool, 0), "vkResetCommandPool");
+    VkCommandBufferBeginInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    verify(vkBeginCommandBuffer(commands, &info), "vkBeginCommandBuffer");
+    recording = true;
+    return commands;
+}
+
+void Context::present(VkImage src, VkExtent2D extent) {
+    if (!surface)
+        return;
+    if (!recording || acquired != UINT32_MAX)
+        throw std::logic_error("Present once between Vulkan begin and submit");
+    if (!src || !extent.width || !extent.height)
+        throw std::invalid_argument("Vulkan presentation needs a nonempty source image");
+
+    // A surface may change while rendering. Retry acquisition once. A minimized or
+    // rapidly changing window must not hold up the game loop indefinitely.
+    for (unsigned attempt = 0;; ++attempt) {
+        if (dirty)
+            rebuild();
+        if (dirty)
+            return;
+        std::uint32_t index = 0;
+        const auto result = vkAcquireNextImageKHR(device, swapchain, 1'000'000'000, available, VK_NULL_HANDLE, &index);
+        if (result == VK_TIMEOUT || result == VK_NOT_READY)
+            return;
+        if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+            dirty = true;
+            if (attempt)
+                return;
+            continue;
+        }
+        if (result == VK_SUBOPTIMAL_KHR)
+            dirty = true; // An image was acquired and must still be presented.
+        else
+            verify(result, "vkAcquireNextImageKHR");
+        acquired = index;
+        break;
+    }
+
+    VkImageMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = images[acquired];
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &barrier);
+
+    VkImageBlit blit{};
+    blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    blit.srcOffsets[1] = {static_cast<std::int32_t>(extent.width), static_cast<std::int32_t>(extent.height), 1};
+    blit.dstOffsets[1] = {static_cast<std::int32_t>(drawable.width), static_cast<std::int32_t>(drawable.height), 1};
+    vkCmdBlitImage(commands, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images[acquired], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   1, &blit, VK_FILTER_NEAREST);
+
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = 0;
+    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &barrier);
+}
+
+void Context::submit() {
+    if (!recording)
+        throw std::logic_error("Begin Vulkan command recording before submit");
+    recording = false;
+    verify(vkEndCommandBuffer(commands), "vkEndCommandBuffer");
+    VkSubmitInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    info.commandBufferCount = 1;
+    info.pCommandBuffers = &commands;
+    const VkPipelineStageFlags transfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    if (acquired != UINT32_MAX) {
+        info.waitSemaphoreCount = 1;
+        info.pWaitSemaphores = &available;
+        info.pWaitDstStageMask = &transfer;
+        info.signalSemaphoreCount = 1;
+        info.pSignalSemaphores = &ready[acquired];
+    }
+    verify(vkResetFences(device, 1, &completed), "vkResetFences");
+    verify(vkQueueSubmit(queue, 1, &info, completed), "vkQueueSubmit");
+    pending = true;
+    if (acquired != UINT32_MAX) {
+        const auto index = std::exchange(acquired, UINT32_MAX);
+        VkPresentInfoKHR presentInfo{};
+        presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+        presentInfo.waitSemaphoreCount = 1;
+        presentInfo.pWaitSemaphores = &ready[index];
+        presentInfo.swapchainCount = 1;
+        presentInfo.pSwapchains = &swapchain;
+        presentInfo.pImageIndices = &index;
+        const auto result = vkQueuePresentKHR(queue, &presentInfo);
+        if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)
+            ++presented;
+        if (result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR)
+            dirty = true;
+        else
+            verify(result, "vkQueuePresentKHR");
+    }
+}
+} // namespace engine::gpu::vk

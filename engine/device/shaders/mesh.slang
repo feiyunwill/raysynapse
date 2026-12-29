@@ -180,17 +180,24 @@ Input clusterCorner(uint index,out uint id,out uint key) {
 }
 #endif
 
+// Vulkan permits interpolating at the invocation's sample when sample shading
+// is enabled. Request that location explicitly for the cutout inputs.
+#if defined(ENGINE_EXPERIMENTAL_VULKAN) && defined(SAMPLE_CUTOUTS)
+#define CUTOUT_SAMPLE sample
+#else
+#define CUTOUT_SAMPLE
+#endif
 struct Varying {
     float4 clip : SV_Position;
     float3 position : TEXCOORD0;
     float3 normal : TEXCOORD1;
-    float2 uv : TEXCOORD2;
+    CUTOUT_SAMPLE float2 uv : TEXCOORD2;
     float4 tangent : TEXCOORD3;
-    float4 color : TEXCOORD4;
+    CUTOUT_SAMPLE float4 color : TEXCOORD4;
     nointerpolation uint id : TEXCOORD5;
 #ifdef TRANSPORT
     float4 previous : TEXCOORD6;
-    float viewDepth : TEXCOORD7;
+    CUTOUT_SAMPLE float viewDepth : TEXCOORD7;
     // Keep the original value for material derivatives and explicit sample
     // interpolation. The extra attribute stays on the covered primitive.
     centroid float4 coveredTint : TEXCOORD9;
@@ -207,6 +214,7 @@ struct Varying {
 #endif
 #endif
 };
+#undef CUTOUT_SAMPLE
 
 Varying vertexOf(Input v,uint object,Transform vp) {
     Varying o;

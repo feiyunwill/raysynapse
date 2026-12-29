@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: MIT
+// Compare the retained shadow depth with a fresh draw of both casters.
+#include "test-scene.hpp"
+#include <cstdio>
+#include <filesystem>
+#include <stdexcept>
+#include <string>
+
+namespace {
+namespace render = engine::render;
+namespace gpu = engine::gpu;
+namespace fs = std::filesystem;
+
+struct Casters : render::ScenePolicy {
+    bool enabled = true;
+    void configure(unsigned id, const render::Material&, render::DrawStyle& style) const {
+        style.castsShadow = enabled && id != 0;
+        style.moves = id == 1;
+    }
+};
+
+void check(const gpu::Config& config, const fs::path& output, gpu::PageFilter filter) {
+    auto scene = gpu::test::receiverAndBlocker();
+    // Keep an independent, stationary shadow visible throughout the motion.
+    scene.nodes.push_back({"fixed", -1, scene.nodes[1].local});
+    scene.nodes[2].local[3] = {1.15f, -.45f, .65f, 1};
+    scene.draws.push_back({2, 1, 0, 6, {-1, -1, 0}, {1, 1, 0}});
+    scene.updateWorld();
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .photometric = true,
+                            .shadowPages = 1,
+                            .pageSize = 512,
+                            .movingShadows = true,
+                            .virtualGeometry = 0,
+                            .occlusionCulling = false,
+                            .pageFilter = filter,
+                            .sunCache = false});
+    std::printf("Fitted sun pages on %s\n", pipeline.adapter().c_str());
+    auto options = render::shadows::Options::sun(1, 5);
+    pipeline.setShadowPages(options);
+    const gpu::Lighting light{.ambient = glm::vec3(.08f), .direction = {1, .25f, 1}};
+    gpu::Effects effects{.extent = 3, .indirect = 0, .reflections = 0};
+    Casters casters;
+    auto view = gpu::test::camera(config);
+    const auto draw = [&](const char* name) {
+        scene.updateWorld();
+        pipeline.draw(view, light, effects, casters);
+        const auto stats = pipeline.shadowStats();
+        std::printf("%s pages %u, hits %u, updates %u, kept %u, draws %u\n", name, stats.pages, stats.hits,
+                    stats.updates, stats.kept, stats.draws);
+        if (effects.shadows && (!stats.sunCascades || stats.sunTiles || stats.pages != 1 ||
+                                stats.hits + stats.updates != 1 || stats.fallbacks))
+            throw std::runtime_error(std::string("Expected one fitted sun page in ") + name);
+        pipeline.capture(output / (std::string("page-") + name + ".png"));
+        return stats;
+    };
+    if (filter == gpu::PageFilter::hard) {
+        draw("hard");
+        return;
+    }
+    effects.shadows = false;
+    if (draw("off").updates)
+        throw std::runtime_error("Disabled shadows redrew a page");
+    effects.shadows = true;
+    if (draw("on").draws != 2 || !draw("cached").hits)
+        throw std::runtime_error("Expected a complete first page and a cache hit");
+    // A first change separates the layers. A second must restore the fixed
+    // depth and draw just the mover over it.
+    scene.nodes[1].local[3].x = -.1f;
+    if (!draw("split").updates)
+        throw std::runtime_error("First motion did not update a page");
+    scene.nodes[1].local[3].x = -.8f;
+    const auto moved = draw("moved");
+    if (moved.kept != 1 || moved.draws != 1)
+        throw std::runtime_error("Failed to reuse the fixed layer while the caster moved");
+    options.cache = false;
+    pipeline.setShadowPages(options);
+    if (draw("full").draws != 2)
+        throw std::runtime_error("Full redraw skipped a caster");
+    options.cache = true;
+    pipeline.setShadowPages(options);
+    scene.nodes[1].local[3].x = .4f;
+    casters.enabled = false;
+    const auto clear = draw("clear");
+    if (!clear.updates || clear.draws)
+        throw std::runtime_error("Expected an empty page clear");
+    casters.enabled = true;
+    draw("restored");
+    const auto resize = [&](unsigned width, unsigned height) {
+        pipeline.resize(width, height);
+        view.width = width;
+        view.height = height;
+        view.camera.aspect = float(width) / float(height);
+    };
+    resize(307, 209);
+    draw("resized");
+    resize(config.width, config.height);
+    draw("recovered");
+}
+} // namespace
+
+int main(int argc, char** argv) try {
+    const auto config = gpu::test::captureConfig(argc, argv);
+    check(config, argv[2], gpu::PageFilter::soft);
+    check(config, argv[2], gpu::PageFilter::hard);
+    return 0;
+} catch (const std::exception& error) {
+    std::fprintf(stderr, "Shadow page test failed. %s\n", error.what());
+    return 1;
+}

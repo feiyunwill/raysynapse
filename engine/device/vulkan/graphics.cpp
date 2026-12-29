@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: MIT
+#include "graphics.hpp"
+#include <fstream>
+
+namespace engine::gpu::vk {
+Module shader(VkDevice device, const std::filesystem::path& file) {
+    std::ifstream in(file, std::ios::binary | std::ios::ate);
+    const auto bytes = static_cast<std::streamoff>(in.tellg());
+    if (bytes < 20 || bytes > 64 * 1024 * 1024 || bytes % 4)
+        throw std::runtime_error("Missing or invalid Vulkan shader " + file.string() +
+                                 ". Stage the matching .spv files.");
+    std::vector<uint32_t> words(static_cast<size_t>(bytes / 4));
+    if (!in.seekg(0).read(reinterpret_cast<char*>(words.data()), bytes) || words.front() != 0x07230203)
+        throw std::runtime_error("Could not read SPIR-V from " + file.string());
+    VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    info.codeSize = size_t(bytes);
+    info.pCode = words.data();
+    return Module::make(device, file.string().c_str(), vkCreateShaderModule, &info);
+}
+
+Sampler sampler(VkDevice d, VkSamplerAddressMode address, float anisotropy) {
+    VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    info.addressModeU = info.addressModeV = info.addressModeW = address;
+    info.minFilter = info.magFilter = VK_FILTER_LINEAR;
+    info.anisotropyEnable = anisotropy > 1.f;
+    info.maxAnisotropy = anisotropy;
+    info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    info.maxLod = VK_LOD_CLAMP_NONE;
+    return Sampler::make(d, "Create texture sampler", vkCreateSampler, &info);
+}
+SetLayout descriptorLayout(VkDevice d, std::span<const Slot> slots) {
+    std::vector<VkDescriptorSetLayoutBinding> bindings;
+    for (auto slot : slots)
+        bindings.push_back({slot.binding, slot.type, 1, slot.stages, nullptr});
+    VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    info.bindingCount = uint32_t(bindings.size());
+    info.pBindings = bindings.data();
+    return SetLayout::make(d, "Create Vulkan descriptor layout", vkCreateDescriptorSetLayout, &info);
+}
+Layout pipelineLayout(VkDevice d, std::initializer_list<VkDescriptorSetLayout> sets) {
+    VkPipelineLayoutCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    info.setLayoutCount = uint32_t(sets.size());
+    info.pSetLayouts = sets.begin();
+    return Layout::make(d, "Create Vulkan pipeline layout", vkCreatePipelineLayout, &info);
+}
+Pool descriptorPool(VkDevice d, uint32_t sets, std::initializer_list<VkDescriptorPoolSize> sizes) {
+    VkDescriptorPoolCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    info.maxSets = sets;
+    info.poolSizeCount = uint32_t(sizes.size());
+    info.pPoolSizes = sizes.begin();
+    return Pool::make(d, "Create Vulkan descriptor pool", vkCreateDescriptorPool, &info);
+}
+VkDescriptorSet allocate(VkDevice d, VkDescriptorPool pool, VkDescriptorSetLayout layout) {
+    VkDescriptorSetAllocateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    info.descriptorPool = pool;
+    info.descriptorSetCount = 1;
+    info.pSetLayouts = &layout;
+    VkDescriptorSet set{};
+    check(vkAllocateDescriptorSets(d, &info, &set), "Allocate Vulkan descriptor set");
+    return set;
+}
+static void write(VkDevice d, VkDescriptorSet set, uint32_t binding, VkDescriptorType type,
+                  const VkDescriptorBufferInfo* buffer, const VkDescriptorImageInfo* image) {
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w.dstSet = set;
+    w.dstBinding = binding;
+    w.descriptorCount = 1;
+    w.descriptorType = type;
+    w.pBufferInfo = buffer;
+    w.pImageInfo = image;
+    vkUpdateDescriptorSets(d, 1, &w, 0, nullptr);
+}
+void bindBuffer(VkDevice d, VkDescriptorSet set, uint32_t binding, VkDescriptorType type,
+                const Buffer& buffer, VkDeviceSize offset, VkDeviceSize bytes) {
+    if (offset >= buffer.size || !bytes || (bytes != VK_WHOLE_SIZE && bytes > buffer.size - offset))
+        throw std::invalid_argument("Invalid Vulkan descriptor buffer range");
+    const VkDescriptorBufferInfo info{buffer.buffer, offset,
+                                      bytes == VK_WHOLE_SIZE ? buffer.size - offset : bytes};
+    write(d, set, binding, type, &info, nullptr);
+}
+void bindTexture(VkDevice d, VkDescriptorSet set, uint32_t binding, VkImageView view) {
+    const VkDescriptorImageInfo info{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    write(d, set, binding, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &info);
+}
+void bindStorageImage(VkDevice d, VkDescriptorSet set, uint32_t binding, VkImageView view) {
+    const VkDescriptorImageInfo info{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
+    write(d, set, binding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, nullptr, &info);
+}
+void bindSampler(VkDevice d, VkDescriptorSet set, uint32_t binding, VkSampler sampler) {
+    const VkDescriptorImageInfo info{sampler};
+    write(d, set, binding, VK_DESCRIPTOR_TYPE_SAMPLER, nullptr, &info);
+}
+
+Program computePipeline(VkDevice d, VkPipelineLayout layout, VkShaderModule module) {
+    VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                  nullptr,
+                  0,
+                  VK_SHADER_STAGE_COMPUTE_BIT,
+                  module,
+                  "main"};
+    info.layout = layout;
+    return Program::make(d, "Create Vulkan compute pipeline", vkCreateComputePipelines, VkPipelineCache{}, 1u,
+                         &info);
+}
+void dispatch(VkCommandBuffer cmd, VkPipelineLayout layout, VkPipeline pipeline, VkDescriptorSet set,
+              uint32_t x, uint32_t y) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
+    vkCmdDispatch(cmd, x, y, 1);
+}
+
+void storageTransition(VkCommandBuffer cmd, VkImage image, bool writing) {
+    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    barrier.image = image;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    barrier.oldLayout = writing ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL;
+    barrier.newLayout = writing ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.srcAccessMask = writing ? 0 : VK_ACCESS_SHADER_WRITE_BIT;
+    barrier.dstAccessMask = writing ? VK_ACCESS_SHADER_WRITE_BIT : VK_ACCESS_SHADER_READ_BIT;
+    const auto stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    vkCmdPipelineBarrier(cmd, writing ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : stage,
+                         writing ? stage : stage | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &barrier);
+}
+
+Program graphics(VkDevice d, const Graphics& g) {
+    // Both scene stages specialize the footprint of small blended emitters.
+    constexpr VkSpecializationMapEntry entry{12, 0, sizeof(VkBool32)};
+    constexpr VkBool32 enabled = VK_TRUE;
+    const VkSpecializationInfo emitter{1, &entry, sizeof(enabled), &enabled};
+    const VkPipelineShaderStageCreateInfo shaders[] = {
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, g.vs,
+         "main", g.emitter ? &emitter : nullptr},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, g.ps,
+         "main", g.emitter ? &emitter : nullptr}};
+    using render::Vertex;
+    const VkVertexInputBindingDescription binding[] = {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX},
+                                                       {1, sizeof(uint32_t), VK_VERTEX_INPUT_RATE_INSTANCE}};
+    const VkVertexInputAttributeDescription attributes[] = {
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, position)},
+        {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)},
+        {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)},
+        {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Vertex, tangent)},
+        {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Vertex, color)},
+        // Slang emits the object input of vsScene at location 5 in SPIR-V.
+        {5, 1, VK_FORMAT_R32_UINT, 0}};
+    VkPipelineVertexInputStateCreateInfo vertices{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    if (g.mesh) {
+        vertices.vertexBindingDescriptionCount = g.numbered ? 2 : 1;
+        vertices.pVertexBindingDescriptions = binding;
+        vertices.vertexAttributeDescriptionCount = g.numbered ? 6 : 5;
+        vertices.pVertexAttributeDescriptions = attributes;
+    }
+    VkPipelineInputAssemblyStateCreateInfo assembly{
+        VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.cullMode = g.twoSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+    raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    raster.lineWidth = 1;
+    VkPipelineDepthStencilStateCreateInfo z{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    z.depthTestEnable = g.depth;
+    z.depthWriteEnable = g.depth && g.depthWrite && !g.blended;
+    z.depthCompareOp = g.compare;
+    VkPipelineMultisampleStateCreateInfo samples{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    samples.rasterizationSamples = g.samples;
+    samples.pSampleMask = &g.mask;
+    samples.sampleShadingEnable = g.perSample;
+    samples.minSampleShading = g.perSample ? 1.f : 0.f;
+    VkPipelineViewportStateCreateInfo view{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    view.viewportCount = view.scissorCount = 1;
+    VkPipelineColorBlendAttachmentState color{};
+    color.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
+                           VK_COLOR_COMPONENT_A_BIT;
+    if (g.preserveAlpha)
+        color.colorWriteMask &= ~VK_COLOR_COMPONENT_A_BIT;
+    color.blendEnable = g.blended;
+    color.srcColorBlendFactor = g.premultiplied ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA;
+    color.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    color.dstColorBlendFactor = color.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    if (g.countLayers) {
+        // The inspection shader emits one red vote and a zero motion vector.
+        // Both targets can use the same blend even without independentBlend.
+        color.blendEnable = VK_TRUE;
+        color.colorWriteMask = VK_COLOR_COMPONENT_R_BIT;
+        color.srcColorBlendFactor = color.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    }
+    std::array colors{color, color};
+    if (g.invalidateMotion) {
+        auto& motion = colors[g.dual ? 1 : 0];
+        motion.srcColorBlendFactor = motion.dstColorBlendFactor = motion.srcAlphaBlendFactor =
+            VK_BLEND_FACTOR_ZERO;
+        motion.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    } else if (g.dual && g.blended)
+        colors[1].colorWriteMask = 0;
+    VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    blend.attachmentCount = g.depthOnly ? 0 : g.dual ? 2 : 1;
+    blend.pAttachments = colors.data();
+    constexpr VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dynamic.dynamicStateCount = std::size(states);
+    dynamic.pDynamicStates = states;
+    VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    info.stageCount = g.depthOnly && !g.ps ? 1u : 2u;
+    info.pStages = shaders;
+    info.pVertexInputState = &vertices;
+    info.pInputAssemblyState = &assembly;
+    info.pRasterizationState = &raster;
+    info.pDepthStencilState = &z;
+    info.pMultisampleState = &samples;
+    info.pViewportState = &view;
+    info.pColorBlendState = &blend;
+    info.pDynamicState = &dynamic;
+    info.layout = g.layout;
+    info.renderPass = g.pass;
+    info.subpass = g.subpass;
+    return Program::make(d, "Create graphics pipeline", vkCreateGraphicsPipelines, VkPipelineCache{}, 1u,
+                         &info);
+}
+
+VkFormat depthFormat(const Context& context) {
+    for (auto format : {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM}) {
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(context.physical, format, &properties);
+        if (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
+            return format;
+    }
+    throw std::runtime_error("No supported Vulkan depth attachment format");
+}
+Pass overlayPass(VkDevice d, VkFormat format) {
+    constexpr auto sampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    const VkAttachmentDescription color{0,
+                                        format,
+                                        VK_SAMPLE_COUNT_1_BIT,
+                                        VK_ATTACHMENT_LOAD_OP_LOAD,
+                                        VK_ATTACHMENT_STORE_OP_STORE,
+                                        VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                                        VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                                        sampled,
+                                        sampled};
+    const VkAttachmentReference target{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &target;
+    constexpr VkPipelineStageFlags shaders =
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    constexpr auto write = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    const VkSubpassDependency dependencies[] = {
+        {VK_SUBPASS_EXTERNAL, 0, shaders | write, write,
+         VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+         VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT},
+        {0, VK_SUBPASS_EXTERNAL, write, shaders, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+         VK_ACCESS_SHADER_READ_BIT}};
+    VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    info.attachmentCount = 1;
+    info.pAttachments = &color;
+    info.subpassCount = 1;
+    info.pSubpasses = &subpass;
+    info.dependencyCount = 2;
+    info.pDependencies = dependencies;
+    return Pass::make(d, "Create Vulkan overlay pass", vkCreateRenderPass, &info);
+}
+Pass colorPass(VkDevice d, VkFormat depth, VkImageLayout finalLayout, VkFormat first, bool dual,
+               VkSampleCountFlagBits samples, bool split, bool invalidate, bool readDepth, bool loadDepth) {
+    const uint32_t colorCount = dual ? 2 : 1;
+    if (split && !dual)
+        throw std::invalid_argument("Split blending requires two color attachments");
+    if (invalidate && !split)
+        throw std::invalid_argument("Motion replay requires split blending");
+    const VkAttachmentDescription attachments[] = {
+        {0, first, samples, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE,
+         VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_UNDEFINED,
+         finalLayout},
+        {0, hdr, samples, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE,
+         VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_UNDEFINED,
+         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {0, depth, samples, loadDepth ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
+         readDepth ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE,
+         VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE,
+         loadDepth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+         readDepth ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                   : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL}};
+    const VkAttachmentReference color[] = {{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
+                                           {1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}};
+    const VkAttachmentReference z{colorCount, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = colorCount;
+    subpass.pColorAttachments = color;
+    subpass.pDepthStencilAttachment = depth == VK_FORMAT_UNDEFINED ? nullptr : &z;
+    std::array subpasses{subpass, subpass, subpass};
+    constexpr uint32_t keepMotion = 1, keepColor = 0;
+    subpasses[1].colorAttachmentCount = 1;
+    subpasses[1].preserveAttachmentCount = 1;
+    subpasses[1].pPreserveAttachments = &keepMotion;
+    subpasses[2].pColorAttachments = &color[1];
+    subpasses[2].colorAttachmentCount = 1;
+    subpasses[2].preserveAttachmentCount = 1;
+    subpasses[2].pPreserveAttachments = &keepColor;
+    // The following read is a present/capture copy or a texture sample by a later view.
+    VkSubpassDependency ready{0,
+                              VK_SUBPASS_EXTERNAL,
+                              VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT |
+                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                              VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                              VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT};
+    if (readDepth) {
+        ready.srcStageMask |=
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        ready.srcAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    }
+    constexpr VkPipelineStageFlags stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    constexpr VkAccessFlags writes =
+        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    const VkSubpassDependency load{0,
+                                   1,
+                                   stages,
+                                   stages,
+                                   writes,
+                                   writes | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+                                   VK_DEPENDENCY_BY_REGION_BIT};
+    std::array dependencies{ready, load, ready, load, load, ready};
+    dependencies[2].srcSubpass = 1;
+    dependencies[3].dstSubpass = 2;
+    dependencies[4].srcSubpass = 1;
+    dependencies[4].dstSubpass = 2;
+    dependencies[5].srcSubpass = 2;
+    const std::array single{attachments[0], attachments[2]};
+    VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    info.attachmentCount = colorCount + (depth != VK_FORMAT_UNDEFINED);
+    info.pAttachments = dual ? attachments : single.data();
+    info.subpassCount = invalidate ? 3 : split ? 2 : 1;
+    info.pSubpasses = subpasses.data();
+    info.dependencyCount = invalidate ? 6 : split ? 3 : 1;
+    info.pDependencies = dependencies.data();
+    return Pass::make(d, "Create Vulkan render pass", vkCreateRenderPass, &info);
+}
+Framebuffer framebuffer(VkDevice d, VkRenderPass pass, VkExtent2D extent,
+                        std::span<const VkImageView> attachments) {
+    VkFramebufferCreateInfo info{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    info.renderPass = pass;
+    info.attachmentCount = uint32_t(attachments.size());
+    info.pAttachments = attachments.data();
+    info.width = extent.width;
+    info.height = extent.height;
+    info.layers = 1;
+    return Framebuffer::make(d, "Create Vulkan framebuffer", vkCreateFramebuffer, &info);
+}
+void beginPass(VkCommandBuffer cmd, VkRenderPass pass, VkFramebuffer frame, VkExtent2D extent,
+               const glm::vec4& clear, bool dual, float clearDepth) {
+    VkClearValue values[3]{};
+    values[0].color = {{clear.r, clear.g, clear.b, clear.a}};
+    const uint32_t colors = dual ? 2 : 1;
+    if (clearDepth >= 0)
+        values[colors].depthStencil = {clearDepth, 0};
+    VkRenderPassBeginInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    info.renderPass = pass;
+    info.framebuffer = frame;
+    info.renderArea.extent = extent;
+    info.clearValueCount = colors + (clearDepth >= 0);
+    info.pClearValues = values;
+    vkCmdBeginRenderPass(cmd, &info, VK_SUBPASS_CONTENTS_INLINE);
+    // Vulkan 1.1 negative height preserves the engine's Y-up clip space.
+    const VkViewport viewport{0, float(extent.height), float(extent.width), -float(extent.height), 0, 1};
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &info.renderArea);
+}
+} // namespace engine::gpu::vk

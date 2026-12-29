@@ -131,7 +131,7 @@ std::array<float, 2> jitter(std::uint64_t index, unsigned phaseCount) {
 unsigned reductionMipCount(Extent render) {
     validatePair(render, render);
     // AMD gpu/spd/ffx_spd.h:67–69: min(floor(log2(max axis)), 12).
-    return unsigned(std::min(std::bit_width(std::max(render.width, render.height)) - 1, 12));
+    return unsigned(std::min(int(std::bit_width(std::max(render.width, render.height))) - 1, 12));
 }
 float detailBias(unsigned renderWidth, unsigned outputWidth) {
     validateWidths(renderWidth, outputWidth);

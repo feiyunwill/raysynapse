@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "../../render/memory.hpp"
+#include <cstdint>
+#include <vector>
+#include <vulkan/vulkan.h>
+
+namespace engine::gpu {
+struct Config;
+
+namespace vk {
+[[noreturn]] void fail(VkResult result, const char* action, const char* adapter);
+inline void check(VkResult result, const char* action) {
+    if (result != VK_SUCCESS)
+        fail(result, action, "");
+}
+
+// One recording and one submission at a time. A new recording waits for the
+// preceding submission. Wait explicitly before reusing its resources on the CPU.
+class Context final {
+  public:
+    explicit Context(const Config& config);
+    ~Context();
+    Context(const Context&) = delete;
+    Context& operator=(const Context&) = delete;
+
+    // Counts Vulkan memory allocations, including alignment and dedicated allocations.
+    // The WSI driver owns its swapchain images.
+    std::optional<render::detail::MemoryBook> memory;
+    VkDevice device = VK_NULL_HANDLE;
+    VkPhysicalDevice physical = VK_NULL_HANDLE;
+    VkQueue queue = VK_NULL_HANDLE;
+    std::uint32_t family = 0;
+    VkPhysicalDeviceProperties properties{};
+    VkPhysicalDeviceFeatures features{}; // Exactly the features enabled at device creation.
+    std::uint64_t presented = 0; // Images accepted by vkQueuePresentKHR, excluding skipped and out-of-date frames.
+
+    [[nodiscard]] VkCommandBuffer begin();
+    // Record a blit from the single-sample, display-encoded RGBA8_UNORM image
+    // in TRANSFER_SRC_OPTIMAL. submit() queues its presentation. Offscreen does nothing.
+    void present(VkImage src, VkExtent2D extent);
+    void submit();
+    [[nodiscard]] bool finished() const;
+    void wait();
+    void resize(std::uint32_t width, std::uint32_t height);
+
+  private:
+    void createInstance(const Config& config);
+    void createDevice(const Config& config);
+    void rebuild();
+    void releaseSwapchain() noexcept;
+    void release() noexcept;
+    void verify(VkResult result, const char* action) const {
+        if (result != VK_SUCCESS)
+            fail(result, action, properties.deviceName);
+    }
+
+    VkInstance instance = VK_NULL_HANDLE;
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    void (*destroySurface)(VkInstance, VkSurfaceKHR) noexcept = nullptr;
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkCommandBuffer commands = VK_NULL_HANDLE;
+    VkFence completed = VK_NULL_HANDLE;
+    bool pending = false;
+    bool recording = false;
+
+    VkExtent2D requested{}, drawable{};
+    bool vsync = true, dirty = false;
+    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    std::vector<VkImage> images;
+    VkSemaphore available = VK_NULL_HANDLE;
+    // A submission fence does not cover the presentation engine. Only when
+    // acquired again is an image's presentation semaphore safe to signal again.
+    std::vector<VkSemaphore> ready;
+    std::uint32_t acquired = UINT32_MAX;
+};
+} // namespace vk
+} // namespace engine::gpu

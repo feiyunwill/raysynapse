@@ -6,6 +6,10 @@ This file lists first-party copyright, third-party dependencies referenced by lo
 
 This inventory is a technical reference only. It is not legal advice and does not state that redistribution of any third-party component, runtime library, compiled shader, WebAssembly output or user asset is cleared. Actual upstream license texts are not pasted here and must be inspected from fetched caches, local toolchains or exported runtime license bundles before redistributing.
 
+## Optional Vulkan source build
+
+The experimental native device uses the host Vulkan loader and [Khronos Vulkan Headers](https://github.com/KhronosGroup/Vulkan-Headers/blob/v1.4.328/LICENSE.md) (Apache-2.0 OR MIT). The [windowed example](examples/vulkan/README.md) uses [SDL3](https://github.com/libsdl-org/SDL/blob/release-3.2.28/LICENSE.txt) under the zlib licence. Supply these dependencies separately. Retain the applicable notices when distributing an application that includes them. The example uses the existing Pocket Cosmos geometry.
+
 ## Optional Windows test dependency
 
 The [kit-check reference build](examples/kit-check/fsr.cmake) uses [AMD FidelityFX Super Resolution 2.2.1](https://github.com/GPUOpen-Effects/FidelityFX-FSR2/releases/tag/v2.2.1), commit `1680d1edd5c034f88ebbbb793d8b88f8842cf804`. The [source archive](https://codeload.github.com/GPUOpen-Effects/FidelityFX-FSR2/tar.gz/1680d1edd5c034f88ebbbb793d8b88f8842cf804) has SHA-256 `19df8378ea882d437a6d61eeaa1c50b7e091fe409dd3029be8f0d819c7a89d75`. The API, HLSL and Direct3D 12 backend are © 2022–2023 Advanced Micro Devices, Inc., [MIT](https://github.com/GPUOpen-Effects/FidelityFX-FSR2/blob/1680d1edd5c034f88ebbbb793d8b88f8842cf804/LICENSE.txt). The included Direct3D helper is © 2015 Microsoft, [MIT](https://github.com/GPUOpen-Effects/FidelityFX-FSR2/blob/1680d1edd5c034f88ebbbb793d8b88f8842cf804/src/ffx-fsr2-api/dx12/license.txt). The optional build retains both notices in its build directory and runs the archive’s Windows shader compiler locally. The SDK and packaged games include none of these components.

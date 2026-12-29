@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: MIT
+#include "pages.hpp"
+#include "../../render/encode.hpp"
+
+namespace engine::gpu::vk {
+namespace {
+constexpr auto depth = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+constexpr auto read = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+constexpr auto src = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+constexpr auto dst = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+constexpr auto transfer = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+constexpr auto aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
+
+Pass depthPass(VkDevice device, VkFormat format, bool clear) {
+    VkAttachmentDescription z{};
+    z.format = format;
+    z.samples = VK_SAMPLE_COUNT_1_BIT;
+    z.loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+    z.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    z.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    z.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    z.initialLayout = z.finalLayout = depth;
+    const VkAttachmentReference attachment{0, depth};
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.pDepthStencilAttachment = &attachment;
+    VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    info.attachmentCount = info.subpassCount = 1;
+    info.pAttachments = &z;
+    info.pSubpasses = &subpass;
+    return Pass::make(device, "Create shadow page pass", vkCreateRenderPass, &info);
+}
+
+Sampler shadowFilter(VkDevice device, bool compare) {
+    VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    info.addressModeU = info.addressModeV = info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    info.magFilter = info.minFilter = compare ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    info.compareEnable = compare;
+    info.compareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+    return Sampler::make(device, "Create shadow filter", vkCreateSampler, &info);
+}
+
+struct Access {
+    VkPipelineStageFlags stage;
+    VkAccessFlags mask;
+};
+Access access(VkImageLayout layout) {
+    switch (layout) {
+    case read:
+        return {VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT};
+    case depth:
+        return {VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
+    case src:
+        return {VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT};
+    case dst:
+        return {VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT};
+    default:
+        return {VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0};
+    }
+}
+void change(VkCommandBuffer cmd, const Image& image, unsigned first, unsigned count, VkImageLayout before,
+            VkImageLayout after) {
+    const auto a = access(before), b = access(after);
+    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    barrier.srcAccessMask = a.mask;
+    barrier.dstAccessMask = b.mask;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.oldLayout = before;
+    barrier.newLayout = after;
+    barrier.image = image.image;
+    barrier.subresourceRange = {aspect, 0, 1, first, count};
+    vkCmdPipelineBarrier(cmd, a.stage, b.stage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+}
+} // namespace
+
+struct Pages::State {
+    VkDevice device;
+    Buffer table, matrices;
+    Image active, still;
+    View array;
+    Sampler wrap, compare, nearest;
+    SetLayout bindings;
+    Layout layout;
+    Pool pool;
+    Pass clear, load;
+    std::array<Program, 2> programs;
+    struct Layer {
+        View view;
+        Framebuffer target;
+    };
+    std::vector<Layer> layers;
+    VkDescriptorSet set{};
+    std::span<const render::shadows::Update> changes;
+    std::vector<detail::PageFrame> transforms;
+
+    State(Context& ctx, const Config& config, const Quality& quality, const Geometry& geometry)
+        : device(ctx.device), table(ctx, render::shadows::MAX_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT),
+          matrices(ctx, sizeof(detail::PageFrame) * quality.shadowPages, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) {
+        const auto count = quality.shadowPages;
+        const VkExtent2D extent{quality.pageSize, quality.pageSize};
+        if (count > ctx.properties.limits.maxImageArrayLayers ||
+            extent.width > ctx.properties.limits.maxFramebufferWidth ||
+            extent.height > ctx.properties.limits.maxFramebufferHeight)
+            throw std::length_error("Shadow pages exceed Vulkan device limits");
+        constexpr auto format = VK_FORMAT_D32_SFLOAT;
+        active = Image(ctx, extent, format,
+                       VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                           (quality.movingShadows ? transfer : 0),
+                       aspect, 1, count);
+        if (quality.movingShadows)
+            still = Image(ctx, extent, format, transfer | VK_IMAGE_USAGE_SAMPLED_BIT, aspect, 1, count);
+        VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        view.image = active.image;
+        view.format = format;
+        // A single reserved page still uses a Texture2DArray in the receiver.
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+        view.subresourceRange = {aspect, 0, 1, 0, count};
+        array = View::make(device, "Create shadow page array view", vkCreateImageView, &view);
+        clear = depthPass(device, format, true);
+        load = depthPass(device, format, false);
+        layers.resize(count);
+        for (unsigned i = 0; i < count; ++i) {
+            view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            view.subresourceRange = {aspect, 0, 1, i, 1};
+            auto& layer = layers[i];
+            layer.view = View::make(device, "Create shadow page layer", vkCreateImageView, &view);
+            layer.target = framebuffer(device, clear, extent, std::array{layer.view.value});
+        }
+        wrap = sampler(device, VK_SAMPLER_ADDRESS_MODE_REPEAT,
+                       ctx.features.samplerAnisotropy
+                           ? (std::min)(8.f, ctx.properties.limits.maxSamplerAnisotropy)
+                           : 1.f);
+        compare = shadowFilter(device, true);
+        nearest = shadowFilter(device, false);
+        constexpr auto uniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+        constexpr auto storage = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        constexpr auto filter = VK_DESCRIPTOR_TYPE_SAMPLER;
+        bindings =
+            descriptorLayout(device, {{0, uniform}, {1, storage}, {2, filter, VK_SHADER_STAGE_FRAGMENT_BIT}});
+        pool = descriptorPool(device, 1, {{uniform, 1}, {storage, 1}, {filter, 1}});
+        set = allocate(device, pool, bindings);
+        const VkDescriptorBufferInfo range{matrices.buffer, 0, sizeof(detail::PageFrame)};
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = set;
+        write.descriptorCount = 1;
+        write.descriptorType = uniform;
+        write.pBufferInfo = &range;
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+        bindBuffer(device, set, 1, storage, geometry.instances);
+        bindSampler(device, set, 2, wrap);
+        layout = pipelineLayout(device, {bindings, geometry.materials});
+        const auto vs = shader(device, config.shaderDirectory / "page-vs.spv");
+        const auto ps = shader(device, config.shaderDirectory / "page-ps.spv");
+        for (unsigned i = 0; i < 2; ++i)
+            programs[i] = graphics(device, {.pass = clear,
+                                            .layout = layout,
+                                            .vs = vs,
+                                            .ps = ps,
+                                            .twoSided = i != 0,
+                                            .compare = VK_COMPARE_OP_GREATER,
+                                            .depthOnly = true});
+        const auto cmd = ctx.begin();
+        change(cmd, active, 0, count, VK_IMAGE_LAYOUT_UNDEFINED, read);
+        if (still.image)
+            change(cmd, still, 0, count, VK_IMAGE_LAYOUT_UNDEFINED, read);
+        ctx.submit();
+        ctx.wait();
+    }
+};
+
+Pages::Pages(Context& ctx, const Config& config, const Quality& quality, const Geometry& geometry)
+    : state(std::make_unique<State>(ctx, config, quality, geometry)) {}
+Pages::~Pages() = default;
+void Pages::bind(VkDescriptorSet set) const {
+    const auto& p = *state;
+    bindBuffer(p.device, set, 7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, p.table);
+    bindTexture(p.device, set, 8, p.array);
+    bindSampler(p.device, set, 9, p.compare);
+    bindSampler(p.device, set, 10, p.nearest);
+}
+void Pages::prepare(std::span<const uint32_t> words, std::span<const render::shadows::Update> changes) {
+    auto& p = *state;
+    if (words.empty() || words.front() != p.active.extent.width || changes.size() > p.layers.size())
+        throw std::invalid_argument("Shadow page schedule does not fit the Vulkan pool");
+    for (const auto& page : changes)
+        if (page.slot >= p.layers.size() || (page.still != render::shadows::Still::none && !p.still.image))
+            throw std::invalid_argument("Unexpected shadow page layer or static-caster copy");
+    p.table.write(words.data(), words.size_bytes());
+    p.transforms.resize(changes.size());
+    p.changes = changes;
+}
+void Pages::encode(VkCommandBuffer cmd, const render::FramePacket<1>&, const detail::Constants& frame,
+                   const Geometry& geometry) {
+    auto& p = *state;
+    if (p.changes.empty())
+        return;
+    const auto size = p.active.extent;
+    for (size_t i = 0; i < p.changes.size(); ++i) {
+        p.transforms[i].matrix = p.changes[i].matrix;
+        p.transforms[i].motion = {frame.temporal.z, frame.eyeTime.w, 0, 0};
+    }
+    p.matrices.write(p.transforms.data(), p.transforms.size() * sizeof(detail::PageFrame));
+    const VkViewport viewport{0, float(size.height), float(size.width), -float(size.height), 0, 1};
+    const VkRect2D rect{{}, size};
+    const VkClearValue zero{};
+    const auto& materials = geometry.current();
+    for (const auto& page : p.changes) {
+        const auto slot = page.slot;
+        VkImageLayout layout = read;
+        const uint32_t offset = uint32_t((&page - p.changes.data()) * sizeof(detail::PageFrame));
+        const auto draw = [&](std::span<const unsigned> ids, bool clear) {
+            change(cmd, p.active, slot, 1, layout, depth);
+            layout = depth;
+            VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+            begin.renderPass = clear ? p.clear.value : p.load.value;
+            begin.framebuffer = p.layers[slot].target;
+            begin.renderArea = rect;
+            begin.clearValueCount = 1;
+            begin.pClearValues = &zero;
+            vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
+            vkCmdSetViewport(cmd, 0, 1, &viewport);
+            vkCmdSetScissor(cmd, 0, 1, &rect);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, 0, 1, &p.set, 1, &offset);
+            const auto ranges =
+                page.ranges.empty() ? std::span<const render::Draw>(geometry.draws) : page.ranges;
+            render::encodeInstances(
+                ranges, ids, geometry.runs,
+                [&](unsigned, unsigned material) {
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                      p.programs[geometry.twoSided.at(material)]);
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, 1, 1,
+                                            &materials.at(material), 0, nullptr);
+                },
+                [&](unsigned id, unsigned first, unsigned count, unsigned copies) {
+                    vkCmdDrawIndexed(cmd, count, copies, first, 0, id);
+                });
+            vkCmdEndRenderPass(cmd);
+        };
+        if (page.clears())
+            draw(page.draws, true);
+        // Keep the static depth clean. Restore it before drawing movers again,
+        // including the update where the last moving caster leaves this page.
+        if (page.still != render::shadows::Still::none) {
+            const auto target = page.saves() ? src : dst;
+            change(cmd, p.active, slot, 1, layout, target);
+            layout = target;
+            const auto other = page.saves() ? dst : src;
+            change(cmd, p.still, slot, 1, read, other);
+            const VkImageSubresourceLayers layer{aspect, 0, slot, 1};
+            const VkImageCopy copy{layer, {}, layer, {}, {size.width, size.height, 1}};
+            const auto from = page.saves() ? p.active.image : p.still.image;
+            const auto to = page.saves() ? p.still.image : p.active.image;
+            vkCmdCopyImage(cmd, from, src, to, dst, 1, &copy);
+            change(cmd, p.still, slot, 1, other, read);
+        }
+        if (!page.movers.empty())
+            draw(page.movers, false);
+        if (layout != read)
+            change(cmd, p.active, slot, 1, layout, read);
+    }
+}
+} // namespace engine::gpu::vk

@@ -19,7 +19,7 @@ endfunction()
 
 # Stage the stock profile only for consumers that use it. A specialized host
 # can link the same device primitives without shipping these two shaders.
-# Stage the programs of the custom target `shaders` with `target`. Windows copies them into
+# Stage the programs of the custom target `shaders` with `target`. Native builds copy them into
 # shaders/ beside the player. A browser build copies them into one engine-owned folder,
 # <build>/<target>-shaders, preloaded as /shaders. That folder is emptied when the target links,
 # so a program the host stops staging, or stages under a new name, is not preloaded. Keep no
@@ -489,7 +489,7 @@ endfunction()
 # camera program with shadow pages, of those staged before and of those that follow. See docs/ray-traced-shadows.md.
 function(engine_stage_ray_shadows target)
     get_property(staged TARGET ${target} PROPERTY ENGINE_RAY_GROUPS SET)
-    if(NOT EMSCRIPTEN AND NOT staged)
+    if(NOT EMSCRIPTEN AND NOT ENGINE_EXPERIMENTAL_VULKAN AND NOT staged)
         set_property(TARGET ${target} PROPERTY ENGINE_RAY_GROUPS 0)
         engine_stage_shaders(${target} engine-ray-shadow-shaders)
     endif()
@@ -507,7 +507,7 @@ endfunction()
 # reflection, local atlas or indirect surface is requested.
 function(_engine_material_camera output directory name source)
     engine_shader(camera "${directory}" "${name}" "${source}" psScene fragment ${ARGN})
-    if(NOT EMSCRIPTEN)
+    if(NOT EMSCRIPTEN AND NOT ENGINE_EXPERIMENTAL_VULKAN)
         engine_shader(plain "${directory}" "plain-${name}" "${source}" psScene fragment ${ARGN} -DPLAIN_MATERIAL=1)
         list(APPEND camera "${plain}")
     endif()
@@ -646,7 +646,7 @@ function(engine_stage_material target)
         add_custom_target(${target}-${stem}-no-behind ALL COMMAND "${CMAKE_COMMAND}" -E rm -f
             "$<TARGET_FILE_DIR:${target}>/shaders/${stem}-behind.txt" VERBATIM)
     endif()
-    if(NOT EMSCRIPTEN)
+    if(NOT EMSCRIPTEN AND NOT ENGINE_EXPERIMENTAL_VULKAN)
         if(discards)
             # The Pipeline draws depth first where it finds this program. Remove one from an earlier build.
             add_custom_target(${target}-${stem}-no-depth ALL COMMAND "${CMAKE_COMMAND}" -E rm -f
@@ -664,11 +664,13 @@ function(engine_stage_material target)
         engine_shader(surface "${dir}" ${stem}-surface-ps "${shaders}/transport.slang" psScene fragment ${record})
         list(APPEND cut "${surface}")
     else()
-        # WGSL has no early depth test. This file tells the Pipeline that the shader cuts no holes, so
-        # its solid surfaces can draw their depth first. The build empties the staged folder each time.
+        # The grouped profile records which shaders cut no holes and can draw depth first.
         if(NOT discards)
             set(cut "${dir}/${stem}-solid.txt")
             file(CONFIGURE OUTPUT "${cut}" CONTENT "This surface shader never discards.\n")
+        elseif(ENGINE_EXPERIMENTAL_VULKAN)
+            add_custom_target(${target}-${stem}-no-solid ALL COMMAND "${CMAKE_COMMAND}" -E rm -f
+                "$<TARGET_FILE_DIR:${target}>/shaders/${stem}-solid.txt" VERBATIM)
         endif()
     endif()
     # What the shader reads of Quality::hostPictures, so that the Pipeline can name a missing one.
@@ -721,12 +723,12 @@ function(engine_stage_material target)
         set(lobes ${camera} -DLOBES=1 -DOCCLUSION=1)
         list(REMOVE_ITEM lobes -DEARLY_DEPTH=1)
         set(sets "lobes-")
-        if(EMSCRIPTEN)
+        if(EMSCRIPTEN OR ENGINE_EXPERIMENTAL_VULKAN)
             list(APPEND sets "lobes-packed-")
         endif()
         foreach(prefix IN LISTS sets)
             set(maps "")
-            if(EMSCRIPTEN)
+            if(EMSCRIPTEN OR ENGINE_EXPERIMENTAL_VULKAN)
                 set(maps -DLOBE_NO_COAT=1)
                 if(prefix STREQUAL "lobes-packed-")
                     set(maps -DLOBE_PACKED=1)
@@ -737,7 +739,7 @@ function(engine_stage_material target)
                           ${lobes} ${pages} ${maps})
             list(APPEND files "${scene}" "${center}")
         endforeach()
-    elseif(NOT EMSCRIPTEN)
+    elseif(NOT EMSCRIPTEN AND NOT ENGINE_EXPERIMENTAL_VULKAN)
         # The Pipeline draws the lobes where it finds these programs. Remove those from an earlier build.
         add_custom_target(${target}-${stem}-no-lobes ALL COMMAND "${CMAKE_COMMAND}" -E rm -f
             "$<TARGET_FILE_DIR:${target}>/shaders/${stem}-lobes-scene-ps.dxil"
@@ -790,7 +792,7 @@ function(engine_material_vertex list target dir stem source include vertex)
         if(defines)
             message(WARNING "${source} defines materialVertex. Add VERTEX to engine_stage_material to run it")
         endif()
-        if(NOT EMSCRIPTEN)
+        if(NOT EMSCRIPTEN AND NOT ENGINE_EXPERIMENTAL_VULKAN)
             add_custom_target(${target}-${stem}-no-vertex ALL COMMAND "${CMAKE_COMMAND}" -E rm -f
                 "$<TARGET_FILE_DIR:${target}>/shaders/${stem}-scene-vs.dxil"
                 "$<TARGET_FILE_DIR:${target}>/shaders/${stem}-light-vs.dxil"
@@ -807,7 +809,7 @@ function(engine_material_vertex list target dir stem source include vertex)
     endif()
     set(options -DPHOTOMETRIC=1 -DMATERIAL=1 -DMATERIAL_VERTEX=1 -I "${include}")
     set(camera ${options})
-    if(NOT EMSCRIPTEN)
+    if(NOT EMSCRIPTEN AND NOT ENGINE_EXPERIMENTAL_VULKAN)
         list(APPEND camera -DPRECISE_CAMERA=1) # Matches physical-scene-vs.
     endif()
     engine_shader(scene "${dir}" ${stem}-scene-vs "${shaders}/transport.slang" vsScene vertex ${camera})
@@ -817,7 +819,7 @@ function(engine_material_vertex list target dir stem source include vertex)
     # The same for Quality::virtualGeometry.
     engine_shader(clusterScene "${dir}" ${stem}-cluster-scene-vs "${shaders}/transport.slang" vsScene vertex
                   ${camera} -DCLUSTERS=1)
-    if(NOT EMSCRIPTEN)
+    if(NOT EMSCRIPTEN AND NOT ENGINE_EXPERIMENTAL_VULKAN)
         engine_shader(clusterLayer "${dir}" ${stem}-cluster-layer-vs "${shaders}/transport.slang" vsScene vertex
                       ${camera} -DCLUSTERS=1 -DCLUSTER_LAYER=1)
         list(APPEND clusterScene "${clusterLayer}")

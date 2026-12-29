@@ -130,7 +130,13 @@ float pageSoft(float2 at,uint layer,float refDepth,float2 slope,float rise,float
         PAGE_PRECISE float4 reference=refDepth+min(reach+abs(reach),rise);
         float4 gap=max(0.,texels-saturate(reference));
         float4 lit=step(gap,0.);
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+        // Explicit packing avoids requiring SPV_KHR_integer_dot_product for Vulkan 1.1.
+        uint4 visible=uint4(lit);
+        uint bits=visible.x|(visible.y<<1)|(visible.z<<2)|(visible.w<<3);
+#else
         uint bits=dot(uint4(lit),uint4(1,2,4,8));
+#endif
         uint at4=(j*3u+i)*4u;
         if(at4<32u) low|=bits<<at4;
         else high=bits;

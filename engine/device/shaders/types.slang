@@ -1,5 +1,9 @@
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#include "vulkan-half.slang"
+#endif
+
 // The C++ side stores column vectors. Explicit columns keep storage buffer layouts
-// identical across DXIL and WGSL, including inverse transpose and previous transforms.
+// identical across DXIL, WGSL and SPIR-V, including inverse transpose and previous transforms.
 struct Transform {
     float4 x, y, z, w;
     float4 apply(float4 v) { return x * v.x + y * v.y + z * v.z + w * v.w; }

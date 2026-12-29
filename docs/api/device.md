@@ -38,14 +38,14 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 ### `engine::gpu::Config`
 - `unsigned width` — Initial drawable size in pixels. In a browser the canvas takes this size, also when a second Pipeline starts on it.
 - `unsigned height`
-- `std::filesystem::path shaderDirectory` — Directory containing staged .dxil (Windows) or .wgsl (Web) shaders.
+- `std::filesystem::path shaderDirectory` — Directory containing staged .dxil (Windows) or .wgsl (Web) or .spv (experimental Vulkan) shaders.
 - `void* window = nullptr` — A borrowed HWND on Windows. Null selects offscreen rendering.
 - `std::string canvas = "#view"` — CSS selector for the WebGPU canvas on the web.
-- `bool debug = false` — Windows only: check every call with the debug layer of Windows Graphics Tools. An error throws.
+- `bool debug = false` — Enable the Khronos validation layer on Vulkan or Windows Graphics Tools on D3D12. An error throws.
 - `bool debugShaders = false` — With `debug`: also check what shaders read and write.
 - `bool markPasses = false` — Windows only: mark the passes of a frame on the graphics card, so that DeviceLost can name the one in which it stopped.
 - `bool trackMemory = false` — Keep a list of what lies in graphics memory, by name, for Pipeline::memory().
-- `bool softwareAdapter = false` — Windows only: draw with the processor (WARP), for a test on a computer without a graphics card.
+- `bool softwareAdapter = false` — Request WARP on D3D12 or an explicit CPU Vulkan adapter for diagnostics.
 - `glm::vec4 offscreenClear = Lighting{}.clear` — Offscreen clear hint in scene units.
 - `bool materialMaps = false` — Forward Device only. Pipeline uses Quality::materialMaps.
 - `bool vsync = true` — Windows swap chains only.
@@ -54,6 +54,7 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 - `bool forceUncompressedTextures = false` — Transcode universal UASTC textures to uncompressed RGBA8/sRGB8 even when the device supports block compression. Default false (off means off).
 - `bool repeatable = false` — Pipeline on the web only, for tools that compare frames bit by bit. Compile each program when a frame first needs it, so that no pixel depends on timing. Leave it off in a game: a shader that the graphics driver refuses on the spot takes the graphics card away.
 - `VendorUpscaling vendorUpscaling{}`
+- `const VulkanSurface* vulkanSurface = nullptr` — Experimental Vulkan source builds only (ENGINE_EXPERIMENTAL_VULKAN). Borrowed during construction. Leave empty for offscreen or a Windows HWND. Keep the host window alive through device teardown.
 
 ### `engine::gpu::ProgramState` — How the programs that draw the scene came out.
 - `unsigned compiling = 0` — Pipeline::compiling.

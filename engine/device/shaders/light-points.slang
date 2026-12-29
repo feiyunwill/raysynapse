@@ -4,6 +4,9 @@
 // horizon around each and SMOOTH evens out the noise of that search. A frame runs those it needs.
 #define LIGHT_POINTS 1
 #define POINT_PLACE 1
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#include "vulkan-half.slang"
+#endif
 #include "horizon.slang"
 #include "points.slang"
 [[vk::binding(3,0)]] RWStructuredBuffer<uint> pointData : register(u0);

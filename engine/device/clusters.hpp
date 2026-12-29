@@ -1628,7 +1628,9 @@ class PageWatch {
         return std::ranges::any_of(frames, [&](const Frame& frame) {
             if (frame.serial != pages[slot].submitted)
                 return false;
-            return std::ranges::any_of(frame.turns, [&](const auto& slots) { return std::ranges::contains(slots, slot, &std::pair<unsigned, std::uint64_t>::first); });
+            return std::ranges::any_of(frame.turns, [&](const auto& slots) {
+                return std::ranges::find(slots, slot, &std::pair<unsigned, std::uint64_t>::first) != slots.end();
+            });
         });
     }
     std::vector<Frame> frames;
