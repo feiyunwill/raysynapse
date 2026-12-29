@@ -4128,7 +4128,11 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
         view.supportSize = input.output;
         view.supportSnapshot = input.compositeSnapshot;
         view.support = {};
+        view.support.dlss.provider = UpscaleActive::dlss;
+        view.support.fsrRuntime.provider = UpscaleActive::fsr31Runtime;
         view.support.dlss.reason = view.support.fsrRuntime.reason = UpscaleReason::backendUnavailable;
+        for (auto* entry : {&view.support.dlss, &view.support.fsrRuntime})
+            for (auto& mode : entry->modes) mode.reason = entry->reason;
         view.support.fsr = upscaling::portableSupport(input.output, input.tier, input.limits,
                                                      webgpu::makeUpscale != nullptr, input.compositeSnapshot);
         if (!webgpu::makeUpscale) view.support.fsr.reason = UpscaleReason::notBuilt;
@@ -4218,7 +4222,9 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
                          (p.upscaleRetiring ? p.upscaleRetiring->load() : 0);
         state.support = view.support;
         state.providerVersion = "3.1.6";
-        state.detail.clear(); // No refusal text formatting in steady successful FSR frames.
+        if (choice.reason == UpscaleReason::none) state.detail.clear();
+        else if (edited || state.reason != choice.reason || state.detail.empty())
+            state.detail = upscaling::choiceDetail(input, choice, state.support);
         return choice;
     }
     const bool fsrPending = preparingFsr && view.part && view.refused == UpscaleReason::none;

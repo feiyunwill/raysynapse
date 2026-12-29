@@ -121,6 +121,20 @@ Each scene draws with four samples, temporal reconstruction and FSR. WARP saves 
 
 Ray-traced shadows need a real Direct3D 12 ray-tracing adapter. Check `Quality::rayShadows` with FSR at native and Quality sizes, both opaque and blended objects, and grid/sky/weather camera variants. Check moving sun and lamp shadows, cuts, resizing and switching FSR off; compare motion and contact with the ordinary shadow picture. Confirm the selected technique, render-size denoising inputs and no steady-frame allocations or program creation. Force the shared shadow-map fallback on that adapter too. WARP cannot prove the traced path.
 
+### Windows RTX PC check (DLSS)
+
+On a Windows PC with an NVIDIA RTX GPU and a local folder containing NVIDIA's signed Streamline and DLSS release files (`sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`, `nvngx_dlss.dll` and licence notices), run one command from the repository root:
+
+```powershell
+node examples/kit-check/upscaling/dlss-pc.mjs --sdk C:\path\to\nvidia-sdk
+```
+
+The command needs no npm packages to start and checks prerequisites up front, printing one line per missing item (MSVC/CMake/Ninja, `pnpm install` packages, Slang 2026.24, signed SDK DLLs and versions excluding `development`/`debug`, NVIDIA driver version, and free disk space) without changing any PC setting or accepting terms. It builds with `ENGINE_ENABLE_STREAMLINE=ON` and runs the curated proof suite within 15 minutes after the build under the Direct3D 12 debug layer: all five modes (`native`, `quality`, `balanced`, `performance`, `ultraPerformance`), still and moving cameras, a mid-sequence cut, live resize and back, Off and back to DLSS, `reversedDepth`, a render target (`hud-feed`), HDR output off, transparency (`blended-glass`) and particles (`particles`), missing-file and wrong-file fallbacks to built-in FSR, three negative controls (wrong jitter sign, motion scale, and depth direction), a 500-frame memory-growth soak, and 1440p and 4K GPU timing passes for native, built-in FSR, and DLSS. It compares DLSS against the native reference beside built-in FSR on the same frames, writes `report.txt` (at most 60 lines), `comparison-sheet.png` (native, FSR, and DLSS side by side with a 4x crop), `times.json`, `memory.json`, `metrics.json`, and `report.json`, cleans up temporary DLL copies, prints one `PASS` or `FAIL` line with reasons, and stops by itself. Pass `--scenes all` for all 54 scenes, `--no-effects` for only the starter scene, or `--fetch-slang` to download Slang 2026.24 if absent.
+
+For each scene and mode, `sequences.txt` and `report.json` give two image verdicts. The original native 4× comparison still decides the result. After the first run failed, we added a second reference because four samples can misjudge moving edges. After profiling, the player holds each of the last two frames still and averages 64 jittered native 4× pictures without temporal feedback. It saves the unrounded channel sums in `runs/<scene>-native/reference64-<frame>.rgba16` as little-endian 16-bit RGBA. Both comparisons require DLSS to match or beat built-in FSR on overall RMS error, the worst 1% of pixels and the change between frames. Rows where the requested techniques fell back are labelled separately.
+
+The host serves window messages throughout rendering and shutdown. A DLSS process that stalls for two seconds while closing the Pipeline fails the check. Its completed measurements stay in `captured.json` so the remaining processes can run. Only a clean shutdown writes `run.json`. See the [Windows results](../../../docs/engineering/upscaling.md#windows-dlss) before enabling the runtime in a game.
+
 ### Record the renderer's inputs
 
 On the GPU review machine, use the same diagnostic build to capture 40 actual FSR submissions at 960×540 from 640×360. The camera turns for 20 frames and then holds still. This command records the bound colour, depth, motion, masks, exposure and constants, plus the FSR result. A separate stock four-sample run supplies the comparison picture.

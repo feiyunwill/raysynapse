@@ -26,9 +26,29 @@ function(streamline_header path checksum)
     endif()
     get_filename_component(folder "${file}" DIRECTORY)
     file(MAKE_DIRECTORY "${folder}")
-    file(DOWNLOAD
-        "https://raw.githubusercontent.com/NVIDIA-RTX/Streamline/${SL_VERSION}/${path}"
-        "${file}" EXPECTED_HASH "SHA256=${checksum}" TLS_VERIFY ON TIMEOUT 20 INACTIVITY_TIMEOUT 10)
+    set(fetch "${SL_ROOT}/fetch.cmake")
+    file(WRITE "${fetch}" [=[
+file(DOWNLOAD "${url}" "${file}" EXPECTED_HASH "SHA256=${checksum}" TLS_VERIFY ON TIMEOUT 20 INACTIVITY_TIMEOUT 10)
+]=])
+    set(url "https://raw.githubusercontent.com/NVIDIA-RTX/Streamline/${SL_VERSION}/${path}")
+    foreach(attempt RANGE 1 3)
+        execute_process(
+            COMMAND "${CMAKE_COMMAND}" "-Durl=${url}" "-Dfile=${file}" "-Dchecksum=${checksum}" -P "${fetch}"
+            RESULT_VARIABLE download_code
+            ERROR_VARIABLE download_error)
+        if(download_code EQUAL 0 AND EXISTS "${file}")
+            file(SHA256 "${file}" actual)
+            if(actual STREQUAL checksum)
+                return()
+            endif()
+        endif()
+        file(REMOVE "${file}")
+        if(attempt LESS 3)
+            execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 2)
+        else()
+            message(FATAL_ERROR "Failed to download Streamline ${path} after 3 attempts: ${download_error}")
+        endif()
+    endforeach()
 endfunction()
 
 streamline_header(include/sl_appidentity.h 1337385ac9867d66fa6beb34c750e79aaf25a74a156a47e83f24937299dade87)

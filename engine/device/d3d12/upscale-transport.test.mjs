@@ -46,11 +46,12 @@ test('a window raster switch waits for window users, not unrelated target submis
 test('Off and back again retries a refusal, also when Off was never drawn', () => {
   const requests = readFileSync(new URL('../transport.cpp', import.meta.url), 'utf8');
   assert.equal(requests.match(/\+\+view(?:\.|->)edits;/g)?.length, 2, 'The window and a target count their edits');
-  for (const backend of ['transport.cpp', '../webgpu/transport.cpp']) {
-    const prepare = body(readFileSync(new URL(backend, import.meta.url), 'utf8'), 'upscaling::Choice Pipeline::prepareUpscale(');
-    assert.match(prepare, /std::exchange\(view\.edits, edits\) != edits &&\s*\(view\.refused != UpscaleReason::none \|\| view\.stockReason != UpscaleReason::none\)/, backend);
-    assert.match(prepare, /const bool edited = again \|\|/, backend);
-  }
+  const webPrepare = body(readFileSync(new URL('../webgpu/transport.cpp', import.meta.url), 'utf8'), 'upscaling::Choice Pipeline::prepareUpscale(');
+  assert.match(webPrepare, /std::exchange\(view\.edits, edits\) != edits &&\s*\(view\.refused != UpscaleReason::none \|\| view\.stockReason != UpscaleReason::none\)/);
+  assert.match(webPrepare, /const bool edited = again \|\|/);
+  const d3dPrepare = body(transport, 'upscaling::Choice Pipeline::prepareUpscale(');
+  assert.match(d3dPrepare, /std::exchange\(view\.edits, edits\) != edits &&\s*\(view\.refused != UpscaleReason::none \|\| view\.stockReason != UpscaleReason::none \|\|\s*view\.vendorRefused\[0\] != UpscaleReason::none \|\| view\.vendorRefused\[1\] != UpscaleReason::none\)/);
+  assert.match(d3dPrepare, /const bool edited = again \|\|/);
   const raster = body(transport, 'bool Pipeline::switchRaster()');
   assert.match(raster, /rasterEdits != direct\.upscale->edits/);
   assert.match(raster, /rasterReason = UpscaleReason::none;\s*impl_->rasterFault\.clear\(\)/);
@@ -105,4 +106,79 @@ test('restoring temporal fallback waits for the view fence instead of drawing sp
   assert.match(refusals, /use\.name=="Lighting and history"\s*&&\s*use\.count!=4/);
   assert.ok(refusals.indexOf('without a refusal:') < refusals.indexOf('no upscaling allocation was observed'),
     'control frame errors report before downstream allocation checks');
+});
+
+test('vendor DLSS/AMD transport preserves reversed depth, held-frame serials, aggregate memory cap and Streamline tag contracts', () => {
+  const upscale = read('upscale/upscale.cpp');
+  const dlss = read('upscale/dlss.cpp');
+  const vendorPart = read('upscale/vendor-part.cpp');
+  const owner = read('upscale/transport-owner.cpp');
+  const shared = read('../transport.cpp');
+  const pipeline = read('../pipeline.hpp');
+  const webgpu = read('../webgpu/transport.cpp');
+  const streamlineCmake = read('upscale/streamline.cmake');
+  const amdCmake = read('upscale/amd.cmake');
+
+  // Reversed depth passes reversed current and previous matrices to vendors.
+  const vendorSubmit = body(transport, 'if (vendor)');
+  assert.match(vendorSubmit, /std::memcpy\(input\.viewProjection\.data\(\),\s*&frame\.vp\[0\]\[0\]/);
+  assert.match(body(vendorSubmit, 'if (reverse)'), /detail::reverseDepth\(previous,\s*previousPlanes\);/);
+  // Mid-submission exceptions track list-closed, transfer-submitted and vendor-submitted progress accurately.
+  assert.match(vendorSubmit, /if\s*\(progress\.sceneClosed\)\s*unsent\.list = nullptr;/);
+  assert.match(vendorSubmit, /if\s*\(progress\.vendorSubmitted\)\s*unsent\.vendorSubmitted = true;/);
+  assert.match(vendorSubmit, /if\s*\(progress\.transferSubmitted\)\s*sets->budget\.submitted\(cursor\);/);
+
+  // Held frames and duplicate renderTo(target) advance the vendor frame serial within MAX_FRAMES_IN_FLIGHT without false Present events.
+  assert.match(body(shared, 'void Pipeline::endBatch()'), /finishVendorFrame\(\);/);
+  assert.match(body(pipeline, 'void renderTo('), /if\s*\(batch\.drawn\(target\)\)\s*finishVendorFrame\(\);/);
+  assert.match(body(transport, 'void Pipeline::finishVendorFrame()'), /vendors->advanceFrame\(\);/);
+  assert.match(body(transport, 'void giveUp('), /vendors->advanceFrame\(\);/);
+  assert.match(vendorPart, /adapter->submitted\(view\);\s*if\s*\(auto\*\s*owner\s*=\s*context\.vendors\(\)\)\s*owner->markFrameUsed\(!amd\);/);
+  const advance = body(owner, 'void TransportOwner::advanceFrame()');
+  assert.match(advance, /if\s*\(!impl->frameUsed\)\s*return;/);
+  assert.doesNotMatch(advance, /TestEvent::presented/);
+  assert.match(owner, /maxUnpresentedOffscreenDlss\s*=\s*4/);
+  assert.match(owner, /maxUnpresentedWindowDlss\s*=\s*6/);
+
+  // Aggregate vendor memory cap is restored after prepareVendor, and prepareVendor rejects over-budget growth directly.
+  const prepare = body(transport, 'upscaling::Choice Pipeline::prepareUpscale(');
+  const prepareCall = prepare.indexOf('view.part->prepareVendor(');
+  const restoreCap = prepare.indexOf('vendors.memoryLimit(', prepareCall);
+  assert.ok(prepareCall > 0 && restoreCap > prepareCall, 'restore aggregate memoryLimit after prepareVendor');
+  assert.match(prepare, /canAcquireDlssToken\(slot == 0\)/);
+  assert.match(prepare, /if\s*\(camera->reason\(\) != UpscaleReason::none\)[\s\S]*view\.vendorRefused\[i\]/);
+  assert.match(prepare, /view\.support\.dlss\.reason = UpscaleReason::notPrepared;/);
+  assert.match(prepare, /view\.support\.fsrRuntime\.reason = UpscaleReason::notPrepared;/);
+  assert.match(vendorPart, /grown\s*>\s*available/);
+  assert.match(vendorPart, /provider\.release\(view\)/);
+  // Non-fatal per-view encode refusals do not latch device-wide provider refusal; vendor encode is timed.
+  assert.match(vendorPart, /const bool fatal = failure == Reason::evaluationFailed \|\| failure == Reason::memoryRefused \|\|\s*failure == Reason::deviceLost \|\| failure == Reason::sessionMismatch;/);
+  assert.match(vendorPart, /TimedPass pass\(\*flight\.list\.Get\(\),\s*amd \? "Vendor FSR" : "Vendor DLSS"\);/);
+
+  // DLSS preserves pre-exposed radiance, passes biasHint, uses eValidUntilEvaluate, correct Extent top/left, projection aspect, and transactional prepare.
+  assert.match(dlss, /dlssPolicy::exposureScale\(frame\.preExposure\)/);
+  assert.match(dlss, /images\.biasHint = i\.biasHint;/);
+  assert.match(vendorPart, /L"Vendor DLSS bias hint"/);
+  assert.match(upscale, /sl::kBufferTypeBiasCurrentColorHint/);
+  assert.match(upscale, /sl::Extent\s+depthRect\{\.top\s*=\s*input\.depthY,\s*\.left\s*=\s*input\.depthX/);
+  assert.match(upscale, /sl::ResourceLifecycle::eValidUntilEvaluate/);
+  assert.match(upscale, /c\.cameraAspectRatio\s*=\s*m\.projection\[1\]\[1\]\s*\/\s*m\.projection\[0\]\[0\]/);
+  assert.match(upscale, /sl::Result::eErrorDriverOutOfDate/);
+  const slPrepare = body(upscale, 'bool Session::prepare(');
+  assert.ok(slPrepare.indexOf('api->configure(candidate.viewport') < slPrepare.indexOf('api->release(sl::kFeatureDLSS, slot->viewport)'),
+    'Session::prepare must validate candidate before releasing old slot');
+  assert.match(slPrepare, /slot->estimate = 0;/);
+
+  // WebGPU preserves fallback state.detail and populates vendor mode reasons.
+  const webPrepare = body(webgpu, 'upscaling::Choice Pipeline::prepareUpscale(');
+  assert.match(webPrepare, /view\.support\.dlss\.provider = UpscaleActive::dlss;/);
+  assert.match(webPrepare, /for\s*\(auto&\s*mode\s*:\s*entry->modes\)\s*mode\.reason = entry->reason;/);
+  assert.match(webPrepare, /if\s*\(choice\.reason == UpscaleReason::none\)\s*state\.detail\.clear\(\);\s*else if\s*\(edited \|\| state\.reason != choice\.reason \|\| state\.detail\.empty\(\)\)\s*state\.detail = upscaling::choiceDetail\(input, choice, state\.support\);/);
+
+  // Vendor header downloads retry three times while keeping pinned SHA-256 and TLS verification.
+  for (const cmake of [streamlineCmake, amdCmake]) {
+    assert.match(cmake, /foreach\(attempt RANGE 1 3\)/);
+    assert.match(cmake, /EXPECTED_HASH "SHA256=\$\{checksum\}" TLS_VERIFY ON/);
+    assert.match(cmake, /file\(REMOVE "\$\{file\}"\)/);
+  }
 });

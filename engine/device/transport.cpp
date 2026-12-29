@@ -297,6 +297,11 @@ void Pipeline::prepareMirror(Packet& packet, const ScreenReflections& settings) 
     const bool reduced = packet.temporal.scale == TemporalScale::percent67 ||
                          packet.temporal.scale == TemporalScale::percent50 ||
                          (packet.upscalePrepared && packet.upscale.active == UpscaleActive::fsr31 &&
+                          scene.x <= mirrorCap.x && scene.y <= mirrorCap.y) ||
+                         (packet.upscalePrepared &&
+                          (packet.upscale.active == UpscaleActive::dlss ||
+                           packet.upscale.active == UpscaleActive::fsr31Runtime ||
+                           packet.upscale.active == UpscaleActive::fsr4) &&
                           scene.x <= mirrorCap.x && scene.y <= mirrorCap.y);
     const auto dense = reduced ? scene : detail::mirrorExtent(scene.x, scene.y);
     const auto physical = packet.view.viewProjection;
@@ -1281,6 +1286,9 @@ void Pipeline::endBatch() {
             views[i]->renderer.reset();
             if (views[i]->history.upscale) views[i]->history.upscale->skipped = true;
         }
+#ifndef __EMSCRIPTEN__
+    finishVendorFrame();
+#endif
 }
 
 void Pipeline::setHud(const Hud& hud) {

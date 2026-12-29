@@ -93,7 +93,7 @@ inline bool cameraMatrices(Matrices& out, const Camera& c, UINT width, UINT heig
     out.sampleOffset = -jitter * c.screen;
     return finite(out.view) && finite(out.inverseView) && finite(out.projection) &&
            finite(out.inverseProjection) && finite(out.relative) && finite(out.inverseRelative) &&
-           out.projection[1][1] > 0.f && std::isfinite(out.sampleOffset.x) &&
+           out.projection[0][0] > 0.f && out.projection[1][1] > 0.f && std::isfinite(out.sampleOffset.x) &&
            std::isfinite(out.sampleOffset.y);
 }
 } // namespace engine::gpu::d3d12::upscale::detail

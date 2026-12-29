@@ -26,9 +26,29 @@ function(fsr_signed_header path checksum)
     endif()
     get_filename_component(folder "${file}" DIRECTORY)
     file(MAKE_DIRECTORY "${folder}")
-    file(DOWNLOAD
-        "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/${AMD_COMMIT}/Kits/FidelityFX/${path}"
-        "${file}" EXPECTED_HASH "SHA256=${checksum}" TLS_VERIFY ON TIMEOUT 20 INACTIVITY_TIMEOUT 10)
+    set(fetch "${AMD_ROOT}/fetch.cmake")
+    file(WRITE "${fetch}" [=[
+file(DOWNLOAD "${url}" "${file}" EXPECTED_HASH "SHA256=${checksum}" TLS_VERIFY ON TIMEOUT 20 INACTIVITY_TIMEOUT 10)
+]=])
+    set(url "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/${AMD_COMMIT}/Kits/FidelityFX/${path}")
+    foreach(attempt RANGE 1 3)
+        execute_process(
+            COMMAND "${CMAKE_COMMAND}" "-Durl=${url}" "-Dfile=${file}" "-Dchecksum=${checksum}" -P "${fetch}"
+            RESULT_VARIABLE download_code
+            ERROR_VARIABLE download_error)
+        if(download_code EQUAL 0 AND EXISTS "${file}")
+            file(SHA256 "${file}" actual)
+            if(actual STREQUAL checksum)
+                return()
+            endif()
+        endif()
+        file(REMOVE "${file}")
+        if(attempt LESS 3)
+            execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 2)
+        else()
+            message(FATAL_ERROR "Failed to download FidelityFX ${path} after 3 attempts: ${download_error}")
+        endif()
+    endforeach()
 endfunction()
 fsr_signed_header(api/include/ffx_api.h 4d9dcf243ef5efbf03340a02f16b51a22053243a22e8a9a0b3ce91c26982b4bf)
 fsr_signed_header(api/include/ffx_api_types.h 53f07c113a9ba493f297656e4481b6539aed0afc9f3cc8da682aa477d270c46c)
@@ -49,7 +69,10 @@ if(NOT notice_dir)
     set(notice_dir "${CMAKE_BINARY_DIR}")
 endif()
 file(MAKE_DIRECTORY "${notice_dir}/licenses")
-file(WRITE "${notice_dir}/licenses/amd-fidelityfx-interface.txt" "${amd_notice}")
+# CONFIGURE supplies the final newline. Preserve the header's blank lines on Windows.
+string(REGEX REPLACE "\n$" "" amd_notice "${amd_notice}")
+file(CONFIGURE OUTPUT "${notice_dir}/licenses/amd-fidelityfx-interface.txt"
+     CONTENT "@amd_notice@" @ONLY NEWLINE_STYLE LF)
 set_property(TARGET engine-upscale APPEND PROPERTY ENGINE_UPSCALE_NOTICES "${notice_dir}/licenses/amd-fidelityfx-interface.txt")
 target_include_directories(engine-upscale SYSTEM PRIVATE
     "${AMD_ROOT}/api/include"

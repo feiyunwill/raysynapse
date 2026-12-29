@@ -4,6 +4,10 @@ Notable changes to the RaySynapse developer preview are recorded here.
 
 ## [Unreleased](https://github.com/georgevibing/raysynapse/compare/v0.1.0-alpha.13...HEAD)
 
+### Added
+
+- Optional experimental Windows [DLSS and AMD runtime upscaling](docs/upscaling.md#package-a-finished-windows-game) behind `ENGINE_ENABLE_STREAMLINE` and `ENGINE_ENABLE_FSR_SIGNED`, using game-supplied signed files in `Config::vendorUpscaling` with automatic fallback to built-in FSR and earlier reconstruction. `./dev package --windows --upscale-runtime` checks complete NVIDIA and AMD sets, records their signed versions and hashes automatically, and keeps the previous package if any check fails. DLSS met the [image quality check](docs/engineering/upscaling.md#windows-dlss) in 2 of 12 sequences on a GeForce RTX 4090. It remains off by default. The integrated AMD runtime still needs hardware testing.
+
 ## [0.1.0-alpha.13](https://github.com/georgevibing/raysynapse/releases/tag/v0.1.0-alpha.13) · 2026-12-29
 
 ### Added

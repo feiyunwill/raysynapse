@@ -27,6 +27,9 @@
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
+#ifdef ENGINE_UPSCALE_TESTING
+#include "vendor-refusals.hpp"
+#endif
 
 namespace {
 using namespace engine;
@@ -463,6 +466,10 @@ int main(int argc, char** argv) try {
     const fs::path out(args[0]), root = fs::absolute(argv[0]).parent_path();
     if (!fs::create_directories(out))
         throw std::runtime_error("Choose a fresh folder");
+#ifdef ENGINE_UPSCALE_TESTING
+    if (only.starts_with("vendor-"))
+        return vendorRefusals(root, out, only, debug, shaders, softwareCard);
+#endif
     int bad = 0, runs = 0;
     std::string adapter;
     for (const auto& scene : scenes) {

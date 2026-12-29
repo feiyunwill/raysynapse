@@ -6,7 +6,9 @@ The [game guide](../upscaling.md) describes the controls and API. This record id
 
 Built-in FSR is a Slang port of FidelityFX Super Resolution 3.1.6, based on [FidelityFX SDK commit `7539ae8b6568ad29ed78a753404351daf3b5cca7`](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/7539ae8b6568ad29ed78a753404351daf3b5cca7). It draws in the Pipeline of both backends, with every surface kind, sky, clouds, weather, volumes, reflections, mirrors and lens effects. [The guide](../upscaling.md#limits) lists the combinations that still select existing reconstruction.
 
-The shared temporal fallback is [RaySynapse’s existing reconstruction](temporal-quality.md). The final fallback enlarges the picture without history. Each path’s actual dimensions and reason are observable in state.
+The shared temporal fallback is [RaySynapse’s existing reconstruction](temporal-quality.md). The final fallback enlarges the picture without history; an unfinished replacement retains the completed picture. Each path’s actual dimensions and reason are observable in state.
+
+NVIDIA DLSS uses Streamline 2.14.16. AMD’s runtime queries its provider for the available implementation; it must not infer FSR 4 from a GPU name. FSR 4 is not tried on a card that runs it. Automatic selection tries DLSS, AMD's runtime, built-in FSR, existing reconstruction and finally enlargement without history. Windows Pipeline accepts explicit packaged provider folders through `Config::vendorUpscaling`; empty paths load nothing. The [Windows check](#windows-dlss) covers DLSS. AMD’s signed runtime still needs hardware testing.
 
 [How it works](how-it-works.md#upscaling) explains the image order, exposure, masks and separate histories. The comparison below uses recorded inputs shared with the matching reference algorithm. Existing reconstruction evidence does not qualify FSR.
 
@@ -36,7 +38,9 @@ In the diagnostic control with exact arithmetic and 8-bit weights, the thin line
 | `disocclusion-quality`: 0.211 colour steps RMS, 99.614% of pixels within two steps; its quality limits pass | Outside |
 | `hairline-pan-ultra-performance`: 0.407 colour steps RMS, in frames 10 and 14 to 24 | Outside |
 
-**Open:** the browser shows the first difference at the same strength, 0.214, so its cause is shared by both ports. The second appears on Windows only. Its lines lie slightly further from their ideal place than AMD’s, 0.0737 against 0.0691 with a limit of 0.0705. The other quality limits of that sequence pass. Neither case has been drawn on a graphics card.
+**Open:** the browser shows the first difference at the same strength, 0.214, so its cause is shared by both ports. The second appears on Windows only. Its lines lie slightly further from their ideal place than AMD’s, 0.0737 against 0.0691 with a limit of 0.0705. The other quality limits of that sequence pass.
+
+On 29 December 2026 both programs replayed the same inputs on a GeForce RTX 4090. All 15 sequences met the pixel parity limits, including both software adapter misses. The quality check failed on `moving-quality` alone. Its brightness error was 0.000456 against 0.000429 for AMD’s signed 3.1.6 runtime and a limit of 0.000437.
 
 ## Scenes on Windows
 
@@ -110,7 +114,7 @@ None of these size measurements establishes graphics-card speed or a rendered-pi
 
 ## Menus and drawing on demand
 
-Menus take their technique list from `support` and omit `backendUnavailable` and `notBuilt`. The viewer offers upscaling only with Cinematic quality. Status names the active technique and sizes; it explains an unavailable explicit request without treating Automatic’s normal selection as an error. Developer diagnostics remain in `detail` and the JSON state.
+Menus take their technique list from `support` and omit `backendUnavailable` and `notBuilt`, as well as `notPrepared` for `dlss` and `fsrRuntime` (vendor runtimes are configured only at Pipeline creation). The viewer offers upscaling only with Cinematic quality. Status names the active technique and sizes; it explains an unavailable explicit request without treating Automatic’s normal selection as an error. Developer diagnostics remain in `detail` and the JSON state.
 
 An editor or viewer must schedule another draw while `preparing` or `heldLastPicture` is true. It reads state after each draw and stops automatic retries after 600 frames for one change. The last completed picture remains visible, with a message that the change did not finish. An explicit retry starts a new bounded attempt. This avoids both a frozen pending change and an endless redraw loop.
 
@@ -145,6 +149,100 @@ Before the change the same switch stopped the game for 3,316 ms at Medium and 2,
 
 Run the [switch check](../../examples/kit-check/upscaling/README.md#live-switch-check) to repeat this. A steady second begins when the background queue is empty, because the queue also builds spare programs of the ordinary scene. Windows creates its programs with the Pipeline; its switches have not been timed.
 
+## Game runtime lock
+
+A finished Windows game built from source with the vendor switches enabled and `Config::vendorUpscaling` populated can package its own runtime folder with `./dev package --windows --upscale-runtime DIR` (the stock starter does not wire vendor runtimes by default). The command does not download files or search other folders. `DIR/nvidia/` and `DIR/amd/` may be supplied separately or together; each supplied set must be complete.
+
+| Folder | DLLs | Notices | Required Windows signer |
+|---|---|---|---|
+| `nvidia/` | `sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`, `nvngx_dlss.dll` | `Streamline-LICENSE.txt`, `DLSS-LICENSE.txt` | `NVIDIA Corporation` |
+| `amd/` | `amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll` | `AMD-LICENSE.txt` | `Advanced Micro Devices` |
+
+When `DIR/upscale-runtime.json` is absent, the command checks the exact file names, nonempty notices and trusted Windows signatures. It reads each DLL’s four-part Windows file version and computes file hashes. It publishes the complete lock without replacing an existing one, prints `Created upscaling runtime lock: <path>` once, then continues packaging. The game owner does not calculate or type hashes.
+
+The input lock is a JSON object with `schema: 1` and at least one `nvidia` or `amd` object. Each provider contains exactly `files` and `licences` arrays. A DLL entry has `name`, `version` and `sha256`; a notice entry has `name` and `sha256`. Names must match the table once each. Versions are four decimal components, each 0–65535 without leading zeroes; hashes are lowercase, 64-character SHA-256 values.
+
+Later runs compare the files with this lock and check signatures again. A byte or version mismatch names the file and instructs the owner to restore it, or check a trusted update, remove the lock and rerun `./dev package`. Existing locks are never silently refreshed. Source and copied files are checked; a failed check leaves the previous package intact.
+
+The finished package places each set under `vendor/<provider>/`, with its notices and a separate `upscale-runtime.json`. That output lock has `schema`, `provider`, `signer`, `files` and `licences`; it contains no source-machine path. These native files are excluded from browser packages, the renderer repository, SDK and npm package. The [game guide](../upscaling.md#package-a-finished-windows-game) states the distribution obligations.
+
+The native adapter reads that same output lock, with a 64 KiB JSON limit and fixed file sets. It rejects duplicate or unknown fields, wrong signers, missing or additional files, empty notices and redirected paths. The parser does not execute a DLL or treat a well-formed hash as trust. Before loading, the native verifier holds the files and their directory ancestry open and checks cached Windows trust, embedded signatures, exact file versions and SHA-256 pins. Changed DLLs refuse the provider; the built-in fallback remains available. Disabled provider builds bypass the parser.
+
+Packaging checks Windows trust and the named signer with cache-only Authenticode verification. Tests use invented files and a signature inspector supplied only to the test API; the command line has no trust override.
+
+## Windows DLSS
+
+The [Windows check](../../examples/kit-check/upscaling/README.md#windows-rtx-pc-check-dlss) runs each provider in its own process with the Direct3D 12 debug layer. It uses signed release files. The first eight measured frames on a GeForce RTX 4090 used DLSS Quality at 1280 × 720 for 1920 × 1080 output. Tracked memory stayed at 180,158,464 bytes.
+
+A separate moving run switched to Automatic, Off and back to DLSS. Off restored four samples. It kept 256,507,904 bytes against 249,036,800 for native, a difference of 7,471,104 bytes against a 1 MiB allowance. Streamline released the per-view feature but kept shared buffers until shutdown. The host then stalled in `slShutdown`. A stack sample showed `NvTelemetryAPI64.dll` called from NGX after capture. The check counts a shutdown timeout as a failure even when all pictures were saved.
+
+### Jitter direction
+
+With unjittered current-to-previous UV motion, Streamline needed the projected image displacement in render pixels. The adapter previously sent the opposite pixel sample displacement. Reversing the sign on eight consecutive still frames reduced edge movement. The check below uses the same scene and four-sample native reference before and after the change. Lower is better on every column. Temporal error compares the changes between the last two frames.
+
+| 1080p Quality | RMS | Worst 1% RMS | Temporal RMS |
+|---|---:|---:|---:|
+| Still frame 15, original DLSS | 1.510 | 14.373 | 1.074 |
+| Still frame 15, corrected DLSS | 0.708 | 6.009 | 0.740 |
+| Still frame 15, built-in FSR | 0.798 | 7.002 | 0.606 |
+| Moving frame 12, original DLSS | 1.473 | 14.141 | 1.791 |
+| Moving frame 12, corrected DLSS | 1.144 | 10.808 | 1.326 |
+| Moving frame 12, built-in FSR | 0.925 | 8.922 | 1.004 |
+
+The correction reduced all three errors. It did not meet the moving or temporal limits. The negative control now supplies the original sign.
+
+On moving frame 12, 43,145 surface samples matched the camera reprojection with a motion scale of 0.999714 and a 99th percentile error of 0.00853 render pixels or less. The projected jitter was (0.3125, −0.351852) pixels. Both exposure values were 1. Only the first frame requested a reset. Reading back these inputs left the captured pixels unchanged.
+
+Across 12,352 edge pixels the RMS errors were 13.507 for DLSS and 10.939 for FSR. Camera movement now keeps the selected provider to avoid a visible change of history during a pan.
+
+### Full Windows comparison
+
+The GeForce RTX 4090 run used driver 616.92, Streamline 2.14.16.0 and DLSS 310.9.16.0 with the default presets.
+
+At 1080p only still Quality and moving Ultra Performance met all three image limits. Ten of twelve comparisons missed at least one. Moving Quality on frame 40 had RMS error 1.284 against 0.928 for FSR, worst 1% error 11.631 against 8.911 and temporal error 1.451 against 1.056. Wrong jitter, motion scale and depth direction all failed the image check. The unmodified inputs also failed, so these controls cannot establish the cause.
+
+All 500 consecutive DLSS frames used 180,158,464 tracked bytes. The debug layer reported no messages. All 14 processes using DLSS in the [restricted test shell](#shutdown-and-retained-memory) timed out at shutdown. Missing and rejected runtime files both selected built-in FSR with the expected reason.
+
+Median GPU frame times include the full frame with the debug layer enabled. The upscalers used Quality. The 1440p FSR run began just after a busy GPU handoff, so treat that comparison as provisional.
+
+| Output | Native 4× | Native 1× | Built-in FSR | DLSS |
+|---|---:|---:|---:|---:|
+| 2560 × 1440 | 1.157 ms | 0.779 ms | 1.912 ms | 2.616 ms |
+| 3840 × 2160 | 2.501 ms | 1.514 ms | 4.013 ms | 5.069 ms |
+
+### Moving camera and DLSS presets
+
+The same card drew frames 11–12 and 39–40 at 1080p. Of all 16 sign combinations for the two jitter and two motion components, the original signs gave the lowest combined error. Delaying motion or depth, or marking motion as jittered, made the results worse. Disabling the bias mask or mip bias gave identical pictures. Automatic exposure improved Quality RMS from 1.284 to 1.265 on frame 40. Keeping the caller's exposure with preset F gave 0.998.
+
+On starter frame 12 the R8 bias mask was empty. Setting the material shader’s mip bias from −1.585 to zero left every byte of the DLSS input colour unchanged. A second test added moving glass and a sphere with a different colour at each mip level. The mask then had 71,044 nonzero pixels. Removing `kBufferTypeBiasCurrentColorHint` reduced the resource count at `slEvaluateFeature` from six to five. The output stayed identical, so this test establishes delivery of the hint only. Zeroing mip bias changed 40,322 bytes of input colour and changed the output. Mip bias affects texture sampling before DLSS runs.
+
+The current native frame matched better than either neighbor. Sampling native at quarter-pixel steps in both axes gave the best match for K at x = −0.25 and for F at zero. Filtering the reference also softens edges, so this does not establish a uniform camera shift. The initial comparison favored F from Native through Performance and L for Ultra Performance. The pinned interface deprecates F. DLSS Super Resolution and DLAA now use NVIDIA’s defaults in every mode.
+
+After the first run failed, we added a second reference because four samples can misjudge the position of a moving edge. It averages 64 jittered native 4× pictures in display values at a fixed time with temporal feedback disabled. Both DLSS presets beat FSR on overall RMS against that reference on frames 12 and 40. Each reference has the same three comparisons against FSR. Native 4× still decides acceptance. Moving Quality on frame 40 still misses it.
+
+A third full run used NVIDIA’s default presets from an ordinary desktop process at 1920 × 1080. DLSS met the native 4× comparison in 2 of 12 sequences: the still scene and moving Ultra Performance. It met the fixed-time comparison in 9 of 12. DLAA missed on the worst 1% of pixels, and the target feed and particles missed on the change between frames. The debug layer reported no messages and every DLSS process closed. Median GPU frame time was 1.062 ms for native 4×, 0.651 ms for FSR Quality and 0.865 ms for DLSS Quality at 1440p. At 4K it was 2.493, 1.270 and 1.636 ms. Off again kept 7,471,104 bytes more than native against the 1 MiB allowance. The overall result remains a failure.
+
+These results cover one graphics card and driver. Other cards and drivers still need testing. It also remains to be seen how DLSS holds up in a real game and what a person notices watching the same motion beside built-in FSR at normal speed and size.
+
+| Reference and frame | FSR Quality RMS | DLSS K RMS | DLSS F RMS |
+|---|---:|---:|---:|
+| Native 4×, 12 | 0.925 | 1.144 | 0.876 |
+| Native 4×, 40 | 0.928 | 1.284 | 0.998 |
+| Fixed time, 12 | 1.083 | 0.976 | 0.943 |
+| Fixed time, 40 | 1.237 | 1.064 | 1.151 |
+
+### Shutdown and retained memory
+
+In a process with a restricted Windows token, `slShutdown` can wait indefinitely in `UninitializeTelemetry` while NVIDIA telemetry 19.8.1.0 retries a named pipe after access is denied. Under the same user’s ordinary desktop token, the same standalone D3D12 program, driver and runtime closed cleanly in 20 of 20 runs with `slShutdown` taking 31–47 ms. The renderer’s own check host then closed cleanly in 20 of 20 fresh processes. Each took 166–276 ms from the close request to process exit.
+
+With preset F, Off used 258,605,056 bytes against 249,036,800 native. The signed runtime retained exactly the difference through its allocation callbacks. One upload buffer used 9,437,184 bytes. A 1,024-byte upload buffer and a 1,024-byte default-heap buffer with unordered access each occupied 65,536 bytes. The runtime released all three inside `slShutdown` before the stall. The application cannot reclaim them on a view edit.
+
+### Software adapter and vendor effects
+
+Windows denied an allocation at the 448 MiB private commit cap and the software adapter reported device removal. With room to finish eight frames per simulated provider, private commit peaked at 831.22 MiB and then 851.66 MiB on the repeat. Only the software `vendor-effects` scene now allows 896 MiB. The native resource limit stays at 512 MiB and the sampled combined limit at 960 MiB.
+
+Both providers draw to a window. Only DLSS attaches a swap-chain proxy, so using the proxy to detect a window sent AMD to the offscreen capture API. The check now reads each window before presentation on a ninth frame, after the three steady frames. Both pictures were nonblank. Neither provider allocated a GPU resource during the steady frames or reported a debug-layer error. Private commit peaked at 859.85 MiB.
+
 ## Measurements still needed
 
 These are gaps, not zeros or passing results. Keep their `TODO-MEASURE` markers until the named comparison is complete.
@@ -152,11 +250,12 @@ These are gaps, not zeros or passing results. Keep their `TODO-MEASURE` markers 
 | Gap | Comparison needed |
 |---|---|
 | TODO-MEASURE first-use | On Windows: preparation, shader compilation, first completed draw and first enable from prepared Off, separately. The browser has [its table](#preparation-and-live-switches) |
-| TODO-MEASURE steady cost | CPU and GPU timings at the same camera sequence and output size, each active technique and forced fallback on both applicable backends; PC graphics-card speed is unmeasured |
+| TODO-MEASURE steady cost | CPU and GPU timings at the same camera sequence and output size, each active technique and forced fallback on both applicable backends |
 | TODO-MEASURE switches | Mode and technique on Windows; size, sample-profile and target edits on both; report stalls and retained-picture state |
 | TODO-MEASURE memory | Logical and allocated bytes, retiring resources and driver estimates; narrow and forced-wide storage, refused allocation recovery |
 | TODO-MEASURE download | Complete renderer Wasm gzip delta against the same-toolchain absent-feature baseline; final C++ package after format-2 loader support, including its compiled overhead |
-| TODO-MEASURE picture quality | Resolve the remaining `disocclusion-quality` difference; the same for `hairline-pan-ultra-performance` on Windows. Both on a graphics card |
+| TODO-MEASURE picture quality | Resolve the remaining `disocclusion-quality` difference and the Windows software adapter miss in `hairline-pan-ultra-performance`. Check the `moving-quality` brightness miss on hardware |
+| TODO-MEASURE vendor output | Resolve the [DLSS failures](#windows-dlss) and compare AMD’s runtime on supported Windows hardware, including FSR 4 where reported. Force the shared fallback for each |
 
 See [shader download size](#shader-download-size) for the measured npm result and the C++ package.
 

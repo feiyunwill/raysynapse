@@ -11,6 +11,7 @@
 | Upscaling | Drawing a smaller scene and rebuilding it at the output size. Menus can keep their full resolution. See [upscaling](upscaling.md). |
 | Upscaling mode | The requested scene size and detail tradeoff. Native keeps full size; Off restores the game's saved filter. |
 | Upscaling technique | The algorithm that rebuilds the scene. The active technique can differ from the request when support or memory is missing. |
+| DLSS | NVIDIA's optional reconstruction program for supported Windows hardware. The game supplies its signed runtime files. |
 | FSR | AMD's family of image reconstruction techniques. Built-in FSR rebuilds detail using the current picture and earlier frames. |
 | Spatial enlargement | Making the current picture larger without using earlier frames. It saves history memory but cannot reuse earlier detail. |
 | Packet | The draw data prepared for a frame. Keep the referenced resources alive until the GPU finishes. |

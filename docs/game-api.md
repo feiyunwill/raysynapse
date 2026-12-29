@@ -43,7 +43,7 @@ Follow the [working starter loop](../examples/starter/template/main.cpp) for the
 
 | Upscaling combination | What draws and what to read |
 |---|---|
-| Photometric raster, perspective, temporal sampling, output pass | Built-in FSR on both backends. Stage `engine_stage_upscaling` after the camera and output groups. |
+| Photometric raster, perspective, temporal sampling, output pass | On Windows D3D12 in a source build with `ENGINE_ENABLE_STREAMLINE=ON` or `ENGINE_ENABLE_FSR_SIGNED=ON` and game-supplied signed files in `Config::vendorUpscaling`, `automatic` tries experimental DLSS (up to four views, Pipeline created before other D3D12/DXGI use) then AMD’s runtime before built-in FSR. Use built-in FSR for play while [DLSS qualification](engineering/upscaling.md#windows-dlss) remains open. Elsewhere built-in FSR draws on both backends. Stage `engine_stage_upscaling` after the camera and output groups. |
 | Four scene samples | Active upscaling asks for one. Retain the saved four-sample profile when a legal pair exists; otherwise even prepared Off can use one. Compare `requestedSamples` with `sceneSamples`. |
 | Surfaces, skin, morphs, sky, clouds, weather, glass, smoke, fire and particles | Built-in FSR. Supply previous poses and signal cuts. A topology change restarts history. Clouds need a scene at least 256 pixels wide. |
 | Reflections, mirrors, bloom, exposure, focus and motion blur | Built-in FSR. `coverageBloom` selects existing reconstruction. |

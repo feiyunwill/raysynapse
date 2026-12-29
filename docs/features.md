@@ -20,14 +20,17 @@ F5 restores Auto on Windows. Use the quality menu in the browser. All three use 
 
 ## Upscaling techniques
 
-[Upscaling](upscaling.md) uses `Quality::upscale`, `Pipeline::setUpscale` and `upscaleState`. It is experimental and absent by default. The table shows what draws on each device. See the [limits and remaining checks](engineering/upscaling.md).
+[Upscaling](upscaling.md) uses `Quality::upscale`, `Pipeline::setUpscale` and `upscaleState`. It is experimental and off by default. Built-in FSR is the normal choice on both backends. See the [limits and remaining checks](engineering/upscaling.md).
 
 | Technique | Windows D3D12 | Browser WebGPU | What draws elsewhere |
 |---|---|---|---|
 | Built-in FSR 3.1.6 | Yes, except the [listed combinations](upscaling.md#limits) | Yes, except the same combinations; narrow storage when enabled, wide otherwise | Existing temporal reconstruction, then history-free enlargement or the last completed picture |
+| DLSS | Experimental and off by default. The game must supply NVIDIA’s signed files. Up to four views. [Image quality missed the native comparison](engineering/upscaling.md#windows-dlss) | Unavailable | AMD runtime if available, then built-in FSR, existing temporal reconstruction or history-free enlargement |
+| AMD runtime FSR 3.1 | Experimental; optional game-supplied signed runtime; exact queried provider; **not drawn or measured on a graphics card yet** | Unavailable | Built-in FSR, existing temporal reconstruction or history-free enlargement |
+| AMD runtime FSR 4 | Experimental; optional queried provider; **not tried on a card that runs it** | Unavailable | Built-in FSR, existing temporal reconstruction or history-free enlargement |
 | Existing temporal reconstruction | Yes | Yes | Spatial enlargement where compatible, or the last completed picture |
 
-Choose Native, Quality, Balanced, Performance or Ultra Performance independently of the technique. Off restores the saved settings. Active upscaling uses one scene sample; actual dimensions, sample count and refusal reasons remain readable. Speed on a PC graphics card is not measured yet; see the [measurement list](engineering/upscaling.md#measurements-still-needed).
+Choose Native, Quality, Balanced, Performance or Ultra Performance independently of the technique. Off restores the saved settings. Active upscaling uses one scene sample; actual dimensions, sample count and refusal reasons remain readable. See the [Windows comparison](engineering/upscaling.md#windows-dlss).
 
 ## Choose a capability
 
@@ -51,7 +54,7 @@ All means active on each starter tier. Opt-in needs an edit or explicit input. E
 | [Trace shadows with rays](ray-traced-shadows.md) | Rays, or shadow maps with contact shadows | Shadow maps with contact shadows | High | `Quality::rayShadows`, `Effects::rayShadows` | The sun and up to four lamps with a shadow map. About 30 bytes a triangle of the different meshes and 12 a pixel. Read rayShadows(). |
 | [See under roofs](cutaways.md) | Yes | Yes | Opt-in | `Effects::cutaways` | A soft hole in marked objects around up to four places. No memory. Shadows and mirrors keep the whole roof. DrawStyle::cutaway marks what may open. |
 | [Smooth motion while walking](lighting-motion.md) | Yes | Yes | All | `Effects::feedback` | Use Sampling::temporal. History per view. Thin lines flash and 46 frozen results remain unmet. |
-| [Rebuild a smaller scene](upscaling.md) | Built-in FSR, otherwise existing reconstruction | Built-in FSR, otherwise existing reconstruction | Experimental | `Quality::upscale` | Absent by default. Present Off prepares menu edits; read upscaleState for dimensions, samples and fallback. Speed on a PC graphics card is not measured yet. |
+| [Rebuild a smaller scene](upscaling.md) | Built-in FSR, optional DLSS or AMD runtime, or existing reconstruction | Built-in FSR, otherwise existing reconstruction | Experimental | `Quality::upscale` | Absent by default. Preparing Off allows menu changes. Read `upscaleState` for dimensions, samples and fallback. The game supplies signed files for either Windows runtime. See [DLSS limits](upscaling.md#limits). |
 | [Fill air with light](fog.md) | Yes | Yes | Opt-in | `Quality::fogTile`, `Quality::fogSlices`, `Effects::fog` | Tile 16 adds 0.05 ms, tile 8 adds 0.11 ms. Beam edges soften in pans. |
 | [Burn a fire and let it smoke](volumes.md) | Yes | Yes | Opt-in | `Quality::volumes`, `Quality::volumeCells`, `Quality::volumeTechnique`, `Pipeline::setVolumes` | About 1 ms for one fire that fills the view, 30 MB each at the default cells. A weaker device draws fewer cells. No fire in mirrored views. |
 | [Shade creases](ambient-occlusion.md) | Yes | Yes | Opt-in | `Quality::ambientOcclusion`, `Effects::ambientOcclusion` | Medium 0.82–0.85 ms with the camera at every pixel. Belongs to the frame on screen at light points. Views that need every pixel are one frame late and trail behind close moving objects. Traced adds contact shadows to probe light from light points, one frame late, and draws as High without probes. |

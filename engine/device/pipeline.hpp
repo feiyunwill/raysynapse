@@ -1127,6 +1127,10 @@ class Pipeline final {
             return;
 #endif
         auto& view = *views[target];
+#ifndef __EMSCRIPTEN__
+        if (batch.drawn(target))
+            finishVendorFrame();
+#endif
         if (run(view.renderer, view.history, target, targets[target].width, targets[target].height,
                 input, lighting, effects, std::forward<Policy>(policy), nullptr, stats))
             batch.add(target);
@@ -1604,6 +1608,9 @@ class Pipeline final {
     detail::Batch batch;             // Views recorded for this window frame.
     std::uint32_t shownTargets = 0; // By the HUD of setHud, one bit each.
     void endBatch();
+#ifndef __EMSCRIPTEN__
+    void finishVendorFrame() noexcept;
+#endif
     // Ends a frame whose HUD shows a target that is still being prepared. True keeps the last window picture.
     bool holdWindow(uint32_t shown);
     bool preparing = false;

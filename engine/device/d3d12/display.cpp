@@ -4,6 +4,9 @@
 #include <stdexcept>
 
 namespace engine::gpu::d3d12 {
+Display::~Display() {
+    if (vendorContext) vendorContext->stopVendors();
+}
 void viewport(List& list, UINT width, UINT height) {
     const D3D12_VIEWPORT screen{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
     const D3D12_RECT rect{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
@@ -22,6 +25,7 @@ void Display::create(Context& context, HWND owner, UINT w, UINT h) {
     window = owner;
     width = w;
     height = h;
+    if (context.presentation()) vendorContext = &context;
     if (window) {
         DXGI_SWAP_CHAIN_DESC1 desc{};
         desc.Width = w;
@@ -38,6 +42,12 @@ void Display::create(Context& context, HWND owner, UINT w, UINT h) {
               "Create swap chain");
         check(context.factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER), "Set window mode");
         check(chain.As(&swap), "Query flip-model swap chain");
+        if (auto* vendors = context.presentation()) {
+            auto* owned = swap.Detach();
+            try { vendors->attach(owned); }
+            catch (...) { swap.Attach(owned); throw; }
+            swap.Attach(owned);
+        }
     }
 }
 
@@ -143,8 +153,10 @@ Display::Capability Display::probe() noexcept try {
 }
 
 void Display::present(Context& context, bool vsync) {
-    if (!swap)
+    if (!swap) {
+        if (auto* vendors = context.presentation()) vendors->presented();
         return;
+    }
     const auto flags = (!vsync && context.tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0U;
     render::Zone showing("Show the picture", render::ZoneKind::wait);
     const auto hr = swap->Present(vsync ? 1U : 0U, flags);
@@ -154,6 +166,7 @@ void Display::present(Context& context, bool vsync) {
         check(context.gpu->GetDeviceRemovedReason(), "Present device status");
         check(hr, "Present");
     }
+    if (auto* vendors = context.presentation()) vendors->presented();
 }
 
 } // namespace engine::gpu::d3d12

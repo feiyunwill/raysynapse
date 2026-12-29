@@ -6,7 +6,7 @@ static const int SIDE = 64;
 // The pattern that painted.hpp paints. Both must stay the same.
 float4 first(int2 t, int step) {
     bool band = t.y >= 20 && t.y < 28, now = band && t.x >= step && t.x < step + 8;
-    int v = now ? 230 : band && t.x < step ? 40 : ((t.x >> 3) ^ (t.y >> 3)) & 1 ? 128 : 64;
+    int v = now ? 230 : band && t.x < step ? 40 : ((((t.x >> 3) ^ (t.y >> 3)) & 1) != 0) ? 128 : 64;
     return float4(v, 255 - v, t.x * 4, t.y * 4) / 255.;
 }
 float second(int2 t, int step) { return float((t.x * 3 + t.y * 5 + step * 2) & 255) / 255.; }
