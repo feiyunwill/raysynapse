@@ -859,6 +859,9 @@ void TransportPasses::retainLights(TransportPasses& previous) {
         state->mapping->retainWindow(*previous.state->mapping);
     if (state->diffuse && previous.state->diffuse)
         state->diffuse->retain(*previous.state->diffuse);
+    // Transfer ownership only after all fallible work on the candidate.
+    if (state->openSky && previous.state->openSky)
+        state->openSky->retain(*previous.state->openSky);
 }
 
 const Image& TransportPasses::display() const {

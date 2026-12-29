@@ -232,9 +232,15 @@ void csSkyLobes() {
 void csBlend(uint3 id:SV_DispatchThreadID) {
     uint s=uint(work.tile.y);
     if(id.x>=4u*s || id.y>=3u*s) return;
-    float4 a=older.Load(int3(int2(id.xy),0)), b=newer.Load(int3(int2(id.xy),0));
+    float4 b=newer.Load(int3(int2(id.xy),0));
     bool table=id.x>=3u*s && id.y>=2u*s;
-    float3 light=a.rgb*work.blend.x+b.rgb*work.blend.y;
+    // The two slots can reference the same atlas while a new one is in progress.
+    // Scale its light once, preserving constant radiance across that transition.
+    float3 light=b.rgb*(work.blend.x+work.blend.y);
+    [branch] if(work.turns.y!=work.turns.z) {
+        float4 a=older.Load(int3(int2(id.xy),0));
+        light=a.rgb*work.blend.x+b.rgb*work.blend.y;
+    }
     [branch] if(!table && any(work.flash.color.rgb>0.)) {
         uint2 at=id.xy/s; uint tile=at.x+4u*at.y;
         light+=flashSky(work.flash,normalize(tileRay(id.xy-s*at,s)),tile==10u ? 2. : float(tile)/9.);

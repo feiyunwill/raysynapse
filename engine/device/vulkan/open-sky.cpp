@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
+#include <utility>
 
 namespace engine::gpu::vk {
 namespace {
@@ -488,6 +489,26 @@ OpenSkyPass::OpenSkyPass(Context& ctx, const Config& cfg, const Quality& quality
                          VkDescriptorSetLayout scene)
     : state(std::make_unique<State>(ctx, cfg, quality, target, scene)) {}
 OpenSkyPass::~OpenSkyPass() = default;
+
+void OpenSkyPass::retain(OpenSkyPass& previous) noexcept {
+    // Keep the tables, graph and scheduling together. In particular, a cut
+    // invalidates per-view rays but does not restart the weather simulation.
+    state.swap(previous.state);
+    auto& sky = *state;
+    auto& replacement = *previous.state;
+    // The overlay framebuffer and its depth binding belong to the old
+    // camera. Recreate them on demand. plan() supplies all external graph
+    // inputs again, including the new camera's depth, before any dispatch.
+    sky.cover.reset();
+    std::swap(sky.samples, replacement.samples);
+    std::swap(sky.scenePass, replacement.scenePass);
+    std::swap(sky.scene, replacement.scene);
+    // The sky map layout is identical for both sample counts. Keep its
+    // descriptor sets with their images and use the new scene layout.
+    std::swap(sky.layout, replacement.layout);
+    std::swap(sky.background, replacement.background);
+    std::swap(sky.stars, replacement.stars);
+}
 
 void OpenSkyPass::plan(unsigned slot, const render::OpenSky& sky, const render::Perspective& camera,
                        detail::SkyWork::Inputs inputs, const Image& color, const Image& motion,

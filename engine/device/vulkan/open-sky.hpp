@@ -11,6 +11,8 @@ class OpenSkyPass {
   public:
     OpenSkyPass(Context&, const Config&, const Quality&, VkRenderPass scenePass, VkDescriptorSetLayout scene);
     ~OpenSkyPass();
+    // Same device and sky, new raster attachments. Requires an idle queue.
+    void retain(OpenSkyPass& previous) noexcept;
     void plan(unsigned slot, const render::OpenSky&, const render::Perspective&, detail::SkyWork::Inputs,
               const Image& colour, const Image& motion, const Image& depth);
     // Generate the tables and the light shared by all later consumers.

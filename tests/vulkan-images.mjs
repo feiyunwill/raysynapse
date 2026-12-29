@@ -106,7 +106,7 @@ function streaming(load) {
   checkPixel(updated, 56, 40, yellow, 'new square in refreshed monitor');
 }
 
-function openSky(load, clearOnly) {
+function openSky(load, clearOnly, switched = false) {
   const count = (image, predicate) => {
     let n = 0;
     const end = 4 * image.width * Math.floor(image.height / 3);
@@ -141,6 +141,8 @@ function openSky(load, clearOnly) {
       changed(image, sunset);
     }
     if (clearOnly) continue;
+    if (switched && samples === 1)
+      for (const name of ['refine', 'refine-4x', 'refine-1x']) illuminated(get(name));
     const clouds = get('clouds'), held = get('held'), turn = get('turn'), cut = get('cut');
     const high = get('high'), clear = get('clear');
     for (const image of [clouds, held, turn, cut, high, clear, get('small', 255, 173),
@@ -1796,7 +1798,8 @@ function check(folder) {
   if (existsSync(join(folder, 'ray-transport-1-auto.png')))
     rayTransport(load, existsSync(join(folder, 'ray-transport-1-fallback.png')));
   if (existsSync(join(folder, 'sky-panorama.png'))) sky(load);
-  if (existsSync(join(folder, 'open-sky-1-off.png'))) openSky(load, false);
+  if (existsSync(join(folder, 'open-sky-1-off.png')))
+    openSky(load, false, existsSync(join(folder, 'open-sky-1-refine.png')));
   if (existsSync(join(folder, 'clear-sky-1-off.png'))) openSky(load, true);
   if (existsSync(join(folder, 'output-manual.png'))) outputPass(load);
   if (existsSync(join(folder, 'deform-reference.png'))) deformation(load);

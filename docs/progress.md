@@ -200,6 +200,16 @@ Keep this backend experimental. Repeat after all shader changes on the same revi
 
 **Linux diagnostic.** Regrading the earlier Mesa 22.2.5 software captures puts the 14,062 outliers in each identical joint-off and reset image at ramp extrema. An 8-bit interpolation model reproduced the painted card within one code, including 3,691 pixels over the hardware limit per sample count. Re-enabling software anisotropy also broke cutouts. Keep the software guard and compare on current Linux hardware before changing the hardware sampler.
 
+### Vulkan sky continuity
+
+29 December 2026 · P1.5, P2.2, P3.5 · Experimental · Base `e573a03e` · [Previous failures](#vulkan-alpha-integration) · [Sky guide](open-sky.md)
+
+**Lighting across coverage changes.** In `open-sky-r13d` both backends could prepare clouds immediately after a switch. A cloud presence check alone missed the lost lighting update. The [incremental update control](../engine/device/vulkan/open-sky-tests.cpp) in `r13e` moved the sun and changed from 1× to 4×. Vulkan restarted at age 0 instead of advancing to 2. Keep the sky images and scheduler together after the old submission finishes. Replace the sample-dependent passes and rebind the new depth and colour images. The `r13f` repeat advanced through ages 1, 2 and 3 on both backends, including the switch back to 1×. All three new captures stayed within 1/255. The earlier red channel miss at (200, 78) on a cloud cut persisted.
+
+**Cloud comparison.** Changing the multiply-add order or separating the curvature term left the cut mismatch in `stock-mad13` and `stock-curve13b`. A separate probe had missed a D3D12 vertex shader in `stock-curve13`. At matching positions in the low cloud volume we found up to 3.95 m disagreement in signed distance and a one-code change in sky openness. Blend neighbouring noise levels explicitly on the native backends when building the near and far maps. When two lighting inputs point to the same atlas, read it once and scale it by the sum of the weights. This leaves the march and reconstruction filters intact. The D3D12-only probe in `air-lobe11` left 22 outliers. Explicit filtering in the lighting tile in `air-combined11` helped only two more pixels than the shared fix and could double many cube reads. Kept the cheaper tile shader.
+
+**Repeat.** Windows RTX 4090, driver 616.92. Use [the paired check](#vulkan-studio-and-reconstructed-effects) with `--only open-sky`, `--only weather` and `--only upscale-air` separately. In `r13g` all 33 sky pairs passed at 2/255 and all 32 weather pairs at 1/255. Output, state, temporal, sample switching and scattering passed again. The 36 air pairs still failed at 10 of 3,537,408 pixels, worst 4/255, down from 46 at 8/255. Five per depth convention are confined to held low clouds with FSR. Check wall illumination before reconstruction next. Chromium 160 on NVIDIA Lovelace accepted the eight scattering WGSL modules and created the three changed sky compute pipelines. That checks compilation, leaving browser sky images and performance to test.
+
 ## Keep the lit ledge
 
 29 December 2026 · Rendering P1.1, P1.4, P1.5, P4.1 and sun shadows · Base `7ef077cf` with the same renderer as `f43e75ed` · [Previous failure](#protect-thin-edges-after-reconstruction) · [Run the comparisons](../examples/sponza-gi/README.md#check-moving-highlights)

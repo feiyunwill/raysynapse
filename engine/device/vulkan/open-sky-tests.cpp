@@ -15,15 +15,17 @@ using Tier = render::SkyTier;
 
 void check(const gpu::Config& config, const fs::path& output, unsigned samples, bool clearOnly) {
     auto scene = gpu::test::receiverAndBlocker();
-    gpu::Pipeline pipeline(scene, config,
-                           {.shadowResolution = 128,
-                            .sceneSamples = samples,
-                            .photometric = true,
-                            .reversedDepth = samples == 4,
-                            .virtualGeometry = 0,
-                            .occlusionCulling = false,
-                            .openSky = true,
-                            .outputPass = true});
+    gpu::Quality quality{.shadowResolution = 128,
+                         .sceneSamples = samples,
+                         .photometric = true,
+                         .reversedDepth = samples == 4,
+                         .virtualGeometry = 0,
+                         .occlusionCulling = false,
+                         .openSky = true,
+                         .outputPass = true};
+    if (!clearOnly && samples == 1)
+        quality.alternateRaster = gpu::RasterProfile{4, 128};
+    gpu::Pipeline pipeline(scene, config, quality);
     auto view = gpu::test::camera(config);
     view.camera.forward = glm::normalize(glm::vec3(0, .4f, -1));
     const auto fixed = view;
@@ -98,6 +100,23 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
             pipeline.resize(view.width, view.height);
             draw(width == 255 ? "small" : width == 256 ? "boundary" : "odd");
         }
+        if (quality.alternateRaster) {
+            // The low clouds already cover this camera. Do not retry a cold
+            // sky after either switch, even for one view.
+            view.cut = false;
+            for (const auto count : {4u, 1u}) {
+                const gpu::RasterProfile profile{count, 128};
+                if (!pipeline.selectRaster(profile))
+                    throw std::runtime_error("Prepared sky raster profile unavailable");
+                pipeline.draw(view, light, effects);
+                const auto& state = pipeline.openSkyState();
+                if (pipeline.rasterProfile() != profile || state.cloudsComing || state.tier != sky.tier ||
+                    !state.reason.empty() || !std::isfinite(state.lightAge) || state.bytes <= clearBytes)
+                    throw std::runtime_error("Raster switch lost the warmed sky at " +
+                                             std::to_string(count) + " samples");
+                std::printf("Warm clouds on first view at %ux, light age %.1f\n", count, state.lightAge);
+            }
+        }
         view = fixed;
         pipeline.resize(view.width, view.height);
         sky = day;
@@ -105,6 +124,32 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
         draw("high");
         sky = day;
         draw("clear");
+        if (quality.alternateRaster) {
+            gpu::test::settleClearAir(pipeline, view, light, effects);
+            // Start one incremental update of the clear sky's light atlas.
+            // A cut with the same settled sky keeps filling the next tiles.
+            // SkyKey::same intentionally never holds for a cloudy view.
+            view.cut = false;
+            sky.sun.x += .02f;
+            const auto refine = [&](unsigned count, unsigned expected, const char* picture) {
+                const gpu::RasterProfile profile{count, 128};
+                if (pipeline.rasterProfile() != profile && !pipeline.selectRaster(profile))
+                    throw std::runtime_error("Prepared sky raster profile unavailable");
+                pipeline.draw(view, light, effects);
+                capture(picture);
+                const auto& state = pipeline.openSkyState();
+                std::printf("Sky light refinement at %ux, age %.1f (expected %u)\n", count,
+                            state.lightAge, expected);
+                if (state.lightAge != float(expected) || state.tier != sky.tier || state.cloudsComing ||
+                    !state.reason.empty() || pipeline.rasterProfile() != profile)
+                    throw std::runtime_error("Raster switch restarted sky lighting at " +
+                                             std::to_string(count) + " samples");
+            };
+            refine(1, 1, "refine");
+            refine(4, 2, "refine-4x");
+            refine(1, 3, "refine-1x");
+            sky = day;
+        }
     }
     sky = {};
     draw("disabled");

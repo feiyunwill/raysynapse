@@ -363,7 +363,18 @@ float cloudCrest(float r) { return .35*min(r,CLOUD_LOBED); } // The highest lobe
 float cloudLobes(float3 air,float r) {
     // The maps of a storm are too coarse for lobes below a kilometre: they would become pits and icicles. cloudAt has them.
     float level=1.+2.*smoothstep(.7,1.5,r);
+#if defined(WEB) && !defined(ENGINE_EXPERIMENTAL_VULKAN)
     return cloud.matter.w*min(r,CLOUD_LOBED)*cloudCrease(cloudNoiseAt(float3(air.xz,cloudRisen(air.y))/4.8,level).r-.5,8.);
+#else
+    float3 at=float3(air.xz,cloudRisen(air.y))/4.8;
+    // A native fractional fetch can discard a level or round the blend weight. Keep the
+    // same signed distance for the light volume and the march on both native backends.
+    float where=max(0.,level-cloud.drift.w), lower=floor(where);
+    float noise=cloudNoise.SampleLevel(wrap,at,lower).r;
+    [branch] if(where>lower)
+        noise=lerp(noise,cloudNoise.SampleLevel(wrap,at,lower+1.).r,where-lower);
+    return cloud.matter.w*min(r,CLOUD_LOBED)*cloudCrease(noise-.5,8.);
+#endif
 }
 // Distance to the heaps, how far the nearest has dissolved, and its radius. The sums do not depend on the order of the
 // list, which differs from group to group.
