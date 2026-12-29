@@ -26,6 +26,12 @@ The body checks passed on 277 browser and 262 native pictures. Six stricter pixe
 
 The old player used a refused depth buffer and lost the first frame. Removing the rule that a new model must fit as a whole first escaped detection. The same fault was already in the reference while the browser decided. Checking that reference against detail levels caught it in frame 11. Of the blocks, 3.53% differed by more than 16 codes against a limit of 0.1%. With the rule, none did.
 
+## Check the contact shader package
+
+29 December 2026 · P4.1 · [Contact implementation](#reuse-probe-geometry-for-contact)
+
+The Windows packaging check rejected two new members of each sky and weather set at `405f6cd8`. The built shaders were present. The expected list still covered only software tracing. Require both the 1× and 4× point-query programs for the Windows source and installed packages. Keep the software tests and explicitly reject query programs in the browser's plain set. Run `node --test tools/staging.test.mjs` with CMake in a developer shell. This changes the test inventory only.
+
 ## Reuse probe geometry for contact
 
 29 December 2026 · P4.1 · [Previous measurements](#trace-the-selected-meshes) · [Run the comparison](../examples/sponza-gi/README.md#compare-hardware-and-software)
