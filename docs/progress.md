@@ -2,6 +2,23 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Protect thin edges after reconstruction
+
+29 December 2026 · Rendering P1.4 and P4.1 · Private benchmark on the [small opening](#blend-sky-under-small-openings) shaders in `e170db0d` · [Public 67% control](../examples/sponza-gi/README.md#check-a-lossless-change)
+
+**Decision.** Leave the learned filter and 62% scale out of the standard renderer. A small network helped recover stonework and curtain edges at lower resolution. Its input was the displayed picture. It cannot repair an incorrect probe value. The room and the first bright frame still need work.
+
+**Reconstruction.** Compare adjacent samples horizontally and vertically. A thin line can vanish under jitter even with motion at zero. Store the two neighborhood averages, raw brightness and filtered brightness in 32 bits per pixel. Use a stronger hold only with local motion support and an unchanged camera. Ignoring camera movement introduced 89 severe pixel excursions in the moving room. In the revised test the count was zero. Keep light and camera resets independent.
+
+**Rejection test.** Measure how far the middle luma of three frames falls outside the interval between its neighbors. A new severe event exceeds 16 display codes where the unfiltered version at the same scale stays within four. Restrict changes to the interval between zero and the raw brightness change, extended by ten codes in each direction, when reusing stationary history. This reduced new severe events to zero from 37 at 67% and 39 at 62%, over 53 stationary and 52 recovery samples in Sponza. A second version tracking two slope directions also passed at 67% but gave higher still error. These are counts on fixed poses. They exclude the lighting switches themselves and say little about moving occluders.
+
+- Use the earlier 960 × 540 walk, 177 captured positions, the same display settings and native as the reconstruction target. At 67% the mean absolute RGB error on 38 moving samples fell from 3.930 to 3.530 and stationary reversals above four codes fell from 303 to 94 per frame. The worst stationary reversal fell from 165 to 76. At 62% the moving error was 3.732 with 132 stationary reversals per frame. The 50% test lost detail. In the classic room at 67%, stopped error increased from 0.567 to 0.580.
+- A smaller albedo texture footprint helped too. Compare a conventional sharpener with a 12 → 8 → 1 network on identical 62% inputs, with the same history rules and corrected texture footprint. Sponza moving error fell from 3.957 to 3.658. Stationary reversals rose slightly from 125 to 126 per frame. The material and temporal choices account for much of the result. Training included a daylight pose in the same scene.
+- RTX 4090, Direct3D 12, 1080p output, traced contact and hardware probes. Three interleaved runs of 160 steady frames per mode after 128 warmup frames. The 67% unfiltered median was 2.519 ms. In the finer texture pair the conventional median was 2.417 and the learned median was 2.420 ms. That last difference is inside run variation. The learned p95 was 3.078 ms and 36 of 480 frames exceeded 3 ms.
+- Three 354-tick walks per version without intermediate readbacks, comparing the original texture footprint. Check the first still and final image against the same executable with intermediate captures. At 67% without the filter and 62% with it, median total GPU times were 2.501 and 2.426 ms, p95 3.480 and 3.443, p99 4.055 and 3.919. Frames over 3 ms fell from 210 to 162 of 1062. The first draw reached 10.312 ms at 62%. These are serialized renderer timestamps including output, excluding presentation. The gain comes from shading fewer pixels. It does not establish a cross-engine speed ranking.
+
+**Next.** On ticks 193–194, the longest continuous bright run along a 55-pixel ledge covered 54 pixels at native, 51 at 67% and 14 at 62% with either filter state. Revisit coverage on the first frame after a reset. Require independent moving geometry, another unseen scene, projection changes and history recovery before proposing a player setting.
+
 ## Blend sky under small openings
 
 29 December 2026 · Rendering P4.1 and P1.4 · Base `bd858892` · [Earlier visibility test](#check-a-skylight-above-the-horizon) · [Reproduce the view](../examples/sponza-gi/README.md#look-under-the-arcade)
