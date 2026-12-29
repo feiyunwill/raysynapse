@@ -109,8 +109,11 @@ class Plan {
     [[nodiscard]] bool looks() const { return expected < boxes.size(); }
     // Bits need a word after the last object, so that a run can ask for its end.
     [[nodiscard]] unsigned words() const { return unsigned(states.size() / 32 + 1); }
-    [[nodiscard]] unsigned calls() const { return unsigned((std::min)(std::uint64_t(COMMANDS), std::uint64_t(boxes.size()) * SHARE + 64)); }
-    [[nodiscard]] unsigned places() const { return unsigned(boxes.size()) * SHARE + 64; }
+    [[nodiscard]] unsigned calls() const { return calls(boxes.size()); }
+    [[nodiscard]] unsigned places() const { return places(boxes.size()); }
+    // The same for a view that tests so many.
+    [[nodiscard]] static unsigned calls(std::size_t tested) { return unsigned((std::min)(std::uint64_t(COMMANDS), std::uint64_t(tested) * SHARE + 64)); }
+    [[nodiscard]] static unsigned places(std::size_t tested) { return unsigned(tested) * SHARE + 64; }
 
     // What the next draws take. NONE draws every object, for a view that has no test of its own.
     void enter(Round round) { now = active() ? round : NONE; }

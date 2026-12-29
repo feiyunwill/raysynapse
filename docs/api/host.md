@@ -35,6 +35,7 @@ Note: Internal serialization helpers (`Description`, `PackStamp`, `serializeStat
 - `inline constexpr Level raster::levels[]{ {512, 0, false, 0, 128}, {1024, .15f, true, 3, 1024, 40, 0, .01f, false, {}, Scale::native, History::output, true, 320}, {2048, .15f, true, 4, 1024, 80, 0, .01f, true, {}, Scale::native, History::automatic, true, 320, true}}` — Low, medium and high. The last values are contact shadows, the metres that sun shadows reach, and shadows from rays.
 - `inline const Level& raster::level()`
 - `inline bool raster::cascades()`
+- `inline unsigned raster::sunPoolMiB()`
 - `inline unsigned raster::sunMap()` — The one sun map serves the levels without cascades.
 - `inline engine::gpu::Quality raster::quality(const engine::materials::Environment& sky)` — For a game that uses only the chosen level, including the recipe examples.
 - `inline bool raster::wantsLobes(const engine::render::Scene& scene)` — Also draws glass, cloth, brushed metal, car paint, skin, eyes and hair when a material in the scene is one of them. switchQuality draws them as plain surfaces. A pipeline with lobes keeps a scene copy of about 10.7 bytes a pixel per view.
@@ -66,8 +67,7 @@ Note: Internal serialization helpers (`Description`, `PackStamp`, `serializeStat
 ### `host::Lost` — Thrown when a reload leaves no renderer. Everything else a reload throws keeps the game running.
 
 ### `host::Observed` — Lightweight per-frame capture guard owned by Game.
-- `bool active = false`
-- `bool hasCamera = false`
+- `bool active = false`; `bool hasCamera = false`
 - `engine::render::Perspective camera{}`
 - `engine::gpu::Lighting lighting{}`
 - `engine::gpu::FrameStats::Totals stats{}`
@@ -75,8 +75,7 @@ Note: Internal serialization helpers (`Description`, `PackStamp`, `serializeStat
 - `unsigned cascades = 0`
 - `bool autoExposure = false`
 - `bool ambientOcclusion = false` — Effects::ambientOcclusion of the last drawn frame.
-- `bool screenReflections = false`
-- `bool fog = false`
+- `bool screenReflections = false`; `bool fog = false`
 - `engine::gpu::FrameStats::Totals* statsPtr() noexcept` — Returns a totals pointer for Pipeline::draw / renderTo while capturing, or nullptr in normal play.
 - `void record(const engine::render::Perspective& cam, const engine::gpu::Lighting& light, unsigned sunCascades = 0, bool autoExp = false, std::uint32_t locals = 0) noexcept` — Record camera, lighting and counts when using Pipeline::renderTo / present instead of Observed::draw.
 - `template <class Policy> void draw(engine::gpu::Pipeline& pipeline, const engine::render::ViewInput& view, const engine::gpu::Lighting& light, const engine::gpu::Effects& effects, const Policy& policy, unsigned sunCascades = 0)` — Draw to the window and record camera, frame stats and active local light count when capturing.
@@ -124,8 +123,7 @@ Note: Internal serialization helpers (`Description`, `PackStamp`, `serializeStat
 - `engine::stage::Stage stage`
 - `std::vector<Model> models` — The player first, then the scenery.
 - `glm::vec3 sky{.3f, .45f, .7f}` — From game.json. ./dev updates them while the game runs.
-- `glm::vec3 sunToward{.5f, 1, .45f}`
-- `glm::vec3 sunLight{3.4f, 3.1f, 2.7f}`
+- `glm::vec3 sunToward{.5f, 1, .45f}`; `glm::vec3 sunLight{3.4f, 3.1f, 2.7f}`
 - `std::vector<Words> text`
 - `std::unique_ptr<engine::stage::Level> level` — The level game.json names, built from levels/ (docs/levels.md). Null without one.
 - `std::string levelName`

@@ -24,6 +24,7 @@
 #include "reflections.hpp"
 #include "targets.hpp"
 #include "upscale-part.hpp"
+#include "upscale/transport-owner.hpp"
 #include "ambient-occlusion.hpp"
 #include "clusters.hpp"
 #include "depth-pyramid.hpp"
@@ -46,6 +47,41 @@
 namespace engine::gpu {
 namespace d3d12 {
 namespace {
+struct PipelineVendors final : VendorSession {
+    upscale::vendor::TransportOwner owner;
+    mutable std::array<UINT64, 2> vendorPeaks{};
+
+    PipelineVendors(const VendorUpscaling& config, bool started) : owner(config, started) {}
+    static std::unique_ptr<VendorSession> start(const VendorUpscaling& config, bool prepare, bool started) {
+        if (prepare && (!config.nvidiaRuntime.empty() || !config.amdRuntime.empty()))
+            return std::make_unique<PipelineVendors>(config, started);
+        upscale::vendor::TransportOwner::validate(config);
+        return {};
+    }
+    void bind(ID3D12Device& device) override { owner.bind(device); }
+    void attach(IDXGISwapChain3*& chain) override { owner.attach(chain); }
+    void presented() override { owner.presented(); }
+    void stop() noexcept override { owner.stop(); }
+    upscale::vendor::TransportOwner& transport() override { return owner; }
+    void memory(render::MemoryReport& report) const override {
+        const auto add = [](UINT64 a, UINT64 b) { return b > UINT64_MAX - a ? UINT64_MAX : a + b; };
+        for (unsigned index = 0; index < 2; ++index) {
+            const bool nvidia = index == 0;
+            if (!owner.requested(nvidia)) continue;
+            const auto bytes = owner.bytes(nvidia);
+            const bool live = nvidia ? owner.dlss() != nullptr : owner.amd() != nullptr;
+            if (!bytes && !live) continue;
+            vendorPeaks[index] = std::max(vendorPeaks[index], bytes);
+            report.uses.push_back({std::string(nvidia ? "DLSS vendor history" : "AMD vendor history") +
+                                   (bytes ? "" : " (not known)"), render::MemoryKind::texture,
+                                   bytes, vendorPeaks[index], 1});
+            report.bytes = add(report.bytes, bytes);
+            report.peak = add(report.peak, vendorPeaks[index]);
+        }
+        std::ranges::stable_sort(report.uses, std::ranges::greater{}, &render::MemoryUse::bytes);
+    }
+};
+
 constexpr auto READ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr auto DRAWING = D3D12_RESOURCE_STATE_RENDER_TARGET;
 constexpr auto PRESENTING = D3D12_RESOURCE_STATE_PRESENT;
@@ -1040,8 +1076,8 @@ struct Pipeline::Impl {
     unsigned pickPause = 0, hidePause = 0;
     std::vector<unsigned> own, stand;
     ScatterMode lastScatter = ScatterMode::none;
-    uint64_t lastPointBytes = 0;
-    uint64_t pointsBegin = 0; // Behind the lights, and behind the probes where there are any.
+    uint64_t lastDiffuseTail = 0;
+    uint64_t lightPrefix = 0; // Point offset on a pipeline without a diffuse grid.
     // Room for what the largest view so far keeps there.
     void reserveLight(uint64_t bytes) {
         const auto kept = localData->GetDesc().Width;
@@ -1092,6 +1128,7 @@ struct Pipeline::Impl {
     std::array<d3d12::Resource, d3d12::FRAME_COUNT> localUpload;
     d3d12::Resource shadowDepth;
     d3d12::Resource shadowStill; // The depth of what stands still, with Quality::movingShadows. Waits to be copied from.
+    UINT pageCapacity = 0;
     std::array<d3d12::Resource, d3d12::FRAME_COUNT> shadowUpload;
     bool reverse = false;
     bool hasEnvironment = false;
@@ -1175,6 +1212,11 @@ struct Pipeline::Impl {
         upscaling::Extent supportSize{};
         bool supportSnapshot = false;
         UpscaleReason refused = UpscaleReason::none, stockReason = UpscaleReason::none;
+        std::array<UpscaleReason, 2> vendorRefused{};
+        std::array<std::string, 2> vendorFault{};
+        UpscaleReason lastVendorError = UpscaleReason::none;
+        std::string lastVendorDetail;
+        unsigned lastVendorProvider = 0;
         std::string fault, stockFault;
         d3d12::Resource inputColor, inputReflection;
         ID3D12Resource* reflectionHistory = nullptr; // Borrowed from part; descriptors change only after viewFence.
@@ -1183,6 +1225,7 @@ struct Pipeline::Impl {
         float gain = 1;
         std::array<float, 2> jitter{};
         double seconds = 0;
+        glm::vec2 clipPlanes{};
     };
     std::shared_ptr<const d3d12::UpscaleShared> upscaleShared;
     std::vector<UpscaleView> upscales; // Window, then target generation's slots.
@@ -1222,7 +1265,9 @@ struct Pipeline::Impl {
 
     Impl(render::Scene& scene, const Config& config, Quality& quality)
         : context({.validate = config.debug, .validateShaders = config.debugShaders, .mark = config.markPasses, .software = config.softwareAdapter, .follow = config.trackMemory,
-                   .preference = config.preferLowPower ? DXGI_GPU_PREFERENCE_MINIMUM_POWER : DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE}),
+                   .preference = config.preferLowPower ? DXGI_GPU_PREFERENCE_MINIMUM_POWER : DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                   .vendorUpscaling = &config.vendorUpscaling, .prepareVendors = quality.upscale.has_value(),
+                   .startVendors = d3d12::PipelineVendors::start}),
           scene(scene), skin(scene) {
         using namespace d3d12;
         moving = detail::movingShaders(config.shaderDirectory, quality);
@@ -1292,8 +1337,11 @@ struct Pipeline::Impl {
             field = std::make_unique<FieldPass>(context, config.shaderDirectory, quality.field);
         if (quality.photometric)
             ++firstMaterial;
-        if (quality.shadowPages)
+        if (quality.shadowPages) {
             ++firstMaterial;
+            // Keep the alternate profile's depth views clear of a later upgrade.
+            pageCapacity = quality.sunCache ? (std::max)(quality.shadowPages, render::shadows::TILE_COUNT) : quality.shadowPages;
+        }
         if (quality.lobes || !seeing.empty()) {
             colour = std::make_unique<d3d12::SceneColour>();
             colour->srv = firstMaterial;
@@ -1339,8 +1387,8 @@ struct Pipeline::Impl {
             alternate->profile = *quality.alternateRaster;
             alternate->srv = firstMaterial;
             alternate->rtv += COUNT;
-            // Page slices own slots [2, 2 + shadowPages).
-            alternate->dsv = 2 + quality.shadowPages;
+            // Page slices own slots [2, 2 + pageCapacity).
+            alternate->dsv = 2 + pageCapacity;
             firstMaterial += RESERVED;
             if (alternate->profile.sceneSamples == primary.profile.sceneSamples) {
                 alternate->states = primary.states;
@@ -1417,14 +1465,14 @@ struct Pipeline::Impl {
                 resolveViews(heap);
             }
             const auto lightBytes = quality.diffuseGrid
-                                        ? diffuseEnd(quality.diffuseDraws)
+                                        ? triangleBegin + detail::DiffuseReservation{}.bytes()
                                         : render::lights::MAX_BYTES + (quality.shadowPages ? render::shadows::MAX_BYTES : 0);
             localData = context.buffer(lightBytes,
                                        D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, L"Local lights",
                                        quality.diffuseGrid || quality.ambientOcclusion || quality.volumes || quality.contactShadows || quality.rayShadows
                                            ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
                                            : D3D12_RESOURCE_FLAG_NONE);
-            pointsBegin = lightBytes;
+            lightPrefix = lightBytes;
             probeLight = quality.diffuseGrid;
             if ((quality.diffuseGrid || quality.ambientOcclusion) && !trace) {
                 lightPoints.create(context, config.shaderDirectory);
@@ -1469,7 +1517,7 @@ struct Pipeline::Impl {
         }
         if (quality.scatterBlur)
             scatter.create(context, primary.states.mesh.Get(), config.shaderDirectory, quality.sceneSamples);
-        dsv.create(*context.gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2 * profiles + quality.shadowPages);
+        dsv.create(*context.gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2 * profiles + pageCapacity);
         if (quality.shadowPages)
             allocatePages(quality.shadowPages, quality.pageSize, quality.movingShadows);
         if (trace) {
@@ -1566,12 +1614,14 @@ struct Pipeline::Impl {
         view.Texture2DArray.ArraySize = layers;
         context.gpu->CreateShaderResourceView(shadowDepth.Get(), &view, table.cpu(RESERVED + 1));
     }
-    d3d12::Resource pageImage(UINT layers, UINT size, D3D12_RESOURCE_STATES first = d3d12::READ) {
+    d3d12::Resource pageImage(UINT layers, UINT size, D3D12_RESOURCE_STATES first = d3d12::READ, bool optional = false) {
         using namespace d3d12;
         auto desc = imageDesc(size, size, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
         desc.DepthOrArraySize = static_cast<UINT16>(layers);
         D3D12_CLEAR_VALUE clear{};
         clear.Format = DEPTH_FORMAT;
+        if (optional)
+            return context.tryCreate(desc, first, D3D12_HEAP_TYPE_DEFAULT, L"Shadow pages", &clear);
         return context.create(desc, first, D3D12_HEAP_TYPE_DEFAULT, L"Shadow pages", &clear);
     }
     void pageSlices(UINT layers) {
@@ -1592,14 +1642,20 @@ struct Pipeline::Impl {
             shadowStill = pageImage(layers, size, D3D12_RESOURCE_STATE_COPY_SOURCE);
         pageSlices(layers);
         for (auto& upload : shadowUpload)
-            upload = pageUpload(layers);
+            upload = pageUpload();
     }
     // The new pool exists before the queue is drained, so a failure keeps the old one.
-    void resizePages(UINT size) {
+    bool resizePages(UINT layers, UINT size, bool optional) {
         requireUsable();
-        const UINT layers = shadowDepth->GetDesc().DepthOrArraySize;
-        auto next = pageImage(layers, size);
-        auto still = shadowStill ? pageImage(layers, size, D3D12_RESOURCE_STATE_COPY_SOURCE) : d3d12::Resource{};
+        auto next = pageImage(layers, size, d3d12::READ, optional);
+        if (!next)
+            return false;
+        d3d12::Resource still;
+        if (shadowStill) {
+            still = pageImage(layers, size, D3D12_RESOURCE_STATE_COPY_SOURCE, optional);
+            if (!still)
+                return false;
+        }
         context.drain();
         shadowDepth = std::move(next);
         shadowStill = std::move(still);
@@ -1610,6 +1666,7 @@ struct Pipeline::Impl {
         if (sets && sets->budget.active())
             pageView(sets->budget.active()->heap, layers);
         context.diagnostics();
+        return true;
     }
     // Between the page array, ready to draw, and the layers that hold what stands still.
     std::vector<D3D12_RESOURCE_BARRIER> pageBarriers;
@@ -1649,8 +1706,9 @@ struct Pipeline::Impl {
             }
         turn(true);
     }
-    d3d12::Resource pageUpload(UINT layers) {
-        return context.buffer(render::shadows::MAX_BYTES + layers * sizeof(detail::PageFrame),
+    d3d12::Resource pageUpload() {
+        // Up to 256 update records fit in the same 64 KiB allocation unit.
+        return context.buffer(render::shadows::MAX_BYTES + pageCapacity * sizeof(detail::PageFrame),
                               D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD, L"Shadow updates");
     }
     ~Impl() {
@@ -2587,7 +2645,7 @@ struct Pipeline::Impl {
             throw std::invalid_argument("Prepare the view at its render target size");
         const auto lightBytes = packet.lightWords.size_bytes();
         if (packet.instances.size() != geometry.draws.size() || !lightBytes ||
-            lightBytes > render::lights::MAX_BYTES + (packet.diffuseOffset ? triangleBegin - diffuseBegin : 0))
+            lightBytes > render::lights::MAX_BYTES + (packet.diffuseOffset ? packet.reservation.grid : 0))
             throw std::invalid_argument("Invalid render target packet");
         (void)skin.changed(); // Reject a changed vertex or draw range here.
         return &target;
@@ -2641,6 +2699,7 @@ struct Pipeline::Impl {
         d3d12::UpscalePart::Ticket upscaleTicket{};
         bool opened = false;                // The sky has planned it.
         bool sent = false;
+        bool vendorSubmitted = false;
         ~Unsent() {
             if (!sent)
                 my.giveUp(*this);
@@ -2650,6 +2709,11 @@ struct Pipeline::Impl {
     // same, and buffers fall back to COMMON. Painted pictures, skin, clusters, histories of the picture and the field
     // wait for the submission. Pipeline::run starts the view, its shadow pages, the gas and the bounce light again.
     void giveUp(const Unsent& frame) noexcept {
+        if (frame.vendorSubmitted && frame.upscale) {
+            try { frame.upscale->reset(); } catch (...) {}
+        }
+        if (!frame.view || frame.vendorSubmitted)
+            if (auto* vendors = context.vendors()) vendors->advanceFrame();
         if (frame.upscaleTicket.value) {
             try { frame.upscale->discarded(frame.upscaleTicket); } catch (...) {}
         }
@@ -2715,8 +2779,11 @@ struct Pipeline::Impl {
         const bool linear = mapping.ready() && (raining || automatic || (!offscreen && hdrActive) || pyramid || defocused || detail::sharpens(effects.finish));
         const UINT outputSlot = offscreen ? 1 + packet.target : 0;
         auto* const upscale = packet.upscalePrepared && outputSlot < upscales.size() ? &upscales[outputSlot] : nullptr;
+        if (upscale) { upscale->lastVendorError = UpscaleReason::none; upscale->lastVendorDetail.clear(); }
         auto* const upPart = upscale ? upscale->part.get() : nullptr;
-        const bool fsr = upPart && packet.upscale.active == UpscaleActive::fsr31;
+        const bool vendor = upPart &&
+            (packet.upscale.active == UpscaleActive::dlss || packet.upscale.active == UpscaleActive::fsr31Runtime || packet.upscale.active == UpscaleActive::fsr4) && upPart->vendorActive();
+        const bool fsr = upPart && (packet.upscale.active == UpscaleActive::fsr31 || vendor);
         const bool spatial = upPart && !upscale->stockOnly &&
             packet.upscale.active == UpscaleActive::single && upPart->status().spatialReady;
         if (states.upscaleCameras) {
@@ -2778,7 +2845,7 @@ struct Pipeline::Impl {
         if (packet.patchOffset)
             frame.bounce.w = -float(packet.patchOffset);
         if (packet.diffuseOffset)
-            frame.bounce.w = -float(diffuseBegin / 4);
+            frame.bounce.w = -float(packet.diffuseBegin() / 4);
         const bool opened = openSky.ready() && effects.openSky.enabled();
         if (localData)
             detail::configurePhotometry(frame, effects, hasEnvironment || opened, packet.hasLocalLights(),
@@ -2841,7 +2908,7 @@ struct Pipeline::Impl {
         // so each flight stages its own table. slot.begin() waits for its last use.
         auto& pageStage = flight ? flight->shadows : shadowUpload[cursor];
         if (shadowDepth && !pageStage)
-            pageStage = pageUpload(shadowDepth->GetDesc().DepthOrArraySize);
+            pageStage = pageUpload();
         if (offscreen) {
             // A fresh target has no history, whatever the caller's renderer remembers.
             if (!views->drawn[packet.target])
@@ -2861,6 +2928,7 @@ struct Pipeline::Impl {
                                  depthHolds(states, packet.opaque, route, offscreen != nullptr);
         }
         const bool points = atPoints.probes || atPoints.occlusion;
+        const auto pointsBegin = probeLight ? packet.pointsBegin() : lightPrefix;
         // The shade of the view lies behind its light points.
         const auto contactBegin = pointsBegin + (points ? detail::pointLayout(packet.temporal.width, packet.temporal.height).bytes() : 0);
         const auto touching = contacts.created() && !rays && states.paged ? detail::contactShown(effects, frame, packet.shadowWords)
@@ -2914,19 +2982,21 @@ struct Pipeline::Impl {
                               : casting.full                      ? "The graphics card has too little free memory for rays"
                               : traced.any() && !casting.ready    ? "The trees of the scene are being built"
                                                                   : "This view has no shadow that rays could draw";
-        if (points || contact) {
+        if (points || contact || packet.diffuseOffset) {
             if (points && !lightPoints.ready(samples))
                 lightPoints.add(context, samples, probeLight, occlusion.ready());
             if (contact && !contacts.ready(samples))
                 contacts.add(context, samples);
-            reserveLight(contactBegin + (contact ? detail::contactBytes(packet.temporal.width, packet.temporal.height, touching.lamps) : 0));
+            const auto viewEnd = contactBegin + (contact ? detail::contactBytes(packet.temporal.width, packet.temporal.height, touching.lamps) : 0);
+            const auto scratch = packet.diffuseField ? detail::probeSnapshotBytes(packet.diffuseCells) : 0;
+            reserveLight(std::max(viewEnd, pointsBegin + scratch));
         }
         if (contact)
             contactPlan = detail::contactView(frame, effects, touching, packet.lightWords, packet.shadowWords, packet.temporal.width,
                                               packet.temporal.height, reverse, unsigned(contactBegin / 4));
         lastContact = contact;
         lastContactLamps = contactPlan.count - unsigned(contactPlan.sun);
-        // Rays start at the points after the camera pass and keep a history. The horizon needs neither.
+        // Traced points keep a history. Only a fresh field can run before the camera pass.
         const bool raysAtPoints = atPoints.occlusion && occlude.quality == OcclusionQuality::traced;
         const bool shadeAtPoints = atPoints.occlusion && !raysAtPoints;
         if (shadeAtPoints) {
@@ -2941,7 +3011,8 @@ struct Pipeline::Impl {
             frame.occlusion = occlusion.prepare(
                 context, outputSlot, packet.temporal.width, packet.temporal.height, occlude,
                 packet.effectCut || (offscreen && !views->drawn[packet.target]), packet.view.reset,
-                detail::occlusionCamera(packet.view.inverseVP, glm::vec3(packet.view.eyeTime)), accumulate, raysAtPoints);
+                detail::occlusionCamera(packet.view.inverseVP, glm::vec3(packet.view.eyeTime)), accumulate, raysAtPoints,
+                raysAtPoints && packet.mirror.index == UINT32_MAX);
         const bool scatters = colour && !effects.disableLobes && detail::anyScattering(packet.opaque, scene);
         const bool blurs = scatters && scatter.ready() && detail::scatterShown(effects) &&
                            scatterFits(outputSlot, viewWidth, viewHeight);
@@ -2960,10 +3031,19 @@ struct Pipeline::Impl {
         const bool reflectionHistoryValid = reflecting && reflect.source(outputSlot).usable(reflectionCut, {viewWidth, viewHeight});
         if (reflecting)
             detail::enableReflections(frame, effects.screenReflections, packet.mirror.moving);
-        const auto technique = packet.diffuseOffset
+        // A follower or a resting view reads the field as submitted. Do not update the TLAS,
+        // consume an upload slot or report a new tracing preference for a skipped dispatch.
+        const bool reuseField = packet.diffuseField && packet.diffuseReuse && diffuse.hasField();
+        const auto technique = packet.diffuseOffset && !reuseField
                                    ? diffuse.prepare(context, shaderDirectory, airName, geometry, scene, skin.firstDraw(),
-                                                     effects.diffuseLight)
+                                                     effects.diffuseLight, !packet.probeMasks.empty(), packet.probeRanges)
                                    : DiffuseTechnique::off;
+        bool queryContact = false;
+#ifndef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+        queryContact = technique == DiffuseTechnique::hardwareProbes && raysAtPoints;
+#endif
+        if (queryContact)
+            occlusion.prepareContact(context, shaderDirectory, airName);
         // The extra resolve constants and the borrowed frame inputs share
         // this slot's fence. Only the programmed paths need a second block.
         const auto post = [&] {
@@ -3056,9 +3136,9 @@ struct Pipeline::Impl {
             const auto prefix = packet.diffuseOffset ? sizeof(uint32_t) * packet.diffuseOffset : bytes;
             list.CopyBufferRegion(localData.Get(), 0, stage.Get(), 0, prefix);
             if (bytes > prefix)
-                list.CopyBufferRegion(localData.Get(), diffuseBegin, stage.Get(), prefix, bytes - prefix);
+                list.CopyBufferRegion(localData.Get(), packet.diffuseBegin(), stage.Get(), prefix, bytes - prefix);
             if (opened && packet.distantWord) // Before any pass reads the probes.
-                list.CopyBufferRegion(localData.Get(), diffuseBegin + 4ull * (packet.distantWord - packet.diffuseOffset),
+                list.CopyBufferRegion(localData.Get(), packet.diffuseBegin() + 4ull * (packet.distantWord - packet.diffuseOffset),
                                       &openSky.shares(), 0, 64);
             if (!packet.diffuseUpload.empty()) {
                 const auto size = packet.diffuseUpload.size_bytes();
@@ -3164,10 +3244,12 @@ struct Pipeline::Impl {
             picks.begin(list, outputSlot, flightIndex, *feed, packet.picked, *clusterFrame, pixels, samples, reverse, seen, picking ? farthest.address(outputSlot) : 0);
         auto* const shade = opened ? openSky.shadow() : nullptr; // Of clouds on everything.
         const d3d12::GpuAddress cloudsOnBounce = airName.empty() ? 0 : shade ? shade->GetGPUVirtualAddress() : air.none();
-        if (packet.diffuseOffset) {
+        uint64_t snapshotBytes = 0;
+        if (technique != DiffuseTechnique::off) {
             const TimedPass pass(list, "Bounce light");
-            diffuse.encode(list, *localData.Get(), base, cloudsOnBounce, packet.diffuseCells, packet.diffuseWide, technique,
-                           packet.diffuseReuse, packet.masks, packet.instances, deformed, packet.diffuseField);
+            const auto& masks = technique == DiffuseTechnique::hardwareProbes ? packet.probeMasks : packet.masks;
+            snapshotBytes = diffuse.encode(list, *localData.Get(), base, cloudsOnBounce, packet.diffuseCells, packet.diffuseWide,
+                                           technique, packet.diffuseReuse, masks, packet.instances, deformed, packet.diffuseField, geometry);
         }
         ID3D12DescriptorHeap* heaps[] = {active.get()};
         list.SetDescriptorHeaps(1, heaps);
@@ -3214,7 +3296,7 @@ struct Pipeline::Impl {
         // Any buffer serves while the field is off: the shader reads it only with a strength.
         D3D12_GPU_VIRTUAL_ADDRESS cameraField = 0;
         if (states.occlusionField) {
-            cameraField = occlusion.ready() && frame.occlusion.x > 0 && !shadeAtPoints
+            cameraField = occlusion.ready() && frame.occlusion.x > 0 && !shadeAtPoints && !occlusion.current()
                               ? occlusion.field(outputSlot)
                               : localData->GetGPUVirtualAddress();
             list.SetGraphicsRootShaderResourceView(states.occlusionField, cameraField);
@@ -3780,15 +3862,42 @@ struct Pipeline::Impl {
             lightPoints.record(context, list, outputSlot, flightIndex, samples, depth,
                                *localData.Get(),
                                detail::pointFrame(frame.vp, glm::vec3(frame.eyeTime), packet.temporal.width,
-                                                  packet.temporal.height, reverse, atPoints.probes ? diffuseBegin / 4 : 0,
+                                                  packet.temporal.height, reverse, atPoints.probes ? packet.diffuseBegin() / 4 : 0,
                                                   unsigned(pointsBegin / 4), occlude, packet.shadeOffset),
                                {.probes = atPoints.probes, .occlusion = shadeAtPoints});
+        }
+        const auto drawOcclusion = [&] {
+            auto lens = detail::occlusionFrame(frame.vp, glm::vec3(frame.eyeTime), glm::vec2(frame.jitter.z, frame.jitter.w),
+                                               packet.temporal.width, packet.temporal.height, occlude,
+                                               occlusion.history(), occlusion.history(), unsigned(frame.temporal.y), reverse);
+            if (occlude.quality == OcclusionQuality::traced) {
+                lens.control.y = packet.lampMoved ? 5.f : 15.f; // The longest memory, as a stored count.
+                lens.control.z = float(occlusion.frame());
+                lens.depth.w = -frame.bounce.w; // The grid, as the camera pass finds it.
+                if (raysAtPoints)
+                    lens.eye.w = float(pointsBegin / 4);
+            }
+            const TimedPass pass(list, "Ambient occlusion");
+            occlusion.record(context, list, outputSlot, UINT(offscreen ? offscreen->cursor : cursor), depth,
+                             *surface(*raster, MOTION, offscreen).Get(),
+                             lens, occlude, localData.Get(), cloudsOnBounce,
+                             queryContact ? diffuse.contactScene(geometry) : std::array<d3d12::GpuAddress, 3>{});
+            list.SetDescriptorHeaps(1, heaps);
+        };
+        if (!shadeAtPoints && occlusion.ready() && occlusion.running() && occlusion.current()) {
+            drawOcclusion();
+            // Keep the new field out of earlier passes, including the depth prepass.
+            if (states.occlusionField) {
+                cameraField = occlusion.field(outputSlot);
+                list.SetGraphicsRootShaderResourceView(states.occlusionField, cameraField);
+            }
         }
         if (points || contact || tracing)
             restore(reflecting);
         pointsDrawn = atPoints.probes;
         lastPoints = atPoints;
-        lastPointBytes = points ? detail::pointLayout(packet.temporal.width, packet.temporal.height).bytes() : 0;
+        const auto pointBytes = points ? detail::pointLayout(packet.temporal.width, packet.temporal.height).bytes() : 0;
+        lastDiffuseTail = std::max(pointBytes, snapshotBytes);
         auto* const opaqueStats = stats ? &stats->opaque : nullptr;
         auto* const transparentStats = stats ? &stats->transparent : nullptr;
         TimedPass solids(list, "Opaque");
@@ -4055,23 +4164,8 @@ struct Pipeline::Impl {
             auto& targetMirror = offscreen ? offscreen->mirror : windowReflection.mirror;
             transition(list, *targetMirror.motion.Get(), READ, DRAWING);
         }
-        if (!shadeAtPoints && occlusion.ready() && occlusion.running()) {
-            auto lens = detail::occlusionFrame(frame.vp, glm::vec3(frame.eyeTime), glm::vec2(frame.jitter.z, frame.jitter.w),
-                                               packet.temporal.width, packet.temporal.height, occlude,
-                                               occlusion.history(), occlusion.history(), unsigned(frame.temporal.y), reverse);
-            if (occlude.quality == OcclusionQuality::traced) {
-                lens.control.y = packet.lampMoved ? 5.f : 15.f; // The longest memory, as a stored count.
-                lens.control.z = float(occlusion.frame());
-                lens.depth.w = -frame.bounce.w; // The grid, as the camera pass finds it.
-                if (raysAtPoints)
-                    lens.eye.w = float(pointsBegin / 4);
-            }
-            const TimedPass pass(list, "Ambient occlusion");
-            occlusion.record(context, list, outputSlot, UINT(offscreen ? offscreen->cursor : cursor), depth,
-                             *surface(*raster, MOTION, offscreen).Get(),
-                             lens, occlude, localData.Get(), cloudsOnBounce);
-            list.SetDescriptorHeaps(1, heaps);
-        }
+        if (!shadeAtPoints && occlusion.ready() && occlusion.running() && !occlusion.current())
+            drawOcclusion();
 #ifdef ENGINE_STUDIO_BENCHMARK
         timer.mark(list, StudioTimestamps::RESOLVE_START);
 #endif
@@ -4081,6 +4175,65 @@ struct Pipeline::Impl {
         if (field) {
             const TimedPass pass(list, "Field");
             fieldResult = field->encode(list, cursor, packet.field, plan);
+        }
+        if (vendor) {
+            d3d12::upscale::vendor::Frame input;
+            input.presentedFrame = context.vendors()->presentedFrame();
+            std::memcpy(input.viewProjection.data(), &frame.vp[0][0], sizeof(float) * 16);
+            auto previousVp = packet.view.previousVP;
+            if (reverse) {
+                detail::Constants previous{};
+                previous.vp = previousVp;
+                const auto previousPlanes = packet.view.reset || upscale->clipPlanes.x <= 0.f ? packet.clipPlanes : upscale->clipPlanes;
+                detail::reverseDepth(previous, previousPlanes);
+                previousVp = previous.vp;
+            }
+            std::memcpy(input.previousViewProjection.data(), &previousVp[0][0], sizeof(float) * 16);
+            input.eye = {packet.view.eyeTime.x, packet.view.eyeTime.y, packet.view.eyeTime.z};
+            input.jitter = {double(packet.view.jitter.x), double(packet.view.jitter.y)};
+            input.previousJitter = {double(packet.view.jitter.x - packet.view.jitter.z), double(packet.view.jitter.y - packet.view.jitter.w)};
+            input.nearClip = packet.clipPlanes.x; input.farClip = packet.clipPlanes.y;
+            input.verticalFov = 2.f * std::atan(packet.camera.halfExtent().y);
+            input.preExposure = frame.reserved[1].x;
+            input.milliseconds = float(std::clamp(double(packet.view.eyeTime.w) - upscale->seconds, 0., 1.) * 1000.);
+            input.reset = packet.view.reset;
+            const auto beforeSerial = context.latest();
+            d3d12::UpscalePart::VendorProgress progress{};
+            bool accepted = false;
+            try {
+                accepted = upPart->evaluateVendor(list, *slot.allocator.Get(), input, resolveBase, flightIndex, &progress, transfer);
+            } catch (...) {
+                if (context.latest() != beforeSerial) slot.serial = context.latest();
+                if (progress.sceneClosed) unsent.list = nullptr;
+                if (progress.vendorSubmitted) unsent.vendorSubmitted = true;
+                if (sets && transfer) {
+                    if (progress.transferSubmitted) sets->budget.submitted(cursor);
+                    else sets->budget.fail();
+                }
+                throw;
+            }
+            if (context.latest() != beforeSerial) slot.serial = context.latest(); // Covers all accepted lists before display recording.
+            if (!accepted) {
+                const auto failure = upPart->status();
+                const unsigned failedProvider = packet.upscale.active == UpscaleActive::dlss ? 0u : 1u;
+                upscale->vendorRefused[failedProvider] = failure.reason;
+                upscale->vendorFault[failedProvider] = failure.detail;
+                upscale->lastVendorError = failure.reason;
+                upscale->lastVendorDetail = failure.detail;
+                upscale->lastVendorProvider = failedProvider;
+                return false;
+            }
+            if (transfer) {
+                sets->budget.submitted(cursor);
+                transfer = nullptr;
+            }
+            unsent.vendorSubmitted = true;
+            // Reset opened a fresh display list. Its state is independent of
+            // everything a provider changed on its private list.
+            list.SetDescriptorHeaps(1, heaps);
+            list.SetGraphicsRootSignature(states.mesh.Get());
+            list.SetPipelineState(states.resolve.Get());
+            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         }
         // Offscreen views never touch the swap chain. presentTargets acquires it once per frame.
         const UINT index = offscreen ? 0 : display.acquire();
@@ -4293,6 +4446,14 @@ struct Pipeline::Impl {
                 upscale->seconds = packet.view.eyeTime.w;
                 submittedBytes = upPart->status().bytes;
             }
+            if (vendor) {
+                upPart->submitted({}, slot.serial);
+                upscale->gain = frame.reserved[1].x;
+                upscale->jitter = {packet.view.jitter.x * packet.upscale.render.width, packet.view.jitter.y * packet.upscale.render.height};
+                upscale->seconds = packet.view.eyeTime.w;
+                upscale->clipPlanes = packet.clipPlanes;
+                submittedBytes = upPart->bytes();
+            }
             timed.sent(slot.serial);
             pictures.submitted();
             if (feed)
@@ -4498,12 +4659,16 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
     // Off and back again asks for a new attempt after a refusal, also when no picture was drawn with Off.
     const unsigned edits = (slot ? views[target]->history.upscale : direct.upscale)->edits;
     const bool again = std::exchange(view.edits, edits) != edits &&
-                       (view.refused != UpscaleReason::none || view.stockReason != UpscaleReason::none);
+                       (view.refused != UpscaleReason::none || view.stockReason != UpscaleReason::none ||
+                        view.vendorRefused[0] != UpscaleReason::none || view.vendorRefused[1] != UpscaleReason::none);
     const bool edited = again || view.request != input.request || view.supportSize != input.output || view.supportSnapshot != input.compositeSnapshot;
     if (edited) {
         view.request = input.request;
         view.refused = view.stockReason = UpscaleReason::none;
         view.fault.clear(); view.stockFault.clear();
+        view.vendorRefused.fill(UpscaleReason::none);
+        for (auto& fault : view.vendorFault) fault.clear();
+        view.clipPlanes = {};
         releaseUpscaleInputs();
         if (view.part) {
             // Keep accepted scene bindings across a mode edit, but retry a
@@ -4531,7 +4696,22 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
         view.support = {};
         // A technique that a graphics vendor supplies answers here, before the
         // built-in FSR. A request for `fsr` never reaches it: see upscaling::choose.
-        view.support.dlss.reason = view.support.fsrRuntime.reason = UpscaleReason::notBuilt;
+        view.support.dlss.provider = UpscaleActive::dlss;
+        view.support.fsrRuntime.provider = UpscaleActive::fsr31Runtime;
+#if defined(ENGINE_ENABLE_STREAMLINE)
+        view.support.dlss.reason = UpscaleReason::notPrepared;
+        view.support.dlss.detail = "Config.vendorUpscaling.nvidiaRuntime is empty";
+#else
+        view.support.dlss.reason = UpscaleReason::notBuilt;
+#endif
+#if defined(ENGINE_ENABLE_FSR_SIGNED)
+        view.support.fsrRuntime.reason = UpscaleReason::notPrepared;
+        view.support.fsrRuntime.detail = "Config.vendorUpscaling.amdRuntime is empty";
+#else
+        view.support.fsrRuntime.reason = UpscaleReason::notBuilt;
+#endif
+        for (auto* entry : {&view.support.dlss, &view.support.fsrRuntime})
+            for (auto& mode : entry->modes) mode.reason = entry->reason;
         view.support.fsr = upscaling::portableSupport(input.output, input.tier, input.limits, d3d12::makeUpscale != nullptr, input.compositeSnapshot);
         if (!d3d12::makeUpscale) view.support.fsr.reason = UpscaleReason::notBuilt;
         auto& temporal = view.support.temporal;
@@ -4544,6 +4724,24 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
             temporal.modes[i] = {temporal.available, temporal.reason, size.width, size.height, 0};
         }
     }
+    if (auto* vendors = p.context.vendors()) {
+        const auto querySize = d3d12::upscale::vendor::Size{input.output.width, input.output.height};
+        if (edited) {
+            view.support.dlss = vendors->query(true, querySize);
+            view.support.fsrRuntime = vendors->query(false, querySize);
+        }
+        if (const auto* refusal = vendors->refusal(true)) view.support.dlss = *refusal;
+        if (const auto* refusal = vendors->refusal(false)) view.support.fsrRuntime = *refusal;
+        if (view.part) if (const auto* selected = view.part->vendorSelection()) {
+            auto& available = selected->provider == UpscaleActive::dlss ? view.support.dlss : view.support.fsrRuntime;
+            if (available.available) { available.provider = selected->provider; available.providerVersion = selected->version; }
+        }
+    }
+    for (unsigned i = 0; i != 2; ++i) if (view.vendorRefused[i] != UpscaleReason::none) {
+        auto& available = i == 0 ? view.support.dlss : view.support.fsrRuntime;
+        available.available = false; available.reason = view.vendorRefused[i]; available.detail = view.vendorFault[i];
+        input.refused[i] = view.vendorRefused[i];
+    }
     const bool off = !input.request || input.request->mode == UpscaleMode::off;
     const bool single = !off && p.raster->profile.sceneSamples == 1;
     if (view.part && (single ? view.inputColor.Get() != color.Get() || view.inputReflection.Get() != reflection.Get() : bool(view.inputColor))) {
@@ -4555,19 +4753,43 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
     if (view.foreground && !view.foreground->sharp && p.context.finished(view.foreground->lastUse))
         view.foreground.reset();
     auto status = view.part ? view.part->status() : d3d12::UpscalePart::Status{};
-    if (status.state == d3d12::UpscalePart::Status::State::failed) { view.refused = status.reason; view.fault = status.detail; }
+    if (status.state == d3d12::UpscalePart::Status::State::failed && status.provider == UpscaleActive::off) { view.refused = status.reason; view.fault = status.detail; }
     if (auto* camera = p.raster->states.upscaleCameras.get()) {
         camera->begin(false); // Collect completed background camera compilation before choosing.
         if (camera->reason() == UpscaleReason::deviceLost) {
             if (auto lost = p.context.lost()) throw DeviceLost(std::move(*lost));
             throw std::runtime_error("The graphics device stopped while preparing an upscaling camera program");
         }
-        if (camera->reason() != UpscaleReason::none) { view.refused = camera->reason(); view.fault = camera->detail(); }
+        if (camera->reason() != UpscaleReason::none) {
+            view.refused = camera->reason();
+            view.fault = camera->detail();
+            for (unsigned i = 0; i != 2; ++i) {
+                auto& available = i == 0 ? view.support.dlss : view.support.fsrRuntime;
+                if (available.available) {
+                    available.available = false;
+                    available.reason = camera->reason();
+                    available.detail = camera->detail();
+                }
+                if (view.vendorRefused[i] == UpscaleReason::none) {
+                    view.vendorRefused[i] = camera->reason();
+                    view.vendorFault[i] = camera->detail();
+                }
+                if (input.refused[i] == UpscaleReason::none)
+                    input.refused[i] = camera->reason();
+            }
+        }
     }
     std::uint64_t total = 0;
     for (unsigned i = 0; i != 1 + (p.views ? p.views->targets.size() : 0); ++i) total += p.stockBytes(i);
-    for (auto& prepared : p.upscales) if (prepared.part) total += prepared.part->status().bytes;
+    std::uint64_t cachedVendorBytes = 0;
+    for (auto& prepared : p.upscales) if (prepared.part) {
+        total += prepared.part->status().bytes;
+        cachedVendorBytes += prepared.part->vendorBytes();
+    }
+    if (auto* vendors = p.context.vendors())
+        total = total - std::min(total, cachedVendorBytes) + vendors->bytes(true) + vendors->bytes(false);
     const auto own = p.stockBytes(slot) + status.bytes;
+    const auto ownBeforeNonVendor = own - std::min(own, view.part ? view.part->vendorBytes() : std::uint64_t{0});
     const auto others = total - std::min(total, own);
     auto budget = std::min(upscaling::viewBudget, upscaling::combinedBudget - std::min(upscaling::combinedBudget, others));
     if (const auto room = p.localHeadroom()) budget = std::min(budget, *room + own);
@@ -4575,6 +4797,123 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
     input.refused[2] = view.refused;
     auto choice = upscaling::choose(input, view.support);
     state.preparing = false;
+    const auto prepareEffects = [&] {
+        if (p.profile.screenReflections && view.reflectionHistory != view.part->result()) {
+            // ReflectionPass owns one descriptor table per view, shared by its flights.
+            // Retain the last picture until every reader of the old table has finished.
+            if (!p.context.finished(p.viewFence(slot))) {
+                status.state = d3d12::UpscalePart::Status::State::preparing;
+                state.detail = "Waiting for the previous view before preparing reflection history";
+            } else {
+                p.reflectionViews(slot, choice.output.width, choice.output.height, view.part->result());
+                if (offscreen) p.postViews(*p.raster, offscreen->heap, offscreen);
+                else {
+                    p.postViews(*p.raster, p.heap);
+                    if (p.sets && p.sets->budget.active()) p.postViews(*p.raster, p.sets->budget.active()->heap);
+                }
+                view.reflectionHistory = view.part->result();
+            }
+        }
+        if (status.state == d3d12::UpscalePart::Status::State::ready && p.widths &&
+            (!view.foreground || view.foreground->color.Get() != color.Get() ||
+             view.foreground->motion.Get() != motion.Get() || view.foreground->sharp.Get() != view.part->result())) {
+            // Replacement descriptors cannot overwrite a table referenced by an earlier
+            // flight. Prepare once per attachment generation, before any command list.
+            if (view.foreground && !p.context.finished(view.foreground->lastUse)) {
+                status.state = d3d12::UpscalePart::Status::State::preparing;
+                state.detail = "Waiting for the previous view before preparing thin foreground";
+            } else try {
+                auto next = std::make_unique<Impl::UpscaleView::Foreground>();
+                next->color = color; next->motion = motion; next->sharp = view.part->result();
+                next->table.create(*p.context.gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3);
+                p.context.gpu->CreateShaderResourceView(next->color.Get(), nullptr, next->table.cpu(0));
+                p.context.gpu->CreateShaderResourceView(next->motion.Get(), nullptr, next->table.cpu(1));
+                p.context.gpu->CreateShaderResourceView(next->sharp.Get(), nullptr, next->table.cpu(2));
+                view.foreground = std::move(next);
+            } catch (const DeviceLost&) { throw; }
+              catch (const std::bad_alloc&) {
+                status.state = d3d12::UpscalePart::Status::State::failed;
+                status.reason = UpscaleReason::memoryRefused;
+                status.detail = "The graphics card refused thin foreground input descriptors";
+            } catch (const std::exception& e) {
+                status.state = d3d12::UpscalePart::Status::State::failed;
+                status.reason = UpscaleReason::evaluationFailed;
+                status.detail = std::string("Thin foreground input preparation failed: ") + e.what();
+            }
+        }
+        if (status.state == d3d12::UpscalePart::Status::State::ready && p.atmosphere && !p.sky.ready() && !p.atmosphereSky.ready()) {
+            try {
+                p.atmosphereSky.createAtmosphere(p.context, p.shaderDirectory, *p.primary.states.mesh.Get());
+            } catch (const DeviceLost&) { throw; }
+              catch (const std::exception& e) {
+                status.state = d3d12::UpscalePart::Status::State::failed;
+                status.reason = UpscaleReason::programMissing;
+                status.detail = e.what();
+            }
+        }
+    };
+    // Resolve the requested provider before the scene chooses its viewport.
+    // AMD can name its implementation only after creating this view's context.
+    for (unsigned attempt = 0; attempt != 2 && view.part && p.context.vendors() &&
+         (choice.providerPending || choice.active == UpscaleActive::dlss || choice.active == UpscaleActive::fsr31Runtime || choice.active == UpscaleActive::fsr4); ++attempt) {
+        auto& vendors = *p.context.vendors();
+        const bool nvidia = choice.active == UpscaleActive::dlss;
+        const unsigned provider = nvidia ? 0 : 1;
+        auto* adapter = nvidia ? vendors.dlss() : vendors.amd();
+        if (nvidia && !vendors.canAcquireDlssToken(slot == 0)) {
+            if (slot != 0) {
+                state.preparing = true; choice.draw = false; choice.reason = UpscaleReason::notPrepared;
+                state.support = view.support; state.gpuBytes = p.stockBytes(slot) + status.bytes;
+                state.detail = "Waiting for window presentation before acquiring another DLSS frame token";
+                return choice;
+            }
+            input.refused[0] = UpscaleReason::limits;
+            choice = upscaling::choose(input, view.support);
+            continue;
+        }
+        if (!p.releaseStock(slot) || !adapter) {
+            state.preparing = true; choice.draw = false; choice.reason = UpscaleReason::notPrepared;
+        } else {
+            const auto vendorBytes = vendors.bytes(true) + vendors.bytes(false);
+            const auto nonVendor = total - std::min(total, vendorBytes);
+            const auto otherNonVendor = nonVendor - std::min(nonVendor, ownBeforeNonVendor);
+            vendors.memoryLimit(upscaling::combinedBudget - std::min(upscaling::combinedBudget, otherNonVendor));
+            view.part->prepareVendor(*adapter, {{choice.output.width, choice.output.height}, input.request->mode,
+                p.reverse ? d3d12::upscale::vendor::Depth::reversed : d3d12::upscale::vendor::Depth::standard}, budget, input.compositeSnapshot);
+            status = view.part->status();
+            // prepareVendor constrains admission to one view's allowance. Restore the aggregate
+            // allowance so lazy DLSS allocations across views can use the combined budget.
+            const auto slotNonVendorAfter = p.stockBytes(slot) + (status.bytes - std::min(status.bytes, view.part->vendorBytes()));
+            const auto nonVendorAfter = otherNonVendor + slotNonVendorAfter;
+            vendors.memoryLimit(upscaling::combinedBudget - std::min(upscaling::combinedBudget, nonVendorAfter));
+            if (const auto* selected = view.part->vendorSelection(); selected && status.state == d3d12::UpscalePart::Status::State::ready) {
+                prepareEffects();
+                if (status.state == d3d12::UpscalePart::Status::State::ready) {
+                    auto& available = nvidia ? view.support.dlss : view.support.fsrRuntime;
+                    available.provider = selected->provider; available.providerVersion = selected->version;
+                    choice.active = selected->provider; choice.providerPending = false; choice.draw = true;
+                    choice.render = {selected->render.width, selected->render.height};
+                    state.support = view.support; state.gpuBytes = status.bytes; state.providerVersion = selected->version;
+                    if (choice.reason == UpscaleReason::none) state.detail.clear();
+                    else if (edited || state.reason != choice.reason || state.detail.empty())
+                        state.detail = upscaling::choiceDetail(input, choice, state.support);
+                    return choice;
+                }
+            }
+            if (status.state == d3d12::UpscalePart::Status::State::failed) {
+                view.vendorRefused[provider] = status.reason; view.vendorFault[provider] = status.detail;
+                input.refused[provider] = status.reason;
+                auto& available = nvidia ? view.support.dlss : view.support.fsrRuntime;
+                available.available = false; available.reason = status.reason; available.detail = status.detail;
+            } else { state.preparing = true; choice.draw = false; choice.reason = UpscaleReason::notPrepared; }
+        }
+        if (state.preparing) {
+            state.support = view.support; state.gpuBytes = p.stockBytes(slot) + status.bytes;
+            if (state.detail.empty()) state.detail = "Waiting for the previous view before preparing its vendor feature";
+            return choice;
+        }
+        choice = upscaling::choose(input, view.support);
+    }
     if (choice.active == UpscaleActive::fsr31 && view.part) {
         if (!p.releaseStock(slot)) {
             state.preparing = true; choice.draw = false; choice.reason = UpscaleReason::notPrepared;
@@ -4583,61 +4922,13 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
             view.part->prepare(choice.render, choice.output, budget, input.compositeSnapshot);
             status = view.part->status();
             if (status.state == d3d12::UpscalePart::Status::State::ready && status.render == choice.render && status.output == choice.output) {
-                if (p.profile.screenReflections && view.reflectionHistory != view.part->result()) {
-                    // ReflectionPass owns one descriptor table per view, shared by its flights.
-                    // Retain the last picture until every reader of the old table has finished.
-                    if (!p.context.finished(p.viewFence(slot))) {
-                        status.state = d3d12::UpscalePart::Status::State::preparing;
-                        state.detail = "Waiting for the previous view before preparing reflection history";
-                    } else {
-                        p.reflectionViews(slot, choice.output.width, choice.output.height, view.part->result());
-                        if (offscreen) p.postViews(*p.raster, offscreen->heap, offscreen);
-                        else {
-                            p.postViews(*p.raster, p.heap);
-                            if (p.sets && p.sets->budget.active()) p.postViews(*p.raster, p.sets->budget.active()->heap);
-                        }
-                        view.reflectionHistory = view.part->result();
-                    }
-                }
-                if (p.widths && (!view.foreground || view.foreground->color.Get() != color.Get() ||
-                    view.foreground->motion.Get() != motion.Get() || view.foreground->sharp.Get() != view.part->result())) {
-                    // Replacement descriptors cannot overwrite a table referenced by an earlier
-                    // flight. Prepare once per attachment generation, before any command list.
-                    if (view.foreground && !p.context.finished(view.foreground->lastUse)) {
-                        status.state = d3d12::UpscalePart::Status::State::preparing;
-                        state.detail = "Waiting for the previous view before preparing thin foreground";
-                    } else try {
-                        auto next = std::make_unique<Impl::UpscaleView::Foreground>();
-                        next->color = color; next->motion = motion; next->sharp = view.part->result();
-                        next->table.create(*p.context.gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3);
-                        p.context.gpu->CreateShaderResourceView(next->color.Get(), nullptr, next->table.cpu(0));
-                        p.context.gpu->CreateShaderResourceView(next->motion.Get(), nullptr, next->table.cpu(1));
-                        p.context.gpu->CreateShaderResourceView(next->sharp.Get(), nullptr, next->table.cpu(2));
-                        view.foreground = std::move(next);
-                    } catch (const DeviceLost&) { throw; }
-                      catch (const std::bad_alloc&) {
-                        status.state = d3d12::UpscalePart::Status::State::failed;
-                        status.reason = UpscaleReason::memoryRefused;
-                        status.detail = "The graphics card refused thin foreground input descriptors";
-                    } catch (const std::exception& e) {
-                        status.state = d3d12::UpscalePart::Status::State::failed;
-                        status.reason = UpscaleReason::evaluationFailed;
-                        status.detail = std::string("Thin foreground input preparation failed: ") + e.what();
-                    }
-                }
-                if (status.state == d3d12::UpscalePart::Status::State::ready && p.atmosphere && !p.sky.ready() && !p.atmosphereSky.ready()) {
-                    try {
-                        p.atmosphereSky.createAtmosphere(p.context, p.shaderDirectory, *p.primary.states.mesh.Get());
-                    } catch (const DeviceLost&) { throw; }
-                      catch (const std::exception& e) {
-                        status.state = d3d12::UpscalePart::Status::State::failed;
-                        status.reason = UpscaleReason::programMissing;
-                        status.detail = e.what();
-                    }
-                }
+                prepareEffects();
                 if (status.state == d3d12::UpscalePart::Status::State::ready) {
                     state.support = view.support; state.gpuBytes = status.bytes;
-                    state.detail.clear(); state.providerVersion = "3.1.6";
+                    if (choice.reason == UpscaleReason::none) state.detail.clear();
+                    else if (edited || state.reason != choice.reason || state.detail.empty())
+                        state.detail = upscaling::choiceDetail(input, choice, state.support);
+                    state.providerVersion = "3.1.6";
                     return choice;
                 }
             }
@@ -4707,6 +4998,11 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
     state.providerVersion.clear();
     return choice;
 }
+void Pipeline::finishVendorFrame() noexcept {
+    if (impl_)
+        if (auto* vendors = impl_->context.vendors())
+            vendors->advanceFrame();
+}
 bool Pipeline::switchRaster() {
     if (direct.upscale && impl_->rasterEdits != direct.upscale->edits) {
         impl_->rasterEdits = direct.upscale->edits;
@@ -4771,7 +5067,7 @@ bool Pipeline::geometryBegun() const { return impl_->picks.begun(); }
 const clusters::Room& Pipeline::geometryRoom() const { return impl_->picks.lists(); }
 unsigned Pipeline::geometryHolds(std::size_t objects, unsigned share) { return impl_->picks.holds(impl_->context, objects, Impl::PAUSE, share); }
 std::uint64_t Pipeline::geometryBytes() const { return impl_->picks.bytes() + impl_->farthest.bytes(); }
-const char* Pipeline::cullingWaits() {
+const char* Pipeline::cullingWaits(unsigned) {
     return impl_->hidePause && --impl_->hidePause ? "The graphics card has too little free memory for occlusion culling" : nullptr;
 }
 std::span<const unsigned> Pipeline::cullingCounts(unsigned slot) const { return impl_->hiding.last(slot); }
@@ -4817,8 +5113,8 @@ void Pipeline::configureTargets(std::span<const RenderTarget> list) {
 void Pipeline::configureViews(const ViewProfile& profile) {
     impl_->configureViews(profile);
 }
-void Pipeline::resizePages(unsigned side) {
-    impl_->resizePages(side);
+bool Pipeline::resizePages(unsigned count, unsigned side, bool optional) {
+    return impl_->resizePages(count, side, optional);
 }
 bool Pipeline::prepareDetail(unsigned target) {
     if (target == UINT32_MAX)
@@ -4871,7 +5167,17 @@ void Pipeline::resize(unsigned w, unsigned h) {
 bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects& effects,
                       FrameStats::Totals* stats) {
     if (!impl_->record(packet, light, effects, stats, customResolve || fieldProgram.enabled())) {
-        if (packet.upscalePrepared && impl_->raster->states.upscaleCameras) {
+        const unsigned slot = packet.target == UINT32_MAX ? 0 : 1 + packet.target;
+        const auto* failedView = packet.upscalePrepared && slot < impl_->upscales.size() ? &impl_->upscales[slot] : nullptr;
+        if (failedView && failedView->lastVendorError != UpscaleReason::none) {
+            auto& history = packet.target == UINT32_MAX ? direct : views.at(packet.target)->history;
+            auto& state = history.upscale->state;
+            state.preparing = false;
+            state.reason = failedView->lastVendorError;
+            state.detail = failedView->lastVendorDetail;
+            auto& available = failedView->lastVendorProvider == 0 ? state.support.dlss : state.support.fsrRuntime;
+            available.available = false; available.reason = failedView->lastVendorError; available.detail = failedView->lastVendorDetail;
+        } else if (packet.upscalePrepared && impl_->raster->states.upscaleCameras) {
             auto& history = packet.target == UINT32_MAX ? direct : views.at(packet.target)->history;
             auto& state = history.upscale->state;
             const auto& camera = *impl_->raster->states.upscaleCameras;
@@ -4898,7 +5204,7 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     cloudsShown = activeSky.asked != render::SkyTier::off && impl_->openSky.cloudy() ? 60 : cloudsShown - (cloudsShown > 0);
     if (const auto why = impl_->openSky.fault(); activeSky.cloudsComing && !why.empty())
         activeSky.cloudsComing = false, activeSky.reason = "Clouds cannot run here. " + why;
-    activeDiffuseBytes = impl_->diffuse.bytes() + impl_->lastPointBytes;
+    activeDiffuseBytes = impl_->diffuse.bytes() + impl_->lastDiffuseTail;
     return true;
 }
 bool Pipeline::pollField(uint64_t tag, std::span<glm::vec4> destination) {

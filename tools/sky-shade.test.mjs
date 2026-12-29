@@ -25,3 +25,22 @@ test('what the sun lights asks for the shade of clouds', () => {
   assert.ok(added.every((line) => line.includes('UNDER_CLOUDS(')), 'All of them stand under clouds');
   assert.match(read('ambient-occlusion.slang'), /light\+=direct UNDER_CLOUDS\(/);
 });
+
+test('a partially lit normal map keeps the full directional footprint and its shadow', () => {
+  const shader = readFileSync(new URL('transport.slang', folder), 'utf8');
+  const start = shader.indexOf('#define FILTER_VISIBLE_SUN');
+  const end = shader.indexOf('#undef FILTER_VISIBLE_SUN', start);
+  assert.ok(start > 0 && end > start);
+  const path = shader.slice(start, end);
+  assert.match(path, /float sunShare=1\.;/); // Shadow bypass, including a light meter.
+  const contact = path.indexOf('open=min(open,traced');
+  const visibility = path.indexOf('sunShare=open;');
+  const filter = path.indexOf('if(sunShare!=0. &&');
+  assert.ok(contact > 0 && contact < visibility && visibility < filter);
+  assert.match(path.slice(filter), /direct=key\*keyFootprint\([^;]+\)\*sunShare;/);
+  const mesh = readFileSync(new URL('mesh.slang', folder), 'utf8');
+  const footprint = mesh.slice(mesh.indexOf('float3 keyFootprint(')).split('return sum')[0];
+  assert.match(footprint, /const int dim=5;/);
+  assert.match(footprint, /normalMap\.SampleGrad\(/);
+  assert.match(footprint, /orm\.SampleGrad\(/);
+});

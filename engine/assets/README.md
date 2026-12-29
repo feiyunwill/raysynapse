@@ -10,6 +10,8 @@ For a fixed scene uploaded directly to a Pipeline, [leave large mip chains in th
 
 For your own storage, supply a shared immutable [`render::TextureSource`](../render/scene.hpp). Leave `Texture::bytes` and `finer` empty. Return the complete packed mip size from `size()`. In `read` fill the entire destination, starting with the largest level, or throw. The span expires on return. Images can be read concurrently and again on another upload. Call `texture.materialize()` to move to owned pixels before CPU access or editing. This reads the chain once and releases that texture's source on success.
 
+Set `ReadOptions::keepLastTexel = true` to retain the four bytes of the 1×1 level for deferred `srgb8` and `rgba8` images with a complete mip chain. The default skips all deferred bytes. Call `texture.source->lastTexel()` while you hold the source to read those bytes without loading the other levels. The RGB channels keep their original encoding. Incomplete chains, other formats and custom sources that omit this optional method return an empty span. A custom source can expose an immutable four-byte span for its lifetime without doing I/O in `lastTexel()`. Rebuild clients that implement `TextureSource` when updating the library. Existing packs need no conversion.
+
 ## Try it without an exporter
 
 In a developer shell, from the directory containing `engine`, run the following with CMake, Ninja, a C++23 compiler and Node 24. This fixture uses only built-in Node modules. The build reuses an existing `glm::glm` target or downloads the pinned version.

@@ -2,6 +2,7 @@
 #include "../render/renderer.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -117,6 +118,38 @@ void verify(const std::filesystem::path& path) {
     bytes.at(map) = 0;
     // Both generators end the image table with the single shared card map.
     const auto format = bytes.size() - trailerBytes - image.bytes.size() - 8;
+#ifndef __EMSCRIPTEN__
+    // Vary the mip layout in the same fixture. A four-byte suffix need not be a 1x1 texel.
+    using engine::render::Format;
+    const auto checkTail = [&](Format kind, uint32_t side, uint32_t levels, bool keep) {
+        const std::array<uint32_t, 4> header{side, side, uint32_t(kind), levels};
+        const std::array<std::uint8_t, 4> last{31, 93, 227, 7};
+        const auto size = std::size_t(engine::render::textureByteSize(kind, side, side, levels));
+        auto data = bytes;
+        std::memcpy(&data.at(format - 8), header.data(), sizeof(header));
+        data.replace(format + 8, image.bytes.size(), size, char{});
+        std::memcpy(&data.at(format + 8 + size - last.size()), last.data(), last.size());
+        std::ofstream(invalid, std::ios::binary).write(data.data(), static_cast<std::streamsize>(data.size()));
+        auto skipped = loadScene(invalid, {.deferTextureBytes = 1}).textures.front();
+        require(skipped.source && skipped.source->lastTexel().empty(), "Deferred textures still skip all levels by default");
+        auto loaded = loadScene(invalid, {.deferTextureBytes = 1, .keepLastTexel = true}).textures.front();
+        const auto source = loaded.source;
+        require(source && loaded.bytes.empty() && source->size() == size, "The complete image stays deferred");
+        const auto tail = source->lastTexel();
+        require(keep ? std::ranges::equal(tail, last) : tail.empty(), "Unexpected deferred last texel");
+        loaded.materialize();
+        require(loaded.bytes.size() == size && !std::memcmp(loaded.bytes.data(), data.data() + format + 8, size),
+                "Caching a texel must preserve all mip bytes and the original file offset");
+        std::filesystem::remove(invalid);
+        require(keep ? std::ranges::equal(tail, last) : tail.empty(), "The source owns the cached texel");
+    };
+    checkTail(Format::srgb8, 4, 3, true);
+    checkTail(Format::rgba8, 4, 3, true);
+    checkTail(Format::rgba8, 1, 1, true);
+    checkTail(Format::srgb8, 4, 2, false);
+    checkTail(Format::rgba16f, 4, 3, false);
+    checkTail(Format::bc7srgb, 4, 3, false);
+#endif
     const auto mesh = format - 8 - image.name.size() - 4 - scene.indices.size() * sizeof(uint32_t) -
                       scene.vertices.size() * sizeof(engine::render::Vertex);
     auto replace = [&](size_t offset, const auto& value, bool strict = true) {

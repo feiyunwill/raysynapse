@@ -25,13 +25,11 @@ Headers: `engine/stage/stage.hpp`, `engine/stage/level.hpp`
 - `inline render::Perspective engine::stage::levelView(const LevelCamera& camera, const glm::mat4& world, float aspect, float farWithout = 10000)` — A glTF camera looks along the -Z axis of its node, with +Y up. A camera without a far plane draws to farWithout metres.
 
 ### `engine::stage::Model` — A slot and its version identify a handle only inside the stage that issued it. Keep the full handle.
-- `std::uint32_t slot = UINT32_MAX`
-- `std::uint32_t version = 0`
+- `std::uint32_t slot = UINT32_MAX`; `std::uint32_t version = 0`
 - `std::uint64_t owner = 0`
 
 ### `engine::stage::Object`
-- `std::uint32_t slot = UINT32_MAX`
-- `std::uint32_t version = 0`
+- `std::uint32_t slot = UINT32_MAX`; `std::uint32_t version = 0`
 - `std::uint64_t owner = 0`
 
 ### `engine::stage::Budget` — Upper bounds on what a stage holds at once. Loading or spawning past one throws Full, which names the member, and changes nothing.
@@ -55,13 +53,11 @@ Headers: `engine/stage/stage.hpp`, `engine/stage/level.hpp`
 - `std::string_view message() const noexcept`
 
 ### `engine::stage::Stats`
-- `std::uint32_t models = 0`
-- `std::uint32_t objects = 0`
+- `std::uint32_t models = 0`; `std::uint32_t objects = 0`
 - `std::uint32_t draws = 0` — Parts shown, and scene draws held for them.
 - `std::uint32_t drawSlots = 0`
 - `std::uint64_t vertexBytes = 0` — In use by loaded models.
-- `std::uint64_t indexBytes = 0`
-- `std::uint64_t textureBytes = 0`
+- `std::uint64_t indexBytes = 0`; `std::uint64_t textureBytes = 0`
 - `std::uint64_t sceneBytes = 0` — Vertex and index bytes the scene holds.
 - `std::uint32_t moves = 0` — Times animated storage moved up to make room for other models.
 - `std::uint32_t simplified = 0` — Parts the last frame drew with fewer triangles. See Stage::detail().
@@ -71,8 +67,7 @@ Headers: `engine/stage/stage.hpp`, `engine/stage/level.hpp`
 - `Model model{}`
 - `std::string_view modelName`
 - `glm::mat4 world{1}`
-- `bool visible = true`
-- `bool animated = false`
+- `bool visible = true`; `bool animated = false`
 - `bool driven = false`
 - `int clip = -1`
 - `std::string_view clipName`
@@ -190,29 +185,23 @@ Headers: `engine/stage/stage.hpp`, `engine/stage/level.hpp`
 - `std::string name`
 - `Type type = Type::point`
 - `glm::vec3 colour{1}`
-- `float intensity = 1`
-- `float range = 0`
-- `float inner = 0`
-- `float outer = 0`
+- `float intensity = 1`; `float range = 0`
+- `float inner = 0`; `float outer = 0`
 
 ### `engine::stage::LevelCamera`
 - `enum class Type : std::uint32_t { perspective, orthographic }`
 - `std::string name`
 - `Type type = Type::perspective`
 - `float yfov = 0` — A glTF camera. yfov is radians. aspect 0 means the window's. zfar 0 means none. xmag and ymag are the half width and half height of an orthographic view in metres.
-- `float aspect = 0`
-- `float znear = 0`
-- `float zfar = 0`
-- `float xmag = 0`
+- `float aspect = 0`; `float znear = 0`
+- `float zfar = 0`; `float xmag = 0`
 - `float ymag = 0`
 
 ### `engine::stage::LevelNode`
 - `std::string name`
 - `std::int32_t parent = -1` — One node of the scene, parents before children. world already includes every parent. model, light and camera are indices into LevelFile's lists, or -1.
-- `glm::mat4 local{1}`
-- `glm::mat4 world{1}`
-- `std::int32_t model = -1`
-- `std::int32_t light = -1`
+- `glm::mat4 local{1}`; `glm::mat4 world{1}`
+- `std::int32_t model = -1`; `std::int32_t light = -1`
 - `std::int32_t camera = -1`
 - `std::vector<LevelProperty> properties`
 - `const LevelProperty* property(std::string_view key) const noexcept`
@@ -226,10 +215,8 @@ Headers: `engine/stage/stage.hpp`, `engine/stage/level.hpp`
 - `std::vector<std::uint32_t> textures` — In LevelFile::textures, one for each texture of the pack, or empty.
 
 ### `engine::stage::LevelInfo`
-- `std::string magic`
-- `std::string toolRevision`
-- `std::uint32_t version = 0`
-- `std::uint32_t requiredFeatures = 0`
+- `std::string magic`; `std::string toolRevision`
+- `std::uint32_t version = 0`; `std::uint32_t requiredFeatures = 0`
 - `std::uint32_t headerFlags = 0`
 - `std::uint32_t skippedOptionalExtensions = 0`
 
@@ -238,8 +225,7 @@ Headers: `engine/stage/stage.hpp`, `engine/stage/level.hpp`
 - `std::uint32_t node = 0` — That node.
 - `std::vector<camera::Key> keys`
 - `float seconds = 0` — As in camera::Shot.
-- `float handheld = 0`
-- `float frame = 0`
+- `float handheld = 0`; `float frame = 0`
 - `camera::Shot shot() const`
 
 ### `engine::stage::LevelFile`
@@ -271,8 +257,7 @@ Headers: `engine/stage/stage.hpp`, `engine/stage/level.hpp`
 - `const std::string& name() const noexcept`
 
 ### `engine::stage::LevelSun` — The sun of a level, as gpu::Lighting takes it: a unit direction toward the sun, and its colour times its illuminance in lux.
-- `glm::vec3 toward{0, 1, 0}`
-- `glm::vec3 light{0}`
+- `glm::vec3 toward{0, 1, 0}`; `glm::vec3 light{0}`
 
 ### `engine::stage::Level` — A level on a stage. The level holds a copy of its file, model packs included, until it is destroyed.
 - `Level() = default`; `explicit Level(LevelFile file)` — Takes the decoded file and converts its lights. Throws std::invalid_argument that names a light the renderer cannot draw.

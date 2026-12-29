@@ -43,6 +43,7 @@ struct Look {
     bool gpu = true, moves = false, temporal = true, close = false, low = false;
     bool away = false, steps = false; // The camera turns away and back. The detail changes on the way.
     int bodies = 1;
+    int more = 0; // So many come in frame 8, of a model that nobody had.
     unsigned most = 256; // Quality::virtualGeometry.
     Trick trick = Trick::none;
     // So few bodies come from simpler versions, unless `few` is false. After `few` ends or begins, the picture is of
@@ -50,7 +51,6 @@ struct Look {
     bool few = false;
     int after = -1;
     bool cuts = false; // The camera cuts in the frame in which `few` changes.
-    bool asked = true; // Clusters in a browser too. False is what a game gets there.
     bool front = false; // The second model stands nearer to the camera.
     bool gone = false;  // The camera looks the other way.
     bool mirror = false, glass = false; // The ground reflects. A half-clear sheet stands before the body.
@@ -76,6 +76,8 @@ struct Shot {
     Look look;
     Draws draws;
     std::string state = "null";
+    int from = 0;    // A shot that goes on after the frames of the one before it, with a cut, for refused.mjs.
+    int without = 0; // Frames without clusters.
 };
 
 // The baked light of a body, `out` of a dark room: 0 inside and 1 outside.
@@ -140,8 +142,12 @@ struct Check {
     std::vector<std::vector<glm::mat4>> before; // The matrices of every draw a frame ago, for Trick::late.
     int drawn = 0, waited = 0;
     const std::uint64_t usual = gpu::clusters::Worth::from; // Triangles from which bodies come from clusters.
-    const bool chooses = gpu::clusters::Worth::chooses; // Whether a game gets them without a check.
     static constexpr int FRAMES = 24;
+#ifdef __EMSCRIPTEN__
+    static constexpr int LATER = 3; // Frames until a browser says that it has the memory.
+#else
+    static constexpr int LATER = 0;
+#endif
 
     struct Tricks : stage::Policy {
         const Check* check;
@@ -164,6 +170,8 @@ struct Check {
         : shaders(std::move(programs)), models(std::move(folder)), rig(std::move(file)), debug(debugLayer) {
         const auto add = [&](const std::string& name, const Look& look, bool levels = false) {
             shots.push_back({name, look, Draws::clusters});
+            if (name == "near" || name == "more")
+                shots.push_back({.name = name + "-on", .look = look, .draws = Draws::clusters, .from = FRAMES});
             if (levels)
                 shots.push_back({name + "-levels", look, Draws::levels});
             shots.push_back({name + "-full", look, Draws::triangles});
@@ -180,6 +188,7 @@ struct Check {
         add("far", {.distance = 9, .error = 1, .moves = true}, true);
         add("many", {.distance = 5, .error = 1, .moves = true, .bodies = 12}, true);
         add("small", {.error = 1, .moves = true, .most = 1}, true);
+        add("more", {.distance = 9, .error = 1, .moves = true, .more = 40}, true);
         // Vertices that nobody reads are not posed. They have to be there, with their motion, as soon as somebody does.
         add("back", {.error = 1, .moves = true, .away = true}, true);
         add("steps", {.error = 1, .moves = true, .steps = true}, true);
@@ -251,14 +260,15 @@ struct Check {
         add("lit-small", {.error = 1, .moves = true, .most = 1, .baked = true}, true);
         // The rule that chooses between clusters and simpler versions, and the frames in which it changes its mind.
         add("few", {.error = 1, .moves = true, .few = true}, true);
-        add("default", {.error = 1, .moves = true, .asked = false}, true);
         add("beside", {.second = "stump", .distance = 3, .error = 1, .moves = true, .few = true}, true);
-        add("default-beside", {.second = "stump", .distance = 3, .error = 1, .moves = true, .few = true, .asked = false}, true);
-        for (int i = 0; i < 4; ++i)
+        // Two views in one frame, each with its own pieces and motion.
+        add("window", {.distance = 3, .error = 1, .moves = true, .beside = 1}, true);
+        add("target", {.distance = 3, .error = 1, .moves = true, .beside = 2}, true);
+        for (int i = 0; i < 4 + LATER; ++i)
             add("begin-" + std::to_string(i), {.error = 1, .moves = true, .few = false, .after = i}, true);
         for (int i = 0; i < 3; ++i)
             add("end-" + std::to_string(i), {.error = 1, .moves = true, .few = true, .after = i}, true);
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < 3 + LATER; ++i)
             add("cut-" + std::to_string(i), {.error = 1, .moves = true, .few = false, .after = i, .cuts = true}, true);
         // What the state says when the first model has a reason of its own, and when none is in view.
         add("few-shapes", {.second = "stalk", .distance = 3, .error = 1, .moves = true, .few = true, .front = true}, true);
@@ -392,9 +402,18 @@ struct Check {
         const auto& look = shot.look;
         gpu::clusters::Worth::from = look.few != (drawn + look.after < FRAMES - 1 && look.after >= 0) ? usual : 0;
         gpu::clusters::Worth::hold = 0;
-        gpu::clusters::Worth::chooses = chooses || look.asked;
-        if (!drawn)
-            begin(shot);
+        if (!drawn) {
+            if (!shot.from)
+                begin(shot);
+            drawn = shot.from;
+        }
+        if (look.more && drawn == 8) {
+            const auto star = load("star.rig");
+            for (int i = 0; i < look.more; ++i) {
+                bodies.push_back(place->spawn(star, glm::scale(glm::translate(glm::mat4(1), {.8f * float(i % 10) - 3.6f, 0, -1.2f - 1.5f * float(i / 10)}), glm::vec3(.6f))));
+                (void)place->play(bodies.back(), 0, true, 0);
+            }
+        }
         if (look.trick == Trick::late)
             remember();
         (void)place->update(look.leaps && drawn + 1 == FRAMES ? .4f : look.moves ? 1 / 60.f : 0.f);
@@ -428,40 +447,48 @@ struct Check {
         render::ViewInput view{.camera = {eye, glm::normalize(aim - eye), look.close ? .7f : 1.1f, float(width) / height, .05f, 200},
                                .width = width, .height = height, .time = 2,
                                .sampling = look.temporal ? render::Sampling::temporal : render::Sampling::single};
-        view.cut = drawn == 0 || (look.cuts && drawn + look.after == FRAMES - 1);
+        view.cut = drawn == shot.from || (look.cuts && drawn + look.after == FRAMES - 1);
         if (look.shadow) // It falls to the left, and the body stands behind the right edge of the picture.
             view.camera.eye = {-3.6f, 2.2f, 1.2f}, view.camera.forward = glm::normalize(glm::vec3(-.25f, -1, -1.2f));
         if (look.gone || (look.away && drawn >= 8 && drawn < 22))
             view.camera.forward = -view.camera.forward;
+        const auto trees = pipeline->rayShadows().triangles; // After the last frame.
         const bool shown = look.beside == 2;
         if (shown && !drawn) {
             gpu::Hud hud;
             hud.target(0, {0, 0, float(width), float(height)});
             pipeline->setHud(hud);
         }
-        const auto trees = pipeline->rayShadows().triangles; // After the last frame.
         if (look.comes) {
             auto close = view;
             if (drawn + 1 == FRAMES)
                 close.camera.eye = aim + (eye - aim) * (1.9f / look.distance);
             pipeline->renderTo(0, look.comes == 2 ? close : view, l, e, place->policy());
             pipeline->draw(look.comes == 1 ? close : view, l, e, place->policy());
-        } else if (look.baked) {
-            Walk lit(place->policy(), place->scene(), float(drawn) / FRAMES);
+        } else if (look.baked || look.beside) {
             auto away = view;
             away.camera.eye = aim + glm::vec3(-1.6f, .5f, 1.1f), away.camera.forward = glm::normalize(aim - away.camera.eye);
-            if (look.beside)
-                pipeline->renderTo(0, shown ? view : away, l, e, lit);
-            pipeline->draw(shown ? away : view, l, e, lit);
-        } else if (look.trick == Trick::none)
+            const auto both = [&](const auto& policy) {
+                if (look.beside)
+                    pipeline->renderTo(0, shown ? view : away, l, e, policy);
+                pipeline->draw(shown ? away : view, l, e, policy);
+            };
+            if (look.baked)
+                both(Walk(place->policy(), place->scene(), float(drawn) / FRAMES));
+            else
+                both(place->policy());
+        } else if (look.trick == Trick::none) {
             pipeline->draw(view, l, e, place->policy());
-        else
+        } else {
             pipeline->draw(view, l, e, Tricks(place->policy(), *this, look.trick));
-        const auto s = pipeline->virtualGeometry();
+        }
+        const auto s = shown && !look.comes ? pipeline->virtualGeometry(0) : pipeline->virtualGeometry();
+        shot.without += s.technique != gpu::GeometryTechnique::clusters;
         std::ostringstream text;
         text << R"({"technique":")" << (s.technique == gpu::GeometryTechnique::clusters ? "clusters" : s.technique == gpu::GeometryTechnique::levels ? "levels" : "off")
              << R"(","reason":")" << s.reason << R"(","draws":)" << s.draws << R"(,"triangles":)" << s.triangles
-             << R"(,"used":)" << s.used << R"(,"working":)" << s.working << R"(,"missing":)" << s.missing << R"(,"waiting":)" << s.waiting << R"(,"coarser":)" << s.coarser << R"(,"full":)" << (s.full ? "true" : "false");
+             << R"(,"used":)" << s.used << R"(,"working":)" << s.working << R"(,"missing":)" << s.missing << R"(,"waiting":)" << s.waiting << R"(,"coarser":)" << s.coarser << R"(,"full":)" << (s.full ? "true" : "false")
+             << R"(,"culling":")" << pipeline->occlusionCulling().reason << R"(","without":)" << shot.without;
         if (look.streams)
             text << R"(,"blurred":)" << place->images().waiting;
         if (look.rays)
@@ -477,12 +504,17 @@ struct Check {
             return true;
         }
         waited = 0;
-        drawn = (drawn + 1) % FRAMES;
+        if (++drawn == (shot.from ? shot.from + 64 : FRAMES))
+            drawn = 0;
         return drawn != 0;
     }
     [[nodiscard]] std::string describe() const {
         std::ostringstream text;
-        text << R"({"browser":)" << (chooses ? "false" : "true") << R"(,"shots":[)";
+#ifdef __EMSCRIPTEN__
+        text << R"({"browser":true,"shots":[)";
+#else
+        text << R"({"browser":false,"shots":[)";
+#endif
         for (std::size_t i = 0; i < shots.size(); ++i)
             text << (i ? "," : "") << '"' << shots[i].name << '"';
         text << R"(],"states":{)";
@@ -551,10 +583,10 @@ struct Cost {
             (void)place->play(one, 0, true, 0);
         }
     }
-    void open(Draws draws, const fs::path& body) {
+    // `game`: a browser compiles in the background, as in a game.
+    void open(Draws draws, const fs::path& body, bool game = false) {
         static const auto usual = gpu::clusters::Worth::from;
         gpu::clusters::Worth::from = draws == Draws::clusters ? 0 : usual;
-        gpu::clusters::Worth::chooses = true; // The rule is what this measures, in a browser too.
         pipeline = nullptr;
         spawn(body);
         drawn = 0;
@@ -572,7 +604,7 @@ struct Cost {
 #ifdef ENGINE_STUDIO_BENCHMARK
         q.benchmark = true;
 #endif
-        pipeline = std::make_unique<gpu::Pipeline>(place->scene(), gpu::Config{.width = WIDE, .height = HIGH, .shaderDirectory = shaders, .canvas = canvas.c_str(), .repeatable = true}, q);
+        pipeline = std::make_unique<gpu::Pipeline>(place->scene(), gpu::Config{.width = WIDE, .height = HIGH, .shaderDirectory = shaders, .canvas = canvas.c_str(), .repeatable = !game}, q);
         if (baked)
             pipeline->setLights(lamps());
     }
@@ -648,15 +680,16 @@ extern "C" EMSCRIPTEN_KEEPALIVE int costGroup(int count, float distance) try {
     std::cerr << e.what() << '\n';
     return 0;
 }
-extern "C" EMSCRIPTEN_KEEPALIVE int costOpen(int draws, int file, int baked) try {
+extern "C" EMSCRIPTEN_KEEPALIVE int costOpen(int draws, int file, int baked, int game) try {
     cost->baked = baked;
     const auto other = "/other" + std::to_string(file) + ".rig";
-    cost->open(Draws(draws), fs::exists(other) ? other : "/bodies/star.rig");
+    cost->open(Draws(draws), fs::exists(other) ? other : "/bodies/star.rig", game);
     return 1;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 0;
 }
+extern "C" EMSCRIPTEN_KEEPALIVE void costTurn(float away) { cost->turned = away; }
 extern "C" EMSCRIPTEN_KEEPALIVE int costFrame() try {
     cost->frame();
     return 1;

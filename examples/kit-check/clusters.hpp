@@ -37,6 +37,9 @@ struct Check {
         bool sheet = false;  // A solid host surface before the models that shows what is behind it.
         int lobes = 0;       // Glass rings and cloth crowns. 1 draws them as they are, 2 through a host shader that changes nothing.
         bool cuts = false;   // Objects of one material with a DrawStyle::cutoffScale each.
+        int rings = 0;       // So many small rings more, and all the crowns with them,
+        int comes = 10;      // from this frame on. 0 has them in the scene when the Pipeline starts.
+        int again = 0;       // A cut in this frame, in the same place.
         int crowd = 0;       // So many models from above that all come into view in the frame CROWD: 1 a wall goes away, 2 the camera
                              // cuts to them, 3 they are added. The graphics card has told nothing about them yet.
         int beside = 0;      // Pipeline::draw beside a target that looks from elsewhere. 1 keeps the window, 2 shows the target.
@@ -48,6 +51,8 @@ struct Check {
         int frames = 40;
         std::string state = "null";
         bool waits = false; // Its frames count from the first with clusters.
+        int without = 0; // Frames without clusters.
+        int from = 0;    // A shot that goes on after the frames of the one before it, for refused.mjs.
     };
     std::vector<Shot> shots;
     std::filesystem::path shaders, models, pages;
@@ -117,9 +122,34 @@ struct Check {
             place->materials(plate)[0].roughness = .1f;
         (void)place->spawn(plate);
     }
+    static glm::mat4 stand(int i) { // From two metres to forty and more.
+        const float back = 1.6f * float(i), side = i & 1 ? 1.3f : -1.3f;
+        return glm::scale(glm::rotate(glm::translate(glm::mat4(1), {side + .35f * float(i % 5), i % 4 < 2 ? .5f : 0.f, -back}), float(i), {0, 1, 0}), glm::vec3(.8f));
+    }
+    // More than any list held before, and a model that nobody had.
+    void join(const Look& look) {
+        const auto crown = load("crown");
+        auto& leaves = place->materials(crown)[0];
+        leaves.base = {.16f, .35f, .08f, 1}, leaves.doubleSided = true;
+        for (int i = 0; i < look.things; ++i)
+            if (i % 4 >= 2)
+                (void)place->spawn(crown, stand(i));
+        for (int i = 0; i < look.rings; ++i)
+            (void)place->spawn(models_[0], glm::scale(glm::translate(glm::mat4(1), {.16f * float(i % 150 - 75), .1f, -6 - .3f * float(i / 150)}), glm::vec3(.05f)));
+    }
     void things(const Look& look) {
         // The other way round every second time, so that they get each other's places.
         const bool swap = turn++ % 2;
+        if (look.rings) {
+            models_ = {load("ring")};
+            place->materials(models_[0])[0].base = {.5f, .3f, .2f, 1};
+            for (int i = 0; i < look.things; ++i)
+                if (i % 4 < 2)
+                    (void)place->spawn(models_[0], stand(i));
+            if (!look.comes)
+                join(look);
+            return;
+        }
         const auto first = load(swap ? "crown" : "ring", look.streams), second = load(swap ? "ring" : "crown", look.streams);
         const auto ring = swap ? second : first, crown = swap ? first : second;
         models_ = {ring, crown};
@@ -145,14 +175,8 @@ struct Check {
             leaves.base.a = .5f, leaves.cutoff = .25f;
         if (look.wind)
             leaves.shader = 0, leaves.parameters = {.25f, 2.2f, .02f, 1.7f}, leaves.displacement = .29f;
-        for (int i = 0; i < look.things; ++i) { // From two metres to forty and more.
-            const float back = 1.6f * float(i), side = i & 1 ? 1.3f : -1.3f;
-            const auto thing = place->spawn(i % 4 < 2 ? ring : crown,
-                               glm::scale(glm::rotate(glm::translate(glm::mat4(1), {side + .35f * float(i % 5), i % 4 < 2 ? .5f : 0.f, -back}),
-                                                      float(i), {0, 1, 0}),
-                                          glm::vec3(.8f)));
-            (void)place->cutaway(thing, look.opens);
-        }
+        for (int i = 0; i < look.things; ++i)
+            (void)place->cutaway(place->spawn(i % 4 < 2 ? ring : crown, stand(i)), look.opens);
         for (int i = 0; look.swings && i < 4; ++i)
             (void)place->spawn(ring, glm::translate(glm::mat4(1), {2.4f * float(i) - 3.6f, .5f, 16}));
         if (look.board)
@@ -250,6 +274,8 @@ struct Check {
             (void)place->remove(walls.back()), walls.pop_back();
         static const float usual = gpu::clusters::Second::least;
         gpu::clusters::Second::least = !look.rests ? usual : i < look.rests ? -1e30f : 1e30f;
+        if (look.rings && look.comes && i == look.comes)
+            join(look);
         place->update(1 / 60.f);
         (void)place->sync(*pipeline);
         const gpu::VolumeSource burner{.a = {.7f, .3f, -5}, .b = {1.2f, .3f, -5}, .radius = .12f, .soot = .5f};
@@ -268,7 +294,7 @@ struct Check {
         render::ViewInput view{.camera = {eye, ahead, .8f, float(width) / height, .05f, 200},
                                .width = width, .height = height, .time = 2.5f + (look.moves ? float(i) / 60 : 0.f),
                                .sampling = render::Sampling::temporal};
-        view.cut = i == 0 || i == look.near || (look.jumps && i == JUMP);
+        view.cut = i == 0 || i == look.near || (look.again && i == look.again) || (look.jumps && i == JUMP);
         if (look.cuts)
             return pipeline->draw(view, l, e, Cuts(place->policy()));
         if (look.sheet)
@@ -294,14 +320,15 @@ struct Check {
         pipeline->renderTo(0, view, l, e, place->policy());
         pipeline->present(hud);
     }
-    void note(std::string& to, bool target = false) const {
+    void note(std::string& to, bool target = false, int without = 0) const {
         const auto s = target ? pipeline->virtualGeometry(0) : pipeline->virtualGeometry();
         std::ostringstream text;
         text << R"({"technique":")" << (s.technique == gpu::GeometryTechnique::clusters ? "clusters" : s.technique == gpu::GeometryTechnique::levels ? "levels" : "off")
              << R"(","reason":")" << s.reason << R"(","draws":)" << s.draws << R"(,"used":)" << s.used << R"(,"working":)" << s.working
              << R"(,"coarser":)" << s.coarser << R"(,"coarserShadows":)" << s.coarserShadows << R"(,"triangles":)" << s.triangles
-             << R"(,"waiting":)" << s.waiting << R"(,"failed":)" << s.failed << R"(,"error":")" << s.error << '"' << R"(,"smoke":)" << pipeline->volumeState().drawn << R"(,"missing":)" << s.missing << R"(,"full":)" << (s.full ? "true" : "false")
-             << R"(,"skipped":)" << gpu::clusters::Second::skipped << R"(,"skippedLater":)" << gpu::clusters::Second::skipped - atJump << R"(,"rested":)" << (rested ? "true" : "false") << '}';
+             << R"(,"waiting":)" << s.waiting << R"(,"failed":)" << s.failed << R"(,"error":")" << s.error << '"' << R"(,"smoke":)" << pipeline->volumeState().drawn << R"(,"missing":)" << s.missing << R"(,"full":)" << (s.full ? "true" : "false") << R"(,"without":)" << without
+             << R"(,"skipped":)" << gpu::clusters::Second::skipped << R"(,"skippedLater":)" << gpu::clusters::Second::skipped - atJump << R"(,"rested":)" << (rested ? "true" : "false")
+             << R"(,"culling":")" << pipeline->occlusionCulling(target ? 0 : UINT32_MAX).reason << R"("})";
         const auto& images = place->images();
         text.seekp(-1, std::ios::end); // Before the bracket.
         text << R"(,"images":{"images":)" << images.images << R"(,"waiting":)" << images.waiting << R"(,"failed":)" << images.failed << R"(,"used":)" << images.used
@@ -319,12 +346,22 @@ struct Check {
                                  make(look);
                              }});
         };
+        // The same scene goes on after a cut, so that no colour of the frames before is left in the picture. Without one some
+        // pixels stay a code off for hundreds of frames, because the history rounds.
+        const auto goOn = [this] {
+            const auto last = shots.back();
+            auto look = last.look;
+            look.again = last.frames;
+            shots.push_back({.name = last.name + "-on", .look = look, .begin = [] {}, .frames = last.frames + 64, .from = last.frames});
+        };
         for (const auto& [name, look] : {std::pair<std::string, Look>{"still", {}}, {"far", {.far = true}}, {"wind", {.wind = true}}, {"moving", {.wind = true, .moves = true}}, {"cutaway", {.opens = true}},
                                          {"smoke", {.smoke = true}}, {"skin", {.skin = true}}, {"air", {.air = true}}, {"cuts", {.cuts = true}}, {"reveal", {.things = 96, .error = .02f, .reveal = true}},
                                          {"stir", {.things = 96, .error = .02f, .reveal = true, .stirs = true}},
                                          {"doors", {.doors = true}}, {"turn", {.turns = true}}}) {
             auto other = look;
             shot(name, look);
+            if (name == "still")
+                goOn();
             other.most = 0;
             shot(name + "-levels", other);
             other.full = true;
@@ -346,6 +383,10 @@ struct Check {
             shot("doors-rest-" + std::to_string(i), {.doors = true, .rests = 20 + i});
             shot("turn-rest-" + std::to_string(i), {.turns = true, .rests = 20 + i});
         }
+        shot("crowd", {.rings = 9000});
+        goOn();
+        shot("crowd-start", {.rings = 9000, .comes = 0});
+        shot("crowd-levels", {.most = 0, .rings = 9000}); // For refused.mjs.
         shot("no-pages", {.pages = false});
         shot("target", {.target = true});
         shot("beside", {.beside = 1});
@@ -387,7 +428,7 @@ struct Check {
     bool draw(std::size_t shot) {
         auto& s = shots.at(shot);
         if (!drawn)
-            s.begin(), late = 0;
+            s.begin(), late = 0, drawn = s.from;
         if (drawn && drawn % 10 == 0 && drawn <= 10 * s.look.reloads) {
             for (const auto model : models_)
                 (void)place->unload(model);
@@ -401,7 +442,9 @@ struct Check {
         // The things come into view in the last three frames of the turn.
         if (drawn <= JUMP + (s.look.plain ? SWING - 3 : s.look.swings ? SWING : 0))
             atJump = gpu::clusters::Second::skipped;
-        note(s.state, s.look.target || s.look.beside == 2);
+        const bool target = s.look.target || s.look.beside == 2;
+        s.without += (target ? pipeline->virtualGeometry(0) : pipeline->virtualGeometry()).technique != gpu::GeometryTechnique::clusters;
+        note(s.state, target, s.without);
         if (s.waits && drawn == 1 && pipeline->virtualGeometry().technique != gpu::GeometryTechnique::clusters)
             drawn = 0;
         if (const bool more = arrives(s); more || drawn < s.frames)

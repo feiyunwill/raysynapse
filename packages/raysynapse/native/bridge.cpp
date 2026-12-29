@@ -744,7 +744,7 @@ class Renderer : public package::Scenery {
     }
     std::string memory() const { return active ? active->memory().json() : ""; }
     std::string diffuseTechnique() const {
-        constexpr const char* names[]{"off", "surface", "rayTraced", "probes"};
+        constexpr const char* names[]{"off", "surface", "rayTraced", "probes", "hardwareProbes"};
         return active ? names[unsigned(active->diffuseLight())] : "off";
     }
     std::string scatterMode() const {

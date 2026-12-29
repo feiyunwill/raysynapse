@@ -6,6 +6,8 @@
 //     times bodies with every triangle, from simpler versions, from clusters and as the renderer chooses. Windows needs
 //     -DKIT_CHECK_COST=ON. --world takes a folder of reference/dense-scene.mjs and draws each file as it is.
 //     --ways names some of them, and triangles-baked, levels-baked and clusters-baked are the same with baked light
+//   node bodies.mjs --arrive <player folder> <bodies>:<metres> [<file.rig>]   a browser turns to them. The worst frame from
+//     there on, from simpler versions and as the renderer chooses. On Windows kit-check-bodies --arrive does it
 //   node bodies.mjs --beside <folder> <new picture> [<shot> ...]   puts clusters, detail levels and triangles side by side
 //   node bodies.mjs --patches <folder> <folder with every triangle in the shadow> <picture> ...   counts dark dashes on cloth
 // Limits chosen before the first run, in 8-bit codes:
@@ -17,7 +19,7 @@
 //  - what clusters cannot draw looks as ever, and the state says why;
 //  - baked light that changes in every frame meets the same limits, beside an outline, a cutaway and other techniques;
 //  - a model that streams counts once its pieces and its images are there. The images always come last;
-//  - a browser compiles nothing for bodies alone, and gives them no graphics memory beside a still model;
+//  - a browser compiles nothing for so few bodies alone;
 //  - with the joints of the frame before, the first limit fails.
 // The first limit is not met: up to 40 single pixels along edges and cut-out holes differ by more. The clusters round their
 // corners to a micrometre, and triangles that the processor posed differ from those of the graphics card in 4 pixels. The
@@ -124,6 +126,33 @@ async function cost(player, { web, world, passes, some }, scenes, rigs) {
   }
 }
 
+// The camera turns to a crowd. The worst frame from there on, for the script, for the graphics card and until the page has
+// its answer, in turns from simpler versions and as the renderer chooses.
+async function arrive(player, [count, distance], rig) {
+  if (rig) copyFileSync(rig, join(player, 'other0.rig'));
+  await visit(player, ['cost', ...(rig ? ['rigs=other0.rig'] : [])], [1920, 1080], ['--disable-gpu-vsync', '--disable-frame-rate-limit'], async (page) => {
+    await page.evaluate(([count, distance]) => window.costGroup(count, distance), [count, distance]);
+    for (let half = 0; half < 6; ++half) {
+      const { all, began, state } = await page.evaluate(async (rule) => {
+        window.costOpen(rule ? 3 : 1, 0, false, true);
+        const all = [];
+        let began = -1;
+        for (let i = -90; i < 240; ++i) {
+          window.costTurn(i < 0 ? Math.PI : Math.PI * Math.max(0, 1 - (i + 1) / 12));
+          const [sent, card, , answered] = await window.costFrame();
+          if (i >= 0) all.push([sent, card, answered]);
+          if (began < 0 && !/ 0 bodies' parts/.test(window.costState())) began = i;
+          await window.costBusy();
+        }
+        return { all, began, state: window.costState() };
+      }, half % 2 === 1);
+      const worst = [0, 1, 2].map((k) => { const at = all.reduce((most, one, i) => (one[k] > all[most][k] ? i : most), 0); return `${all[at][k].toFixed(2)} at ${at}`; });
+      const then = [0, 1, 2].map((k) => all.slice(-60).map((one) => one[k]).sort((a, b) => a - b)[30].toFixed(2));
+      console.log(`ARRIVE ${count} ${half % 2 ? 'rule' : 'levels'} worst script ${worst[0]}, card ${worst[1]}, answer ${worst[2]} ms, then ${then.join(', ')}. Clusters from ${began} | ${state}`);
+    }
+  });
+}
+
 const read = (dir, name) => PNG.sync.read(readFileSync(join(dir, `${name}.png`)));
 
 export function beside(dir, file, names) {
@@ -203,11 +232,14 @@ export function check(dir) {
   const line = ({ share, most }) => `${share.toFixed(2)}% up to ${most.toFixed(1)}`;
   // The first frame that asks for clusters brings them in, on Windows the next one the longest list, and the one after
   // that gives them the last pose. After a cut nothing is spread.
-  const few = 'simpler versions', simpler = { few, gone: few, 'few-shapes': few, 'begin-0': 'on their way', ...(browser ? { 'begin-1': few } : { 'begin-1': 'on their way', 'begin-2': few }), 'cut-0': 'on their way', 'cut-1': few, 'end-0': few, 'end-1': few, 'end-2': few, ...(browser ? { default: few } : {}) };
+  const few = 'simpler versions', simpler = { few, gone: few, 'few-shapes': few, 'begin-0': 'on their way', ...(browser ? {} : { 'begin-1': 'on their way', 'begin-2': few, 'cut-1': few }), 'cut-0': 'on their way', 'end-0': few, 'end-1': few, 'end-2': few };
   const whole = (name) => {
     const { technique, reason, draws, missing, full } = states[name];
-    if (simpler[name]) {
-      if (technique !== 'levels' || !reason.includes(simpler[name]) || draws) failures.push(`${name}: ${JSON.stringify(states[name])}`);
+    // A browser first has to say that it has the memory. When nobody asked it, clusters came with begin-2 and cut-2. Now they
+    // may come three frames later.
+    const waits = browser && ['begin-1', 'begin-2', 'begin-3', 'begin-4', 'cut-1', 'cut-2', 'cut-3', 'cut-4'].includes(name) && technique === 'levels' && ['on their way', few].find((why) => reason.includes(why));
+    if (simpler[name] || waits) {
+      if (technique !== 'levels' || !reason.includes(simpler[name] || waits) || draws) failures.push(`${name}: ${JSON.stringify(states[name])}`);
       if (name[0] !== 'e' && pixels(name, `${name}-levels`).most) failures.push(`${name} is not the picture of the simpler versions`);
       return;
     }
@@ -228,10 +260,7 @@ export function check(dir) {
     if (wide.most > 3) failures.push(`${name} is not the picture of every triangle: a block differs by ${wide.most.toFixed(1)} codes`);
   }
   for (const name of Object.keys(states).filter((name) => states[`${name}-levels`])) {
-    if (name === 'default-beside' && browser) { // The still model comes from clusters, and the body does not.
-      const { technique, reason, draws } = states[name];
-      if (technique !== 'clusters' || !draws || !reason.startsWith('2 draws from triangles: ') || !reason.includes(few)) failures.push(`${name}: ${JSON.stringify(states[name])}`);
-    } else if (name.endsWith('small')) { if (states[name].technique !== 'clusters' || states[name].missing) failures.push(`${name}: ${JSON.stringify(states[name])}`); } else whole(name);
+    if (name.endsWith('small')) { if (states[name].technique !== 'clusters' || states[name].missing) failures.push(`${name}: ${JSON.stringify(states[name])}`); } else whole(name);
     const ours = blocks(name, `${name}-full`), theirs = blocks(`${name}-levels`, `${name}-full`);
     console.log(`${name.padEnd(16)} clusters ${line(ours)}, detail levels ${line(theirs)}. ${states[name].triangles} triangles`);
     if (!name.endsWith('small') && !name.startsWith('edge') && (ours.share > 1 || ours.most > 16)) failures.push(`${name} strays from every triangle: ${line(ours)}`);
@@ -288,10 +317,9 @@ export function check(dir) {
   if (!browser && !(grew[0] < grew[1] && grew[1] < grew[2])) failures.push(`The memory of the first clusters comes in one frame: ${grew.join(', ')} bytes`);
   if (states.stream?.waiting) failures.push(`stream: ${states.stream.waiting} pieces never came`);
   if (states.stream && states.stream.blurred !== 0) failures.push(`stream: ${states.stream.blurred} images still draw without their finest levels`);
-  if (browser) { // What it does not draw costs nothing.
-    console.log(`programs         ${made.near} with clusters, ${made.default} by default, ${made['default-levels']} without. ${states.near.used} bytes of a body, ${states.beside.used} and ${states['default-beside'].used} beside a still model`);
-    if (made.default !== made['default-levels'] || !(made.near > made['near-levels'])) failures.push('Bodies alone compile the programs of clusters');
-    if (states.default.used || states.beside.used - states['default-beside'].used < states.near.used) failures.push('Clusters of bodies that never draw take graphics memory');
+  if (browser) { // What it does not draw compiles nothing.
+    console.log(`programs         ${made.near} with clusters, ${made.few} with a body that needs none, ${made['few-levels']} without`);
+    if (made.few !== made['few-levels'] || !(made.near > made['near-levels'])) failures.push('So few bodies alone compile the programs of clusters');
   }
   for (const [name, now] of [['late', 'moving-full'], ['behind-late', 'behind-full']]) {
     const late = pixels(name, now);
@@ -324,7 +352,8 @@ if (args[0] === '--patches' && args.length >= 4) {
     const found = patches(read(args[1], name), read(args[2], name));
     console.log(`PATCHES ${name} ${found.length} with ${found.reduce((sum, one) => sum + one.pixels, 0)} pixels, up to ${Math.max(0, ...found.map((one) => one.most)).toFixed(1)}`);
   }
-} else if (args[0] === '--beside' && args.length >= 3) beside(args[1], args[2], args.length > 3 ? args.slice(3) : ['near', 'far', 'edge']);
+} else if (args[0] === '--arrive' && (args.length === 3 || args.length === 4)) await arrive(args[1], args[2].split(':').map(Number), args[3]);
+else if (args[0] === '--beside' && args.length >= 3) beside(args[1], args[2], args.length > 3 ? args.slice(3) : ['near', 'far', 'edge']);
 else if (args[0] === '--web' && (args.length === 3 || args.length === 4)) {
   await capture(args[1], args[2], args[3]);
   if (args.length === 3) check(args[2]);

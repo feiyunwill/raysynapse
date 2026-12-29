@@ -95,6 +95,9 @@ struct ReadOptions {
     // Direct pipeline use only. Leave immutable mip chains at least this large in the
     // pack until upload. Zero, byte input, streaming packs and browsers keep owned bytes.
     std::size_t deferTextureBytes = 0;
+    // Keep an encoded 1x1 mip available to CPU lighting for deferred rgba8 and srgb8 images.
+    // Requires a full chain. Leave off for the original skip-only load.
+    bool keepLastTexel = false;
 };
 
 inline void require(bool valid, const char* message) {

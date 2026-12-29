@@ -1,6 +1,8 @@
 #include "amd.hpp"
 #include "amd-policy.hpp"
 #include "runtime.hpp"
+#include <algorithm>
+#include <initializer_list>
 #include <map>
 #include <utility>
 #include <limits>
@@ -87,6 +89,7 @@ class NativeAmd final : public AmdCalls {
     detail::RuntimeLease lease; // Unloads after modules below are explicitly freed.
     AmdConfig config;
     ComPtr<ID3D12Device> device;
+    ComPtr<IUnknown> deviceIdentity;
     HMODULE loader = nullptr, upscaler = nullptr;
     PfnFfxCreateContext createFn = nullptr;
     PfnFfxDestroyContext destroyFn = nullptr;
@@ -197,13 +200,15 @@ class NativeAmd final : public AmdCalls {
     }
     bool sameDevice(ID3D12Resource* resource) const {
         if (!resource) return true;
-        ComPtr<ID3D12Device> owner;
-        return SUCCEEDED(resource->GetDevice(IID_PPV_ARGS(&owner))) && owner.Get() == device.Get();
+        ComPtr<IUnknown> owner;
+        return SUCCEEDED(resource->GetDevice(IID_PPV_ARGS(&owner))) && owner.Get() == deviceIdentity.Get();
     }
   public:
     explicit NativeAmd(const AmdConfig& request) : config(request), budget(request.memory) {
         if (request.device) request.device->QueryInterface(IID_PPV_ARGS(&device));
-        if (!device) { startup = Reason::hardwareUnsupported; startupDetail = "AmdConfig.device is null"; return; }
+        if (!device || FAILED(device->QueryInterface(IID_PPV_ARGS(&deviceIdentity)))) {
+            startup = Reason::hardwareUnsupported; startupDetail = "AmdConfig.device is null"; return;
+        }
         if (!budget.valid()) { startup = Reason::memoryRefused; startupDetail = "AmdConfig.memory requires reserve and release together"; return; }
         if (amdOwner.test_and_set()) { startup = Reason::sessionMismatch; startupDetail = "AMD signed runtime already has an owner"; return; }
         owns = true;
@@ -230,6 +235,7 @@ class NativeAmd final : public AmdCalls {
     ~NativeAmd() override {
         if (loader) FreeLibrary(loader);
         if (upscaler) FreeLibrary(upscaler);
+        deviceIdentity.Reset();
         device.Reset();
         if (owns) amdOwner.clear();
     }
@@ -252,11 +258,11 @@ class NativeAmd final : public AmdCalls {
         for (std::size_t i = 0; i < count; ++i)
             recognized |= ids[i] && names[i] && detail::amdProvider(names[i]) != UpscaleActive::off;
         if (!recognized) return unavailable(Reason::providerUnknown, "AMD did not enumerate a recognized 3.1 or 4 provider");
-        Support support; support.reason = Reason::providerSelected;
-        support.detail = "AMD chooses the provider at context creation; FSR 4 is not tried on a card that runs it";
-        support.modes[0] = {true, Reason::none, output.width, output.height, 0};
-        for (unsigned mode = 1; mode < support.modes.size(); ++mode) {
-            auto& target = support.modes[mode];
+        Support answer; answer.reason = Reason::providerSelected;
+        answer.detail = "AMD chooses the provider at context creation; FSR 4 is not tried on a card that runs it";
+        answer.modes[0] = {true, Reason::none, output.width, output.height, 0};
+        for (unsigned mode = 1; mode < answer.modes.size(); ++mode) {
+            auto& target = answer.modes[mode];
             ffxQueryDescUpscaleGetRenderResolutionFromQualityMode size{};
             size.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETRENDERRESOLUTIONFROMQUALITYMODE;
             size.displayWidth = output.width; size.displayHeight = output.height; size.qualityMode = mode - 1;
@@ -275,10 +281,10 @@ class NativeAmd final : public AmdCalls {
             target.estimatedBytes = usage.totalUsageInBytes;
             target.available = bool(r) && usage.totalUsageInBytes <= config.memory.limit;
             target.reason = !r ? r.reason : !target.available ? Reason::memoryBudget : Reason::none;
-            support.available |= target.available;
+            answer.available |= target.available;
         }
-        if (!support.available) { support.reason = Reason::viewSizeUnsupported; support.detail = "No AMD mode fits the requested extent and memory budget"; }
-        return support;
+        if (!answer.available) { answer.reason = Reason::viewSizeUnsupported; answer.detail = "No AMD mode fits the requested extent and memory budget"; }
+        return answer;
     }
     AmdResult estimate(const Settings& settings, Size render, std::uint64_t& bytes) override {
         if (startup != Reason::none) return {startup, startupDetail};
@@ -337,12 +343,12 @@ class NativeAmd final : public AmdCalls {
     }
     AmdResult requirements(std::uintptr_t handle, std::uint64_t& out) override {
         auto& c = *reinterpret_cast<NativeContext*>(handle); Scope call(&c);
-        ffxQueryDescUpscaleGetResourceRequirements requirements{};
-        requirements.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GET_RESOURCE_REQUIREMENTS;
-        auto r = nativeResult(queryFn(&c.context, &requirements.header), "ffxQuery resource requirements");
-        out = requirements.required_resources;
+        ffxQueryDescUpscaleGetResourceRequirements query{};
+        query.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GET_RESOURCE_REQUIREMENTS;
+        auto r = nativeResult(queryFn(&c.context, &query.header), "ffxQuery resource requirements");
+        out = query.required_resources;
         if (!r) return r;
-        if ((requirements.required_resources | requirements.optional_resources) & ~AMD_RESOURCES)
+        if ((query.required_resources | query.optional_resources) & ~AMD_RESOURCES)
             return {Reason::providerUnknown, "AMD provider requests an unknown resource kind"};
         return {};
     }
@@ -358,31 +364,31 @@ class NativeAmd final : public AmdCalls {
             return {Reason::combinationUnsupported, "AMD image format, sample count or render rectangle is invalid; masks require separate R8 planes"};
         for (auto* resource : {i.color, i.depth, i.motion, i.exposure, i.output, i.reactive, i.composition})
             if (!sameDevice(resource)) return {Reason::sessionMismatch, "AMD input belongs to a different device"};
-        ComPtr<ID3D12Device> commandDevice;
-        if (FAILED(list.GetDevice(IID_PPV_ARGS(&commandDevice))) || commandDevice.Get() != device.Get())
+        ComPtr<IUnknown> commandDevice;
+        if (FAILED(list.GetDevice(IID_PPV_ARGS(&commandDevice))) || commandDevice.Get() != deviceIdentity.Get())
             return {Reason::sessionMismatch, "AMD command list belongs to a different device"};
         Scope call(&c);
-        ffxDispatchDescUpscale dispatch{}; dispatch.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE; dispatch.commandList = &list;
-        dispatch.color = ffxApiGetResourceDX12(i.color); dispatch.depth = ffxApiGetResourceDX12(i.depth);
+        ffxDispatchDescUpscale desc{}; desc.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE; desc.commandList = &list;
+        desc.color = ffxApiGetResourceDX12(i.color); desc.depth = ffxApiGetResourceDX12(i.depth);
         // Actual depth resources need the float shader view. A caller's R32F
         // data texture retains the API helper's read-only usage.
         const auto depthFormat = i.depth->GetDesc().Format;
         if (depthFormat == DXGI_FORMAT_D32_FLOAT || depthFormat == DXGI_FORMAT_R32_TYPELESS) {
-            dispatch.depth.description.format = FFX_API_SURFACE_FORMAT_R32_FLOAT;
-            dispatch.depth.description.usage |= FFX_API_RESOURCE_USAGE_DEPTHTARGET;
+            desc.depth.description.format = FFX_API_SURFACE_FORMAT_R32_FLOAT;
+            desc.depth.description.usage |= FFX_API_RESOURCE_USAGE_DEPTHTARGET;
         }
-        dispatch.motionVectors = ffxApiGetResourceDX12(i.motion); dispatch.exposure = ffxApiGetResourceDX12(i.exposure);
-        dispatch.reactive = ffxApiGetResourceDX12(i.reactive); dispatch.transparencyAndComposition = ffxApiGetResourceDX12(i.composition);
-        dispatch.output = ffxApiGetResourceDX12(i.output, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+        desc.motionVectors = ffxApiGetResourceDX12(i.motion); desc.exposure = ffxApiGetResourceDX12(i.exposure);
+        desc.reactive = ffxApiGetResourceDX12(i.reactive); desc.transparencyAndComposition = ffxApiGetResourceDX12(i.composition);
+        desc.output = ffxApiGetResourceDX12(i.output, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
         const auto coordinates = detail::amdCoordinates(frame.render, frame.jitter, c.settings.depth);
-        dispatch.jitterOffset = {coordinates.jitterOffset[0], coordinates.jitterOffset[1]};
-        dispatch.motionVectorScale = {coordinates.motionScale[0], coordinates.motionScale[1]};
-        dispatch.renderSize = {frame.render.width, frame.render.height}; dispatch.upscaleSize = {c.settings.output.width, c.settings.output.height};
-        dispatch.frameTimeDelta = frame.milliseconds; dispatch.preExposure = frame.preExposure; dispatch.reset = reset || frame.reset;
-        dispatch.cameraNear = frame.nearClip; dispatch.cameraFar = frame.farClip; dispatch.cameraFovAngleVertical = frame.verticalFov;
-        dispatch.viewSpaceToMetersFactor = frame.viewSpaceToMeters; // Sharpening/auto-exposure stay off.
+        desc.jitterOffset = {coordinates.jitterOffset[0], coordinates.jitterOffset[1]};
+        desc.motionVectorScale = {coordinates.motionScale[0], coordinates.motionScale[1]};
+        desc.renderSize = {frame.render.width, frame.render.height}; desc.upscaleSize = {c.settings.output.width, c.settings.output.height};
+        desc.frameTimeDelta = frame.milliseconds; desc.preExposure = frame.preExposure; desc.reset = reset || frame.reset;
+        desc.cameraNear = frame.nearClip; desc.cameraFar = frame.farClip; desc.cameraFovAngleVertical = frame.verticalFov;
+        desc.viewSpaceToMetersFactor = frame.viewSpaceToMeters; // Sharpening/auto-exposure stay off.
         { std::lock_guard lock(allocationMutex); budget.clearRefusal(); allocationRefused = false; }
-        auto outcome = nativeResult(dispatchFn(&c.context, &dispatch.header), "ffxDispatch");
+        auto outcome = nativeResult(dispatchFn(&c.context, &desc.header), "ffxDispatch");
         { std::lock_guard lock(allocationMutex);
           if (!outcome && outcome.reason != Reason::deviceLost && allocationRefused)
               return {Reason::memoryRefused, "AMD GPU allocation refused during dispatch"}; }

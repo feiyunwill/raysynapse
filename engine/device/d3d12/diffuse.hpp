@@ -5,6 +5,7 @@
 #include "pipeline.hpp"
 #include "rays.hpp"
 #include <algorithm>
+#include <cstddef>
 
 namespace engine::gpu::d3d12 {
 
@@ -13,6 +14,7 @@ namespace engine::gpu::d3d12 {
 class DiffusePass {
     struct Hierarchy {
         Rays rays;
+        std::vector<detail::ProbeRange> ranges;
         std::array<Resource, FRAME_COUNT> staging;
         std::array<UINT64, FRAME_COUNT> serials{};
         size_t cursor = 0;
@@ -20,38 +22,57 @@ class DiffusePass {
         bool refit = false;
     };
     std::unique_ptr<Hierarchy> hierarchy;
-    ComPtr<ID3D12RootSignature> root;
-    Pipeline seed, wide, trace, step, back, filter, field;
-    bool stale = false, declined = false, gap = false;
+    ComPtr<ID3D12RootSignature> root, fieldRoot;
+    Pipeline seed, wide, trace, step, back, filter, snapshot, snapshotTrace, field, fieldTrace;
+    bool stale = false, declined = false, declinedCompact = false, gap = false;
     DiffuseTechnique resident = DiffuseTechnique::off;
 
     static std::unique_ptr<Hierarchy> createHierarchy(Context& context, const Geometry& geometry,
-                                                       const render::Scene& scene, unsigned firstDynamic) {
-        // Count every draw, including hidden instances that may become visible.
-        // Never omit a blocker to make a scene fit.
-        if (geometry.draws.empty())
+                                                       const render::Scene& scene, unsigned firstDynamic,
+                                                       std::span<const detail::ProbeRange> ranges) {
+        if (geometry.draws.empty() || geometry.draws.size() != scene.draws.size())
             return {};
         UINT64 triangles = 0;
         std::vector<RayPolicy> rules;
-        for (const auto& draw : geometry.draws) {
-            if (!draw.indexCount || draw.indexCount % 3)
+        std::vector<render::Draw> draws;
+        std::vector<std::uint32_t> indices;
+        if (!ranges.empty()) {
+            // Every selected blocker keeps its original instance ID, even across gaps.
+            if (!detail::packProbeIndices(scene, ranges, indices))
                 return {};
-            triangles += draw.indexCount / 3;
-            if (triangles > 262144 || draw.firstIndex > scene.indices.size() ||
-                draw.indexCount > scene.indices.size() - draw.firstIndex)
-                return {};
-            for (unsigned i = 0; i < draw.indexCount; ++i)
-                if (scene.indices[draw.firstIndex + i] >= scene.vertices.size())
+            draws.resize(geometry.draws.size());
+            rules.resize(draws.size());
+            unsigned first = 0;
+            for (const auto& range : ranges) {
+                auto& draw = draws[range.draw];
+                draw.firstIndex = first;
+                draw.indexCount = range.count;
+                first += range.count;
+                rules[range.draw].mask = 1;
+            }
+        } else {
+            // Ordinary hierarchies cover all draws, including hidden instances.
+            for (const auto& draw : geometry.draws) {
+                if (!draw.indexCount || draw.indexCount % 3)
                     return {};
-            rules.push_back({.mask = 3, .opaque = true, .refittable = rules.size() >= firstDynamic, .hitGroup = 0});
+                triangles += draw.indexCount / 3;
+                if (triangles > 262144 || draw.firstIndex > scene.indices.size() ||
+                    draw.indexCount > scene.indices.size() - draw.firstIndex)
+                    return {};
+                for (unsigned i = 0; i < draw.indexCount; ++i)
+                    if (scene.indices[draw.firstIndex + i] >= scene.vertices.size())
+                        return {};
+                rules.push_back({.mask = 3, .opaque = true, .refittable = rules.size() >= firstDynamic, .hitGroup = 0});
+            }
         }
         UINT64 limit = UINT64(64) << 20;
         DXGI_QUERY_VIDEO_MEMORY_INFO info{};
         if (SUCCEEDED(context.adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)))
             limit = std::min(limit, info.Budget - std::min(info.Budget, info.CurrentUsage));
         auto next = std::make_unique<Hierarchy>();
-        if (!next->rays.tryCreate(context, geometry, rules, limit, next->peak))
+        if (!next->rays.tryCreate(context, geometry, rules, limit, next->peak, draws, indices))
             return {};
+        next->ranges.assign(ranges.begin(), ranges.end());
         for (auto& upload : next->staging)
             upload = context.buffer(next->rays.stagingBytes(), D3D12_RESOURCE_STATE_GENERIC_READ,
                                     D3D12_HEAP_TYPE_UPLOAD, L"Diffuse TLAS updates");
@@ -60,6 +81,17 @@ class DiffusePass {
 
   public:
     [[nodiscard]] DiffuseTechnique active() const noexcept { return resident; }
+    [[nodiscard]] bool hasField() const noexcept {
+        return resident == DiffuseTechnique::probes || resident == DiffuseTechnique::hardwareProbes;
+    }
+    static bool usesHierarchy(DiffuseTechnique technique) noexcept {
+        return technique == DiffuseTechnique::rayTraced || technique == DiffuseTechnique::hardwareProbes;
+    }
+    // Borrow only for the current hardware-probe dispatch on this list. Index
+    // addresses must refer to the same selection as the current hierarchy.
+    [[nodiscard]] std::array<GpuAddress, 3> contactScene(const Geometry& geometry) const noexcept {
+        return {hierarchy->rays.address(), geometry.vbv.BufferLocation, hierarchy->rays.indexAddress(geometry)};
+    }
     [[nodiscard]] UINT64 bytes() const noexcept { return hierarchy ? hierarchy->peak : 0; }
 
     // An edit can replace the geometry buffers. Leave submitted frames alone.
@@ -78,7 +110,7 @@ class DiffusePass {
         gap |= !covered(change.vertices, vertices, scene.vertices.size()) ||
                !covered(change.indices, indices, scene.indices.size());
         stale = bool(hierarchy);
-        declined = false;
+        declined = declinedCompact = false;
         resident = DiffuseTechnique::off;
     }
 
@@ -86,57 +118,80 @@ class DiffusePass {
     // actionable packaging errors, distinct from an unsupported device or scene.
     // `air`: the prefix of the programs that know the clouds of an open sky, or empty.
     DiffuseTechnique prepare(Context& context, const std::filesystem::path& dir, const std::string& air, const Geometry& geometry,
-                             const render::Scene& scene, unsigned firstDynamic, DiffuseLight request) {
-        if (!root) {
+                             const render::Scene& scene, unsigned firstDynamic, DiffuseLight request,
+                             bool probeQuery = false, std::span<const detail::ProbeRange> ranges = {}) {
+        const auto makeRoot = [&](bool direct) {
             const std::array params{descriptor(D3D12_ROOT_PARAMETER_TYPE_CBV, 0),
                                     descriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 0),
-                                    descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 0),
-                                    descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 1)}; // Cloud shadow.
-            root = signature(*context.gpu.Get(), std::span(params).first(air.empty() ? 3 : 4), {});
-        }
-        const auto load = [&](Pipeline& program, const std::string& file) {
+                                    descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 0),  // TLAS
+                                    descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 1),  // Cloud shadow
+                                    descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 2),  // Vertices
+                                    descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 3)}; // Indices
+            const auto used = direct ? params.size() : (air.empty() ? 3u : 4u);
+            return signature(*context.gpu.Get(), std::span(params).first(used), {});
+        };
+        if (!root)
+            root = makeRoot(false);
+        const auto load = [&](Pipeline& program, const std::string& file, ID3D12RootSignature* layout = nullptr) {
             if (program)
                 return;
             const Shader shader(dir / file);
             D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
-            desc.pRootSignature = root.Get();
+            desc.pRootSignature = layout ? layout : root.Get();
             desc.CS = shader.code();
             program = build(context, desc, "Create diffuse compute pipeline");
         };
         load(field, air + "diffuse-field.dxil");
-        if (request == DiffuseLight::probes)
-            return DiffuseTechnique::probes;
-        load(filter, "diffuse-filter.dxil");
-        load(step, "diffuse-step.dxil");
-        load(back, "diffuse-return.dxil");
-        load(seed, air + "diffuse-seed.dxil");
-        load(wide, air + "diffuse-wide.dxil");
-        if (request != DiffuseLight::enhanced || !context.raytracing || declined || gap)
-            return DiffuseTechnique::surface;
+        const bool probes = request == DiffuseLight::probes;
+        if (probes)
+            load(snapshot, "diffuse-snapshot.dxil");
+        const auto fallback = probes ? DiffuseTechnique::probes : DiffuseTechnique::surface;
+        if (!probes) {
+            load(filter, "diffuse-filter.dxil");
+            load(step, "diffuse-step.dxil");
+            load(back, "diffuse-return.dxil");
+            load(seed, air + "diffuse-seed.dxil");
+            load(wide, air + "diffuse-wide.dxil");
+        }
+        auto& rejected = ranges.empty() ? declined : declinedCompact;
+        if (!(probes ? probeQuery : request == DiffuseLight::enhanced) || !context.raytracing || rejected || gap)
+            return fallback;
 
-        if (stale) {
+        // A camera move or a scale change may select different triangles. Fall back
+        // until the original selection returns, avoiding synchronous rebuilds each frame.
+        if (hierarchy && !stale && probes && !detail::sameProbeSelection(hierarchy->ranges, ranges))
+            return fallback;
+        if (stale || (hierarchy && !probes && !hierarchy->ranges.empty())) {
             context.wait(std::ranges::max(hierarchy->serials));
             hierarchy.reset();
             stale = false;
         }
         if (!hierarchy) {
-            hierarchy = createHierarchy(context, geometry, scene, firstDynamic);
+            hierarchy = createHierarchy(context, geometry, scene, firstDynamic, ranges);
             if (!hierarchy) {
-                declined = true;
-                return DiffuseTechnique::surface;
+                rejected = true;
+                return fallback;
             }
         }
-        load(trace, air + "diffuse-trace.dxil");
+        if (probes) {
+            if (!fieldRoot)
+                fieldRoot = makeRoot(true);
+            // A snapshot uses only the first two slots, but its PSO must
+            // match the root signature bound for the following dispatch.
+            load(snapshotTrace, "diffuse-snapshot.dxil", fieldRoot.Get());
+            load(fieldTrace, air + "diffuse-field-trace.dxil", fieldRoot.Get());
+        } else
+            load(trace, air + "diffuse-trace.dxil");
         context.wait(hierarchy->serials[hierarchy->cursor]);
-        return DiffuseTechnique::rayTraced;
+        return probes ? DiffuseTechnique::hardwareProbes : DiffuseTechnique::rayTraced;
     }
 
     // `clouds`: what they leave of the sun, or zeros, for programs with a prefix. Else 0.
-    void encode(List& list, ID3D12Resource& data, GpuAddress frame, GpuAddress clouds, unsigned cells, bool coarse,
+    // Return the temporary bytes used by this solve. A reused field needs none.
+    uint64_t encode(List& list, ID3D12Resource& data, GpuAddress frame, GpuAddress clouds, unsigned cells, bool coarse,
                 DiffuseTechnique technique, bool reuse, std::span<const std::uint8_t> masks,
-                std::span<const render::Instance> instances, bool deformed, unsigned probes) {
-        // Probes trace the compute tree. The hierarchy may miss their edits meanwhile.
-        const bool query = technique == DiffuseTechnique::rayTraced;
+                std::span<const render::Instance> instances, bool deformed, unsigned probes, const Geometry& geometry) {
+        const bool query = usesHierarchy(technique);
         if (query) {
             auto& h = *hierarchy;
             h.rays.setMasks(masks);
@@ -145,30 +200,39 @@ class DiffusePass {
                 reuse = false;
         }
         if (reuse && technique == resident)
-            return;
+            return 0;
 
         constexpr auto read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         transition(list, data, read, write);
-        list.SetComputeRootSignature(root.Get());
+        const bool direct = technique == DiffuseTechnique::hardwareProbes;
+        list.SetComputeRootSignature(direct ? fieldRoot.Get() : root.Get());
         list.SetComputeRootConstantBufferView(0, frame);
         list.SetComputeRootUnorderedAccessView(1, data.GetGPUVirtualAddress());
         if (query)
             list.SetComputeRootShaderResourceView(2, hierarchy->rays.address());
         if (clouds)
             list.SetComputeRootShaderResourceView(3, clouds);
+        if (direct) {
+            static_assert(sizeof(render::Vertex) == 64 && offsetof(render::Vertex, position) == 0);
+            list.SetComputeRootShaderResourceView(4, geometry.vbv.BufferLocation);
+            list.SetComputeRootShaderResourceView(5, hierarchy->rays.indexAddress(geometry));
+        }
         if (probes) {
-            list.SetPipelineState(field.Get());
             D3D12_RESOURCE_BARRIER settled{};
             settled.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
             settled.UAV.pResource = &data;
             for (unsigned pass = 0; pass < probes; ++pass) {
                 if (pass)
                     list.ResourceBarrier(1, &settled);
+                list.SetPipelineState(direct ? snapshotTrace.Get() : snapshot.Get());
+                list.Dispatch(cells, 1, 1);
+                list.ResourceBarrier(1, &settled);
+                list.SetPipelineState(query ? fieldTrace.Get() : field.Get());
                 list.Dispatch(cells, 1, 1);
             }
             transition(list, data, write, read);
-            return;
+            return detail::probeSnapshotBytes(cells);
         }
         const auto dispatch = [&](const Pipeline& program) {
             list.SetPipelineState(program.Get());
@@ -192,6 +256,7 @@ class DiffusePass {
         list.ResourceBarrier(1, &barrier);
         dispatch(filter);
         transition(list, data, write, read);
+        return 0;
     }
 
     // A list with encode() never ran.
@@ -206,7 +271,7 @@ class DiffusePass {
         if (!hierarchy)
             return;
         auto& h = *hierarchy;
-        if (technique == DiffuseTechnique::rayTraced) {
+        if (usesHierarchy(technique)) {
             h.serials[h.cursor] = serial;
             h.cursor = (h.cursor + 1) % FRAME_COUNT;
             h.refit = false;

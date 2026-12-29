@@ -80,8 +80,9 @@ const nameOf = values => parts.map(([part, text]) => {
   return text ? (values[part] ? text : '') : values[part];
 }).join('');
 const inAir = ['fog-inject', 'fog-pages-inject', 'fog-temporal', 'fog-integrate', 'fog-sky-ps', 'volume-light', 'volume-light-pages', 'volume-march',
-  'volume-spark-ps', 'volume-spark-ps4', 'diffuse-seed', 'diffuse-wide', 'diffuse-field', 'diffuse-trace', 'ambient-occlusion-traced',
-  'ambient-occlusion-traced4', 'ambient-occlusion-point-rays', 'ambient-occlusion-point-rays4'];
+  'volume-spark-ps', 'volume-spark-ps4', 'diffuse-seed', 'diffuse-wide', 'diffuse-field', 'diffuse-field-trace', 'diffuse-trace', 'ambient-occlusion-traced',
+  'ambient-occlusion-traced4', 'ambient-occlusion-point-rays', 'ambient-occlusion-point-rays4',
+  'ambient-occlusion-point-query', 'ambient-occlusion-point-query4'];
 const configure = (folder, ...options) => {
   const run = spawnSync('cmake', ['-S', join(project, 'cameras'), '-B', folder, ...options], { encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
@@ -139,6 +140,7 @@ test('In a browser the build replaces a program by the one that knows the sky, a
       // Files are copied in this order into one folder, so the last one of a name stays.
       const kept = files => Object.fromEntries(files.map(file => [file.replace('air/', ''), file]));
       const plain = kept(lists.plain), names = Object.keys(plain).sort();
+      assert.deepEqual(names.filter(f => /ambient-occlusion-point-query/.test(f)), [], `${where}: WebGPU stages software contact only`);
       assert.deepEqual(Object.values(plain).filter(f => f.startsWith('air/')), [], `${where}: a game without a sky gets no text of one`);
       assert.deepEqual(kept(lists.rays), plain, `${where}: rays bring nothing`);
       // Cameras that light a surface, light that bounces there, and the fog, fire and smoke that stand in the same air.

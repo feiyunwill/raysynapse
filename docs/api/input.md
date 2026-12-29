@@ -32,8 +32,7 @@ Note: The table of keys with their codes is in `engine/input/keys.hpp`.
 - `inline float engine::input::zoomScale(float now, float usual)` — Multiply a turn by this while the camera is zoomed in, and a thing on the screen passes at the same pace. Both angles are fields of view in radians, measured the same way.
 
 ### `engine::input::Device` — Keep it to talk about one device.
-- `std::uint32_t slot = UINT32_MAX`
-- `std::uint32_t version = 0`
+- `std::uint32_t slot = UINT32_MAX`; `std::uint32_t version = 0`
 - `explicit operator bool() const noexcept`
 
 ### `engine::input::DeviceInfo`
@@ -43,8 +42,7 @@ Note: The table of keys with their codes is in `engine/input/keys.hpp`.
 - `std::uint16_t vendor = 0` — USB numbers, or 0 where they are not known.
 - `std::uint16_t product = 0`
 - `bool rumble = false` — What this one can do.
-- `bool triggerRumble = false`
-- `bool motion = false`
+- `bool triggerRumble = false`; `bool motion = false`
 - `bool wireless = false`
 - `float battery = -1` — From 0 to 1, or -1 where it is not known.
 - `Device id{}` — Set by Devices.
@@ -72,8 +70,7 @@ Note: The table of keys with their codes is in `engine/input/keys.hpp`.
 - `float low = 0` — The heavy and the light motor, from 0 to 1.
 - `float high = 0`
 - `float leftTrigger = 0` — Where DeviceInfo::triggerRumble says that there are motors.
-- `float rightTrigger = 0`
-- `float seconds = .1f`
+- `float rightTrigger = 0`; `float seconds = .1f`
 
 ### `engine::input::Devices` — What is plugged in, and what happened since the last frame.
 - `Devices()` — Without any. Add your own with connect and post.; `explicit Devices(const Window& window)`
@@ -122,16 +119,14 @@ Note: The table of keys with their codes is in `engine/input/keys.hpp`.
 - `bool toggle = false` — One press starts it and the next one ends it. Offer this for everything that is held.
 
 ### `engine::input::Settings` — What a player can tune.
-- `StickShape leftStick`
-- `StickShape rightStick`
+- `StickShape leftStick`; `StickShape rightStick`
 - `bool swapSticks = false`
 - `PressPoints triggers` — Triggers, and sticks used as buttons.
 - `float mouseTurn = .001f` — Radians for each count of the mouse. A full turn is 20 cm at 800 dpi.
 - `float touchTurn = .004f` — Radians for each pixel of a finger, or of a mouse that drags.
 - `glm::vec2 stickTurn{3, 2}` — Radians a second at the edge of the stick, sideways and up.
 - `float lookCurve = 1.5f` — For sticks that turn the camera. 1 is even.
-- `bool invertLookX = false`
-- `bool invertLookY = false`
+- `bool invertLookX = false`; `bool invertLookY = false`
 - `float hold = .4f` — Seconds. A press is a tap up to `tap` and a long press from `hold`.
 - `float tap = .2f`
 - `float doubleTap = .3f` — Longest pause between two taps.
@@ -169,8 +164,7 @@ Note: The table of keys with their codes is in `engine/input/keys.hpp`.
 - `Id action`
 - `Control from` — Which button, key or stick gave way to which. `from` is empty when one is added.
 - `Control to`
-- `Binding before`
-- `Binding after`
+- `Binding before`; `Binding after`
 - `std::vector<Id> others` — Actions of the same set that use the new one already.
 
 ### `engine::input::Actions` — The actions of one player.
@@ -221,9 +215,7 @@ Note: The table of keys with their codes is in `engine/input/keys.hpp`.
 - `float inner = .12f` — Share of the way that does nothing. New pads rest up to 5% off the middle, worn ones more.
 - `float outer = .08f` — Share at the edge that already counts as full.
 - `float curve = 1` — 1 is even. 2 is finer near the middle.
-- `bool invertX = false`
-- `bool invertY = false`
+- `bool invertX = false`; `bool invertY = false`
 
 ### `engine::input::PressPoints` — Where a trigger or a stick used as a button goes down and where it lets go.
-- `float press = .5f`
-- `float release = .375f`
+- `float press = .5f`; `float release = .375f`

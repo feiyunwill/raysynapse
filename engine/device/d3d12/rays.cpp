@@ -59,7 +59,8 @@ void Rays::create(Context& context, const Geometry& geometry, std::span<const Ra
 }
 
 bool Rays::tryCreate(Context& context, const Geometry& geometry, std::span<const RayPolicy> policy,
-                     UINT64 limit, UINT64& peak) {
+                     UINT64 limit, UINT64& peak, std::span<const render::Draw> draws,
+                     std::span<const std::uint32_t> indices) {
     if (!context.raytracing)
         throw std::invalid_argument("DXR 1.1 unavailable");
     if (meshes || !refits.empty())
@@ -73,16 +74,19 @@ bool Rays::tryCreate(Context& context, const Geometry& geometry, std::span<const
         geometry.ibv.SizeInBytes % sizeof(uint32_t))
         throw std::invalid_argument("Invalid DXR geometry buffers");
     const auto vertexCount = static_cast<UINT>(geometry.vbv.SizeInBytes / sizeof(Vertex));
-    const auto indexCount = geometry.ibv.SizeInBytes / sizeof(uint32_t);
+    const bool compact = !indices.empty();
+    if (compact != !draws.empty() || (compact && draws.size() != geometry.draws.size()))
+        throw std::invalid_argument("Invalid DXR replacement draw count or index stream");
+    const auto indexCount = compact ? indices.size() : geometry.ibv.SizeInBytes / sizeof(uint32_t);
     std::vector<Build> builds;
     builds.reserve(geometry.draws.size());
     UINT64 storageBytes = 0, scratchBytes = 0, largest = 0, refitBytes = 0;
     for (UINT index = 0; index < geometry.draws.size(); ++index) {
-        const auto& draw = geometry.draws[index];
+        const auto& draw = compact ? draws[index] : geometry.draws[index];
         const auto& rule = policy[index];
         if (!rule.mask)
             continue;
-        if (rule.hitGroup >= (1U << 24U) || !vertexCount || !draw.indexCount || draw.indexCount % 3 ||
+        if ((compact && rule.refittable) || rule.hitGroup >= (1U << 24U) || !vertexCount || !draw.indexCount || draw.indexCount % 3 ||
             draw.firstIndex >= indexCount || draw.indexCount > indexCount - draw.firstIndex)
             throw std::invalid_argument("Invalid DXR triangle range or hit group");
         auto& build = builds.emplace_back();
@@ -114,7 +118,8 @@ bool Rays::tryCreate(Context& context, const Geometry& geometry, std::span<const
     }
     if (builds.empty())
         throw std::invalid_argument("DXR requires at least one included draw");
-    const auto budget = std::min(scratchBytes, std::max<UINT64>(largest, 32 * 1024 * 1024));
+    // Build in smaller batches while the compact index upload is resident.
+    const auto budget = std::min(scratchBytes, std::max<UINT64>(largest, (compact ? 4 : 32) * 1024 * 1024));
     top.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
     top.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
     top.NumDescs = static_cast<UINT>(builds.size());
@@ -136,14 +141,16 @@ bool Rays::tryCreate(Context& context, const Geometry& geometry, std::span<const
         };
         // The BLAS build staging dies before the TLAS and upload ring are allocated.
         UINT64 construction = 0, live = 0;
-        if (!charge(construction, budget) || !charge(live, size.ResultDataMaxSizeInBytes) ||
+        if (!charge(construction, indices.size_bytes(), D3D12_RESOURCE_FLAG_NONE) ||
+            !charge(construction, budget) || !charge(live, size.ResultDataMaxSizeInBytes) ||
             !charge(live, size.ScratchDataSizeInBytes) ||
             !charge(live, builds.size() * sizeof(descriptors.front()), D3D12_RESOURCE_FLAG_NONE, FRAME_COUNT)) {
             refits.clear();
             return false;
         }
         peak = std::max(construction, live);
-        if (!charge(peak, storageBytes) || !charge(peak, refitBytes)) {
+        if (!charge(peak, indices.size_bytes(), D3D12_RESOURCE_FLAG_NONE) ||
+            !charge(peak, storageBytes) || !charge(peak, refitBytes)) {
             refits.clear();
             return false;
         }
@@ -156,9 +163,25 @@ bool Rays::tryCreate(Context& context, const Geometry& geometry, std::span<const
     auto temporary = context.buffer(budget, SCRATCH, LOCAL, L"DXR mesh staging", UAV);
     const auto allocator = context.allocator();
     const auto list = context.commandList(*allocator.Get());
+    Resource upload;
+    if (compact) {
+        const auto bytes = indices.size_bytes();
+        // The first copy promotes a default buffer from COMMON to COPY_DEST.
+        selectedIndices = context.buffer(bytes, D3D12_RESOURCE_STATE_COMMON, LOCAL, L"DXR selected indices");
+        upload = context.buffer(bytes, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD, L"DXR index upload");
+        {
+            const Mapping map(*upload.Get());
+            std::memcpy(map.data(), indices.data(), bytes);
+        }
+        list->CopyBufferRegion(selectedIndices.Get(), 0, upload.Get(), 0, bytes);
+        transition(*list.Get(), *selectedIndices.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+                   D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
     UINT64 offset = 0;
     descriptors.reserve(builds.size());
-    for (const auto& build : builds) {
+    for (auto& build : builds) {
+        if (compact)
+            build.shape.Triangles.IndexBuffer = indexAddress(geometry) + UINT64(draws[build.draw].firstIndex) * sizeof(uint32_t);
         if (offset + build.temporarySize > budget) {
             orderWrites(*list.Get(), temporary.Get());
             offset = 0;
@@ -181,6 +204,7 @@ bool Rays::tryCreate(Context& context, const Geometry& geometry, std::span<const
     context.diagnostics();
 
     temporary.Reset();
+    upload.Reset();
     sceneTree = context.buffer(size.ResultDataMaxSizeInBytes, TREE, LOCAL, L"DXR scene hierarchy", UAV);
     scratch = context.buffer(size.ScratchDataSizeInBytes, SCRATCH, LOCAL, L"DXR scene staging", UAV);
     return true;

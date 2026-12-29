@@ -6,13 +6,18 @@ struct Coordinates {
     std::array<float, 2> jitterOffset{}, motionScale{};
     bool depthInverted = false;
 };
-// Streamline's pixel jitter is the sample displacement, opposite the projected
+// NormalizedImages takes pixel sample displacement, opposite the projected
 // image displacement. Canonical current-to-previous UV motion already has the
 // normalization requested by sl::Constants::mvecScale. depthInverted means that
 // a nearer point has greater device depth (sl_consts.h:202-204,228-229).
 inline Coordinates coordinates(Size render, const std::array<double, 2>& projectedJitter, Depth depth) {
     return {{float(-projectedJitter[0] * double(render.width)), float(-projectedJitter[1] * double(render.height))},
             {1.f, 1.f}, depth == Depth::reversed};
+}
+// With stable UV motion, Streamline needs the shift of the projected image
+// in render pixels. A sample to the right moves an edge to the left.
+inline std::array<float, 2> streamlineJitter(std::array<float, 2> pixelSample) {
+    return {-pixelSample[0], -pixelSample[1]};
 }
 inline bool unchanged(const logic::ViewState* view, const Settings& settings) {
     return view && view->key && !view->pending && view->settings == settings;
@@ -25,6 +30,12 @@ inline bool fitsRectangle(std::uint64_t imageWidth, std::uint32_t imageHeight,
 }
 inline bool validExposure(float gain, float scale) {
     return std::isfinite(gain) && gain > 0.f && std::isfinite(scale) && scale > 0.f;
+}
+// Input color is already exposed by preExposure while the 1x1 exposure texture holds 1.
+// DLSS normalizes by (color / preExposure) * (exposureTexture * exposureScale), so
+// exposureScale matches preExposure to preserve scene exposure and rescale history.
+inline float exposureScale(float preExposure) {
+    return preExposure;
 }
 
 // This ordering is used by the native Session and a recording fake. Failed

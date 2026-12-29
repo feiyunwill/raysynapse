@@ -24,11 +24,17 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 - `glm::vec3 pointPosition{0, 0, 1}` — Legacy single point/spot light world position in metres.
 - `glm::vec3 pointIntensity{0}` — Linear intensity with inverse-square falloff.
 - `glm::vec3 spotDirection{0, 0, -1}` — Forward cone only. Full intensity inside spotInnerCos, smooth to zero at spotOuterCos.
-- `float spotInnerCos = 1`
-- `float spotOuterCos = -1`
+- `float spotInnerCos = 1`; `float spotOuterCos = -1`
 - `glm::vec3 fogColor{0}` — Homogeneous fog. Linear in-scattered radiance and extinction per world unit. Zero density disables it.
 - `float fogDensity = 0`
 - `std::uint32_t layers = render::lights::EVERY_LAYER` — The draws the directional light reaches, as lights::Light::layers.
+
+### `engine::gpu::VendorUpscaling` — Optional Windows reconstruction programs owned by the consuming game. With Quality::upscale present, DLSS startup must precede the application's first DXGI/D3D call. Malformed fields throw invalid_argument; unavailable files or hardware are reported in upscaling support instead.
+- `std::string projectId` — Stable nonzero UUID; required without an assigned applicationId.
+- `std::string engineVersion`
+- `std::uint32_t applicationId = 0` — Zero selects projectId and engineVersion.
+- `std::filesystem::path nvidiaRuntime` — Absolute folders with upscale-runtime.json.
+- `std::filesystem::path amdRuntime`
 
 ### `engine::gpu::Config`
 - `unsigned width` — Initial drawable size in pixels. In a browser the canvas takes this size, also when a second Pipeline starts on it.
@@ -48,6 +54,7 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 - `bool preferLowPower = false` — Windows adapter preference only.
 - `bool forceUncompressedTextures = false` — Transcode universal UASTC textures to uncompressed RGBA8/sRGB8 even when the device supports block compression. Default false (off means off).
 - `bool repeatable = false` — Pipeline on the web only, for tools that compare frames bit by bit. Compile each program when a frame first needs it, so that no pixel depends on timing. Leave it off in a game: a shader that the graphics driver refuses on the spot takes the graphics card away.
+- `VendorUpscaling vendorUpscaling{}`
 
 ### `engine::gpu::ProgramState` — How the programs that draw the scene came out.
 - `unsigned compiling = 0` — Pipeline::compiling.
@@ -89,8 +96,7 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 - `void capture(const std::filesystem::path& path) const` *(Windows only)*
 
 ### `engine::gpu::RenderTarget` — An offscreen Device or Pipeline view. An optional scene material ID displays this feed as albedo in later views.
-- `unsigned width = 0`
-- `unsigned height = 0`
+- `unsigned width = 0`; `unsigned height = 0`
 - `unsigned material = UINT32_MAX`
 - `glm::vec4 clearHint{.025f, .035f, .05f, 1}` — Optimisation hint for D3D12, like Config::offscreenClear. The default equals Lighting{}.clear.
 
@@ -102,8 +108,7 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 
 ### `engine::gpu::DisplayStats`
 - `unsigned views = 0` — renderTo calls in the last presented frame
-- `size_t quads = 0`
-- `size_t batches = 0`
+- `size_t quads = 0`; `size_t batches = 0`
 
 ### `engine::gpu::Hud` — Draw order is call order. Later quads blend over earlier ones. clear() keeps the allocation, so a host can rebuild the same Hud every frame.
 - `static constexpr size_t capacity = 65536`
@@ -128,10 +133,8 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 - `Picture format = Picture::rgba8`
 
 ### `engine::gpu::PictureRect` — Texels from the first one of a picture, which lies at texture coordinate (0, 0).
-- `unsigned x = 0`
-- `unsigned y = 0`
-- `unsigned width = 0`
-- `unsigned height = 0`
+- `unsigned x = 0`; `unsigned y = 0`
+- `unsigned width = 0`; `unsigned height = 0`
 
 ### `engine::gpu::FrameStats` — Opt-in CPU counters. Device::render(packet) can instead predict a forward pass with record(). record() rejects the packets Device::render refuses on its sampling, wireframe and instance-count checks, then replays render::encodeInstances on the camera's opaque and then transparent pass. It never touches a GPU, allocates or throws.
 - `static constexpr std::uint64_t limit = std::uint64_t(1) << 53` — Every counter stays at or below 2^53, so it converts to double exactly.
@@ -146,8 +149,7 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
   - **`struct Totals`**
   - `std::uint64_t views = 0` — Accepted direct camera views.
   - `std::uint64_t pixels = 0` — Target width × height per view. Not shaded fragments.
-  - `Pass opaque`
-  - `Pass transparent`
+  - `Pass opaque`; `Pass transparent`
   - `std::uint64_t timed = 0` — Completed time() calls.
   - `std::chrono::steady_clock::duration cpu{}` — CPU wall time inside those calls.
 - `template <class Bind, class Emit> static void encode(std::span<const render::Draw> draws, std::span<const unsigned> ids, bool runs, Pass* pass, Bind&& bind, Emit&& emit)` — Backends call this at the actual camera command boundary.

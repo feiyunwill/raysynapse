@@ -28,6 +28,7 @@
 #include "clusters.hpp"
 #include "cluster-layer.hpp"
 #include "culling.hpp"
+#include "scroll.hpp"
 #include "edits.hpp"
 #include "dense-light.hpp"
 #include "behind.hpp"
@@ -1534,6 +1535,23 @@ extern "C" EMSCRIPTEN_KEEPALIVE const char* cullingLog() {
     bakedText = cullShots().describe();
     return bakedText.c_str();
 }
+// Compare cached sun shadows with a full redraw after each change.
+std::unique_ptr<scrollcheck::Check> scrolled;
+scrollcheck::Check& scrollShots() {
+    if (!scrolled)
+        scrolled = std::make_unique<scrollcheck::Check>("/shaders", "/clusters", "/cluster-pages", false);
+    return *scrolled;
+}
+extern "C" EMSCRIPTEN_KEEPALIVE int drawScroll(int shot) try {
+    return scrollShots().draw(std::size_t(shot)) ? 2 : 1;
+} catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return 0;
+}
+extern "C" EMSCRIPTEN_KEEPALIVE const char* scrollLog() {
+    bakedText = scrollShots().describe();
+    return bakedText.c_str();
+}
 // Small changes during play: the same page protocol, and one frame of their cost at a time.
 std::unique_ptr<editcheck::Check> edited;
 editcheck::Check& editShots() {
@@ -2088,6 +2106,9 @@ int main(int argc, char** argv) try {
     const bool clusters = std::ranges::find(args, "--clusters") != args.end();
     const bool clusterLayer = std::ranges::find(args, "--cluster-layer") != args.end();
     const bool culling = std::ranges::find(args, "--culling") != args.end();
+    const bool scroll = std::ranges::find(args, "--scroll") != args.end();
+    const bool firstHalf = scroll && std::ranges::find(args, "--first-half") != args.end();
+    const bool secondHalf = scroll && std::ranges::find(args, "--second-half") != args.end();
     const bool edits = std::ranges::find(args, "--edits") != args.end();
     const bool denseLit = std::ranges::find(args, "--dense-light") != args.end();
     const bool overlay = std::ranges::find(args, "--hud") != args.end();
@@ -2100,12 +2121,12 @@ int main(int argc, char** argv) try {
     if (!reflections)
         throw std::invalid_argument("AMD SSSR comparison builds require --reflections");
 #endif
-    if (args.empty() ||
-        args.size() != 1u + debug + exposure + lobes + coats + scatter + eyes + hair + lobeShade + coatScene + skinScene + eyeScene + hairScene + motionScene + denseScene + occlusion + options + indirect + fog + bloom + temporal + ground + games + receivers +
-                           reflections + vectors + baked + shade + traced + blended + painted + behind + keeps + sky + marks + focus + clusters + clusterLayer + culling + edits + denseLit + overlay + views ||
-        int(exposure) + lobes + coats + scatter + eyes + hair + lobeShade + coatScene + skinScene + eyeScene + hairScene + motionScene + denseScene + occlusion + options + indirect + fog + bloom + temporal + ground + receivers + reflections + vectors + baked + shade + traced + blended + painted + behind + keeps + sky + marks + focus + clusters + clusterLayer + culling + edits + denseLit + overlay + views > 1 || (games && !fog))
+    if (args.empty() || (firstHalf && secondHalf) ||
+        args.size() != 1u + firstHalf + secondHalf + debug + exposure + lobes + coats + scatter + eyes + hair + lobeShade + coatScene + skinScene + eyeScene + hairScene + motionScene + denseScene + occlusion + options + indirect + fog + bloom + temporal + ground + games + receivers +
+                           reflections + vectors + baked + shade + traced + blended + painted + behind + keeps + sky + marks + focus + clusters + clusterLayer + culling + scroll + edits + denseLit + overlay + views ||
+        int(exposure) + lobes + coats + scatter + eyes + hair + lobeShade + coatScene + skinScene + eyeScene + hairScene + motionScene + denseScene + occlusion + options + indirect + fog + bloom + temporal + ground + receivers + reflections + vectors + baked + shade + traced + blended + painted + behind + keeps + sky + marks + focus + clusters + clusterLayer + culling + scroll + edits + denseLit + overlay + views > 1 || (games && !fog))
         throw std::invalid_argument("Usage: kit-check <new directory> [--exposure | --lobes | --coats | --scatter | --eyes | --hair | --lobe-shade | --coat-scene | --skin-scene | --eye-scene | --hair-scene | --motion-scene | --dense-scene | --occlusion | --options | --indirect | --fog [--games] | "
-                                    "--bloom | --temporal | --vectors | --terrain | --receiver | --reflections | --baked | --shade | --rays | --panes | --painted | --behind | --kept | --sky | --marks | --focus | --clusters | --cluster-layer | --culling | --edits | --dense-light | --hud | --views] [--debug]");
+                                    "--bloom | --temporal | --vectors | --terrain | --receiver | --reflections | --baked | --shade | --rays | --panes | --painted | --behind | --kept | --sky | --marks | --focus | --clusters | --cluster-layer | --culling | --scroll [--first-half | --second-half] | --edits | --dense-light | --hud | --views] [--debug]");
     const fs::path out(argv[1]);
     if (coatScene) {
         lobecheck::drawCoatScene(fs::absolute(argv[0]).parent_path(), out, debug);
@@ -2322,6 +2343,26 @@ int main(int argc, char** argv) try {
         }
         std::ofstream(out / "culling.json") << check.describe();
         std::cout << "culling " << check.shots.size() << " shots " << check.pipeline->adapter() << '\n';
+        return 0;
+    }
+    if (scroll) {
+        scrollcheck::Check check(root / "shaders", root / "clusters", root / "cluster-pages", debug);
+        // Keep both sides of each comparison together on runners with a short GPU slot.
+        const auto middle = check.shots.begin() + 2 * (check.shots.size() / 4);
+        if (firstHalf)
+            check.shots.erase(middle, check.shots.end());
+        else if (secondHalf)
+            check.shots.erase(check.shots.begin(), middle);
+        for (std::size_t i = 0; i < check.shots.size(); ++i) {
+            while (check.draw(i)) {
+            }
+            check.pipeline->capture(out / (check.shots[i].name + ".png"));
+        }
+        const auto adapterName = check.pipeline->adapter();
+        if (!firstHalf)
+            check.runMissingShaderCheck();
+        std::ofstream(out / "scroll.json") << check.describe();
+        std::cout << "scroll " << check.shots.size() << " shots " << adapterName << '\n';
         return 0;
     }
     if (edits) {

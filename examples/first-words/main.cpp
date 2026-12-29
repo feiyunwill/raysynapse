@@ -170,6 +170,7 @@ class FirstWords final : public host::Game {
         q.outputPass = q.bloomPyramid = q.focusBlur = q.lobes = true;
         q.scatterBlur = q.ambientOcclusion = !low;
         q.temporalScale = high ? gpu::TemporalScale::native : gpu::TemporalScale::percent67;
+        q.sunPoolMiB = high ? render::shadows::SUN_POOL_MIB : 0;
         q.sunCascades = low ? 2 : 4, q.pageSize = 1024, q.sunDistance = 22;
         q.contactShadows = !low;
         q.rayShadows = high; // On Windows cards that can trace.

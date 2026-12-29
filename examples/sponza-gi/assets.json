@@ -1,0 +1,56 @@
+{
+  "title": "Intel Sample Library, Sponza 2022",
+  "use": "Separate, local benchmark for indirect daylight and contact shadows. No Intel assets in Git.",
+  "credit": "Frank Meinl and Anton Kaplanyan. Sponza Addon Package Crew: Katica Putica, Cristiano Siqueira, Timothy Heath, Justin Prazen, Sebastian Herholz, Bruce Cherniak and Anton Kaplanyan. Reference photography by Katica Putica, Princino.photo, Dubrovnik.",
+  "notices": "CREDITS.md",
+  "inputs": [
+    {
+      "source": "https://www.intel.com/content/www/us/en/developer/topic-technology/graphics-research/samples.html",
+      "download": "https://cdrdv2.intel.com/v1/dl/getContent/830833",
+      "archive": "main_sponza.zip",
+      "sha256": "b8bb853884ab1566b3beb35666bd09882a4e0dc16661e4684e103792cf0229b9",
+      "date": "2026-12-28",
+      "license": "CC BY 4.0. The archive also states personal and educational use and limited commercial use for marketing and print purposes.",
+      "terms": "https://creativecommons.org/licenses/by/4.0/legalcode",
+      "notice": "main_sponza/credits_license.txt",
+      "noticeSha256": "3f981e31f8de04f3754e63d7c259a0a78f71db8f01b5155c58cac52fb79cc2b9",
+      "input": "main_sponza/NewSponza_Main_glTF_003.gltf"
+    },
+    {
+      "source": "https://www.intel.com/content/www/us/en/developer/topic-technology/graphics-research/samples.html",
+      "download": "https://cdrdv2.intel.com/v1/dl/getContent/726650",
+      "archive": "pkg_a_curtains.zip",
+      "sha256": "3ba96e967c8f5ad0a133309cedb342e3563f9cccb42d04e188f55c0f2125bb65",
+      "date": "2026-12-28",
+      "license": "CC BY 4.0. The archive also states personal and educational use and limited commercial use for marketing and print purposes.",
+      "terms": "https://creativecommons.org/licenses/by/4.0/legalcode",
+      "notice": "pkg_a_curtains/credits_license.txt",
+      "noticeSha256": "3f981e31f8de04f3754e63d7c259a0a78f71db8f01b5155c58cac52fb79cc2b9",
+      "input": "pkg_a_curtains/NewSponza_Curtains_glTF.gltf"
+    }
+  ],
+  "outputs": [
+    {
+      "path": "out/sponza/sponza.glb",
+      "generator": "prepare.mjs --max-size 1024",
+      "changes": "Merge glTF layers in world space, drop sample strip, cameras and disabled punctual lights. Limit PNG resolution using filtered mip levels.",
+      "sha256": "864c67166f3d334c0cb20fbae9abcb81dda4b61cc2246ede0b0a0cd65181a85a"
+    },
+    {
+      "path": "out/sponza/sponza.pack",
+      "generator": "engine/animation/model.mjs --no-virtual-geometry",
+      "changes": "Package static draws, mip chains and mesh detail levels for SCENE002.",
+      "sha256": "5d1810c166617478558f191e23ac1a3de46677232b32e1ba8c83f4462ec5b01b"
+    },
+    {
+      "path": "out/sponza/day/",
+      "generator": "sponza-gi",
+      "changes": "Render matched views in daylight with the bulb materials off, optionally retaining them with --lamps. Copy CREDITS.md to every run."
+    },
+    {
+      "path": "temporary test directory",
+      "generator": "prepare.test.mjs",
+      "changes": "Original procedural triangles and striped maps for the import test only."
+    }
+  ]
+}

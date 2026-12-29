@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cctype>
 #include <limits>
+#include <system_error>
 
 #if defined(_WIN32) && (defined(ENGINE_ENABLE_FSR_SIGNED) || defined(ENGINE_ENABLE_STREAMLINE))
 #ifndef NOMINMAX
@@ -242,6 +243,9 @@ Reason RuntimeLease::verify(const Runtime& runtime, std::span<const std::string_
 } catch (const std::filesystem::filesystem_error& error) {
     impl.reset(); diagnostic = "Runtime directory inspection or filename conversion failed";
     return error.code() == std::errc::no_such_file_or_directory ? Reason::filesMissing : Reason::signatureRejected;
+} catch (const std::system_error&) {
+    impl.reset(); diagnostic = "Runtime directory inspection or filename conversion failed";
+    return Reason::signatureRejected;
 } catch (const std::bad_alloc&) {
     impl.reset(); diagnostic = "Runtime verification allocation refused"; return Reason::memoryRefused;
 }

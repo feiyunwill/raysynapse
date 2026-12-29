@@ -142,8 +142,21 @@ int main() try {
         rasterOptions(q).check();
     }
     Effects fx;
-    if (q.diffuseGrid || fx.diffuseLight != DiffuseLight::off || fx.diffuseSamples != 8)
+    if (q.diffuseGrid || q.diffuseTextureMips || fx.diffuseLight != DiffuseLight::off || fx.diffuseSamples != 8 ||
+        fx.probeTracing != ProbeTracing::software)
         throw std::runtime_error("Scene lighting must be opt-in");
+    Quality textured;
+    textured.photometric = true;
+    textured.diffuseTextureMips = true;
+    try {
+        rasterOptions(textured).check();
+        throw std::runtime_error("Accepted textured bounce without a grid");
+    } catch (const std::invalid_argument& error) {
+        if (!std::string_view(error.what()).contains("Quality::diffuseTextureMips"))
+            throw;
+    }
+    textured.diffuseGrid = true;
+    rasterOptions(textured).check();
     fx.diffuseLight = DiffuseLight::automatic;
     for (unsigned scenario = 0; scenario < 3; ++scenario) {
         Quality request;
@@ -167,8 +180,12 @@ int main() try {
             frameOptions(rasterOptions({.photometric = true, .diffuseGrid = true}), fx, false).check();
         }
     }
+    fx.probeTracing = ProbeTracing::preferHardware;
+    frameOptions(rasterOptions({.photometric = true, .diffuseGrid = true}), fx, false).check();
     fx.lightPoints = LightPoints::automatic;
     fx.diffuseLight = DiffuseLight::off;
+    frameOptions(rasterOptions({}), fx, false).check();
+    fx.probeTracing = ProbeTracing::software;
     fx.exposure.mode = ExposureMode::automatic;
     try {
         frameOptions(rasterOptions({}), fx, false).check();

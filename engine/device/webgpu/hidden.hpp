@@ -2,6 +2,7 @@
 // Quality::occlusionCulling on WebGPU: the passes that count what shows of each draw. What they test: ../hidden.hpp.
 // Program: ../shaders/hidden.slang. Mirrors d3d12/hidden.hpp.
 
+#include "asked.hpp"
 #include "compute.hpp"
 #include "scene-pass.hpp"
 #include "../hidden.hpp"
@@ -40,12 +41,6 @@ class HiddenPass {
         programs.add(test, label, load("hidden-test"), tests, "hiddenTest");
         programs.add(start, label, load("hidden-starts"), counts, "hiddenStarts");
         programs.add(draws, label, load("hidden-draws"), writes, "hiddenDraws");
-        const auto small = [&](std::uint64_t bytes, BufferUsage type) {
-            const BufferDescriptor desc{.label = "Occlusion culling", .usage = type | BufferUsage::CopyDst, .size = bytes};
-            return gpu.CreateBuffer(&desc);
-        };
-        frame = small(sizeof(gpu::hidden::Constants), BufferUsage::Uniform);
-        groups = small(12, BufferUsage::Indirect);
         results.create(device);
         eyes.resize(SLOTS);
     }
@@ -53,9 +48,38 @@ class HiddenPass {
     [[nodiscard]] bool arrived() { return programs.arrived(); }
     [[nodiscard]] std::uint64_t bytes() const {
         std::uint64_t sum = 0;
-        for (const auto& buffer : {boxes, commands, bits, starts, expected, objects, args})
-            sum += buffer ? buffer.GetSize() : 0;
+        for (const auto* buffer : {&boxes, &commands, &bits, &starts, &expected, &objects, &args})
+            sum += buffer->size();
         return sum;
+    }
+
+    // Before begin(): whether there is memory for a view that tests so many objects, of a scene with so many Plan::words().
+    // Asks for all of it in one frame, so that the answers come together.
+    [[nodiscard]] Fit reserve(std::size_t tested, unsigned words) {
+        if (denied)
+            return Fit::no;
+        const auto read = begun ? Fit::yes : results.reserve(), lists = read == Fit::no ? read : grow(tested, words), fit = std::max(read, lists);
+        if (fit == Fit::no) {
+            refusal = read == Fit::no ? Refused::readback : Refused::lists;
+            if (!begun) { // Nothing uses the others.
+                denied = true;
+                results.release();
+                for (auto* const buffer : all())
+                    buffer->release(gpu);
+            }
+        }
+        begun |= fit == Fit::yes;
+        if (fit == Fit::yes) // In time, so that a view that finds a few more never waits for it.
+            (void)grow(tested + tested / 3, words + words / 3);
+        return fit;
+    }
+    [[nodiscard]] Refused refused() const { return refusal; } // After a no.
+    // Something changed that may leave more memory.
+    void retry() {
+        for (auto* const buffer : all())
+            buffer->retry();
+        results.retry();
+        denied = false;
     }
 
     // Take what came back since the last frame, also in a frame without a test.
@@ -71,27 +95,10 @@ class HiddenPass {
     void begin(const wgpu::Queue& queue, unsigned slot, gpu::hidden::Plan& plan, const glm::mat4& vp, glm::uvec2 pixels, bool reversed,
                const gpu::pyramid::Seen& seen, const wgpu::Buffer& pyramid) {
         namespace hidden = gpu::hidden;
-        using wgpu::BufferUsage;
         auto& eye = eyes.at(slot);
         plan.expect(eye.shown, guess);
         now = {slot, plan.words()};
         count = unsigned(plan.boxes.size());
-        const auto fit = [&](wgpu::Buffer& at, std::uint64_t bytes, BufferUsage more) {
-            if (at && at.GetSize() >= bytes)
-                return;
-            const wgpu::BufferDescriptor desc{.label = "Occlusion culling", .usage = BufferUsage::Storage | more, .size = (bytes + bytes / 2 + 3) & ~std::uint64_t(3)};
-            gpu.replace(at, gpu.CreateBuffer(&desc));
-            for (auto& each : eyes)
-                each.pyramid = nullptr;
-            counting = nullptr;
-        };
-        fit(boxes, plan.boxes.size() * sizeof(hidden::Box), BufferUsage::CopyDst);
-        fit(commands, std::uint64_t(plan.calls()) * sizeof(hidden::Command), BufferUsage::CopyDst);
-        fit(bits, 4ull * guess.size(), BufferUsage::CopyDst | BufferUsage::CopySrc);
-        fit(starts, 8ull * 2 * now.words, BufferUsage::None);
-        fit(expected, 4ull * plan.places(), BufferUsage::CopyDst | BufferUsage::Vertex);
-        fit(objects, 4ull * plan.places(), BufferUsage::Vertex);
-        fit(args, 20ull * plan.calls(), BufferUsage::Indirect);
         if (!counting) {
             counting = programs.group(counts, {bind(0, frame), bind(3, starts), bind(4, bits)});
             writing = programs.group(writes, {bind(0, frame), bind(3, starts), bind(5, commands), bind(6, objects), bind(7, args)});
@@ -153,11 +160,40 @@ class HiddenPass {
     };
     // The bits of what showed, then the counts. A frame fills as much as it has objects.
     using Results = std::array<unsigned, gpu::hidden::MOST / 32 + 1 + gpu::hidden::COUNTS>;
+    [[nodiscard]] std::array<AskedBuffer*, 9> all() { return {&frame, &groups, &boxes, &commands, &bits, &starts, &expected, &objects, &args}; }
+    // Bring in buffers for so much, with half as much again to spare.
+    Fit grow(std::size_t tested, unsigned words) {
+        namespace hidden = gpu::hidden;
+        using wgpu::BufferUsage;
+        const auto wish = [](AskedBuffer& at, std::uint64_t bytes, BufferUsage more) {
+            return Wish{at, bytes, BufferUsage::Storage | more, (bytes + bytes / 2 + 3) & ~std::uint64_t(3)};
+        };
+        const auto calls = hidden::Plan::calls(tested), places = hidden::Plan::places(tested);
+        const auto fit = fits(gpu, "Occlusion culling",
+            {{frame, sizeof(hidden::Constants), BufferUsage::Uniform | BufferUsage::CopyDst}, {groups, 12, BufferUsage::Indirect | BufferUsage::CopyDst},
+             wish(boxes, tested * sizeof(hidden::Box), BufferUsage::CopyDst), wish(commands, std::uint64_t(calls) * sizeof(hidden::Command), BufferUsage::CopyDst),
+             wish(bits, 4ull * (hidden::PARTS * words + hidden::COUNTS), BufferUsage::CopyDst | BufferUsage::CopySrc), wish(starts, 8ull * 2 * words, BufferUsage::None),
+             wish(expected, 4ull * places, BufferUsage::CopyDst | BufferUsage::Vertex), wish(objects, 4ull * places, BufferUsage::Vertex),
+             wish(args, 20ull * calls, BufferUsage::Indirect)});
+        bool longer = false;
+        if (fit == Fit::yes)
+            for (auto* const buffer : all())
+                longer |= buffer->take(gpu);
+        if (longer) {
+            for (auto& each : eyes)
+                each.pyramid = nullptr;
+            counting = nullptr;
+        }
+        return fit;
+    }
     Device gpu;
     ComputePrograms programs;
     ComputeKind tests, counts, writes;
     wgpu::ComputePipeline test, start, draws;
-    wgpu::Buffer frame, groups, boxes, commands, bits, starts, expected, objects, args;
+    AskedBuffer frame, groups, boxes, commands, bits, starts, expected, objects, args;
+    bool begun = false; // There is memory for the counts and for the first lists.
+    bool denied = false; // Not even for the first ones, until retry().
+    Refused refusal = Refused::lists;
     wgpu::BindGroup counting, writing;
     Readback<Results, View> results;
     std::vector<Eye> eyes;

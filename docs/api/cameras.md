@@ -15,8 +15,7 @@ Headers: `engine/render/camera-rig.hpp`, `engine/render/camera-director.hpp`, `e
 - `inline State engine::camera::within(const glm::mat4& place, State s)` — The same camera beside something that stands or moves in the world, like a door or a ship. It must not scale.
 
 ### `engine::camera::Smooth` — `settle` means the same everywhere: the seconds until 99% of a sudden gap is closed. Zero is rigid. The result is the same at every frame rate, also with uneven frames, because the motion is solved for the length of the frame while the goal moves in a straight line. A goal at a steady speed is followed 0.3 * settle seconds behind.
-- `T value{}`
-- `T speed{}`
+- `T value{}`; `T speed{}`
 - `T goal{}`
 - `bool started = false`
 - `void snap(const T& to)`
@@ -33,8 +32,7 @@ Headers: `engine/render/camera-rig.hpp`, `engine/render/camera-director.hpp`, `e
 
 ### `engine::camera::State` — One camera for one frame.
 - `glm::vec3 eye{0, 2, 6}`
-- `float yaw = 0`
-- `float pitch = 0`
+- `float yaw = 0`; `float pitch = 0`
 - `float roll = 0` — Leans the camera to the right.
 - `Lens lens{}`
 - `float orthoHeight = 0` — A positive height in metres draws without perspective.
@@ -66,8 +64,7 @@ Headers: `engine/render/camera-rig.hpp`, `engine/render/camera-director.hpp`, `e
 - `float settle = .42f` — How the camera trails the subject. Looking around never waits.
 - `float slack = 1.5f` — It never trails further than this, however fast the subject.
 - `float lowest = -1.3f` — Limits of the pitch.
-- `float highest = .14f`
-- `float yaw = 0`
+- `float highest = .14f`; `float yaw = 0`
 - `float pitch = -.35f`
 - `Lens lens{}`
 - `bool walls = true` — Comes closer when something is in the way. See Director::walls.
@@ -78,18 +75,15 @@ Headers: `engine/render/camera-rig.hpp`, `engine/render/camera-director.hpp`, `e
 - `Smooth<glm::vec3> place` — Kept from frame to frame.
 - `Smooth<glm::vec3> aside`
 - `Smooth<float> back` — Metres further back than `distance`.
-- `glm::vec3 goal{0}`
-- `glm::vec3 was{0}`
+- `glm::vec3 goal{0}`; `glm::vec3 was{0}`
 - `float idle = 0`
-- `std::uint64_t seen = 0`
-- `std::uint64_t jumps = 0`
+- `std::uint64_t seen = 0`; `std::uint64_t jumps = 0`
 - `State update(const Subject& subject, glm::vec2 turn, float seconds, std::span<const Body> others = {})` — Once a frame, after the subject has moved. `turn` is the look input of this frame, in radians.
 - `void snap()` — Catches up with the subject at once.
 
 ### `engine::camera::Fly` — Flies freely.
 - `glm::vec3 eye{0, 2, 6}`
-- `float yaw = 0`
-- `float pitch = 0`
+- `float yaw = 0`; `float pitch = 0`
 - `float speed = 5` — Metres per second.
 - `Lens lens{}`
 - `void begin(const State& at)`
@@ -107,8 +101,7 @@ Headers: `engine/render/camera-rig.hpp`, `engine/render/camera-director.hpp`, `e
 - `render::LensBlur blur` — For gpu::Finish::blur. Without a stop and a shutter it draws nothing.
 
 ### `engine::camera::Comfort` — How much the picture may do for effect, from 0 for none to 1.
-- `float shake = 1`
-- `float motionBlur = 1`
+- `float shake = 1`; `float motionBlur = 1`
 - `float focusBlur = 1`
 
 ### `engine::camera::Director` — One owner of the view.
@@ -134,10 +127,8 @@ Headers: `engine/render/camera-rig.hpp`, `engine/render/camera-director.hpp`, `e
 
 ### `engine::camera::Key` — One moment of a shot.
 - `float at = 0` — Seconds since the start of the shot. Every key comes later than the one before.
-- `glm::vec3 eye{0}`
-- `glm::vec3 target{0, 0, -1}`
-- `float roll = 0`
-- `float focal = 35`
+- `glm::vec3 eye{0}`; `glm::vec3 target{0, 0, -1}`
+- `float roll = 0`; `float focal = 35`
 - `float stop = 0` — The f-number. 0 keeps everything sharp.
 - `std::optional<glm::vec3> focus{}` — What is sharp. Without it the target is.
 - `bool rest = false` — The camera comes to rest here. Without it the first and the last key are in motion.

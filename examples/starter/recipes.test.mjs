@@ -881,8 +881,13 @@ class RecipeHarness final : public host::Game {
         } else if (mode == "change-quality-slow-device" && tick == 6) {
             host::preset = host::Preset::high;
             applyQualityPreset(*pipeline, tierControls, problem);
-            if (!problem.empty() || pipeline->rasterStorage().pages != 6 * 1024 * 1024 * 4)
+            const auto bytes = pipeline->rasterStorage().pages;
+            if (!problem.empty() || (bytes != (24u << 20) && bytes != (192u << 20)))
                 throw std::runtime_error("High tier was not selected: " + problem);
+            // Refuse the optional pool even on a large card. Keep High's original six layers.
+            pipeline->selectRaster(pipeline->rasterProfile(), 4, 80, 1024, 320, 191);
+        } else if (mode == "change-quality-slow-device" && tick == 7) {
+            raster::select(*pipeline);
         } else if (mode == "upscaling") {
             if (tick == 2) (void)chooseUpscaling(*pipeline, true);
             if (tick == 20) (void)chooseUpscaling(*pipeline, false);
@@ -990,6 +995,12 @@ class RecipeHarness final : public host::Game {
         } else {
             pipeline->setHud(hud.draw(width, height, time, world->text, false, animation, problem, outStatus));
             observed.draw(*pipeline, view, light, effects, world->stage.policy(), cascades);
+        }
+        if (mode == "change-quality-slow-device" && tick == 6) {
+            const auto stats = pipeline->shadowStats();
+            if (pipeline->rasterStorage().pages != (24u << 20) || !stats.sunCascades || stats.sunTiles ||
+                stats.sunFallback != render::shadows::SunFallback::memory)
+                throw std::runtime_error("High lost the fitted sun after a pool refusal");
         }
         if (mode == "day-and-night" && effects.diffuseLight == gpu::DiffuseLight::shared)
             sharedDaylight = pipeline->diffuseLight() == gpu::DiffuseTechnique::surface;

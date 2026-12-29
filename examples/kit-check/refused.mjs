@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: MIT
+// check.mjs --refused: a browser that has no memory for a buffer of virtual geometry or of occlusion culling. The page
+// takes the place of the browser: each buffer that a shot asks for is refused once, and then it and all after it.
+// A shot draws a scene that stays or one that grows while it runs. The limits:
+//  - the browser reports no error, so nothing ever uses a refused buffer, and every buffer is asked for in an error scope;
+//  - no frame is without a model or shows it coarse: of its blocks of 8 by 8 pixels at most 0.1% differ by more than 16 codes
+//    from the same frame of the simpler versions and from that of a run with enough memory;
+//  - at the end the state of the one or of the other gives the reason, or the last picture is the same byte for byte as with
+//    enough memory. A shot that got its memory later than that goes on with a cut and 64 frames, so that no colour from before
+//    is left, and then it may differ by NOISE. Runs with enough memory differ as well, since the card does not draw the
+//    triangles in the same order each time;
+//  - a run with enough memory can have a fault of its own, such as a hole in a shadow. So one scene, in which a wall goes away
+//    in the last frame, ends beside a picture of every triangle, with the limits of clusters.mjs;
+//  - when the simpler versions draw at the end, no buffer of virtual geometry is left;
+//  - what the shot asks for with enough memory is asked for at most twice as often, not in every frame.
+// After that a run without a refusal has to look like the first one. It has a new pipeline, which asks afresh.
+// Then the device goes while the browser owes an answer. The next frame must fail and nothing may wait for ever.
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { PNG } from 'pngjs';
+
+// Pixels that may differ by one code: twice the most between two of 12 runs with enough memory. None of those had a pixel two
+// codes off, so none may be.
+const NOISE = { 'still-on': 2, 'crowd-on': 4, 'near-on': 0, 'more-on': 4 };
+const REASON = 'too little free memory';
+const CASES = {
+  clusters: [[['still'], ['still-levels'], 'still-on'], [['crowd'], ['crowd-levels'], 'crowd-on'], [['reveal'], ['reveal-levels'], '', 'reveal-full']],
+  culling: [[['plain-walk'], ['plain-walk-off']], [['clusters-walk'], ['clusters-walk-off']], [['drag-walk', 'drag-further'], ['drag-walk-off', 'drag-further-off']]],
+  bodies: [[['near'], ['near-levels'], 'near-on'], [['more'], ['more-levels'], 'more-on']],
+};
+
+// Runs in the page before its own script.
+function hook() {
+  const make = GPUDevice.prototype.createBuffer, destroy = GPUBuffer.prototype.destroy, owned = new WeakMap(), push = GPUDevice.prototype.pushErrorScope, pop = GPUDevice.prototype.popErrorScope, scopes = [];
+  const small = Object.assign(document.createElement('canvas'), { width: 960, height: 540 }).getContext('2d', { willReadFrequently: true });
+  window.asks = [], window.frames = [], window.plan = { from: 0, to: 0 }, window.held = { bytes: 0 };
+  GPUBuffer.prototype.destroy = function () {
+    const { held, size } = owned.get(this) ?? {};
+    if (held) held.bytes -= size;
+    owned.delete(this);
+    return destroy.call(this);
+  };
+  GPUDevice.prototype.pushErrorScope = function (kind) { scopes.push({ kind }); return push.call(this, kind); };
+  GPUDevice.prototype.popErrorScope = function () {
+    const scope = scopes.pop();
+    return pop.call(this).then((error) => error ?? (scope?.refused ? new GPUOutOfMemoryError('Refused by the check') : null));
+  };
+  GPUDevice.prototype.createBuffer = function (desc) {
+    if (!['Virtual geometry', 'Depth bounds', 'Occlusion culling', 'Readback'].includes(desc.label)) return make.call(this, desc);
+    const scope = scopes.findLast((one) => one.kind === 'out-of-memory'), nth = window.asks.length + 1, refused = nth >= window.plan.from && nth <= window.plan.to;
+    window.asks.push({ label: desc.label, size: desc.size, frame: window.frames.length, refused, scoped: Boolean(scope) });
+    if (nth === window.plan.lose) queueMicrotask(() => this.destroy()); // After this frame has asked.
+    if (!refused) {
+      const made = make.call(this, desc);
+      if (desc.label === 'Virtual geometry') owned.set(made, { held: window.held, size: desc.size }), window.held.bytes += desc.size;
+      return made;
+    }
+    if (scope) scope.refused = true;
+    else window.errors.push(`Nobody asks whether there is memory for ${desc.size} bytes of ${desc.label}`);
+    push.call(this, 'validation');
+    const bad = make.call(this, { ...desc, size: 2 ** 40 }); // A use of it is an error, as of one that the browser refused.
+    void pop.call(this);
+    return bad;
+  };
+  // The mean colours of the blocks of a frame, in the task that drew it.
+  window.frameDrawn = (canvas) => {
+    small.drawImage(canvas, 0, 0, 960, 540);
+    const { data } = small.getImageData(0, 0, 960, 540), sums = new Float32Array(120 * 67 * 3);
+    for (let y = 0; y < 536; ++y) for (let x = 0; x < 960; ++x) for (let k = 0; k < 3; ++k) sums[3 * (120 * (y >> 3) + (x >> 3)) + k] += data[4 * (960 * y + x) + k];
+    window.frames.push(sums.map((sum) => sum / 64));
+  };
+  // Draws shots one after the other. `like` names kept runs. A block counts if it differs from all of them.
+  const kept = {};
+  window.run = async (shots, plan, like, keep) => {
+    window.asks = [], window.frames = [], window.plan = plan, window.held = { bytes: 0 };
+    let threw = '';
+    try { for (const shot of shots) await window.draw(shot); } catch (error) { threw = String(error.message).slice(0, 300); }
+    if (keep) kept[keep] = window.frames;
+    const worst = { share: 0, frame: 0 };
+    for (const [i, frame] of window.frames.entries()) {
+      let over = 0;
+      for (let b = 0; b < frame.length; b += 3)
+        over += like.every((name) => [0, 1, 2].some((k) => Math.abs(frame[b + k] - kept[name][i][b + k]) > 16)) ? 1 : 0;
+      const share = (300 * over) / frame.length;
+      if (share > worst.share) Object.assign(worst, { share, frame: i });
+    }
+    const errors = window.errors.splice(0).map((text) => text.slice(0, 200));
+    return { asks: window.asks, count: window.frames.length, worst, threw, errors, held: window.held.bytes };
+  };
+}
+
+function apart(one, other) {
+  const [a, b] = [one, other].map((file) => PNG.sync.read(file).data);
+  let pixels = 0, codes = 0;
+  for (let i = 0; i < a.length; i += 4) {
+    const step = Math.max(...[0, 1, 2].map((k) => Math.abs(a[i + k] - b[i + k])));
+    pixels += step > 0, codes = Math.max(codes, step);
+  }
+  return [pixels, codes];
+}
+
+// The share of the blocks of 8 by 8 pixels that differ by more than 2 codes, and the most that one differs.
+function blocks(one, other) {
+  const [a, b] = [one, other].map((file) => PNG.sync.read(file)), wide = a.width >> 3, high = a.height >> 3, sums = new Float64Array(3 * wide * high);
+  for (let y = 0; y < 8 * high; ++y) for (let x = 0; x < 8 * wide; ++x) for (let k = 0; k < 3; ++k)
+    sums[3 * ((y >> 3) * wide + (x >> 3)) + k] += (a.data[4 * (y * a.width + x) + k] - b.data[4 * (y * a.width + x) + k]) / 64;
+  const each = Array.from({ length: wide * high }, (_, i) => Math.max(...[0, 1, 2].map((k) => Math.abs(sums[3 * i + k]))));
+  return { share: (100 * each.filter((step) => step > 2).length) / each.length, most: Math.max(...each) };
+}
+
+export async function check(serve, players, out, only) {
+  mkdirSync(out);
+  const failures = [];
+  for (const [kind, cases] of Object.entries(CASES).filter(([kind]) => !only || kind === only)) {
+    const { browser, open, close } = await serve(players[kind === 'bodies' ? 1 : 0]);
+    try {
+      for (const [names, simple, further, every] of cases) {
+        let page, shots, settled, reference, levels, frames = 0; // Frames without clusters or without culling so far.
+        const visit = async () => { // After an error the page is of no more use.
+          await page?.close();
+          page = await browser.newPage({ viewport: { width: 960, height: 540 }, deviceScaleFactor: 1 });
+          await page.addInitScript(hook);
+          await open(page, kind === 'bodies' ? '' : `?${kind}`);
+          await page.evaluate(() => window.ready);
+          ({ shots } = JSON.parse(await page.evaluate(() => window.shotLog())));
+          const { picture } = await draw(simple, 0, 0, [], 'simple');
+          if (every) reference = (await draw([every], 0, 0, [])).picture, levels = blocks(picture, reference);
+          frames = 0;
+          const run = await draw(names, 0, 0, ['simple'], 'whole');
+          settled = further && (await draw([further], 0, 0, [])).picture;
+          return run;
+        };
+        const draw = async (of, from, to, like, keep) => {
+          const run = await page.evaluate(([shots, plan, like, keep]) => window.run(shots, plan, like, keep), [of.map((name) => shots.indexOf(name)), { from, to }, like, keep]);
+          const { states } = JSON.parse(await page.evaluate(() => window.shotLog())), before = frames;
+          if (of === names) frames = names.reduce((sum, name) => sum + states[name].without, 0);
+          return { ...run, picture: await page.locator('#view').screenshot(), state: states[of.at(-1)], without: frames - before };
+        };
+        const line = ({ share, most }) => `${share.toFixed(2)}% up to ${most.toFixed(1)}`, near = (last) => {
+          const { share, most } = blocks(last, reference);
+          return share <= Math.min(1, levels.share + .05) && most <= 16;
+        };
+        const title = names.join(' and '), whole = await visit(), technique = whole.state.technique;
+        writeFileSync(join(out, `${names[0]}.png`), whole.picture);
+        if (further) writeFileSync(join(out, `${further}.png`), settled);
+        const scoped = whole.asks.every((one) => one.scoped), count = (asks) => asks.reduce((all, { label, size }) => ({ ...all, [`${label} ${size}`]: (all[`${label} ${size}`] ?? 0) + 1 }), {}), usual = count(whole.asks);
+        console.log(`${title}: ${whole.asks.length} buffers in ${whole.count} frames, the first ${whole.without} without ${technique}, ${whole.worst.share.toFixed(2)}% of the blocks stray from ${simple.at(-1)}`);
+        if (whole.errors.length || whole.threw || !whole.asks.length || !['clusters', 'occlusion'].includes(technique) || whole.state.reason) failures.push(`${title} with enough memory: ${whole.threw} ${whole.errors} ${JSON.stringify(whole.state)}`);
+        // A growing crowd can already be coarse while the browser decides. The same fault after a refusal would then
+        // match its own reference. Check that reference against the independent detail levels in every frame.
+        if (title === 'crowd' && whole.worst.share > .1) failures.push(`${title} with enough memory: frame ${whole.worst.frame} strays from detail levels in ${whole.worst.share.toFixed(2)}% of its blocks`);
+        if (every) console.log(`  beside every triangle ${line(blocks(whole.picture, reference))}, the simpler versions ${line(levels)}`);
+        if (every && !near(whole.picture)) failures.push(`${title} with enough memory strays from every triangle: ${line(blocks(whole.picture, reference))}`);
+        if (!scoped) failures.push(`${title}: nobody asks whether there is memory for ${whole.asks.find((one) => !one.scoped).label}`);
+        for (const all of [false, true]) for (let nth = 1; ; ++nth) {
+          const run = await draw(names, nth, all ? Infinity : nth, ['simple', 'whole']), first = run.asks.find((one) => one.refused);
+          if (!first) break; // The shot asks for no more.
+          const name = `${title}, ${first.label} of ${first.size} bytes in frame ${first.frame}${all ? ' and all after it' : ''}`, wrong = [];
+          const reason = [run.state.reason, run.state.clusters, run.state.culling].filter(Boolean).join('. '), times = count(run.asks.filter((one) => one.refused));
+          let last = run.picture, same = last.equals(whole.picture) && 'the same picture';
+          if (!same && !reason && further && !run.errors.length && !run.threw) {
+            last = (await draw([further], 0, 0, [])).picture;
+            const [pixels, codes] = apart(last, settled);
+            same = pixels <= NOISE[further] && codes <= 1 && `the same picture after a cut but for ${pixels} pixels by ${codes}`;
+          }
+          if (!same && every && near(last)) same = `${line(blocks(last, reference))} beside every triangle`;
+          if (run.threw || run.errors.length) wrong.push(`errors: ${run.threw || run.errors[0]}`);
+          if (run.count !== whole.count) wrong.push(`${run.count} of ${whole.count} frames`);
+          if (run.worst.share > .1) wrong.push(`frame ${run.worst.frame} strays in ${run.worst.share.toFixed(1)}% of its blocks`);
+          if (every && !near(last)) wrong.push(`strays from every triangle: ${line(blocks(last, reference))}`);
+          if (['levels', 'off'].includes(run.state.technique) && run.held) wrong.push(`${run.held} bytes of virtual geometry are left`);
+          if (!reason.includes(REASON) && !(run.state.technique === technique && same)) wrong.push(`no reason: ${JSON.stringify(run.state)}`);
+          const often = Object.entries(times).filter(([what, n]) => n > 2 * Math.max(1, usual[what] ?? 0));
+          if (often.length) wrong.push(`asks again and again: ${JSON.stringify(often)}`);
+          console.log(`  ${wrong.length ? 'WRONG ' : ''}${name}: ${run.state.technique}, ${reason || same || 'no reason'}, ${run.without} frames without, up to ${run.worst.share.toFixed(2)}% stray, ${run.asks.length} asked`);
+          if (wrong.length) {
+            failures.push(`${name}: ${wrong.join('. ')}`);
+            writeFileSync(join(out, `${names[0]}-${nth}${all ? '-all' : ''}.png`), last);
+          }
+          if (run.threw || run.errors.length) await visit();
+        }
+        const again = await draw(names, 0, 0, ['simple', 'whole']);
+        console.log(`  ${title}, with enough memory again: ${again.state.technique}, ${again.state.reason || 'no reason'}, ${again.without} frames without, ${again.asks.length} asked`);
+        if (again.state.technique !== technique || again.state.reason || again.asks.length !== whole.asks.length) failures.push(`${title} with enough memory again: ${JSON.stringify(again.state)}`);
+        for (const lose of [1, Math.ceil(whole.asks.length / 2)]) {
+          const { asks, count: drawn, threw } = await page.evaluate(([shots, plan]) => window.run(shots, plan, []), [names.map((name) => shots.indexOf(name)), { from: 0, to: 0, lose }]);
+          console.log(`  ${title}, lost with ${asks[lose - 1].label} of ${asks[lose - 1].size} bytes in frame ${asks[lose - 1].frame}: ${drawn} frames, ${threw}`);
+          if (!threw || drawn > asks[lose - 1].frame + 10) failures.push(`${title}, a device that is lost with buffer ${lose}: ${drawn} frames, ${threw || 'no error'}`);
+          await visit();
+        }
+        await page.close();
+      }
+    } finally {
+      await close();
+    }
+  }
+  assert.equal(failures.length, 0, `\n${failures.join('\n')}`);
+  console.log('refused: passed');
+}

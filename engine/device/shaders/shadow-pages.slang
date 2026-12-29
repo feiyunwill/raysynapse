@@ -298,12 +298,97 @@ float pageFilter(uint face,Transform transform,float4 clip,float3 geometricNorma
 // The last wide map of shadows::Options::sunReach ends softly at its border. shadows::WIDE_FADE.
 float wideEnd(float value,float beyond,float edge) { return lerp(value,beyond,smoothstep(.9,1.,edge)); }
 
+// Match shadows::detail::SunTiles. The record gives an origin, an extent and the
+// address of a dense rectangle of one-based slots. A zero asks for the next level.
+// The debug view asks for the first resident level. Hair asks for the gap to the nearest blocker.
+float tiledSun(uint source,float3 p,float3 normal,float3 toLight,uint query=0u,float none=1.) {
+    float4 plane=pageColumn(source+8u), x=pageColumn(source+12u), y=pageColumn(source+16u);
+    float4 spans=pageColumn(source+24u);
+    float depth=dot(plane.xyz,p)+plane.w, distance=asfloat(shadowTable[source+6u]);
+    PAGE_PRECISE float2 point=float2(dot(x.xyz,p),dot(y.xyz,p));
+    float2 offset=abs(point-float2(x.w,y.w));
+    float edge=max(offset.x,offset.y);
+    float fade=spans.y<0.?smoothstep(.9*distance,distance,depth):smoothstep(spans.y,1.1*spans.y,edge);
+    if(fade>=1.) return none;
+    float footprint=max(depth*asfloat(shadowTable[source+5u]),0.);
+    uint level=uint(min(4.,ceil(log2(max(1.,footprint/spans.z)))));
+    float pitch=spans.z*float(1u<<level);
+    float blend=level<4u?smoothstep(.9*pitch,pitch,footprint):0.;
+    uint next=level+1u;
+    if(spans.y>0. && depth>.9*distance) {
+        next=5u;
+        blend=smoothstep(.9*distance,distance,depth);
+    }
+    if(depth>=distance) {
+        level=edge>=1.1*spans.x?6u:5u;
+        next=6u;
+        blend=level==5u?smoothstep(spans.x,1.1*spans.x,edge):0.;
+    }
+
+    float cosine=dot(normal,toLight);
+    float divisor=abs(cosine)<1.e-6?(cosine<0?-1.e-6:1.e-6):cosine;
+    float result=none;
+    bool second=false;
+    [loop] for(uint i=level;i<7u;++i) {
+        float texel=i<5u?spans.z*float(1u<<i):(i==5u?1.:2.);
+        PAGE_PRECISE float2 grid=point*(spans.w/texel);
+        uint record=source+28u+5u*i;
+        int2 first=int2(asint(shadowTable[record]),asint(shadowTable[record+1u]));
+        int2 cell=int2(floor(grid))-first;
+        uint nx=shadowTable[record+2u], ny=shadowTable[record+3u];
+        if(uint(cell.x)>=nx || uint(cell.y)>=ny) continue;
+        uint slot=shadowTable[shadowTable[record+4u]+uint(cell.y)*nx+uint(cell.x)];
+        if(slot==0u) continue;
+        if(query==1u) return float(i);
+        float4 z=pageColumn(source+63u+4u*(slot-1u));
+        float derivative=dot(z.xyz,toLight);
+        PAGE_PRECISE float2 slope=float2(-dot(normal,x.xyz),dot(normal,y.xyz))*(derivative/divisor);
+        PAGE_PRECISE float receiver=dot(z.xyz,p)+z.w;
+        float tolerance=max(derivative*max(asfloat(shadowTable[2]),asfloat(shadowTable[source+7u])*texel),receiver*2.e-6);
+        float spread=0.,texels=0.;
+#if PAGE_FILTER!=2
+        texels=1./(derivative*texel);
+        spread=max(1.,frame.filterData.w/frame.filterData.x*texels);
+#endif
+        float2 at=frac(grid);
+        at.y=1.-at.y;
+        float value;
+#if defined(LOBES) && !defined(PAGE_TEST)
+        if(query==2u) {
+            float2 uv=at*float(shadowTable[3])+3.5;
+            float2 part=frac(uv);
+            uint2 base=uint2(floor(uv)-1.);
+            float4 wx=hairWeights(part.x), wy=hairWeights(part.y);
+            value=0.;
+            [loop] for(uint k=0u;k<16u;++k) {
+                uint2 tap=uint2(k&3u,k>>2);
+                float gap=pageDepth(base+tap,slot-1u)-receiver-max(dot(slope*texel,float2(tap)-1.-part),0.);
+                value+=wx[tap.x]*wy[tap.y]*max(gap,0.)/derivative;
+            }
+        } else
+#endif
+        value=pageRead(slot,at,saturate(receiver+tolerance),slope*texel,
+                       (cosine<0.?0.:PAGE_RISE)*derivative*texel,tolerance*.25,spread,texels);
+        result=second?lerp(result,value,blend):value;
+        if(second || blend<=0. || i>=next) break;
+        second=true;
+        i=next-1u;
+    }
+    result=lerp(result,none,fade);
+    uint previous=shadowTable[source+20u];
+    [branch] if(query==0u && previous!=0u)
+        result=lerp(cascadeSun(previous,p,normal,toLight),result,asfloat(shadowTable[source+21u]));
+    return result;
+}
+
 float pageVisibility(uint id,float3 p,float3 geometricNormal,float3 toLight,
                      bool localOnly=false,bool relativeSpot=false,float3 relativePoint=float3(0)) {
     if(frame.reserved[2].x<=0 || frame.filterData.w<0) return 1.;
     uint entry=id==PAGE_SUN?4u:(id==PAGE_POINT?5u:8u+id);
     uint source=shadowTable[entry];
     if(source==0u) return 1.;
+    [branch] if(id==PAGE_SUN && !localOnly && shadowTable[1]==0u)
+        return tiledSun(source,p,geometricNormal,toLight);
 #ifdef SAMPLE_CUTOUTS
     // Set::build always assigns cascades to the sun and a cube to the
     // built-in point. Avoid compiling all three filters for each call.
@@ -439,6 +524,7 @@ float hairPages(uint id,float3 p,float3 n,float3 toLight,float none) {
     if(frame.reserved[2].x<=0 || frame.filterData.w<0) return none;
     uint source=shadowTable[id==PAGE_SUN?4u:(id==PAGE_POINT?5u:8u+id)];
     if(source==0u) return none;
+    if(id==PAGE_SUN && shadowTable[1]==0u) return tiledSun(source,p,n,toLight,2u,none);
     uint kind=shadowTable[source], first=source+12u, stride=shadowTable[7];
     if(kind!=3u) {
         uint face=first;
@@ -497,6 +583,11 @@ float hairPages(uint id,float3 p,float3 n,float3 toLight,float none) {
 float fittedSun(float3 p,float3 geometricNormal,float3 toLight) {
     uint source=shadowTable[4];
     if(frame.reserved[2].x<=0 || frame.filterData.w<0 || source==0u) return 1.;
+    [branch] if(shadowTable[1]==0u) return tiledSun(source,p,geometricNormal,toLight);
+    return cascadeSun(source,p,geometricNormal,toLight);
+}
+
+float cascadeSun(uint source,float3 p,float3 geometricNormal,float3 toLight) {
     float4 plane=pageColumn(source+8u);
     float fade=smoothstep(asfloat(shadowTable[source+5u]),asfloat(shadowTable[source+6u]),dot(plane.xyz,p)+plane.w);
     bool wide=shadowTable[source+4u]>1u; // The last maps reach far around the camera.

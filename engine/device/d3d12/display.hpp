@@ -10,9 +10,11 @@ void viewport(List& list, UINT width, UINT height);
 void checkExtent(UINT width, UINT height);
 
 // An optional flip chain or one offscreen display. Host overlays must release
-// any wrapped image references before resizing. RTV slots start at zero.
+// any wrapped image references before resizing. RTV slots start at zero. The
+// Context passed to create must outlive this display.
 class Display {
   public:
+    ~Display();
     void create(Context& context, HWND window, UINT width, UINT height);
     void resize(Context& context, Descriptors& rtvs, UINT width, UINT height,
                 const D3D12_CLEAR_VALUE* offscreenClear = nullptr);
@@ -36,6 +38,7 @@ class Display {
     Capability probe() noexcept;
 
   private:
+    Context* vendorContext = nullptr; // Context outlives its display.
     ComPtr<IDXGISwapChain3> swap;
     std::array<Resource, FRAME_COUNT> images;
     DXGI_FORMAT format = OUTPUT_FORMAT;

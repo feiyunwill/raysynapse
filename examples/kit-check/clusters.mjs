@@ -47,10 +47,19 @@ export function checkClusters(dir, web) {
     if (ours.share > theirs.share + .05) failures.push(`${name} strays more than detail levels: ${line(ours)}, not ${line(theirs)}`);
   };
   for (const name of ['still', 'far', 'wind', 'moving', 'cutaway', 'smoke', 'skin', 'air', 'cuts', 'reveal', 'stir', 'doors', 'turn']) {
-    const { technique, reason, draws, used, missing, full } = states[name];
+    const { technique, reason, draws, used, missing, full, without } = states[name];
+    // Added before the first run with memory that a browser gives a frame or two later.
+    if (without > (web ? 3 : 0)) failures.push(`${name} waited ${without} frames for its clusters`);
     if (technique !== 'clusters' || reason || draws !== (['reveal', 'stir'].includes(name) ? 96 : 24) || !used || missing || full) failures.push(`${name}: ${JSON.stringify(states[name])}`);
     if (states[`${name}-full`].technique !== 'off') failures.push(`${name}-full: ${JSON.stringify(states[`${name}-full`])}`);
     near(name, `${name}-full`, `${name}-levels`);
+  }
+  // Models and objects that come while the game runs, more than any buffer had room for.
+  {
+    const { technique, reason, draws, used, missing, waiting, full } = states.crowd, apart = compare('crowd', 'crowd-start');
+    console.log(`crowd    ${line(apart)} beside the same crowd from the start, ${draws} draws`);
+    if (technique !== 'clusters' || reason || draws < 8193 || draws !== states['crowd-start'].draws || !used || missing || waiting || full) failures.push(`crowd: ${JSON.stringify(states.crowd)}`);
+    if (apart.share > .1) failures.push(`crowd is not the picture of the same crowd from the start: ${line(apart)}`);
   }
   // The grid of Check::fill, from above.
   for (const how of ['wall', 'cut', 'added']) for (const after of [2, 12]) {

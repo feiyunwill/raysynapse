@@ -74,7 +74,7 @@ struct Player {
     std::vector<std::array<double, 4>> timings;
 
     Player(HWND window, const fs::path& path, bool validate, unsigned count, bool sorted)
-        : ctx(validate), capacity(count), ordered(sorted) {
+        : ctx({.validate = validate}), capacity(count), ordered(sorted) {
         display.create(ctx, window, width, height);
         rtvs.create(*ctx.gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, FRAME_COUNT + 2);
         dsv.create(*ctx.gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1);

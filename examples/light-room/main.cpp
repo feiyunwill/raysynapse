@@ -2,6 +2,7 @@
 // One emissive mesh, no sun, sky, ambient fill or light proxies.
 #include "host/game.hpp"
 #include "host/state.hpp"
+#include <optional>
 
 using namespace engine;
 using Key = host::Key;
@@ -14,6 +15,7 @@ class LightRoom final : public host::Game {
     host::FreeFlight flight;
     std::unique_ptr<gpu::Pipeline> pipeline;
     Light light = Light::automatic;
+    std::optional<gpu::ProbeTracing> probeComparison;
     bool walking = false, bloom = true, held = false;
     bool contact = false; // Traced contact shadows on top of the probes.
     float time = 0;
@@ -23,6 +25,18 @@ class LightRoom final : public host::Game {
                 .ambientOcclusion = true,
                 .bloomPyramid = true, .sunCascades = 4, .sunDistance = 80, .diffuseGrid = true};
     }
+
+    // Both sides of the comparison trace the original sphere. The starter also
+    // supplies simpler levels, which would make the hardware request fall back.
+    struct RoomPolicy : stage::Policy {
+        bool comparing;
+        RoomPolicy(const stage::Policy& of, bool compare) : Policy(of), comparing(compare) {}
+        void configure(unsigned id, const render::Material& material, render::DrawStyle& style) const {
+            Policy::configure(id, material, style);
+            if (comparing)
+                style.levels = {};
+        }
+    };
 
     struct Slider {
         stage::Object object;
@@ -77,6 +91,7 @@ class LightRoom final : public host::Game {
     }
     gpu::Pipeline& renderer() override { return *pipeline; }
     void choose() override {
+        probeComparison.reset();
         light = host::preset == host::Preset::low ? Light::low
                 : host::preset == host::Preset::medium ? Light::shared : Light::automatic;
     }
@@ -87,10 +102,14 @@ class LightRoom final : public host::Game {
     void state(host::StateWriter& out) const override {
         const auto active = pipeline->diffuseLight();
         out.text("diffuseLight", active == gpu::DiffuseTechnique::rayTraced ? "rayTraced"
+                                 : active == gpu::DiffuseTechnique::hardwareProbes ? "hardwareProbes"
                                  : active == gpu::DiffuseTechnique::probes ? "probes"
                                  : active == gpu::DiffuseTechnique::surface ? "surface" : "off");
         out.text("requested", light == Light::automatic ? "automatic" : light == Light::enhanced ? "enhanced"
                               : light == Light::shared ? "shared" : light == Light::probes ? "probes" : light == Light::low ? "low" : "off");
+        out.flag("comparingProbes", probeComparison.has_value());
+        out.text("probeTracing", light != Light::probes ? "off"
+                                 : probeComparison == gpu::ProbeTracing::preferHardware ? "preferHardware" : "software");
         out.flag("tracedContact", pipeline->occlusionTraced());
         out.flag("diffuseLimited", pipeline->diffuseLimited());
         out.number("block", block.phase);
@@ -139,10 +158,19 @@ class LightRoom final : public host::Game {
         if (input.pressed(Key::digit1)) light = Light::off;
         if (input.pressed(Key::digit2)) light = Light::shared;
         if (input.pressed(Key::digit3)) light = Light::automatic;
-        if (input.pressed(Key::digit6)) { // Enhanced, probes, then probes with contact shadows.
+        if (input.pressed(Key::digit6) && input.down(Key::shift)) {
+            if (light != Light::probes)
+                contact = false;
+            light = Light::probes;
+            probeComparison = probeComparison == gpu::ProbeTracing::preferHardware
+                                  ? gpu::ProbeTracing::software : gpu::ProbeTracing::preferHardware;
+        } else if (input.pressed(Key::digit6)) { // Enhanced, probes, then probes with contact shadows.
+            probeComparison.reset();
             contact = light == Light::probes && !contact;
             light = light == Light::enhanced || contact ? Light::probes : Light::enhanced;
         }
+        if (light != Light::probes)
+            probeComparison.reset();
         if (input.pressed(Key::enter)) bloom = !bloom;
         block.update(world.stage, input.pressed(Key::space), seconds);
         emitter.update(world.stage, input.pressed(Key::digit4) || (flick && move.x < -.9f), seconds);
@@ -169,6 +197,7 @@ class LightRoom final : public host::Game {
         const gpu::Lighting lights{.clear = {0, 0, 0, 1}, .ambient = glm::vec3(0), .radiance = glm::vec3(0)};
         gpu::Effects fx;
         fx.diffuseLight = light;
+        fx.probeTracing = probeComparison.value_or(gpu::ProbeTracing::software);
         fx.indirect = light == Light::off ? 0.f : 1.f;
         fx.bounceRadius = fx.reflections = 0;
         fx.ambientOcclusion = {.enabled = light == Light::probes && contact, .quality = gpu::OcclusionQuality::traced};
@@ -177,7 +206,7 @@ class LightRoom final : public host::Game {
             fx.finish = {.bloom = .15f, .bloomFilter = gpu::BloomFilter::pyramid};
         pipeline->resize(w, h);
         (void)world.sync(*pipeline);
-        observed.draw(*pipeline, view, lights, fx, world.stage.policy(), 4);
+        observed.draw(*pipeline, view, lights, fx, RoomPolicy(world.stage.policy(), probeComparison.has_value()), 4);
     }
 };
 

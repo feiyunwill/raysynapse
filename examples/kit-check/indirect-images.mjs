@@ -15,6 +15,7 @@ export async function captureRoom(browser, open, out) {
     for (const [i, name] of names.entries()) {
       const frame = await page.evaluate(id => window.roomDraw(id), i);
       assert.notEqual(frame.technique, 'rayTraced', name + ' cannot use DXR in WebGPU');
+      assert.notEqual(frame.technique, 'hardwareProbes', name + ' cannot use DXR in WebGPU');
       writeFileSync(join(out, name + '.png'), Buffer.from(frame.png, 'base64'));
       log.push(name + ' ' + frame.technique);
     }
@@ -27,15 +28,15 @@ export async function captureRoom(browser, open, out) {
 function readRoom(out) {
   const states = new Map(readFileSync(join(out, 'room.txt'), 'utf8').trim().split(/\r?\n/).map(s => s.split(' ')));
   const automatic = states.get('room-automatic-front');
-  assert.equal(automatic, 'surface', 'Automatic must select shared visibility');
   const enhanced = states.get('room-enhanced-front');
-  assert(['surface', 'rayTraced'].includes(enhanced), 'Missing enhanced technique');
   const read = (name, scale = 1) => {
     const image = PNG.sync.read(readFileSync(join(out, 'room-' + name + '.png')));
     assert.deepEqual([image.width, image.height], [width * scale, height * scale], name + ' dimensions');
     const expected = name.startsWith('off-') || name === 'switch-d' ? 'off' :
       name.startsWith('enhanced-') || name === 'switch-e' ? enhanced : /^(probes|traced)-/.test(name) ? 'probes' : 'surface';
-    assert.equal(states.get('room-' + name), expected, name + ' technique');
+    const actual = states.get('room-' + name);
+    if (name !== 'probes-prefer' || actual !== 'hardwareProbes')
+      assert.equal(actual, expected, name + ' technique');
     return image.data;
   };
   // Measurement::exposed stores the three most significant bytes of a float.
@@ -58,7 +59,7 @@ function readRoom(out) {
     }
     return pixels;
   };
-  return { read, channel, linear, automatic, enhanced };
+  return { read, channel, linear, automatic, enhanced, traversal: states.get('room-probes-prefer') };
 }
 
 function peak(a, b) {
@@ -111,33 +112,125 @@ function checkMerged(channel, reference, check) {
   }
 }
 
+function checkCuts(channel, check) {
+  function floor(name) {
+    const green = channel(name);
+    let sum = 0, peak = 0;
+    for (let y = height / 2 - 8; y < height / 2 + 8; ++y)
+      for (let x = width / 2 - 8; x < width / 2 + 8; ++x) {
+        const value = green(y * width + x);
+        sum += value;
+        peak = Math.max(peak, value);
+      }
+    return { mean: sum / 256, peak };
+  }
+  for (const x of [768, 780]) {
+    const prefix = 'probes-cut-' + x + '-';
+    const shots = [0, 1, 2, 3, 4, 5].map(tick => floor(prefix + tick));
+    assert(shots[0].mean >= .01, prefix + '0 missing light on the starting floor');
+    for (const tick of [1, 2]) {
+      const name = prefix + tick, dark = shots[tick];
+      check(name + ' green mean', dark.mean, 1e-4, shots[0].mean);
+      check(name + ' green peak', dark.peak, 1e-3, shots[0].peak);
+    }
+    // The camera returns at tick 3. Substituting the dark floor must fail by tick 5.
+    const shortfall = shot => Math.max(0, .01 - shot.mean);
+    check(prefix + '5 green shortfall', shortfall(shots[5]), 0, shortfall(shots[2]));
+  }
+}
+
 function checkSlide(read, check) {
   const scale = 6, history = [];
+  const green = (image, cx, cy) => {
+    let sum = 0;
+    for (let y = cy - 8; y < cy + 8; ++y) for (let x = cx - 8; x < cx + 8; ++x)
+      sum += image[4 * (y * width * scale + x) + 1];
+    return sum / 256;
+  };
+  // The stationary back wall. A checkerboard leaves the patch mean almost unchanged.
+  const wallStep = (image, previous, fault = 0) => {
+    const code = (i, offset) => Math.min(255, Math.max(0, image[i] + offset));
+    let sum = 0, count = 0;
+    for (let y = 318; y < 475; ++y) for (let x = previous ? 940 : 941; x < 1290; ++x) {
+      const offset = (x + y) % 2 ? fault : -fault;
+      for (let c = 0; c < 3; ++c) {
+        const i = 4 * (y * width * scale + x) + c;
+        const reference = previous ? previous[i] : code(i - 4, -offset);
+        sum += Math.abs(code(i, offset) - reference);
+        ++count;
+      }
+    }
+    return sum / count;
+  };
+  // Project the front bottom edge of Room::shortBlock. A single bright row
+  // on the newly revealed floor is invisible to the 16 x 16 patch averages.
+  let dashes = 0, darkFaults = 0, tested = 0;
+  const floorEdge = (image, tick) => {
+    const phase = (tick - 5) / 30, theta = 25 * Math.PI / 180;
+    const cx = 1.24 + phase * .52, cz = .64 - phase * 1.65;
+    const focal = 540 / Math.tan(Math.PI / 8), c = Math.cos(theta), s = Math.sin(theta);
+    const project = u => 960 + focal * (cx + u * c + .72 * s) / (8.35 - cz + u * s - .72 * c);
+    const end = Math.floor(project(.52)), distance = 8.35 - cz - .72 / c - cx * s / c;
+    let count = 0, sum = 0, spikes = 0, fault = 0, faultSpikes = 0;
+    for (let x = Math.ceil(project(-.61)); x < end; ++x) {
+      const row = 539.5 + 2 * (focal - (x - 959.5) * s / c) / distance;
+      if (Math.abs(row - Math.round(row)) <= .01) continue; // Ambiguous raster coverage.
+      const i = 4 * (Math.ceil(row) * width * scale + x) + 1;
+      const next = image[i + 4 * width * scale], step = image[i] - next;
+      const injected = Math.min(255, next + 32) - next;
+      sum += Math.max(0, step);
+      fault += injected;
+      if (step > 15) ++spikes;
+      if (injected > 15) ++faultSpikes;
+      // Look behind the edge too. An old block sample can persist for several draws.
+      const stride = 4 * width * scale;
+      for (let j = i + stride; j <= i + 10 * stride; j += stride) {
+        const beside = .5 * (image[j - stride] + image[j + stride]);
+        if (beside - image[j] > 6) ++dashes;
+        if (beside - Math.max(0, beside - 16) > 6) ++darkFaults;
+        ++tested;
+      }
+      ++count;
+    }
+    assert(count > 120, 'Missing block edge at tick ' + tick);
+    check('room traced slide ' + tick + ' floor edge', sum / count, 5, fault / count);
+    check('room traced slide ' + tick + ' floor spikes', spikes / count, .05, faultSpikes / count);
+  };
   for (let tick = 0; tick <= 17; ++tick) {
     const image = read('traced-slide-' + tick, scale);
-    const green = (cx, cy) => {
-      let sum = 0;
-      for (let y = cy - 8; y < cy + 8; ++y) for (let x = cx - 8; x < cx + 8; ++x)
-        sum += image[4 * (y * width * scale + x) + 1];
-      return sum / 256;
-    };
-    history.push({ wall: green(1450, 766), floor: green(1128, 920) });
+    if (tick >= 6) floorEdge(image, tick);
+    // A column on the stationary tall block crosses a depth rounding boundary.
+    // Isolated grain cancels across rows. Rejected history along the column does not.
+    let seam = 0, line = 0;
+    for (let y = 458; y < 710; ++y) {
+      const i = 4 * (y * width * scale + 807);
+      const beside = .5 * (image[i - 4] + image[i + 4]);
+      seam += beside - image[i];
+      line += beside - Math.max(0, image[i] - 16);
+    }
+    check('room traced slide ' + tick + ' tall block seam', Math.abs(seam) / 252, 1, Math.abs(line) / 252);
+    history.push({ wall: green(image, 1450, 766), floor: green(image, 1128, 920) });
+    if (tick === 5)
+      check('room traced slide 5 wall neighbours', wallStep(image, null), .75, wallStep(image, null, 4));
   }
+  check('room traced slide dark dashes', dashes / tested, .05, darkFaults / tested);
   // The wall should change slowly. The floor revealed by the block must brighten enough to fail that limit.
   const control = history[8].floor - history[5].floor;
   for (const tick of [9, 17])
     check('room traced slide wall ' + (tick - 1) + ' to ' + tick,
       Math.abs(history[tick].wall - history[tick - 1].wall), 4, control);
-  const exposed = name => {
-    const image = read(name, scale);
-    let floor = 0;
-    for (let y = 912; y < 928; ++y) for (let x = 1120; x < 1136; ++x)
-      floor += image[4 * (y * width * scale + x) + 1];
-    return floor / 256;
-  };
-  // The host checks where rays started. Catch a dark frame while each slot is in use.
-  for (let i = 0; i < 4; ++i)
-    assert(exposed('traced-path-' + i) > history[5].floor + 4, 'Lost the exposed floor after changing the ray path at frame ' + i);
+  const exposed = name => green(read(name, scale), 1128, 920);
+  // Both slots must retain the lit floor and the stationary sphere's contact shadow.
+  // Losing the previous field for one frame lights the patch directly under the sphere.
+  let path2;
+  for (let i = 0; i < 4; ++i) {
+    const image = read('traced-path-' + i, scale);
+    if (i === 2) path2 = image;
+    if (i === 3)
+      check('room traced path 2 to 3 wall', wallStep(image, path2), 1.75, wallStep(image, path2, 4));
+    assert(green(image, 1128, 920) > history[5].floor + 4, 'Lost the exposed floor after changing the ray path at frame ' + i);
+    assert(2 * green(image, 840, 936) < green(image, 840, 988), 'Lost sphere contact after changing the ray path at frame ' + i);
+  }
   // This patch is lit by indirect light alone. Also require the mode and ray checks in the player.
   for (const method of ['mode', 'strength', 'geometry']) {
     assert(exposed('off-' + method) <= 1, 'Indirect light survived disabling ' + method);
@@ -146,8 +239,58 @@ function checkSlide(read, check) {
   return history;
 }
 
+function share(a, b, codes) {
+  let n = 0;
+  for (let i = 0; i < size; ++i) if (Math.max(...[0, 1, 2].map(c => Math.abs(a[4 * i + c] - b[4 * i + c]))) > codes) ++n;
+  return n / size;
+}
+
+export function checkProbeTraversal(out) {
+  const { read, traversal } = readRoom(out);
+  const reference = read('probes-software'), dark = read('off-front');
+  const control = share(reference, dark, 2);
+  assert(control > .1, 'Probe comparison needs a lit receiver');
+  const repeat = peak(reference, read('probes-repeat'));
+  assert.equal(repeat, 0, 'Identical software probe runs changed by ' + repeat + ' RGB codes');
+  console.log('ok probe repeat, peak', repeat);
+  for (const pose of ['prefer', 'return']) {
+    const diff = share(reference, read('probes-' + pose), 2);
+    assert(diff <= .01, 'Probe traversal ' + pose + ' changed ' + diff + ' of pixels by over two codes');
+    console.log('ok probe traversal', traversal, pose, diff, 'limit', .01, 'negative', control);
+  }
+}
+
+export function checkHouseSky(out) {
+  const { read } = readRoom(out);
+  const dark = new Uint8Array(4 * size);
+  const control = share(read('off-house-sky'), dark, 4);
+  assert(control > .1, 'Closed house needs a visible sky with probes off');
+  for (const mode of ['every', 'points']) {
+    const worst = peak(read('probes-house-sky-' + mode), dark);
+    assert(worst <= 1, mode + ' closed house leaked sky, peak ' + worst);
+    console.log('ok', mode, 'closed house sky peak', worst, 'limit', 1, 'negative', control);
+  }
+}
+
+export function checkPointRepeat(out) {
+  const shot = name => {
+    const image = PNG.sync.read(readFileSync(join(out, 'room-traced-tile' + name + '.png')));
+    assert.deepEqual([image.width, image.height], [3 * width, 3 * height], 'Point tile dimensions');
+    return image.data;
+  };
+  const first = shot('');
+  assert(first.some((v, i) => i % 4 !== 3 && v > 32), 'Unlit point tile control');
+  assert.equal(peak(first, shot('-repeat')), 0, 'Traced light points changed across fresh fields');
+  console.log('ok traced light points repeat with a partial workgroup');
+}
+
 export function checkRoom(out, failures) {
+  checkPointRepeat(out);
+  checkProbeTraversal(out);
+  checkHouseSky(out);
   const { read, channel, linear, automatic, enhanced } = readRoom(out);
+  assert.equal(automatic, 'surface', 'Automatic must select shared visibility');
+  assert(['surface', 'rayTraced'].includes(enhanced), 'Missing enhanced technique');
   const reference = roomSamples(), report = { automatic, enhanced, results: [], motion: {}, observations: {} };
   const dark = linear('off-front'), off = read('off-front');
   const check = (label, value, limit, negative) => {
@@ -157,6 +300,7 @@ export function checkRoom(out, failures) {
     if (!pass) failures.push(label);
   };
   checkMerged(channel, reference, check);
+  checkCuts(channel, check);
   for (const [key, mode] of [['a', 'shared'], ['b', 'automatic'], ['c', 'shared'], ['d', 'off'],
     ['e', 'enhanced'], ['f', 'shared']]) {
     const target = read(mode + '-front');
@@ -275,11 +419,6 @@ export function checkRoom(out, failures) {
   // Light points against a search at every pixel, on the same settled probes.
   for (const samples of [1, 4]) for (const pose of ['front', 'doorway', 'yard']) {
     const every = read(`probes-${samples}x-${pose}-every`), points = read(`probes-${samples}x-${pose}-points`);
-    const share = (a, b, codes) => {
-      let n = 0;
-      for (let i = 0; i < size; ++i) if (Math.max(...[0, 1, 2].map(c => Math.abs(a[4 * i + c] - b[4 * i + c]))) > codes) ++n;
-      return n / size;
-    };
     const dark = read({ front: 'off-front', doorway: 'off-open', yard: 'off-yard' }[pose]);
     const name = `light points ${samples}x ${pose}`;
     console.log(name, 'worst', peak(every, points), 'over 1', share(every, points, 1));

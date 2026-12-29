@@ -73,6 +73,7 @@ export const usage = `./dev [command] [options] [-- player options]        (Powe
   --port N        Port for the browser. Default 8080, 0 picks a free one
   --clean         Build from scratch. Use it after restoring files with old dates
   --pinned        Ignore raysynapse.local.json and use the renderer pinned in raysynapse.json
+  --upscale-runtime DIR With package on Windows, copy only the owner's locked, signed runtime
 
 Windows player options follow --, for example -- --smoke 180 --capture frame.png`;
 
@@ -117,6 +118,7 @@ export function parse(args, platform = process.platform) {
     locale: undefined,
     debug: true,
     disableWebgpu: false,
+    upscaleRuntime: undefined,
     positionals: [],
     extra: split < 0 ? [] : args.slice(split + 1),
   };
@@ -143,6 +145,9 @@ export function parse(args, platform = process.platform) {
     } else if (arg === '--out') {
       out.out = own[++i];
       if (!out.out) throw cliStop('RS-CLI-ARGUMENT', 'Missing value after --out.');
+    } else if (arg === '--upscale-runtime') {
+      out.upscaleRuntime = own[++i];
+      if (!out.upscaleRuntime || out.upscaleRuntime.startsWith('--')) throw cliStop('RS-CLI-ARGUMENT', 'Missing folder after --upscale-runtime.');
     } else if (arg === '--frames') {
       out.frames = parseNumberFlag('--frames', own[++i], 1, 36000, true);
     } else if (arg === '--runs') {
@@ -206,6 +211,8 @@ export function parse(args, platform = process.platform) {
   else if (chosenWeb) out.targets = ['web'];
   else if (out.windows) out.targets = ['windows'];
   else out.targets = platform === 'win32' ? ['windows', 'web'] : ['web'];
+  if (out.upscaleRuntime && (out.command !== 'package' || !out.targets.includes('windows')))
+    throw cliStop('RS-CLI-OPTION', '--upscale-runtime is only for a Windows game package.');
   return out;
 }
 
@@ -318,7 +325,7 @@ async function packageGame(project, options, context) {
         return 1;
       }
       try {
-        const result = target === 'web' ? packageWeb(project, title) : packageWindows(project, title);
+        const result = target === 'web' ? packageWeb(project, title) : packageWindows(project, title, { upscaleRuntime: options.upscaleRuntime });
         made.push([target, result]);
         outputs[target] = {
           folder: resolve(result.folder),

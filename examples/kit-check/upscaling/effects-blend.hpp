@@ -233,7 +233,10 @@ inline void reflectedFrame(EffectFrame& frame, ReflectionFixture fixture) {
     // an asynchronous preparation poll or the repeated warm-up at frame one.
     if (frame.frame > 1 && frame.frame != reflectionFrame) {
         const auto up = frame.pipeline.upscaleState();
-        const bool continuous = up.active == gpu::UpscaleActive::fsr31
+        const bool superResolution = up.active == gpu::UpscaleActive::fsr31 ||
+            up.active == gpu::UpscaleActive::dlss || up.active == gpu::UpscaleActive::fsr4 ||
+            up.active == gpu::UpscaleActive::fsr31Runtime;
+        const bool continuous = superResolution
             ? !up.reset && up.historyFrames > 1 : frame.pipeline.temporalState().historyFrames > 0;
         checkReflection(frame.pipeline.reflectionState(), fixture,
                         fixture == ReflectionFixture::moving && continuous && frame.pipeline.rasterProfile().sceneSamples == 1);

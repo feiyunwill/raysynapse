@@ -150,6 +150,8 @@ This comparison executable is only for the reference run. Use the ordinary build
 
 ## Indirect light
 
+For the [experimental panel path](../../docs/ambient-occlusion.md#try-one-rectangular-light), add `-DRAYSYNAPSE_EXPERIMENTAL_PANEL_GI=ON` to both CMake configurations in fresh build directories. Run the same commands with those players. The slide checks that panel sampling ran, then switches to per-pixel rays and back. The sphere should keep its contact shadow while the floor behind the moving block brightens. Rebuild with the option off for the baseline.
+
 With the builds below, use fresh directories for each capture.
 
 ```sh
@@ -160,7 +162,13 @@ node examples/kit-check/check.mjs --indirect --web out/kit-check-web/player out/
 
 ### Automatic diffuse light
 
+The final four 320 × 180 shots check probe repeatability and traversal. `room-probes-software`, `room-probes-repeat` and `room-probes-prefer` use fresh fields, the same view and 16 warmups. The first two must match exactly in all three colour channels. If they differ, rebuild the grid shaders and check that every probe update reads the same [previous field](../../docs/progress.md#give-every-probe-the-same-previous-light). `room-probes-return` switches back to software in place. In `room.txt` only the third can report `hardwareProbes`, on a supported DXR device. All four must report `probes` on WebGPU. A software fallback can pass image checks but cannot prove acceleration. Check that at most 1% of pixels differ from software by more than two codes in any RGB channel. The disabled control must differ at over 10% of pixels. For a failed comparison inspect the saved images and [geometry limits](../../engine/device/README.md#hardware-traversal-for-probes).
+
 The room sequence slides the short block under a stationary panel at 1920 × 1080. The wall beside the moving block should dim gradually. In `room.json`, `motion["traced-slide"]` records the mean green code of two 16 × 16 patches for ticks 0 through 17. The changes from 8 to 9 and from 16 to 17 must each stay within four codes on the wall. The floor exposed between ticks 5 and 8 must brighten by more than four. After the slide, `room-traced-path-0.png` through `room-traced-path-3.png` hold the pose. Rays start twice at every pixel, then twice at light points on the same view. Both history fields must keep the exposed floor lit. Check `observations["traced-slide"]` for the largest wall step across all 18 frames, including its sign and ending tick. For a failure, compare the adjacent `room-traced-slide-*.png` files, check the selected technique in `room.txt` and rebuild both the player and its shaders before repeating in a fresh directory.
+
+Track the first floor row below the projected front edge on ticks 6–17. The positive green step to the next row must average at most five codes per tick. No more than 5% of columns may exceed 15. Across the next ten rows, at most 5% of samples may sit more than six green codes below the mean of their vertical neighbours. Also check the tall block at x 807, rows 458–709. Its mean red difference from the two adjacent columns must stay within one code at each tick. The checks inject bright floor rows, dark dashes and a dark column. If a column flashes, compare motion depth to the stored history depth on a still frame before adjusting the shadow.
+
+On the stationary back wall, check pixels 940–1289 across and 318–474 down, counting from zero. The mean absolute difference per displayed RGB channel must stay within 0.75 codes between horizontal neighbours at slide tick 5 and 1.75 codes between matching pixels in path frames 2 and 3. Both checks in `room.json` must reject an alternating ±4 code checkerboard added to the measured frame in memory. The saved images stay unchanged.
 
 Before the first room image, the kit draws a non-shadow-casting emitter with two triangles, then 204,800, then two again. The mesh budget must cause `diffuseLimited()` to switch from false to true and back. The shared technique must stay active throughout.
 
@@ -181,9 +189,15 @@ The [sequence](indirect-images.hpp) and [grader](indirect-images.mjs) cover the 
 
 **Specks.** Ten frames after the short block jumps, at most 0.5% of the pixels may be more than a quarter away from the settled light, for `probes` and `traced`.
 
-**Closed house.** `room-probes-house` and `room-traced-house` look into a corner of a house with walls of 10 cm, closed on every side, in sun and sky. At most 1% of the pixels may be brighter than 4 codes. Most of what is left is the sun along a seam.
+**Closed house.** `room-probes-house` and `room-traced-house` look into a corner of a house with walls of 10 cm, closed on every side, in sun and sky. At most 1% of the pixels may be brighter than 4 codes. The remaining bright pixels in the reference run come from the sun along a seam.
+
+Turn off the sun and keep the sky at unit intensity to isolate probe coverage. After 60 draws the brightest RGB channel in `room-probes-house-sky-every` and `room-probes-house-sky-points` must be at most one code. The latter enables shadow pages to exercise light points even at this small size on Windows. The same view with probes off (`room-off-house-sky`) must exceed four codes on more than 10% of pixels. A completely black test run fails.
+
+**Camera cuts between sealed rooms.** Each `room-probes-cut-` run starts with a fresh pipeline in the only lit room. At tick 1 the camera cuts 768 m along X (1024 probe cells) or 780 m for the control. It stays there for tick 2 and returns to the lit room at tick 3. Both runs read probes at every pixel at 320 x 180 with one sample, no jitter and no ambient occlusion. On the central 16 x 16 floor patch, mean exposed green must reach 0.01 at startup and again at tick 5. At both destination ticks the mean must stay at or below 0.0001 and the peak at or below 0.001. Substituting tick 2 for tick 5 must fail the recovery check.
 
 **Disabling probes on a live view.** The slide ends with `room-off-mode`, `room-off-strength` and `room-off-geometry`, each followed by a `room-traced-restart-` shot. The first selects off at full strength. The second keeps probes selected at zero strength. The third excludes all draws from bounce lighting while leaving them visible. The exposed floor must go dark, then light again after each restart. The player also checks that high screen-space contact replaces tracing on each off frame and that probe reads stop immediately. Run the entire sequence without changing the order.
+
+**Repeat a partial group.** The two `room-traced-tile` shots use fresh fields at 960 × 540. The last row of groups spans seven of its eight rows of light points. Require a lit frame and an exact repeat across all three colour channels.
 
 **Rays from light points.** The pair `room-traced-large-` draws the front at 1280 × 720 with [traced contact](../../docs/ambient-occlusion.md#contact-shadows-for-probes), once with a ray at every pixel and once from light points. At most 1% of the pixels may differ by more than 4 codes. The small views must trace at every pixel.
 
@@ -388,7 +402,7 @@ A roof hides a floor, and a hole opens in it. Each pixel of the open picture mus
 
 ## Virtual geometry
 
-`kit-check <new folder> --clusters [--debug]` draws 65 shots of [virtual geometry](../../docs/virtual-geometry.md) from [clusters.hpp](clusters.hpp). `node examples/kit-check/check.mjs --clusters <folder>` compares them. In the browser use `--clusters --web <player folder> <new folder>`. [cluster-models.mjs](cluster-models.mjs) makes the models during the build.
+`kit-check <new folder> --clusters [--debug]` draws the shots of [virtual geometry](../../docs/virtual-geometry.md) from [clusters.hpp](clusters.hpp). `node examples/kit-check/check.mjs --clusters <folder>` compares them. In the browser use `--clusters --web <player folder> <new folder>`. [cluster-models.mjs](cluster-models.mjs) makes the models during the build.
 
 Bumpy rings and crowns of 1,500 leaves stand between two and forty metres away. Drawn from clusters they must look as they do with every triangle: near, far, in the wind, while the camera moves, through a [cutaway](../../docs/cutaways.md), as glass in front of smoke, with a `DrawStyle::cutoffScale` for each object, in the frame in which a wall before 96 of them goes away, while three doors open one after the other, and as the camera comes round from the side in eight frames. At most 1% of the blocks of 8 × 8 pixels may differ by more than 2 of 255 and none by more than 16, and never more blocks than with detail levels. Without shadow pages the state must name what is missing and detail levels must draw.
 
@@ -399,6 +413,16 @@ One scene starts with nothing that has clusters and gets its models later. D3D12
 Two shots make the list of a shadow too short. The 96 models behind the wall ask for fifty times finer detail. In one of them they join later, in the other the wall moves a little soon after the start. The shadow is then drawn without the models that nobody sees, and once more with all of them when the wall goes away. It may get coarser, and no part of it may be missing.
 
 A board with images of 1,024 texels is drawn from its pack, from a file, from a server that only sends whole files and with every read failing. The first three must be the same within 2 codes in all but 0.1% of the pixels. The last must cover as much of the picture, be blurred in at least 1% of it and name the error.
+
+### A browser without the memory
+
+`check.mjs --refused` takes the place of a browser that has no memory for a buffer of virtual geometry or of [occlusion culling](../../docs/culling.md). It counts the buffers that a shot asks for and draws the shot again for each of them. That one is refused, and then that one and all after it. The shots are a scene that stays, one that 9,000 objects and a new model join while it draws, a walk without virtual geometry, a window that somebody drags to a larger size, one body, and 40 more that come while it moves.
+
+```sh
+node examples/kit-check/check.mjs --refused out/kit-check-web/player out/kit-check-web/bodies-player out/refused
+```
+
+Any browser error fails the check. Using a refused buffer causes one. Every frame must show the models as the simpler versions do, and none may be coarser. For the growing crowd the run with enough memory must itself stay close to the detail levels in every frame. At the end `reason` must name the memory, unless the picture is the same as without the refusal. A shot that got its memory after all first cuts and draws 64 frames more, so that no colour from before is left. Only one code of difference is allowed, in at most twice as many pixels as differed between runs with enough memory. A run without a refusal follows, and has to look like the first. No size may be asked for more than twice as often as without one. At the end the device goes twice while an answer is on its way. The next frame must then fail, and nothing may wait for ever.
 
 ### Animated models
 
@@ -423,6 +447,7 @@ The folder for the pictures must be new. `PLAYWRIGHT_PATH` names Playwright when
 - a model that streams is drawn before its images are there. They come last on purpose
 - on Windows a shadow from rays does not follow a new pose in the same frame, or no rays draw
 - on Windows the memory for the first pieces of a body comes in one frame, or a view waits longer for them after a cut
+- a render target that looks from behind and the window beside it do not both draw as above
 - shape keys, a see-through body or missing matrices do not fall back to the same picture, or do not say why
 - with [baked light](../../docs/baked-light.md) any of this goes wrong for bodies on a baked ground, the light of a body stays behind while it walks from a dark room into the open, or outlines, cutaways, lobes, a host shader, one that keeps cloth or looks behind its surface, contact shadows, a mirror or a second view change a body more than they change its triangles
 - joints that are one frame old go unseen. That is the control.

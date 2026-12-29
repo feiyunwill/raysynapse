@@ -61,8 +61,7 @@ Note: Without a stage, `physics.hpp` alone needs only GLM.
 ### `engine::physics::Full`
 
 ### `engine::physics::Body` — A body in one world.
-- `std::uint32_t slot = UINT32_MAX`
-- `std::uint32_t version = 0`
+- `std::uint32_t slot = UINT32_MAX`; `std::uint32_t version = 0`
 - `std::uint32_t owner = 0`
 - `explicit operator bool() const noexcept`
 
@@ -70,8 +69,7 @@ Note: Without a stage, `physics.hpp` alone needs only GLM.
 - `glm::vec3 at{0}`
 - `glm::quat turn{1, 0, 0, 0}`
 - `Motion motion = Motion::moving`
-- `Id layer{}`
-- `Id material{}`
+- `Id layer{}`; `Id material{}`
 - `float mass = 0` — Kilograms. 0 takes the volume and the density of the material.
 - `float inertia = 1` — Factor. With more of it, thin parts of a chain turn less wildly.
 - `glm::vec3 velocity{0}` — Metres a second.
@@ -96,10 +94,8 @@ Note: Without a stage, `physics.hpp` alone needs only GLM.
 ### `engine::physics::Contact` — Two bodies began to touch, hit again while they touched, or came apart, since the last update.
 - `enum class Type : std::uint8_t { began, hit, ended }`
 - `Type type = Type::began`
-- `Body a{}`
-- `Body b{}`
-- `std::uint64_t tagA = 0`
-- `std::uint64_t tagB = 0`
+- `Body a{}`; `Body b{}`
+- `std::uint64_t tagA = 0`; `std::uint64_t tagB = 0`
 - `Id materialA{}` — The rest is for `began` and `hit`.
 - `Id materialB{}`
 - `glm::vec3 at{0}` — Where, and the way from a to b.
@@ -109,10 +105,8 @@ Note: Without a stage, `physics.hpp` alone needs only GLM.
 - `float impulse = 0` — How hard, in newton seconds: 10 kg that stop from 3 m/s make 30.
 
 ### `engine::physics::Visit` — Somebody went into a trigger or left it, since the last update.
-- `Body trigger{}`
-- `Body body{}`
-- `std::uint64_t triggerTag = 0`
-- `std::uint64_t bodyTag = 0`
+- `Body trigger{}`; `Body body{}`
+- `std::uint64_t triggerTag = 0`; `std::uint64_t bodyTag = 0`
 - `bool entered = true`
 
 ### `engine::physics::Moved` — A body that moved since the last update, where it is now.
@@ -140,8 +134,7 @@ Note: Without a stage, `physics.hpp` alone needs only GLM.
 - `std::uint32_t part = 0` — Of a compound, in the order of its list.
 
 ### `engine::physics::Joint`
-- `std::uint32_t slot = UINT32_MAX`
-- `std::uint32_t version = 0`
+- `std::uint32_t slot = UINT32_MAX`; `std::uint32_t version = 0`
 - `std::uint32_t owner = 0`
 - `explicit operator bool() const noexcept`
 
@@ -162,8 +155,7 @@ Note: Without a stage, `physics.hpp` alone needs only GLM.
 - `glm::vec3 at{0}`
 
 ### `engine::physics::Hinge` — A door, a wheel, a lever.
-- `glm::vec3 at{0}`
-- `glm::vec3 axis{0, 1, 0}`
+- `glm::vec3 at{0}`; `glm::vec3 axis{0, 1, 0}`
 - `float lowest = -10` — Radians from where it is now. More than half a turn is no limit.
 - `float highest = 10`
 - `Spring spring{}` — At the limits.
@@ -177,8 +169,7 @@ Note: Without a stage, `physics.hpp` alone needs only GLM.
 - `float friction = 0` — Newtons.
 
 ### `engine::physics::Rope` — Holds two points at a distance.
-- `glm::vec3 a{0}`
-- `glm::vec3 b{0}`
+- `glm::vec3 a{0}`; `glm::vec3 b{0}`
 - `float shortest = 0` — Metres. -1 is as long as it is now.
 - `float longest = -1`
 - `Spring spring{}`
@@ -194,8 +185,7 @@ Note: Without a stage, `physics.hpp` alone needs only GLM.
 - `glm::quat middle{1, 0, 0, 0}`
 
 ### `engine::physics::Stats`
-- `std::uint32_t bodies = 0`
-- `std::uint32_t awake = 0`
+- `std::uint32_t bodies = 0`; `std::uint32_t awake = 0`
 - `std::uint32_t joints = 0`
 - `std::uint32_t touching = 0` — Pairs of bodies.
 - `std::uint32_t steps = 0` — In the last update.
@@ -207,8 +197,7 @@ Note: Without a stage, `physics.hpp` alone needs only GLM.
 - `glm::vec3 eye{0}` — What draw() shows, near the eye.
 - `float distance = 30` — From the eye. Meshes have many lines.
 - `bool shapes = true` — Contacts need watch().
-- `bool contacts = true`
-- `bool joints = true`
+- `bool contacts = true`; `bool joints = true`
 - `enum class Paint : std::uint8_t { state, layer, material }` — What the colour of a body says.
 - `Paint paint = Paint::state`
 - `bool questions = true` — What ray(), through(), sweep() and overlap() asked since the last draw(), up to 512. Needs watch().

@@ -111,14 +111,16 @@ struct Choice {
     unsigned sceneSamples = 1, requestedSamples = 1;
     UpscaleFormatTier formatTier = UpscaleFormatTier::none;
     bool draw = false, history = false, jitter = false, restoreOffProfile = false;
+    bool providerPending = false; // AMD selects its actual provider only when a view context exists.
     TemporalSize temporal = TemporalSize::native;
     std::uint64_t estimatedBytes = 0;
     std::array<Rejection, 4> rejected{};
     unsigned rejectionCount = 0;
 };
 // All-technique support is queried separately and is never mutated by selection.
-// Automatic skips backendUnavailable/notBuilt providers without recording a
-// fallback refusal. Explicit requests retain those reasons; all real failures remain.
+// Automatic skips backendUnavailable/notBuilt providers and unconfigured vendor
+// slots (notPrepared) without recording a fallback refusal. Explicit requests
+// retain those reasons; all real failures remain.
 // No hardware refusal throws. Bad caller enums/dimensions/profile counts throw
 // invalid_argument before producing a choice. Empty output schedules no work.
 [[nodiscard]] Choice choose(const PlanInput& input, const UpscaleSupport& support);

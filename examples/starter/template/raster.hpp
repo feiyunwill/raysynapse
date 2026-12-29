@@ -30,7 +30,7 @@ struct Level {
     // Sun shadows in cascades fitted to the camera, out to `sunDistance` metres. Zero cascades
     // keeps one sun map around the player. Each cascade holds a page of pageSize² × 4 bytes, and
     // a level without cascades keeps the pages at 128 to give the memory back.
-    // See docs/sun-shadows.md in the RaySynapse repository.
+    // High tries the larger tile pool first. See docs/sun-shadows.md.
     unsigned cascades = 0, pageSize = 512;
     float sunDistance = 0;
     // Volumetric fog in froxels of fogTile² pixels and 64 depth slices, lit by the sun through
@@ -80,6 +80,9 @@ inline const Level& level() {
     return levels[unsigned(host::preset)];
 }
 inline bool cascades() { return level().cascades > 0; }
+inline unsigned sunPoolMiB() {
+    return host::preset == host::Preset::high && cascades() ? engine::render::shadows::SUN_POOL_MIB : 0;
+}
 
 // The one sun map serves the levels without cascades.
 inline unsigned sunMap() {
@@ -103,6 +106,7 @@ inline engine::gpu::Quality quality(const engine::materials::Environment& sky) {
     q.sunCascades = level().cascades;
     q.sunDistance = level().sunDistance;
     q.sunReach = level().sunReach;
+    q.sunPoolMiB = sunPoolMiB();
     q.pageSize = level().pageSize;
     q.ambientOcclusion = level().occlusion.enabled;
     q.contactShadows = level().contactShadows;
@@ -194,7 +198,7 @@ inline engine::gpu::Quality prepared(const engine::materials::Environment& sky, 
 inline void select(engine::gpu::Pipeline& pipeline) {
     pipeline.selectViews({level().detail, level().history, level().reflections && pipeline.hasScreenReflections()});
     pipeline.selectRaster(pipeline.rasterProfile(), level().cascades, level().sunDistance, level().pageSize,
-                          level().sunReach);
+                          level().sunReach, sunPoolMiB());
 }
 
 inline engine::gpu::Effects effects() {

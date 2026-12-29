@@ -1,4 +1,5 @@
 #include "transport.hpp"
+#include "../render/sun-tiles.hpp"
 #include "raster-options.hpp"
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
@@ -296,6 +297,11 @@ void Pipeline::prepareMirror(Packet& packet, const ScreenReflections& settings) 
     const bool reduced = packet.temporal.scale == TemporalScale::percent67 ||
                          packet.temporal.scale == TemporalScale::percent50 ||
                          (packet.upscalePrepared && packet.upscale.active == UpscaleActive::fsr31 &&
+                          scene.x <= mirrorCap.x && scene.y <= mirrorCap.y) ||
+                         (packet.upscalePrepared &&
+                          (packet.upscale.active == UpscaleActive::dlss ||
+                           packet.upscale.active == UpscaleActive::fsr31Runtime ||
+                           packet.upscale.active == UpscaleActive::fsr4) &&
                           scene.x <= mirrorCap.x && scene.y <= mirrorCap.y);
     const auto dense = reduced ? scene : detail::mirrorExtent(scene.x, scene.y);
     const auto physical = packet.view.viewProjection;
@@ -343,6 +349,7 @@ void Pipeline::initShadows(const render::Scene& scene, const Quality& quality) {
     bakedLight = quality.bakedLight;
     bakedDraws.begin(scene);
     diffuseMost = quality.diffuseDraws;
+    diffuseTextureMips = quality.diffuseTextureMips && !quality.materialMaps;
     thinVertices = scene.thin.size();
     if (thinVertices) {
         thinRanges.reserve(scene.draws.size());
@@ -377,12 +384,15 @@ void Pipeline::initShadows(const render::Scene& scene, const Quality& quality) {
     automaticPages = quality.tracing == Tracing::automatic;
     pagesSelected = automaticPages;
     shadowSet = std::make_unique<render::shadows::Set>(quality.movingShadows);
+    sunCache = quality.sunCache;
     keepStill = quality.movingShadows;
     directionalRefinement = quality.directionalRefinement;
-    pageCount = quality.shadowPages;
+    pageCount = reservedPageCount = quality.shadowPages;
     pageSize = reservedPageSize = quality.pageSize;
-    if (quality.sunCascades)
+    if (quality.sunCascades) {
         setSunCascades(quality.sunCascades, quality.sunDistance, quality.sunReach);
+        selectPagePool(pageSize, quality.sunPoolMiB);
+    }
     renderer.output().casters.resize(scene.draws.size());
 }
 
@@ -460,8 +470,12 @@ void Pipeline::prepareHidden(Packet& packet, const Effects& effects) {
     plan.begin(cullingRuns ? scene.draws.size() : 0);
     if (!cullingRuns)
         return;
+    const auto slot = packet.target == UINT32_MAX ? 0 : 1 + packet.target;
+    if (cullingViews.size() <= slot)
+        cullingViews.resize(slot + 1);
+    auto& view = cullingViews[slot];
     cullingReason.clear();
-    if (const auto* const wait = cullingWaits())
+    if (const auto* const wait = cullingWaits(slot))
         cullingReason = wait; // For memory, because its programs are there.
     else if (effects.finish.debug == Finish::layers)
         cullingReason = "Finish::layers counts every surface";
@@ -478,10 +492,7 @@ void Pipeline::prepareHidden(Packet& packet, const Effects& effects) {
                 plan.add(id, packet.viewBounds[id], triangles);
         }
     }
-    const auto slot = packet.target == UINT32_MAX ? 0 : 1 + packet.target;
-    if (cullingViews.size() <= slot)
-        cullingViews.resize(slot + 1);
-    auto& view = cullingViews[slot];
+    view.reason = cullingReason;
     view.tested = plan.active();
     if (view.tested && !view.pace.tests(cullingCounts(slot), std::uint64_t(packet.temporal.width) * packet.temporal.height, packet.store && packet.picked.active() ? hidden::COST_BESIDE_CLUSTERS : hidden::COST))
         plan.begin(0);
@@ -583,10 +594,10 @@ void Pipeline::preparePose(Packet& packet, const Effects& effects) {
 
 CullingState Pipeline::occlusionCulling(unsigned target) const {
     CullingState out;
-    out.reason = cullingReason;
-    if (!cullingRuns || !cullingReason.empty())
-        return out;
     const auto slot = target == UINT32_MAX ? 0 : 1 + target;
+    out.reason = cullingRuns && slot < cullingViews.size() ? cullingViews[slot].reason : cullingReason;
+    if (!cullingRuns || !out.reason.empty())
+        return out;
     out.technique = CullingTechnique::occlusion;
     out.bytes = cullingBytes();
     if (slot < cullingViews.size() && cullingViews[slot].tested) {
@@ -600,6 +611,7 @@ void Pipeline::prepareGeometry(Packet& packet, const Effects& effects, bool refl
     using clusters::Worth;
     packet.store = packet.feed = nullptr;
     packet.picked.begin(0, 0);
+    geometryComing = 0;
     geometryCasts = false;
     if (packet.target == UINT32_MAX)
         geometryShadows = {};
@@ -607,7 +619,7 @@ void Pipeline::prepareGeometry(Packet& packet, const Effects& effects, bool refl
         return;
     const auto& scene = renderer.source();
     const auto& meshes = scene.clusters.meshes;
-    clusterStore->follow(scene.clusters, Worth::chooses);
+    clusterStore->follow(scene.clusters);
     if (scene.clusters.empty()) {
         geometryWait = UNDRAWN; // For models that come later. Until then virtualGeometry() says there are none.
         return;
@@ -642,7 +654,7 @@ void Pipeline::prepareGeometry(Packet& packet, const Effects& effects, bool refl
     ready &= !early || geometryBegun();
     const bool coming = wants && !must && !worth.posed && !ready, draws = wants && !coming;
     const bool idle = alone && !draws; // The programs and their buffers can wait for a view that gains from them.
-    if (draws) {
+    if (draws || (coming && clusterStore->fits)) { // Who has to ask for the room asks early.
         std::ranges::sort(posedDraws); // Whoever finds no room then does not change with the camera.
         std::size_t joints = 0;
         const glm::mat4* last = nullptr;
@@ -665,15 +677,14 @@ void Pipeline::prepareGeometry(Packet& packet, const Effects& effects, bool refl
         geometryWait = "Finish::layers counts the detail levels";
     const bool levels = geometryWait;
     if (!alone) { // What detail levels drew into the shadow pages stays there until something in a page changes.
-        const auto absent = std::exchange(geometryAbsent, levels ? UINT32_MAX : clusterStore->missing());
+        const auto absent = std::exchange(geometryAbsent, levels ? UINT32_MAX : clusterStore->missing() + clusterStore->coming());
         geometryStale |= absent > geometryAbsent;
     }
     worth.hurries &= coming;
     // A body that streams would show coarse pieces first at a later change, so it changes at once.
     const bool first = !std::exchange(worth.posed, draws && !levels) && !packet.view.reset && !clusterStore->streams();
     geometryCasts = draws && !levels && !first;
-    const char* const few = Worth::chooses ? FEW : BROWSER;
-    const char* const whole = !wants ? few : coming ? COMING : first ? FEW : nullptr; // Why no body in view draws from clusters.
+    const char* const whole = !wants ? FEW : coming ? COMING : first ? FEW : nullptr; // Why no body in view draws from clusters.
     geometryBodies[slot] = alone || (seen && !must) ? whole : nullptr;
     if (levels)
         return;
@@ -695,7 +706,7 @@ void Pipeline::prepareGeometry(Packet& packet, const Effects& effects, bool refl
             if (choice.mesh == clusters::NONE)
                 keep(choice.refused);
             else if (!clusterStore->has(choice.mesh))
-                keep(!Worth::chooses && meshes[choice.mesh]->body ? BROWSER : "Its clusters found no room");
+                keep(clusterStore->coming() ? clusters::COMING : "Its clusters found no room");
             else if (!draws && clusterStore->data(choice.mesh).body)
                 keep(whole);
         }
@@ -733,20 +744,23 @@ GeometryState Pipeline::virtualGeometry(unsigned target) const {
     const char* wait = !clusterStore ? nullptr : renderer.source().clusters.empty() ? "No model in the scene has clusters" : geometryWait;
     out.technique = clusterStore && !wait ? GeometryTechnique::clusters : GeometryTechnique::levels;
     out.reason = wait ? wait : geometryReason;
-    if (!clusterStore || wait)
+    if (!clusterStore || wait) {
+        out.waiting = geometryComing;
         return out;
+    }
     out.working = geometryBytes();
     out.capacity = clusterStore->poolBytes();
     out.used = clusterStore->used();
     out.missing = clusterStore->missing();
-    out.waiting = clusterStore->waiting();
+    out.waiting = clusterStore->waiting() + clusterStore->coming();
     out.failed = clusterStore->failed();
     if (out.failed)
         out.error = clusterStore->error();
     const auto slot = target == UINT32_MAX ? 0 : 1 + target;
     out.draws = slot < geometryDraws.size() ? geometryDraws[slot] : 0;
     if (slot < geometryKept.size() && geometryKept[slot].draws)
-        out.reason = std::to_string(geometryKept[slot].draws) + (geometryKept[slot].draws == 1 ? " draw" : " draws") + " from triangles: " + geometryKept[slot].why;
+        out.reason = std::to_string(geometryKept[slot].draws) + (geometryKept[slot].draws == 1 ? " draw" : " draws") + " from triangles: " + geometryKept[slot].why +
+                     (geometryReason.empty() ? "" : ". " + geometryReason);
     if (!slot && geometryShadows.draws)
         out.reason += (out.reason.empty() ? "" : ". ") + std::to_string(geometryShadows.draws) +
                       (geometryShadows.draws == 1 ? " shadow" : " shadows") + " from triangles: " + geometryShadows.why;
@@ -803,6 +817,8 @@ void Pipeline::prepareGeometryPages(Packet& packet, const Lighting& light, const
     const auto aim = clusters::aim(clusters::SHADOWS, geometryRoom());
     const detail::Holes holes(packet.instances); // Two draws of one material may differ in DrawStyle::cutoffScale.
     for (auto& change : picked.changes) {
+        if (packet.shadowWords[1] == 0)
+            geometryPages.casters(change, packet.choices);
         // A page that never drew may take a triangle for each texel, and no more than its draws have.
         const auto most = picked.weight(*packet.store, packet.choices, change.draws) +
                           picked.weight(*packet.store, packet.choices, change.movers);
@@ -813,6 +829,14 @@ void Pipeline::prepareGeometryPages(Packet& packet, const Lighting& light, const
         for (auto* ids : {&change.draws, &change.movers})
             picked.add(*packet.store, room, renderer.source(), packet.instances, packet.choices, *ids,
                        [&](unsigned id) { return unsigned(holes(id)); });
+    }
+    if (packet.shadowWords[1] == 0 && !picked.changes.empty()) {
+        // A cached silhouette can last for many frames. Request at most one texel
+        // of error and allow the extra retry for fine shadows if the list fills.
+        for (auto& entry : picked.entries)
+            entry.scale.y = (std::max)(entry.scale.y, entry.scale.z);
+        for (unsigned turn = clusters::SHADOWS; turn < picked.turns(); ++turn)
+            picked.parts[turn].fine = true;
     }
     picked.serial = geometryPages.drew(picked, packet.store->arrivals());
     packet.changes = picked.changes;
@@ -876,8 +900,9 @@ void Pipeline::setShadowPages(const render::shadows::Options& options) {
         throw std::invalid_argument(
             "Automatic shadow pages are internal. Use Tracing::raster and reserve Quality::shadowPages for manual selection");
     preparedOptions.call(detail::Option::Pipeline_setShadowPages);
-    detail::validatePages(pageCount, pageSize, directionalRefinement, options);
-    (void)render::shadows::requirePages(pageCount, options, sources);
+    // A lamp list must fit even when the optional sun pool is released.
+    detail::validatePages(reservedPageCount, reservedPageSize, directionalRefinement, options);
+    (void)render::shadows::requirePages(reservedPageCount, options, sources);
     if (options != shadowOptions) {
         if (batch || preparing)
             throw std::logic_error("Draw or present the window before changing shadow pages");
@@ -936,15 +961,40 @@ bool Pipeline::selectRaster(RasterProfile profile) {
     return true;
 }
 
-void Pipeline::selectRaster(RasterProfile profile, unsigned cascades, float distance, unsigned pageSide, float reach) {
+void Pipeline::selectPagePool(unsigned side, unsigned budgetMiB) {
+    using namespace render::shadows;
+    const auto select = [&](unsigned count, unsigned size, bool optional) {
+        if (count == pageCount && size == pageSize)
+            return true;
+        if (!resizePages(count, size, optional))
+            return false;
+        pageCount = count;
+        pageSize = size;
+        shadowSet->reset();
+        reset();
+        return true;
+    };
+    // Budget the whole replacement while the last usable pool is still live.
+    const bool asked = budgetMiB && sunCache && shadowOptions.sunDistance > 0 && reservedPageCount < TILE_COUNT;
+    const unsigned need = SUN_POOL_MIB * (keepStill ? 2 : 1);
+    const bool room = asked && budgetMiB >= need &&
+                      (pageCount == TILE_COUNT || localMemoryHeadroom().value_or(0) >= (std::uint64_t(need) << 20));
+    const bool granted = room && select(TILE_COUNT, TILE_SIDE, true);
+    if (!granted)
+        select(reservedPageCount, side, false);
+    sunPoolRefused = asked && !granted;
+}
+
+void Pipeline::selectRaster(RasterProfile profile, unsigned cascades, float distance, unsigned pageSide,
+                            float reach, unsigned sunPoolMiB) {
     if (batch || preparing)
         throw std::logic_error("Change the raster profile between frames");
     if (activeRaster != profile && spareRaster != profile)
         throw std::invalid_argument("Pipeline::selectRaster needs a prepared Quality::alternateRaster. Keep the current profile or reserve this one at construction");
-    if (cascades > pageCount || cascades > 4 || !std::isfinite(distance) ||
+    if (cascades > reservedPageCount || cascades > 4 || !std::isfinite(distance) ||
         (cascades ? distance <= 0 : distance != 0))
         throw std::invalid_argument("Pipeline::selectRaster needs enough Quality::shadowPages for 1..4 cascades and positive metres, or both zero");
-    if (reach != 0 && (!cascades || !std::isfinite(reach) || reach <= distance || cascades + render::shadows::WIDE_MAPS > pageCount))
+    if (reach != 0 && (!cascades || !std::isfinite(reach) || reach <= distance || cascades + render::shadows::WIDE_MAPS > reservedPageCount))
         throw std::invalid_argument("Pipeline::selectRaster needs a reach beyond the distance of its cascades and two more of Quality::shadowPages, or zero");
     // Without reserved pages there is nothing to size, so a level that casts no sun may name any size.
     const auto side = pageSide && pageCount ? pageSide : reservedPageSize;
@@ -952,12 +1002,7 @@ void Pipeline::selectRaster(RasterProfile profile, unsigned cascades, float dist
         throw std::invalid_argument("Pipeline::selectRaster needs a supported pageSide within Quality::pageSize. Use zero for the reserved size");
     if (shadowSet) {
         setSunCascades(cascades, distance, reach);
-        if (pageSize != side) {
-            resizePages(side);
-            pageSize = side;
-            shadowSet->reset();
-            reset();
-        }
+        selectPagePool(side, sunPoolMiB);
     }
     (void)selectRaster(profile);
 }
@@ -1245,6 +1290,9 @@ void Pipeline::endBatch() {
             views[i]->renderer.reset();
             if (views[i]->history.upscale) views[i]->history.upscale->skipped = true;
         }
+#ifndef __EMSCRIPTEN__
+    finishVendorFrame();
+#endif
 }
 
 void Pipeline::setHud(const Hud& hud) {
@@ -1340,12 +1388,29 @@ void Pipeline::prepareShadows(Packet& packet, const Lighting& light, const Effec
     const auto readers = packet.mirror.index != UINT32_MAX ? render::shadows::Readers::anywhere
                          : effects.fog.enabled() || packet.weather.misty ? render::shadows::Readers::view
                                                                                  : render::shadows::Readers::surfaces;
+    const unsigned viewId = target == UINT32_MAX ? 0u : target + 1;
+    const clusters::Store* dependencies = nullptr;
+    using render::shadows::SunFallback;
+    const bool supported = selected.cache && !selected.allPages && !selected.refineDirectional &&
+                           !camera.orthographic() && viewId < 0x3fff &&
+                           std::ranges::none_of(selected.directionalDivisions, [](unsigned n) { return n > 1; });
+    const auto reason = !sunCache ? SunFallback::disabled
+                      : sunPoolRefused ? SunFallback::memory
+                      : !supported ? SunFallback::unsupported
+                      : pageCount <= 16 ? SunFallback::capacity : SunFallback::none;
+    bool tiled = reason == SunFallback::none && selected.directional && selected.sunDistance > camera.nearClip;
+    if (tiled && packet.store) {
+        packet.store->trackTiles();
+        if (shadowSet->words().size() > 1 && shadowSet->words()[1] == 0)
+            dependencies = packet.store;
+    }
     if (packet.store) {
-        if (std::exchange(geometryStale, false))
+        if (std::exchange(geometryStale, false) && !tiled)
             for (unsigned slot = 0; slot < pageCount; ++slot)
                 shadowSet->redraw(slot);
         const auto finished = geometryFinished(target == UINT32_MAX ? 0 : 1 + target);
-        for (const auto slot : geometryPages.again(finished, clusters::aim(clusters::SHADOWS, geometryRoom()), packet.store->arrivals(), packet.store->quiet()))
+        for (const auto slot : geometryPages.again(finished, clusters::aim(clusters::SHADOWS, geometryRoom()),
+                                                    packet.store->arrivals(), packet.store->quiet(), dependencies))
             shadowSet->redraw(slot);
     }
     if (!active) {
@@ -1354,10 +1419,28 @@ void Pipeline::prepareShadows(Packet& packet, const Lighting& light, const Effec
         packet.changes = {};
         return;
     }
-    shadowSet->build(pageCount, pageSize, selected, *shadowScene,
-                     packet.instances, packet.casters, sources, light.direction, light.pointPosition,
-                     effects.center, effects.extent, packet.view, &camera,
-                     target == UINT32_MAX ? 0u : target + 1, readers);
+    if (tiled) {
+        const auto detail = [&](unsigned id) -> std::uint64_t {
+            if (!packet.store || !packet.store->has(packet.choices[id].mesh))
+                return 0;
+            const auto& choice = packet.choices[id];
+            return (std::uint64_t(choice.mesh + 1) << 32) | std::bit_cast<unsigned>(choice.texels);
+        };
+        tiled = render::shadows::detail::SunTiles::build(*shadowSet, pageCount, pageSize, selected, *shadowScene,
+                                                        packet.instances, packet.casters, light.direction, packet.view, camera,
+                                                        viewId, sources, detail, light.pointPosition, readers);
+    }
+    if (!tiled) {
+        if (render::shadows::detail::ScrollAccess::forceFullRedrawForTest())
+            for (unsigned slot = 0; slot < pageCount; ++slot)
+                shadowSet->redraw(slot);
+        shadowSet->build(pageCount, pageSize, selected, *shadowScene,
+                         packet.instances, packet.casters, sources, light.direction, light.pointPosition,
+                         effects.center, effects.extent, packet.view, &camera,
+                         viewId, readers);
+        if (selected.directional && selected.sunDistance > 0)
+            render::shadows::detail::SunTiles::fellBack(*shadowSet, reason);
+    }
     packet.shadowWords = shadowSet->words();
     packet.changes = shadowSet->updates();
 }
@@ -1542,7 +1625,7 @@ void Pipeline::setLights(std::span<const render::lights::Light> lights, render::
     if (options == selection && std::ranges::equal(sources, lights))
         return;
     if (shadowSet)
-        (void)render::shadows::requirePages(pageCount, shadowOptions, lights);
+        (void)render::shadows::requirePages(reservedPageCount, shadowOptions, lights);
     sources.assign(lights.begin(), lights.end());
     selection = options;
     layeredLamps = std::ranges::any_of(lights, [](const auto& source) {
@@ -1633,6 +1716,8 @@ void Pipeline::checkProfile(const render::ViewInput& input, const Lighting& ligh
     detail::frameOptions(preparedOptions, effects, bool(shadowOptions.directional)).check();
     if (effects.diffuseLight < DiffuseLight::off || effects.diffuseLight > DiffuseLight::probes)
         throw std::invalid_argument("Unknown Effects::diffuseLight technique");
+    if (effects.probeTracing != ProbeTracing::software && effects.probeTracing != ProbeTracing::preferHardware)
+        throw std::invalid_argument("Unknown Effects::probeTracing value");
     if (effects.lightPoints != LightPoints::automatic && effects.lightPoints != LightPoints::everyPixel)
         throw std::invalid_argument("Unknown Effects::lightPoints value");
     if (effects.diffuseSamples != 4 && effects.diffuseSamples != 8 && effects.diffuseSamples != 16)
@@ -2171,7 +2256,8 @@ bool sharpens(const Finish& finish) noexcept {
     return finish.sharpen > 0 && finish.debug == 0;
 }
 bool finishEnabled(const Finish& finish) noexcept {
-    return finish.filmic || finish.temperature != 0.f || finish.contrast != 1.f ||
+    return finish.filmic || finish.luminanceShoulder || finish.temperature != 0.f ||
+           finish.contrast != 1.f ||
            finish.saturation != 1.f || finish.bloom != 0.f || finish.debug != 0 || finish.defocus > 0 || finish.shutter > 0;
 }
 Constants constants(const render::FramePacket<1>& packet, const Lighting& lighting, const Effects& effects,
@@ -2204,7 +2290,7 @@ Constants constants(const render::FramePacket<1>& packet, const Lighting& lighti
             lighting.clear,
             view.jitter,
             {},
-            {f.filmic ? 1.f : 0.f, f.temperature, f.contrast, f.saturation},
+            {f.luminanceShoulder ? 2.f : f.filmic ? 1.f : 0.f, f.temperature, f.contrast, f.saturation},
             // The pyramid runs in the output pass. The resolve then adds no glow of its own.
             {pyramidBloom(f) ? 0.f : f.bloom, float(f.debug), finishMode, temporalFlags},
             {lighting.fogColor, lighting.fogDensity},

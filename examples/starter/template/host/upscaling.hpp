@@ -12,6 +12,7 @@ inline constexpr std::array modes{"Off", "Native anti-aliasing", "Quality", "Bal
 inline constexpr std::array techniques{"Automatic", "NVIDIA DLSS", "AMD runtime", "Built-in FSR", "Temporal reconstruction"};
 // Only choices shipped in this player belong here. Their visibility still comes from support.
 inline constexpr std::array menuTechniques{engine::gpu::UpscaleTechnique::automatic,
+    engine::gpu::UpscaleTechnique::dlss, engine::gpu::UpscaleTechnique::fsrRuntime,
     engine::gpu::UpscaleTechnique::fsr, engine::gpu::UpscaleTechnique::temporal};
 inline bool offered(engine::gpu::UpscaleTechnique choice, const engine::gpu::UpscaleSupport& support) {
     using enum engine::gpu::UpscaleTechnique;
@@ -23,8 +24,12 @@ inline bool offered(engine::gpu::UpscaleTechnique choice, const engine::gpu::Ups
     case fsr: entry = &support.fsr; break;
     case temporal: entry = &support.temporal; break;
     }
-    return entry && entry->reason != engine::gpu::UpscaleReason::backendUnavailable &&
-           entry->reason != engine::gpu::UpscaleReason::notBuilt;
+    if (!entry || entry->reason == engine::gpu::UpscaleReason::backendUnavailable ||
+        entry->reason == engine::gpu::UpscaleReason::notBuilt)
+        return false;
+    if ((choice == dlss || choice == fsrRuntime) && entry->reason == engine::gpu::UpscaleReason::notPrepared)
+        return false;
+    return true;
 }
 inline unsigned techniqueMask(const engine::gpu::UpscaleSupport& support,
                               std::span<const engine::gpu::UpscaleTechnique> choices = menuTechniques) {

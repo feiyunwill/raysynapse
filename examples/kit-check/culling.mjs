@@ -5,6 +5,8 @@
 //  - the state names what runs, and what is in the way without it;
 //  - it leaves out at least a quarter of what it tests on the walk, or the pictures prove nothing;
 //  - each moment shows a picture of its own.
+// Added before the first run with memory that a browser gives a frame or two later: a view is without the test for at most
+// three frames when it begins, and for at most three while its window grows in every frame.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -27,7 +29,8 @@ export function checkCulling(dir) {
   let before;
   for (const [on, off] of equal) {
     const { count, most } = apart(on, off), state = states[on];
-    console.log(`${on.padEnd(18)} ${count} pixels differ up to ${most}, ${state.hidden} of ${state.tested} hidden, ${state.triangles} triangles`);
+    console.log(`${on.padEnd(18)} ${count} pixels differ up to ${most}, ${state.hidden} of ${state.tested} hidden, ${state.triangles} triangles, ${state.without} frames without`);
+    if (state.without > (on.endsWith('-walk') || on === 'drag-further' ? 3 : 0)) failures.push(`${on} did not test in ${state.without} frames`);
     if (count) failures.push(`${on} is not the picture without it: ${count} pixels up to ${most}`);
     if (state.technique !== 'occlusion' || state.reason || !state.bytes) failures.push(`${on}: ${JSON.stringify(state)}`);
     // A view that gains little rests between two tests, and then its picture proves nothing. The larger hidden::COST.

@@ -40,8 +40,7 @@ Note: Low-level track/morph asset structs (`Binding`, `Influence`, `Track`) rema
 - `float speech = 1`
 
 ### `engine::animation::GazeRange` — How far an eye turns for a target so many radians to the side.
-- `float most = glm::radians(35.f)`
-- `float turn = glm::radians(35.f)`
+- `float most = glm::radians(35.f)`; `float turn = glm::radians(35.f)`
 
 ### `engine::animation::FaceNotes` — What a model file says about its face.
 - `std::vector<Expression> expressions`
@@ -139,11 +138,9 @@ Note: Low-level track/morph asset structs (`Binding`, `Influence`, `Track`) rema
 - `glm::vec2 at{0}`
 
 ### `engine::animation::graph::State` — A state plays one clip, or a blend space when samples is not empty. Name a second one in y for a 2D space. Samples share one normalized phase, so clips of different lengths stay in step.
-- `std::string name{}`
-- `std::string clip{}`
+- `std::string name{}`; `std::string clip{}`
 - `std::vector<Sample> samples{}`
-- `std::string x{}`
-- `std::string y{}`
+- `std::string x{}`; `std::string y{}`
 - `bool loop = true`
 - `float speed = 1` — Playback rate. Negative plays backward.
 - `std::string speedScale{}` — Optional number parameter multiplied into speed each update.
@@ -183,10 +180,8 @@ Note: Low-level track/morph asset structs (`Binding`, `Influence`, `Track`) rema
 - `std::string name{}`
 
 ### `engine::animation::graph::Limb` — Two-bone IK on three joints that form a chain, such as thigh, shin and foot.
-- `std::string name{}`
-- `std::string upper{}`
-- `std::string middle{}`
-- `std::string end{}`
+- `std::string name{}`; `std::string upper{}`
+- `std::string middle{}`; `std::string end{}`
 
 ### `engine::animation::graph::Look` — Turn a chain toward a point, root first. forward is the aiming axis in the last joint's space. limits holds one maximum turn in radians for every joint, or one value for all.
 - `std::string name{}`
@@ -204,8 +199,7 @@ Note: Low-level track/morph asset structs (`Binding`, `Influence`, `Track`) rema
 
 ### `engine::animation::Event` — A fired marker. name borrows from the Graph.
 - `std::string_view name`
-- `int layer = 0`
-- `int state = 0`
+- `int layer = 0`; `int state = 0`
 - `int clip = 0`
 - `float weight = 0` — Weight of the state in its layer times the weight of the samples with this marker.
 - `double time = 0` — Seconds into the clip, the sample with the largest weight in a blend space.

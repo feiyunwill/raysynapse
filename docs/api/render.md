@@ -36,8 +36,7 @@ Note: Low-level pass encoding (`Renderer`, `DrawQueue`, `Visibility`, `Lod`, `We
 - `inline glm::vec3 engine::render::corneaShape(std::span<const Vertex> vertices, std::span<const std::uint32_t> indices, const MaterialLobes& eye)` — Fits the part of the mesh whose texture coordinates lie in the iris (iris and irisCentre of `eye`) with a round dome. Throws std::invalid_argument where that part is no round dome, or the texture does not show it from the front: the iris would then not stay in place behind the cornea.
 
 ### `engine::render::Ray`
-- `glm::vec3 origin`
-- `glm::vec3 direction`
+- `glm::vec3 origin`; `glm::vec3 direction`
 - `float distance`
 
 ### `engine::render::Perspective`
@@ -79,8 +78,7 @@ Note: Low-level pass encoding (`Renderer`, `DrawQueue`, `Visibility`, `Lod`, `We
 - `float normalScale = 1` — Tangent-space normal map strength in [0, 8].
 - `float cutoff = 0` — Alpha-test threshold in [0, 1]. Zero disables cutout.
 - `int albedo = -1` — Scene texture indices; -1 means no map.
-- `int normal = -1`
-- `int orm = -1`
+- `int normal = -1`; `int orm = -1`
 - `bool blend = false` — Alpha-blended transparent surface (casts no shadow).
 - `bool doubleSided = false` — Disable back-face culling.
 - `bool wireframe = false` — Forward Device only; Pipeline rejects wireframe.
@@ -111,27 +109,22 @@ Note: Low-level pass encoding (`Renderer`, `DrawQueue`, `Visibility`, `Lod`, `We
 - `std::uint64_t shot = 0` — The shot this frame belongs to, from camera::Director or a counter of your own. While it stays the same the renderer does not guess a cut from movement.
 
 ### `engine::render::Vertex`
-- `glm::vec3 position`
-- `glm::vec3 normal`
+- `glm::vec3 position`; `glm::vec3 normal`
 - `glm::vec2 uv`
-- `glm::vec4 tangent`
-- `glm::vec4 color`
+- `glm::vec4 tangent`; `glm::vec4 color`
 
 ### `engine::render::ThinFeature` — Optional separate stream. Each active axis stores the outward unit vector and full width in mesh units.
-- `glm::vec4 across{}`
-- `glm::vec4 secondary{}`
+- `glm::vec4 across{}`; `glm::vec4 secondary{}`
 
 ### `engine::render::Node`
 - `std::string name`
 - `int parent = -1` — parents precede children
-- `glm::mat4 local{1}`
-- `glm::mat4 world{1}`
+- `glm::mat4 local{1}`; `glm::mat4 world{1}`
 - `bool visible = true`
 
 ### `engine::render::Draw`
 - `std::uint32_t node` — indices address global vertex array
-- `std::uint32_t material`
-- `std::uint32_t firstIndex`
+- `std::uint32_t material`; `std::uint32_t firstIndex`
 - `std::uint32_t indexCount`
 - `glm::vec3 minimum` — local bounds
 - `glm::vec3 maximum`
@@ -143,14 +136,12 @@ Note: Low-level pass encoding (`Renderer`, `DrawQueue`, `Visibility`, `Lod`, `We
 - `float error`
 
 ### `engine::render::MeshLevel` — The same after loading: triangles in Scene::indices.
-- `std::uint32_t firstIndex`
-- `std::uint32_t indexCount`
+- `std::uint32_t firstIndex`; `std::uint32_t indexCount`
 - `float error`
 
 ### `engine::render::FinerLevels` — The first mip levels of an image that a .pages file keeps. A Stage reads them when a view needs them.
 - `std::uint32_t width = 0` — Of the whole image.
-- `std::uint32_t height = 0`
-- `std::uint32_t levels = 0`
+- `std::uint32_t height = 0`; `std::uint32_t levels = 0`
 - `Format format = Format::rgba8`
 - `std::shared_ptr<clusters::Source> source`
 - `std::vector<clusters::Away> away` — Level 0 first.
@@ -159,11 +150,11 @@ Note: Low-level pass encoding (`Renderer`, `DrawQueue`, `Visibility`, `Lod`, `We
 ### `engine::render::TextureSource` — An immutable, complete mip chain. Fill the entire destination or throw.
 - `virtual std::size_t size() const noexcept = 0`
 - `virtual void read(std::span<std::uint8_t> destination) const = 0`
+- `virtual std::span<const std::uint8_t> lastTexel() const noexcept` — Optional resident 1x1 mip of a full rgba8 or srgb8 chain. Four encoded bytes, valid for the lifetime of the source.
 
 ### `engine::render::Texture`
 - `std::string name`
-- `std::uint32_t width`
-- `std::uint32_t height`
+- `std::uint32_t width`; `std::uint32_t height`
 - `std::uint32_t levels`
 - `Format format`
 - `std::vector<std::uint8_t> bytes` — tightly packed mip chain
@@ -206,8 +197,7 @@ Note: Low-level pass encoding (`Renderer`, `DrawQueue`, `Visibility`, `Lod`, `We
 
 ### `engine::render::SceneEdit` — What the caller appended to a scene, or rewrote in place, since a device last saw it.
   - **`struct Range`**
-  - `std::uint32_t first = 0`
-  - `std::uint32_t count = 0`
+  - `std::uint32_t first = 0`; `std::uint32_t count = 0`
 - `std::span<const Range> vertices` — Appended or rewritten elements.
 - `std::span<const Range> indices`
 - `std::span<const std::uint32_t> textures` — Appended or replaced images. Each index once.
@@ -215,10 +205,8 @@ Note: Low-level pass encoding (`Renderer`, `DrawQueue`, `Visibility`, `Lod`, `We
 - `bool levelsOnly = false` — Nothing changed but `textures`, and those show the same as before with more or fewer mip levels. A device then keeps everything that does not depend on them.
 
 ### `engine::render::CompressionSupport` — Device compressed texture capability set reported by D3D12 or WebGPU. Both D3D12 (BC7_UNORM_SRGB) and WebGPU (texture-compression-{bc,astc,etc2}) guarantee sRGB format variants whenever the corresponding base feature is enabled.
-- `bool bc = false`
-- `bool astc = false`
-- `bool etc2 = false`
-- `bool forceUncompressed = false`
+- `bool bc = false`; `bool astc = false`
+- `bool etc2 = false`; `bool forceUncompressed = false`
 
 ### `engine::render::MeshBuilder` — The token protects against foreign and expired handles even when builders reuse memory.
 - `using MaterialId = Handle<Material>`
@@ -242,24 +230,17 @@ Note: Low-level pass encoding (`Renderer`, `DrawQueue`, `Visibility`, `Lod`, `We
 - `std::size_t draw`
 - `std::uint32_t triangle` — relative to the draw
 - `float distance` — from Ray::origin
-- `glm::vec3 position`
-- `glm::vec3 normal`
+- `glm::vec3 position`; `glm::vec3 normal`
 - `glm::vec3 barycentric`
 - `glm::vec2 uv`
 
 ### `engine::render::StaticRange`
-- `std::uint32_t firstNode`
-- `std::uint32_t nodeCount`
-- `std::uint32_t firstDraw`
-- `std::uint32_t drawCount`
-- `std::uint32_t firstVertex`
-- `std::uint32_t vertexCount`
-- `std::uint32_t firstIndex`
-- `std::uint32_t indexCount`
-- `std::uint32_t firstMaterial`
-- `std::uint32_t materialCount`
-- `std::uint32_t firstTexture`
-- `std::uint32_t textureCount`
+- `std::uint32_t firstNode`; `std::uint32_t nodeCount`
+- `std::uint32_t firstDraw`; `std::uint32_t drawCount`
+- `std::uint32_t firstVertex`; `std::uint32_t vertexCount`
+- `std::uint32_t firstIndex`; `std::uint32_t indexCount`
+- `std::uint32_t firstMaterial`; `std::uint32_t materialCount`
+- `std::uint32_t firstTexture`; `std::uint32_t textureCount`
 
 ### `engine::render::SkinWeights` — Up to eight joint influences per vertex. Zero weights need no valid joint. Positive weights must reference a joint of the same actor and sum to 1 within 1e-3.
 - `std::array<std::uint32_t, 8> joints{}`
@@ -277,14 +258,12 @@ Note: Low-level pass encoding (`Renderer`, `DrawQueue`, `Visibility`, `Lod`, `We
 - `float weights[8]`
 
 ### `engine::render::SkinProfile` — Per-dispatch constants shared by DXIL, WGSL and the CPU reference.
-- `std::uint32_t count{}`
-- `std::uint32_t joints{}`
+- `std::uint32_t count{}`; `std::uint32_t joints{}`
 - `std::uint32_t motion{}` — 1 packs motion. A device adds 2 to read its last output.
 - `std::uint32_t first{}` — First vertex of this dispatch, from the start of the tail.
 
 ### `engine::render::SkinRun` — Neighbouring vertices to pose, from the start of the tail.
-- `std::uint32_t first{}`
-- `std::uint32_t count{}`
+- `std::uint32_t first{}`; `std::uint32_t count{}`
 
 ### `engine::render::SkinNeed` — What a frame reads of the tail: everything, or these vertices.
 - `bool all = true`
@@ -297,8 +276,7 @@ Note: Low-level pass encoding (`Renderer`, `DrawQueue`, `Visibility`, `Lod`, `We
 - `static constexpr std::size_t MAX_JOINTS = 1u << 16` — across all actors
 - `static constexpr std::size_t JOINT_FLOATS = 12` — three float4 per joint
   - **`struct Box`**
-  - `glm::vec3 minimum{0}`
-  - `glm::vec3 maximum{0}`
+  - `glm::vec3 minimum{0}`; `glm::vec3 maximum{0}`
 - `enum class Rest { copy, scene }`
 - `enum class Output { separate, scene }`
 - `enum class Weights { full, compact }`

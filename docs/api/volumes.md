@@ -21,33 +21,28 @@ Headers: `engine/device/volume.hpp`
 - `glm::vec3 velocity{0, .7f, 0}`
 - `float strength = 1` — How much comes, 0 to 4. Zero shuts it.
 - `float fuel = 1` — What comes, 0 to 1 each. Smoke alone: no fuel, little heat, much soot.
-- `float heat = 1`
-- `float soot = 0`
+- `float heat = 1`; `float soot = 0`
 - `float breakup = 1` — 1 splits the flow into jets, as over coals. 0 keeps it even, as from a pipe.
 
 ### `engine::gpu::VolumeSolid` — Something that stands in the gas and stops it. The gas does not see anything thinner than a cell.
 - `VolumeShape shape = VolumeShape::capsule`
-- `glm::vec3 a{0}`
-- `glm::vec3 b{0}`
+- `glm::vec3 a{0}`; `glm::vec3 b{0}`
 - `float radius = .05f`
 - `glm::quat turn{1, 0, 0, 0}`
 - `float burn = 0` — How strongly its skin burns, 0 to 4. VolumePattern says where.
 
 ### `engine::gpu::VolumeMover` — Something that moves through the gas and pushes it along: a limb, a wheel, a falling beam.
-- `glm::vec3 a{0}`
-- `glm::vec3 b{0}`
+- `glm::vec3 a{0}`; `glm::vec3 b{0}`
 - `float radius = .1f`
 - `glm::vec3 velocity{0}` — Metres a second.
 
 ### `engine::gpu::VolumePattern` — Where the skin of burning solids lets gas out: a picture of one byte a texel, 0 shut and 255 open. It repeats every `length` metres along a solid and wraps once around it.
 - `std::span<const std::uint8_t> texels{}`
-- `unsigned width = 0`
-- `unsigned height = 0`
+- `unsigned width = 0`; `unsigned height = 0`
 - `float length = .5f`
 
 ### `engine::gpu::FlameLook` — Colours of the light, linear. The default is burning soot as a camera shows it: red where it cools, orange, and yellow where it is hot.
-- `glm::vec3 edge{1, .02f, .0005f}`
-- `glm::vec3 body{1, .10f, .003f}`
+- `glm::vec3 edge{1, .02f, .0005f}`; `glm::vec3 body{1, .10f, .003f}`
 - `glm::vec3 core{1.3f, .66f, .05f}`
 - `float brightness = 1` — Radiance of the flame. At 1 a flame a hand thick reaches about 3.
 - `glm::vec3 base{.10f, .33f, 1}` — The clean flame at the foot, before there is soot.

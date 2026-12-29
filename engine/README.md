@@ -6,7 +6,7 @@ For a playable character use the [starter](../examples/starter/README.md). To br
 
 For an [installed C++ SDK](../docs/distribution.md), use `find_package(RaySynapse CONFIG REQUIRED COMPONENTS render)` and link `RaySynapse::render`. Each library in the table has the same suffix in the installed namespace. Use `RaySynapse_COMPONENTS` to see which modules were built. [First frame](../examples/first-frame/CMakeLists.txt) supports both modes. Keep the existing `engine::` names when adding the engine as a subdirectory.
 
-To produce an SDK, configure with `-DRAYSYNAPSE_INSTALL=ON -DBUILD_TESTING=OFF` and the desired module switches. Supply GLM via CMake, nlohmann/json 3.12 for JSON support and the stb_truetype header for text. Missing requested dependencies stop configuration. Build the default target before `cmake --install` so [stock shaders](device/README.md) are ready. Keep the entire prefix together and rebuild the package for each toolchain. The Streamline SDK stays local.
+To produce an SDK, configure with `-DRAYSYNAPSE_INSTALL=ON -DBUILD_TESTING=OFF` and the desired module switches. Supply GLM via CMake, nlohmann/json 3.12 for JSON support and the stb_truetype header for text. Missing requested dependencies stop configuration. Build the default target before `cmake --install` so [stock shaders](device/README.md) are ready. Keep the entire prefix together and rebuild the package for each toolchain. Optional vendor upscaling headers stay local (`ENGINE_ENABLE_STREAMLINE`, `ENGINE_ENABLE_FSR_SIGNED`).
 
 This directory builds independently with CMake 3.28 and a C++23 compiler. It reuses existing dependency targets or fetches pinned GLM and, for editing, nlohmann/json. Start with the layers your host needs. Optional renderer modules and the diagnostic studio default to off. A top-level CMake build enables tests through CTest. Pass `-DBUILD_TESTING=OFF -DENGINE_BUILD_SAMPLE=OFF` for a library-only build without generated studio fixtures.
 
@@ -30,7 +30,7 @@ The host supplies all content. Use [particle emitters](../docs/fx-runtime.md), [
 | [`engine::materials`](materials/README.md) | `ENGINE_BUILD_MATERIALS` | Inherited PBR definitions, texture binding, per-draw instances and glTF sidecars |
 | [`engine::material-io`](materials/io.hpp) | Materials with `ENGINE_MATERIAL_JSON` or editor | Scoped JSON libraries |
 | [`engine::material-editor`](materials/editor.hpp) | Materials and editor | Development edit history, command adapter and browser panel |
-| [`engine::upscale`](device/d3d12/upscale/README.md) | Windows device, optional `ENGINE_ENABLE_STREAMLINE` | D3D12 Super Resolution and Ray Reconstruction adapter with an SDK-free default |
+| [`engine::upscale`](device/d3d12/upscale/README.md) | Windows device, optional `ENGINE_ENABLE_STREAMLINE`, `ENGINE_ENABLE_FSR_SIGNED` | D3D12 Super Resolution (DLSS and AMD signed upscaler) and Ray Reconstruction adapter with an SDK-free default |
 | [`engine::editor`](#register-edits-in-code) | `ENGINE_BUILD_EDITOR` | Development-only look bindings, history, validation and UI helpers |
 | [`engine-studio`](sample/main.cpp) | `ENGINE_BUILD_SAMPLE` | Independent player with device, assets, animation and materials enabled automatically |
 

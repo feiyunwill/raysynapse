@@ -36,6 +36,8 @@
 // Focus blur, the same way: --focus. See focus.mjs.
 // Models drawn from clusters, the same way: --clusters. See clusters.mjs.
 // A walk that leaves out hidden objects, the same way: --culling. See culling.mjs.
+// A browser without the memory for either, one buffer after the other. See refused.mjs.
+//   node check.mjs --refused <player folder> <folder of the player of bodies.html> <new directory> [clusters|culling|bodies]
 // Small changes during play against a new pipeline, the same way: --edits. See edits.mjs.
 //   node check.mjs --edits --cost <player folder>   times them in the browser. On Windows run kit-check --edits-cost
 // Probe light among detailed models, the same way: --dense-light. See dense-light.mjs.
@@ -662,6 +664,14 @@ if (args[0] === '--vectors') {
   if (args[1] === '--web' && args.length === 4) await capture(serve, args[2], args[3], 'culling');
   else if (args.length !== 2) throw Error('Usage: node check.mjs --culling [--web <player folder>] <directory>');
   checkCulling(args.at(-1));
+} else if (args[0] === '--refused' && (args.length === 4 || args.length === 5)) {
+  await (await import('./refused.mjs')).check(serve, args.slice(1, 3), args[3], args[4]);
+} else if (args[0] === '--scroll') {
+  const { captureScroll, checkScroll } = await import('./scroll.mjs');
+  const half = ['--first-half', '--second-half'].indexOf(args[4]);
+  if (args[1] === '--web' && args.length === (half < 0 ? 4 : 5)) await captureScroll(serve, args[2], args[3], half);
+  else if (args.length !== 2) throw Error('Usage: node check.mjs --scroll [--web <player folder>] <directory> [--first-half|--second-half]');
+  if (half < 0) checkScroll(args.at(-1));
 } else if (args[0] === '--edits' && args[1] === '--cost' && args.length === 3) {
   await (await import('./edits.mjs')).cost(serve, args[2]);
 } else if (args[0] === '--edits') {

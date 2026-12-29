@@ -1,7 +1,7 @@
 #pragma once
 // Ambient occlusion of the WebGPU Pipeline, with Quality::ambientOcclusion only. Mirrors
-// d3d12/ambient-occlusion.hpp. After the camera pass, which then stores its depth, two
-// compute passes write the view's occlusion field. The next frame's camera pass reads
+// d3d12/ambient-occlusion.hpp. Normally the camera reads the preceding field.
+// A cold point trace instead uses prepass depth and the same camera pass reads
 // it through its own copy of the scene bind group. See docs/ambient-occlusion.md.
 
 #include "scene-pass.hpp"
@@ -73,9 +73,9 @@ class OcclusionPass {
 
     // Only scratch can grow at the same size, preserving both fields and their shading groups.
     glm::vec4 prepare(unsigned slot, unsigned width, unsigned height, const gpu::AmbientOcclusion& settings, bool cut,
-                      bool reset, const gpu::detail::OcclusionCamera& camera, bool accumulate, bool raysAtPoints) {
+                      bool reset, const gpu::detail::OcclusionCamera& camera, bool accumulate, bool raysAtPoints, bool earlyPoints) {
         auto& view = views.at(slot);
-        step = gpu::detail::occlusionStep(view.track, settings, width, height, cut, reset, camera, accumulate);
+        step = gpu::detail::occlusionStep(view.track, settings, width, height, cut, reset, camera, accumulate, earlyPoints);
         if (!step.run) {
             view.track.valid = false; // The motion of a later frame does not lead back to this field.
             return glm::vec4(0);
@@ -101,30 +101,31 @@ class OcclusionPass {
                 field = gpu.CreateBuffer(&fieldDesc);
             view.width = width;
             view.height = height;
-            step = gpu::detail::occlusionStep(view.track, settings, width, height, cut, reset, camera, accumulate);
+            step = gpu::detail::occlusionStep(view.track, settings, width, height, cut, reset, camera, accumulate, earlyPoints);
         }
         return gpu::detail::occlusionConstant(step, settings, width, height);
     }
+    [[nodiscard]] bool current() const { return step.current; }
     [[nodiscard]] bool running() const { return step.run; }
     [[nodiscard]] bool history() const { return step.history; }
     [[nodiscard]] unsigned frame() const { return step.frame; }
 
-    unsigned readIndex() const { return step.read; }
-    const wgpu::Buffer& readField(unsigned slot) const { return views.at(slot).fields[step.read]; }
+    unsigned readIndex() const { return step.cameraField(); }
+    const wgpu::Buffer& readField(unsigned slot) const { return views.at(slot).fields[readIndex()]; }
 
-    // The camera pass's scene group for this view, reading the field last frame wrote.
+    // The camera pass's scene group for this view, with the field selected for this draw.
     // make builds the stock scene group around a field buffer; generation changes when the
     // stock group is made again.
     const wgpu::BindGroup& shading(unsigned slot, unsigned generation,
                                    const std::function<wgpu::BindGroup(const wgpu::Buffer&)>& make) {
         auto& view = views.at(slot);
-        auto& cached = view.shading[step.read];
+        auto& cached = view.shading[readIndex()];
         if (!cached.group || cached.generation != generation)
-            cached = {make(view.fields[step.read]), generation};
+            cached = {make(view.fields[readIndex()]), generation};
         return cached.group;
     }
 
-    // After the camera pass, which stored its depth. A frame that names light points traces from them. `clouds`: what they
+    // Use stored camera depth or the full prepass for a fresh trace at light points. `clouds`: what they
     // leave of the sun, null for programs that do not know them.
     void encode(const wgpu::Queue& queue, const wgpu::CommandEncoder& encoder, unsigned slot,
                 const wgpu::TextureView& depth, const wgpu::TextureView& motion, const gpu::detail::OcclusionFrame& frame,

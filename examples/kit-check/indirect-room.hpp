@@ -134,6 +134,7 @@ inline const char* active(const gpu::Pipeline& pipeline) {
     case gpu::DiffuseTechnique::surface: return "surface";
     case gpu::DiffuseTechnique::rayTraced: return "rayTraced";
     case gpu::DiffuseTechnique::probes: return "probes";
+    case gpu::DiffuseTechnique::hardwareProbes: return "hardwareProbes";
     default: throw std::runtime_error("Unknown diffuse technique");
     }
 }

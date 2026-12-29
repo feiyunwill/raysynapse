@@ -48,10 +48,8 @@ Headers: `engine/render/profile.hpp`, `engine/render/profile-panel.hpp`, `engine
 
 ### `engine::render::ProfileSpan` — One finished zone.
 - `const char* name = ""`
-- `std::int64_t begin = 0`
-- `std::int64_t end = 0`
-- `std::uint16_t track = 0`
-- `std::uint16_t depth = 0`
+- `std::int64_t begin = 0`; `std::int64_t end = 0`
+- `std::uint16_t track = 0`; `std::uint16_t depth = 0`
 - `ZoneKind kind = ZoneKind::work`
 
 ### `engine::render::Zone` — Times the rest of its scope, on any thread.
@@ -68,10 +66,8 @@ Headers: `engine/render/profile.hpp`, `engine/render/profile-panel.hpp`, `engine
 
 ### `engine::render::ProfileSummary`
 - `std::size_t frames = 0`
-- `double average = 0`
-- `double median = 0`
-- `double p95 = 0`
-- `double p99 = 0`
+- `double average = 0`; `double median = 0`
+- `double p95 = 0`; `double p99 = 0`
 - `double worst = 0`
 - `double cpu = 0` — Average.
 - `std::optional<double> gpu` — Average of the frames that have one.
@@ -98,8 +94,7 @@ Headers: `engine/render/profile.hpp`, `engine/render/profile-panel.hpp`, `engine
 - `double usual = 0`
   - **`struct Cause`**
   - `std::string_view name`
-  - `double ms = 0`
-  - `double usual = 0`
+  - `double ms = 0`; `double usual = 0`
 - `std::vector<Cause> causes` — What took longer than usual, the longest first. At most 4.
 - `std::string why() const`
 
@@ -148,8 +143,7 @@ Headers: `engine/render/profile.hpp`, `engine/render/profile-panel.hpp`, `engine
 - `std::uint64_t number = 0` — Counts all lines since the log began.
 - `double seconds = 0` — Since the log began.
 - `LogLevel level = LogLevel::info`
-- `std::string topic`
-- `std::string text`
+- `std::string topic`; `std::string text`
 - `unsigned repeats = 1` — How often it came in a row.
 
 ### `engine::render::Log` — Keeps the last lines in memory and passes each one on. Any thread may write.
@@ -167,8 +161,7 @@ Headers: `engine/render/profile.hpp`, `engine/render/profile-panel.hpp`, `engine
 - `static void print(std::string_view topic, std::string_view text)`
 
 ### `engine::render::ConsoleRange`
-- `double low = -INFINITY`
-- `double high = INFINITY`
+- `double low = -INFINITY`; `double high = INFINITY`
 
 ### `engine::render::Console` — Settings and commands with names, for a line on the screen, a file, a script or a tool: fog.density 0.02 sets it fog.density says what it is spawn crate 3 runs a command help fog lists what has these letters One thread uses it. What it names must outlive its entry.
 - `using Words = std::span<const std::string>`
@@ -204,16 +197,13 @@ Headers: `engine/render/profile.hpp`, `engine/render/profile-panel.hpp`, `engine
 - `void draw(DebugDraw& draws, glm::vec2 picture)` — Once a frame, also while it is closed: it then only keeps up with the log.
 
 ### `engine::render::TransferMemory`
-- `std::uint64_t upload = 0`
-- `std::uint64_t peakUpload = 0`
-- `std::uint64_t readback = 0`
-- `std::uint64_t peakReadback = 0`
+- `std::uint64_t upload = 0`; `std::uint64_t peakUpload = 0`
+- `std::uint64_t readback = 0`; `std::uint64_t peakReadback = 0`
 
 ### `engine::render::MemoryUse` — All that has one name, kind and heap.
 - `std::string name`
 - `MemoryKind kind = MemoryKind::buffer`
-- `std::uint64_t bytes = 0`
-- `std::uint64_t peak = 0`
+- `std::uint64_t bytes = 0`; `std::uint64_t peak = 0`
 - `unsigned count = 0`
 - `MemoryHeap heap = MemoryHeap::unknown`
 
@@ -318,8 +308,7 @@ Headers: `engine/render/profile.hpp`, `engine/render/profile-panel.hpp`, `engine
 
 ### `engine::render::DebugDrawStats` — Of the last build(), and what was turned away since the last frame().
 - `std::uint32_t lines = 0` — In the list.
-- `std::uint32_t triangles = 0`
-- `std::uint32_t labels = 0`
+- `std::uint32_t triangles = 0`; `std::uint32_t labels = 0`
 - `std::uint32_t culled = 0` — Outside the picture.
 - `std::uint32_t dropped = 0` — Whole shapes over a limit.
 - `std::uint32_t refused = 0` — Whole shapes with a number that cannot be drawn.

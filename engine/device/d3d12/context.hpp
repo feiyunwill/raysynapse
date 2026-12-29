@@ -19,6 +19,8 @@
 #include <string_view>
 #include <vector>
 
+namespace engine::gpu { struct VendorUpscaling; }
+namespace engine::gpu::d3d12::upscale::vendor { class TransportOwner; }
 namespace engine::gpu::d3d12 {
 
 using Microsoft::WRL::ComPtr;
@@ -86,11 +88,28 @@ class Descriptors {
     UINT stride = 0, size = 0;
 };
 
+// Only Pipeline supplies a session. Device and standalone D3D12 users can
+// link the context and display without pulling in the vendor adapters.
+struct VendorSession {
+    virtual ~VendorSession() = default;
+    virtual void bind(ID3D12Device& device) = 0;
+    virtual void attach(IDXGISwapChain3*& chain) = 0;
+    virtual void presented() = 0;
+    virtual void stop() noexcept = 0;
+    virtual upscale::vendor::TransportOwner& transport() = 0;
+    virtual void memory(render::MemoryReport& report) const = 0;
+};
+
 class Context {
+    // First member is destroyed last, after native interfaces and proxies.
+    std::unique_ptr<VendorSession> vendorOwner;
   public:
     struct Choice {
         bool validate = false, validateShaders = false, mark = false, software = false, follow = false;
         DXGI_GPU_PREFERENCE preference = DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE;
+        const gpu::VendorUpscaling* vendorUpscaling = nullptr;
+        bool prepareVendors = false;
+        std::unique_ptr<VendorSession> (*startVendors)(const gpu::VendorUpscaling&, bool prepare, bool started) = nullptr;
     };
     explicit Context(const Choice& choice);
     ~Context();
@@ -147,6 +166,10 @@ class Context {
     void follow(ID3D12Object& object, std::string label, render::MemoryKind kind, UINT64 bytes,
                 render::MemoryHeap heap = render::MemoryHeap::device) const;
     [[nodiscard]] render::MemoryReport memory() const;
+    [[nodiscard]] VendorSession* presentation() const { return vendorOwner.get(); }
+    [[nodiscard]] upscale::vendor::TransportOwner* vendors() const { return vendorOwner ? &vendorOwner->transport() : nullptr; }
+    // Called while the presentation chain still exists, then again harmlessly at Context teardown.
+    void stopVendors() noexcept;
     [[nodiscard]] Resource create(const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STATES state,
                                   D3D12_HEAP_TYPE heap, std::wstring_view label,
                                   const D3D12_CLEAR_VALUE* clear = nullptr) const;
@@ -177,6 +200,7 @@ class Context {
     UINT64 send(List* list);
     std::shared_ptr<struct FollowedMemory> followed;
     std::map<std::string, unsigned> heard; // Messages of the debug layer, and how often each came.
+    bool vendorsStopped = false;
     // Passes the stored messages on and returns the first error.
     std::string messages();
 };

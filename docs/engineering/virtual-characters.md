@@ -4,7 +4,7 @@
 
 [Virtual geometry](../virtual-geometry.md) draws static models and plants from small clusters. Bodies that follow joints began without them. This page says how other renderers solve that, what we should build, in which order, and what "done" means. A limit here never moves to fit a result.
 
-**State.** Four of eight stages are done. The importer gives every skinned model simpler versions and clusters that keep their joints. On Direct3D 12 the renderer draws a body from clusters [where that is usually faster](#clusters-or-simpler-versions), and from the [simpler versions](../lod.md#animated-models-on-a-stage) elsewhere. In the browser clusters work too, but bodies do not use them by default yet. How fast they are there is [not known](#browser-times). Where a body comes from clusters, [its shadow does too](#shadows-from-clusters). Hidden bodies and the scene beside Unreal are still to come. Lines in our code are those of `ea0f3220`.
+**State.** Four of eight stages are done. The importer gives every skinned model simpler versions and clusters that keep their joints. On both players the renderer draws a body from clusters [where that is usually faster](#clusters-or-simpler-versions), and from the [simpler versions](../lod.md#animated-models-on-a-stage) elsewhere. See [the new browser check](../progress.md#the-browser-rule-for-animated-models) for the decision. Where a body comes from clusters, [its shadow does too](#shadows-from-clusters). Hidden bodies and the scene beside Unreal are still to come. Lines in our code are those of `ea0f3220`.
 
 ### Browser times
 
@@ -775,7 +775,7 @@ RTX 4090, 1920 × 1080, whole frame on the graphics card, median in ms of both h
 - In the last browser row the page ran out of main memory (`std::bad_alloc`) after one half.
 - A wallpaper that moves ran on the card all the time, at 3 to 4% before most runs and 20% before the browser town. There were no driver errors.
 
-**What follows.** Bodies come from clusters by default on Direct3D 12 and not in the browser. There they wait for the cause of that crash, and for a repeat without a row more than 3% slower. Neither N nor a limit moves for it. This was settled within the work on 25 December 2026. The owner has not confirmed the limits or a split between the backends.
+**Decision at the time.** The default changed on Direct3D 12. The browser decision waited for a look at the crash and a repeat without a row more than 3% slower. Neither N nor a limit moves for it. This was settled within the work on 25 December 2026. The owner has not confirmed the limits or a split between the backends.
 
 ### A page that kept its memory
 

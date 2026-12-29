@@ -24,7 +24,49 @@ struct DiffuseSource {
     const render::clusters::Data* clusters = nullptr;
     float error = 0; // How far the triangles may stray from the mesh, in its units.
     bool valid = true;
+    std::uint64_t first = 0;
+    bool apart = false; // In Scene::levelIndices rather than Scene::indices.
 };
+
+// A compact hierarchy is valid only for this exact choice of rigid meshes.
+struct ProbeRange {
+    std::uint32_t draw, count;
+    std::uint64_t first;
+    bool apart;
+    bool operator==(const ProbeRange&) const = default;
+};
+inline bool sameProbeSelection(std::span<const ProbeRange> resident, std::span<const ProbeRange> requested) {
+    return std::ranges::equal(resident, requested);
+}
+inline constexpr unsigned PROBE_INDEX_LIMIT = 3u * 524288;
+
+// The same concatenation order supplies primitive IDs for ray hits. Reject a bad
+// selection as a whole, before uploading indices or building any GPU geometry.
+inline bool packProbeIndices(const render::Scene& scene, std::span<const ProbeRange> ranges,
+                             std::vector<std::uint32_t>& indices) {
+    unsigned total = 0, nextDraw = 0;
+    for (const auto& range : ranges) {
+        const auto& all = range.apart ? scene.levelIndices : scene.indices;
+        if (range.draw < nextDraw || range.draw >= scene.draws.size() || range.draw >= scene.deform.firstDraw ||
+            !range.count || range.count % 3 || range.count > PROBE_INDEX_LIMIT - total ||
+            range.first > all.size() || range.count > all.size() - range.first)
+            return false;
+        total += range.count;
+        nextDraw = range.draw + 1;
+    }
+    if (!total)
+        return false;
+    indices.clear();
+    indices.reserve(total);
+    for (const auto& range : ranges) {
+        const auto& all = range.apart ? scene.levelIndices : scene.indices;
+        const auto span = std::span(all).subspan(std::size_t(range.first), range.count);
+        if (std::ranges::any_of(span, [&](auto index) { return index >= scene.vertices.size(); }))
+            return false;
+        indices.insert(indices.end(), span.begin(), span.end());
+    }
+    return true;
+}
 
 // Metres between two probes of the finest level, and how far a simpler version may stray from its mesh.
 inline constexpr float DIFFUSE_SPACING = .75f, DIFFUSE_ERROR = DIFFUSE_SPACING / 8;
@@ -64,9 +106,10 @@ inline float diffuseHere(const render::clusters::Data& mesh, float error) {
 
 // The levels of a DrawStyle, then those of the scene, then a cut of its clusters, then the mesh itself.
 inline DiffuseSource diffuseSource(const render::Scene& scene, unsigned id, const DiffuseDetail& detail, float tolerance) {
-    const auto take = [](std::span<const std::uint32_t> all, std::uint64_t first, std::uint64_t count) {
+    const auto take = [&scene](std::span<const std::uint32_t> all, std::uint64_t first, std::uint64_t count) {
         const bool fits = count && count % 3 == 0 && first <= all.size() && count <= all.size() - first;
-        return DiffuseSource{fits ? all.subspan(std::size_t(first), std::size_t(count)) : all.first(0), nullptr, 0, fits};
+        return DiffuseSource{fits ? all.subspan(std::size_t(first), std::size_t(count)) : all.first(0),
+                             nullptr, 0, fits, first, all.data() != scene.indices.data()};
     };
     // Finest first, and the error never falls.
     const auto simplest = [&](std::span<const std::uint32_t> all, const auto& levels, std::uint64_t shift) {

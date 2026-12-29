@@ -25,6 +25,7 @@ Look for a warmer neutral surface, a smooth transition to white and a narrow glo
 | `Finish` | Default | Accepted values and effect |
 |---|---|---|
 | `filmic` | false | Enable peak compression with gradual highlight desaturation |
+| `luminanceShoulder` | false | Experimental filmic curve for bright colours. Takes precedence over `filmic` |
 | `temperature` | 0 | −1 to 1, cool to warm relative balance |
 | `contrast` | 1 | 0.5 to 2, slope at 18% display-linear grey |
 | `saturation` | 1 | 0 to 2, from grey to stronger colour within gamut |
@@ -34,6 +35,8 @@ Look for a warmer neutral surface, a smooth transition to white and a narrow glo
 | `debug` | 0 | Integer 0 to 8. Mode 8 requires the opt-in below. The model viewer exposes 0 to 7 |
 
 Grading and debug modes 0 to 5 keep temporal history. Switching into, between or out of modes 6 and 7 resets it. Camera cuts and changes to exposure or scene lighting keep their usual reset rules.
+
+For saturated fabric in sunlight, try `effects.finish.luminanceShoulder = true;` at fixed exposure. The curve preserves the filmic grey scale and softens colour as a channel approaches the display limit. It can make shimmer on thin folds more visible when the light switches on. [Check both curves](progress.md#keep-detail-in-sunlit-fabric) before choosing. Set it back to `false` to restore the previous curve.
 
 ### Bloom pyramid
 

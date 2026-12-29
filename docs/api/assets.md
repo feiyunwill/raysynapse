@@ -27,15 +27,13 @@ Note: Low-level binary `Reader` stays in `engine/assets/pack.hpp`.
 
 ### `engine::assets::PackInfo`
 - `std::string magic`
-- `uint32_t version = 0`
-- `uint32_t requiredFeatures = 0`
+- `uint32_t version = 0`; `uint32_t requiredFeatures = 0`
 - `uint32_t headerFlags = 0`
 - `std::string toolRevision`
 - `uint32_t skippedOptionalExtensions = 0`
 
 ### `engine::assets::Reserve`
-- `uint32_t vertices = 0`
-- `uint32_t indices = 0`
+- `uint32_t vertices = 0`; `uint32_t indices = 0`
 
 ### `engine::assets::ReadOptions` — A host can wrap the versioned payload in its own file, validate an expected vertex count against a preceding record and request capacity for later appends.
 - `std::string_view magic = {}` — A view. Supply an 8-byte custom signature for host-wrapped packs. Its storage must stay valid until the load returns.
@@ -43,8 +41,7 @@ Note: Low-level binary `Reader` stays in `engine/assets/pack.hpp`.
 - `std::string_view rebuildHint = {}` — Optional rebuild command hint shown on version/feature/extension mismatch.
 - `uint32_t formatVersion = 0` — 0 selects automatically (v1 for SCENE001, v2 for SCENE002, v2 for custom magic).
 - `float coordinateLimit = std::numeric_limits<float>::max()`
-- `uint32_t minimumTextures = 0`
-- `uint32_t expectedVertices = 0`
+- `uint32_t minimumTextures = 0`; `uint32_t expectedVertices = 0`
 - `Reserve reserve{}`
 - `bool validateSurface = false` — Validate calibrated metallic-roughness geometry and map semantics.
 - `PackInfo* info = nullptr` — Optional output filled with decoded pack header metadata on success.
@@ -52,6 +49,7 @@ Note: Low-level binary `Reader` stays in `engine/assets/pack.hpp`.
 - `std::shared_ptr<render::clusters::Source> pages = {}` — The .pages file of a pack that was imported with --stream, from openPages() in pages.hpp. Such a pack does not load without it, and any other ignores it.
 - `uint32_t joints = 0` — How many joints the vertices of the scene can follow.
 - `std::size_t deferTextureBytes = 0` — Direct pipeline use only. Leave immutable mip chains at least this large in the pack until upload. Zero, byte input, streaming packs and browsers keep owned bytes.
+- `bool keepLastTexel = false` — Keep an encoded 1x1 mip available to CPU lighting for deferred rgba8 and srgb8 images. Requires a full chain.
 
 ### `engine::assets::Cancelled` — Thrown by a reader whose load was cancelled through CancelScope. Plain loads never throw it.
 - `Cancelled()`

@@ -60,6 +60,8 @@ jobs:
       - name: Fetch the pinned Basis Universal files
         run: node engine/assets/basis.mjs --fetch
       - name: Build WebAssembly games, flights and documentation
+        env:
+          UMAMI_WEBSITE_ID: ${{ vars.UMAMI_WEBSITE_ID }}
         run: |
           git clone --depth 1 --branch 7.0.5 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
           cd "$RUNNER_TEMP/emsdk"

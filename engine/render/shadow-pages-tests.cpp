@@ -1,4 +1,4 @@
-#include "shadow-pages.hpp"
+#include "sun-tiles.hpp"
 #include <chrono>
 #include <glm/gtc/matrix_transform.hpp>
 #include <iostream>
@@ -2031,6 +2031,70 @@ void wideReach() {
     requireNamed(with([](Fitted& f) { f.count = 5; }), "2 wide sun maps");
 }
 
+void sunCache() {
+    using Tiles = detail::SunTiles;
+    Fixture f;
+    f.view.screen = {960, 540, 1.f / 960, 1.f / 540};
+    Perspective camera{{0, 0, 3}, {0, 0, -1}, glm::radians(40.f), 16.f / 9, .01f, 50};
+    auto options = Options::sun(4, 40);
+    options.lights = {0, 1};
+    const auto frame = [&](unsigned count = 192) {
+        f.view.viewProjection = camera.projection() * camera.view();
+        if (!Tiles::build(f.set, count, 512, options, f.scene, f.instances, f.states, f.sun, f.view, camera, 0, f.sources)) {
+            f.set.build(count, 512, options, f.scene, f.instances, f.states, f.sources, f.sun, {}, {}, 40, f.view, &camera);
+            Tiles::fellBack(f.set);
+        }
+        f.view.reset = false;
+        const auto info = f.set.stats();
+        require(info.requests == info.hits + info.updates + info.fallbacks, "Unaccounted page");
+        return info;
+    };
+    const auto settle = [&] {
+        float last = 0;
+        for (int i = 0; i < 100; ++i) {
+            const auto stats = frame();
+            require(stats.sunBlend >= last && stats.sunBlend <= last + .125f, "Sun transition jumped");
+            last = stats.sunBlend;
+        }
+        require(last == 1 && f.set.stats().sunTiles && !f.set.stats().sunCascades, "Grid never ready");
+    };
+    for (int i = 0; i < 4; ++i)
+        require(frame().sunCascades && !f.set.stats().sunTiles, "Cold frame has no sharp sun");
+    settle();
+    f.sources[1].position.x += .2f;
+    const auto lamps = frame();
+    require(lamps.sunTiles && lamps.hits && lamps.updates >= 6, "Moving cube disabled the sun cache");
+    const auto w = f.set.words();
+    require(w[8] && w[9] && w[w[8] + 1] == 1 && w[w[9] + 1] == 6, "Missing local shadows");
+    for (int i = 0; i < 12; ++i) {
+        f.sun.x += .001f;
+        const auto rotating = frame();
+        require(rotating.sunCascades && rotating.sunFallback == SunFallback::movingSun, "Moving sun used stale tiles");
+    }
+    settle();
+    camera.eye.x += 50;
+    f.view.reset = true;
+    for (int i = 0; i < 4; ++i)
+        require(frame().sunCascades && !f.set.stats().sunTiles, "Cut lost the fitted maps");
+    settle();
+    for (unsigned i = 0; i < 24; ++i) {
+        f.add(vec3(-.2f), vec3(.2f));
+        f.states.back().moves = true;
+    }
+    require(frame().sunFallback == SunFallback::movingCasters, "Expensive moving casters stayed on tiles");
+    for (auto& s : f.states)
+        s.moves = false;
+    for (int i = 0; i < 12; ++i)
+        require(frame().sunCascades, "Unstable motion decision");
+    settle();
+    camera.eye.x = 32000;
+    require(frame().sunFallback == SunFallback::precision, "World coordinates lost precision");
+    camera.eye.x = 0;
+    for (int i = 0; i < 10; ++i)
+        frame(16);
+    require(f.set.stats().sunFallback == SunFallback::capacity, "Small pool left no room for lamps");
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -2041,6 +2105,7 @@ int main(int argc, char** argv) try {
     }
     negatives();
     limits();
+    sunCache();
     invalidation();
     mixedResolution();
     localResolution();

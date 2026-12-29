@@ -1016,7 +1016,7 @@ test('cli-output.schema.json validates complete success shapes for every command
   assert(validateSchema({ ...sampleState, rendering: noScatter }, stateSchema).length, 'require the way skin drew');
   for (const geometry of ['levels', 'clusters']) assert.deepEqual(validateSchema({ ...sampleState, rendering: { ...sampleState.rendering, geometry } }, stateSchema), []);
   assert(validateSchema({ ...sampleState, rendering: { ...sampleState.rendering, geometry: 'nanite' } }, stateSchema).length, 'reject an unknown way to draw static models');
-  for (const technique of ['off', 'surface', 'rayTraced', 'probes']) {
+  for (const technique of ['off', 'surface', 'rayTraced', 'probes', 'hardwareProbes']) {
     sampleState.rendering.bounceLight = technique;
     assert.deepEqual(validateSchema(sampleState, stateSchema), []);
   }
