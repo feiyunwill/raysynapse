@@ -86,6 +86,8 @@ const bool accelerated = pipeline.diffuseLight() == gpu::DiffuseTechnique::hardw
 | `hardwareProbes` | Experimental Windows DXR 1.1. [Check the limits](../engine/device/README.md#hardware-traversal-for-probes) and [time your scene](progress.md#trace-the-probe-field-with-dxr). |
 | `probes` | Software on WebGPU, incompatible geometry and unsupported devices. Set `fx.probeTracing = gpu::ProbeTracing::software;` to restore the default. |
 
+[Compare indexed levels in Sponza](../examples/sponza-gi/README.md#compare-hardware-and-software). Recheck the technique when geometry changes.
+
 ### Light a place full of detailed models
 
 Import scans and props as they are. The light traces the simplest version of each model that strays at most 9 cm from it. The [importer](lod.md) makes these versions and a [Stage](stage.md) hands them over. In your own loop they come from `DrawStyle::levels`, `Scene::levels` or `Scene::clusters`. A mesh without simpler versions counts in full, and there is room for about 185,000 triangles. A [streamed](virtual-geometry.md#read-the-detail-while-you-play) model gives what loads with it.

@@ -125,6 +125,12 @@ function check(args) {
   invoke([pack, dir, '--warmup', '401'], /--warmup expects/);
   invoke([pack, dir, '--timings', '241'], /--timings expects/);
   invoke([pack, dir, '--exposure', 'NaN'], /--exposure expects/);
+  for (const value of ['0.49', '2.01', 'NaN'])
+    invoke([pack, dir, '--contrast', value], /--contrast expects/);
+  if ('filmic' in report || 'contrast' in report) {
+    assert.equal(typeof report.filmic, 'boolean');
+    assert(Number.isFinite(report.contrast) && report.contrast >= 0.5 && report.contrast <= 2);
+  }
   invoke([pack, dir, '--sun', '0', '0', '0'], /nonzero --sun/);
   invoke([pack, dir, '--eye', '1', '0', '1', '--target', '1', '3', '1'], /--eye and --target/);
 

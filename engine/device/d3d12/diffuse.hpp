@@ -14,6 +14,7 @@ namespace engine::gpu::d3d12 {
 class DiffusePass {
     struct Hierarchy {
         Rays rays;
+        std::vector<detail::ProbeRange> ranges;
         std::array<Resource, FRAME_COUNT> staging;
         std::array<UINT64, FRAME_COUNT> serials{};
         size_t cursor = 0;
@@ -23,36 +24,55 @@ class DiffusePass {
     std::unique_ptr<Hierarchy> hierarchy;
     ComPtr<ID3D12RootSignature> root, fieldRoot;
     Pipeline seed, wide, trace, step, back, filter, snapshot, snapshotTrace, field, fieldTrace;
-    bool stale = false, declined = false, gap = false;
+    bool stale = false, declined = false, declinedCompact = false, gap = false;
     DiffuseTechnique resident = DiffuseTechnique::off;
 
     static std::unique_ptr<Hierarchy> createHierarchy(Context& context, const Geometry& geometry,
-                                                       const render::Scene& scene, unsigned firstDynamic) {
-        // Count every draw, including hidden instances that may become visible.
-        // Never omit a blocker to make a scene fit.
-        if (geometry.draws.empty())
+                                                       const render::Scene& scene, unsigned firstDynamic,
+                                                       std::span<const detail::ProbeRange> ranges) {
+        if (geometry.draws.empty() || geometry.draws.size() != scene.draws.size())
             return {};
         UINT64 triangles = 0;
         std::vector<RayPolicy> rules;
-        for (const auto& draw : geometry.draws) {
-            if (!draw.indexCount || draw.indexCount % 3)
+        std::vector<render::Draw> draws;
+        std::vector<std::uint32_t> indices;
+        if (!ranges.empty()) {
+            // Every selected blocker keeps its original instance ID, even across gaps.
+            if (!detail::packProbeIndices(scene, ranges, indices))
                 return {};
-            triangles += draw.indexCount / 3;
-            if (triangles > 262144 || draw.firstIndex > scene.indices.size() ||
-                draw.indexCount > scene.indices.size() - draw.firstIndex)
-                return {};
-            for (unsigned i = 0; i < draw.indexCount; ++i)
-                if (scene.indices[draw.firstIndex + i] >= scene.vertices.size())
+            draws.resize(geometry.draws.size());
+            rules.resize(draws.size());
+            unsigned first = 0;
+            for (const auto& range : ranges) {
+                auto& draw = draws[range.draw];
+                draw.firstIndex = first;
+                draw.indexCount = range.count;
+                first += range.count;
+                rules[range.draw].mask = 1;
+            }
+        } else {
+            // Ordinary hierarchies cover all draws, including hidden instances.
+            for (const auto& draw : geometry.draws) {
+                if (!draw.indexCount || draw.indexCount % 3)
                     return {};
-            rules.push_back({.mask = 3, .opaque = true, .refittable = rules.size() >= firstDynamic, .hitGroup = 0});
+                triangles += draw.indexCount / 3;
+                if (triangles > 262144 || draw.firstIndex > scene.indices.size() ||
+                    draw.indexCount > scene.indices.size() - draw.firstIndex)
+                    return {};
+                for (unsigned i = 0; i < draw.indexCount; ++i)
+                    if (scene.indices[draw.firstIndex + i] >= scene.vertices.size())
+                        return {};
+                rules.push_back({.mask = 3, .opaque = true, .refittable = rules.size() >= firstDynamic, .hitGroup = 0});
+            }
         }
         UINT64 limit = UINT64(64) << 20;
         DXGI_QUERY_VIDEO_MEMORY_INFO info{};
         if (SUCCEEDED(context.adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)))
             limit = std::min(limit, info.Budget - std::min(info.Budget, info.CurrentUsage));
         auto next = std::make_unique<Hierarchy>();
-        if (!next->rays.tryCreate(context, geometry, rules, limit, next->peak))
+        if (!next->rays.tryCreate(context, geometry, rules, limit, next->peak, draws, indices))
             return {};
+        next->ranges.assign(ranges.begin(), ranges.end());
         for (auto& upload : next->staging)
             upload = context.buffer(next->rays.stagingBytes(), D3D12_RESOURCE_STATE_GENERIC_READ,
                                     D3D12_HEAP_TYPE_UPLOAD, L"Diffuse TLAS updates");
@@ -85,7 +105,7 @@ class DiffusePass {
         gap |= !covered(change.vertices, vertices, scene.vertices.size()) ||
                !covered(change.indices, indices, scene.indices.size());
         stale = bool(hierarchy);
-        declined = false;
+        declined = declinedCompact = false;
         resident = DiffuseTechnique::off;
     }
 
@@ -94,7 +114,7 @@ class DiffusePass {
     // `air`: the prefix of the programs that know the clouds of an open sky, or empty.
     DiffuseTechnique prepare(Context& context, const std::filesystem::path& dir, const std::string& air, const Geometry& geometry,
                              const render::Scene& scene, unsigned firstDynamic, DiffuseLight request,
-                             bool probeQuery = false) {
+                             bool probeQuery = false, std::span<const detail::ProbeRange> ranges = {}) {
         const auto makeRoot = [&](bool direct) {
             const std::array params{descriptor(D3D12_ROOT_PARAMETER_TYPE_CBV, 0),
                                     descriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 0),
@@ -128,18 +148,23 @@ class DiffusePass {
             load(seed, air + "diffuse-seed.dxil");
             load(wide, air + "diffuse-wide.dxil");
         }
-        if (!(probes ? probeQuery : request == DiffuseLight::enhanced) || !context.raytracing || declined || gap)
+        auto& rejected = ranges.empty() ? declined : declinedCompact;
+        if (!(probes ? probeQuery : request == DiffuseLight::enhanced) || !context.raytracing || rejected || gap)
             return fallback;
 
-        if (stale) {
+        // A camera move or a scale change may select different triangles. Fall back
+        // until the original selection returns, avoiding synchronous rebuilds each frame.
+        if (hierarchy && !stale && probes && !detail::sameProbeSelection(hierarchy->ranges, ranges))
+            return fallback;
+        if (stale || (hierarchy && !probes && !hierarchy->ranges.empty())) {
             context.wait(std::ranges::max(hierarchy->serials));
             hierarchy.reset();
             stale = false;
         }
         if (!hierarchy) {
-            hierarchy = createHierarchy(context, geometry, scene, firstDynamic);
+            hierarchy = createHierarchy(context, geometry, scene, firstDynamic, ranges);
             if (!hierarchy) {
-                declined = true;
+                rejected = true;
                 return fallback;
             }
         }
@@ -186,7 +211,7 @@ class DiffusePass {
         if (direct) {
             static_assert(sizeof(render::Vertex) == 64 && offsetof(render::Vertex, position) == 0);
             list.SetComputeRootShaderResourceView(4, geometry.vbv.BufferLocation);
-            list.SetComputeRootShaderResourceView(5, geometry.ibv.BufferLocation);
+            list.SetComputeRootShaderResourceView(5, hierarchy->rays.indexAddress(geometry));
         }
         if (probes) {
             D3D12_RESOURCE_BARRIER settled{};

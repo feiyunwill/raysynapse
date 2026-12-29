@@ -36,6 +36,8 @@ The output directory must be new. report.json records the actual technique per v
   --energy N         Linear sun radiance (8)
   --ambient N        Linear ambient light (0.3)
   --exposure N       Fixed exposure multiplier (1)
+  --filmic           Use the filmic tone curve in every mode
+  --contrast N       Display-linear contrast about 0.18, 0.5..2 (1)
   --width W          Width in pixels (1280)
   --height H         Height in pixels (720)
   --warmup N         Draw 0..400 frames per mode before capture (32)
@@ -55,9 +57,9 @@ struct Options {
     // Intel Sponza PhysCamera001 and direction to the authored sun.
     vec3 eye{-8.80743f, 1.59221947f, -.85825783f}, target{-3.00422025f, 2.762083f, .237373278f};
     vec3 sun{-28.18274f, 42.39006f, -5.39046f};
-    float fov = 58.512f, energy = 8, ambient = .3f, exposure = 1;
+    float fov = 58.512f, energy = 8, ambient = .3f, exposure = 1, contrast = 1;
     unsigned width = 1280, height = 720, warmup = 32, timings = 0;
-    bool taa = false, filterNormals = false, route = false;
+    bool taa = false, filterNormals = false, route = false, filmic = false;
     vec3 walk{0};
     bool contact = false, mips = false, lamps = false, dxr = false, debug = false, json = false;
 };
@@ -95,6 +97,10 @@ Options options(int argc, char** argv) {
             o.ambient = number(0.f, 10000.f);
         else if (flag == "--exposure")
             o.exposure = number(.001f, 100.f);
+        else if (flag == "--filmic")
+            o.filmic = true;
+        else if (flag == "--contrast")
+            o.contrast = number(.5f, 2.f);
         else if (flag == "--fov")
             o.fov = number(5.f, 150.f);
         else if (flag == "--width")
@@ -309,12 +315,15 @@ void capture(std::ostream& report, const fs::path& output, const fs::path& shade
     report << ",\"sun\":";
     vectorJson(report, o.sun);
     report << ",\"fov\":" << o.fov << ",\"energy\":" << o.energy << ",\"ambient\":" << o.ambient
-           << ",\"exposure\":" << o.exposure << ",\n\"captures\":[\n";
+           << ",\"exposure\":" << o.exposure << ",\"filmic\":" << o.filmic << ",\"contrast\":" << o.contrast
+           << ",\n\"captures\":[\n";
     if (!o.json)
         std::cout << pipeline.adapter() << " at " << o.width << 'x' << o.height << '\n';
 
     const auto shot = [&](const char* name, bool probes, bool contact) {
         gpu::Effects effects;
+        effects.finish.filmic = o.filmic;
+        effects.finish.contrast = o.contrast;
         effects.diffuseLight = probes ? gpu::DiffuseLight::probes : gpu::DiffuseLight::off;
         effects.indirect = probes ? 1.f : 0.f;
         effects.bounceRadius = effects.reflections = 0;

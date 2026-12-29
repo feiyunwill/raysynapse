@@ -67,11 +67,96 @@ uint meshIntersection(uint root,float3 o,float3 v,float leave,inout float distan
     return node<stop?65534u:closest;
 }
 
+#if defined(AT_POINTS) && defined(HORIZON) && !defined(WEB) && !defined(RAYSYNAPSE_EXPERIMENTAL_PANEL_GI) && !defined(FIELD_QUERY) && !defined(DIFFUSE_QUERY)
+#define FLAT_CONTACT 1
+// An 8x8 block of points can enter dozens of meshes at different times. Walk
+// just one node per lane per iteration. Entering a mesh saves one return address,
+// so neighbouring lanes can continue through the top tree while this one descends.
+// Reuse the same box and triangle tests, order, visit budget and incomplete-hit rules.
+uint pointTrace(uint base,uint self,float3 p,float3 d,inout float distance,uint budget,
+                bool surface,bool anyHit,out float3 normal,out bool back) {
+    normal=-d; back=false;
+    float3 worldInv=inverseDirection(d);
+    float3 o=p,v=d,inv=worldInv;
+    float leave=0.;
+    uint node=GRID[base+9u],end=GRID[base+4u];
+    uint resume=0u,stop=end,instance=miss,nearest=0u;
+    uint hit=miss,winning=0u;
+    [loop] for(uint visits=0u;visits<budget && node<stop;++visits) {
+        uint next=GRID[node+3u],leaf=GRID[node+7u],first=node+8u;
+        bool overlap=intersectsNode(node,o,inv,distance);
+        node=overlap?first:next;
+        [branch] if(overlap && leaf!=0u) {
+            if(instance==miss) {
+                uint id=leaf-1u,at=gridShape(base,id),root=GRID[at+31u];
+                if(POSED(at) || (!surface && id==self && root==1u)) continue;
+                SurfaceBound b=gridBound(at+28u);
+                float3 from=b.local(p-gridRGB(at)),dir=b.local(d),reciprocal=inverseDirection(dir);
+                if(root!=1u) {
+                    o=from;v=dir;inv=reciprocal;leave=LEAVE(at);
+                    instance=id;resume=node;node=root;stop=GRID[root+3u];
+                } else {
+                    float t;
+                    if(interval(from,reciprocal,-b.radii(),b.radii(),distance,t)) {
+                        if(anyHit) return id;
+                        if(surface) {
+                            float3 lo=(-b.radii()-from)*reciprocal,hi=(b.radii()-from)*reciprocal;
+                            float3 entry=min(lo,hi),exit=max(lo,hi);
+                            bool within=t<-.001;
+                            float gone=min(exit.x,min(exit.y,exit.z));
+                            if(within && gone>=distance) continue;
+                            distance=within?gone:max(t,0.);
+                            back=within;
+                            uint k=within?(exit.x<=min(exit.y,exit.z)?0u:(exit.y<=exit.z?1u:2u)):
+                                          (entry.x>=max(entry.y,entry.z)?0u:(entry.y>=entry.z?1u:2u));
+                            float3 local=0.;
+                            local[k]=(dir[k]>0.)==within?1.:-1.;
+                            normal=normalize(b.world(local));
+                        } else distance=max(t,0.);
+                        hit=id;winning=0u;
+                    }
+                }
+            } else {
+                node=next;
+                [loop] for(uint j=0u;j<leaf;++j) {
+                    uint tri=first+9u*j;
+                    if(triangleHit(tri,o,v,leave,distance)) {
+                        if(anyHit) return instance;
+                        nearest=tri;
+                    }
+                }
+            }
+        }
+        if(instance!=miss && node>=stop) {
+            if(nearest!=0u) {
+                hit=instance;
+                winning=nearest;
+                nearest=0u;
+            }
+            instance=miss;
+            node=resume;stop=end;o=p;v=d;inv=worldInv;
+        }
+    }
+    // A partial mesh reduces the limit but cannot replace the last complete hit.
+    if(!surface && node<stop) return miss-1u;
+    if(surface && winning!=0u) {
+        uint at=gridShape(base,hit);
+        SurfaceBound b=gridBound(at+28u);
+        normal=normalize(b.world(cross(gridRGB(winning+3u),gridRGB(winning+6u))));
+        back=fieldBack(GRID[at+26u],d,normal);
+    }
+    return hit;
+}
+#endif
 // A light point can stop sooner. On exhaustion return the reserved
 // incomplete result even if the walk has found a hit so far.
 uint firstSurface(uint base,uint self,float3 p,float3 d,inout float distance,bool anyHit=false,uint cap=1024u) {
     if(!(distance>.0001)) return miss;
-#ifdef DIFFUSE_QUERY
+#ifdef FLAT_CONTACT
+    float3 unused;
+    bool ignored;
+    return pointTrace(base,self,p,d,distance,min(cap,(GRID[base+10u]&4u)!=0u?1024u:256u),false,anyHit,unused,ignored);
+#elif defined(DIFFUSE_QUERY)
     RayDesc ray={p,.0001,d,distance};
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(diffuseScene,0,1,ray);
@@ -238,8 +323,12 @@ uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 norm
     return hit;
 }
 uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 normal,out bool back) {
+#ifdef FLAT_CONTACT
+    return pointTrace(base,miss,p,d,distance,1024u,true,false,normal,back);
+#else
     uint ignored;
     return fieldTrace(base,p,d,distance,normal,back,ignored);
+#endif
 }
 #if defined(DIFFUSE_FIELD) && !defined(FIELD_QUERY)
 // The tree and ray are identical across the passes of this draw. Recompute
@@ -271,5 +360,8 @@ bool fieldRepeat(uint base,uint record,float3 p,float3 d,inout float distance,ou
 }
 #endif
 #undef GRID
+#ifdef FLAT_CONTACT
+#undef FLAT_CONTACT
+#endif
 #undef POSED
 #undef LEAVE

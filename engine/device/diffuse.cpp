@@ -709,10 +709,13 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
         packet.diffuseReuse = !leads || (resting && !settle && !replace && !probeView.refill);
         packet.diffuseLeads = leads;
 #ifndef __EMSCRIPTEN__
-        // The hardware hierarchy contains the original indexed draws, including ones left out
-        // of this field. Do not mix representations or let an omitted draw hide the closest hit.
+        // If a blocker uses a simpler mesh, send the same ordered triangle spans to
+        // DXR and the hit shader. Preserve the full hierarchy for original draws.
         if (leads && effects.probeTracing == ProbeTracing::preferHardware && !skinningSetup && blockers) {
             auto& masks = packet.probeMasks;
+            auto& ranges = packet.probeRanges;
+            bool compact = false;
+            unsigned total = 0;
             masks.assign(packet.masks.size(), 0);
             for (unsigned id = 0; id < count; ++id) {
                 const auto source = chosen(id).draw;
@@ -721,18 +724,27 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
                 const auto& draw = scene.draws[source];
                 const auto& mesh = meshSources[id].mesh;
                 if (source >= scene.deform.firstDraw || !mesh.valid || mesh.clusters || diffuseRoots[id].root == missing ||
-                    mesh.indices.size() != draw.indexCount || draw.firstIndex >= scene.indices.size() ||
-                    mesh.indices.data() != scene.indices.data() + draw.firstIndex) {
+                    mesh.indices.size() > detail::PROBE_INDEX_LIMIT - total) {
                     masks.clear();
                     break;
                 }
-                // Probes have no surface charts. Use the first four chart words for the
-                // original indexed triangle stream. Words 45 to 47 hold panel motion.
+                const auto size = unsigned(mesh.indices.size());
+                compact |= mesh.apart || mesh.first != draw.firstIndex || size != draw.indexCount;
+                ranges.push_back({source, size, mesh.first, mesh.apart});
+                // Probes have no surface charts. The first chart words name the hit triangle stream.
                 const auto at = start + header + stride * id;
-                words[at + 24] = draw.firstIndex;
-                words[at + 25] = draw.indexCount / 3;
+                words[at + 24] = total;
+                words[at + 25] = size / 3;
+                total += size;
                 words[at + 27] = unsigned(scene.vertices.size());
                 masks[source] = 1;
+            }
+            if (!compact || masks.empty()) {
+                ranges.clear();
+                if (!masks.empty())
+                    for (unsigned id = 0; id < count; ++id)
+                        if (const auto source = chosen(id).draw; masks[source])
+                            words[start + header + stride * id + 24] = scene.draws[source].firstIndex;
             }
         }
 #endif

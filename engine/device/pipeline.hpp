@@ -1222,6 +1222,7 @@ class Pipeline final {
         bool diffuseProbes = false;
         // Only selected, matching blockers can be visible in the probe TLAS. Empty selects software.
         std::vector<std::uint8_t> probeMasks;
+        std::vector<detail::ProbeRange> probeRanges;
         std::span<const render::Draw> diffuseDraws;
         void considerDiffuse(unsigned id, const render::DrawStyle& style, const render::Material& material);
         unsigned diffusePass = 0;
@@ -1816,6 +1817,7 @@ class Pipeline final {
         output.nextFieldEpoch = 0;
         output.diffuseReuse = output.diffuseLimited = false;
         output.probeMasks.clear();
+        output.probeRanges.clear();
         output.diffuseUpload = {};
         if (diffuse) {
             output.masks.resize(active.source().draws.size());
