@@ -33,7 +33,7 @@ class TransportPasses {
     void setTargets(std::span<const RenderTarget> targets, const Geometry&);
     void edit(const Geometry& next, const std::function<void()>& commit);
     void replacePages(Pages&);
-    void retainLights(const TransportPasses& previous) noexcept;
+    void retainLights(TransportPasses& previous);
     void configureViews(const ViewProfile&);
     bool prepareDetail(unsigned target);
     [[nodiscard]] bool supportsUpscale() const noexcept;

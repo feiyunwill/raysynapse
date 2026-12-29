@@ -53,6 +53,7 @@ In a [material library](../engine/materials/README.md#surface-contract) set `sca
 ## Cost
 
 - **The blur** runs only in a view that shows such a surface. It draws those surfaces once more in a pass of their own and adds up to 15 small passes over the picture. A face that fills the view costs most, a third of what [Unreal Engine 5.9 takes for it](progress.md#a-face-in-motion-beside-unreal).
+- **Moving edges.** D3D12 samples two mip levels per tap and blends depth with light. Vulkan and WebGPU use the sampler for this blend. The [D3D12 pass cost](progress.md#vulkan-diffusion-and-exposure) increased by about 0.01 ms on the tested RTX 4090 at 1620×1080. Restage scattering shaders after updating.
 - **Memory.** A view that has shown one keeps about 33 bytes a pixel, 69 MB at 1920 × 1080, or 69 bytes a pixel with four scene samples. A second camera has its own.
 - **Without the blur** the softer edge is a few steps in the same shader and takes no memory.
 - **`thickness`** adds one shadow lookup for each lamp where the surface turns away from it.

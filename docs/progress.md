@@ -186,6 +186,20 @@ Keep this backend experimental. Repeat after all shader changes on the same revi
 
 **Website.** Checked the generated home page, Vulkan guide, Android link and search in Chromium at 1440, 390 and 320 pixels wide, including keyboard activation. A partial website test lacked `robots.txt`. A full site rebuild still needs matching browser game bundles.
 
+### Vulkan diffusion and exposure
+
+29 December 2026 · P1.5, P3.5, P4.2 · Experimental · Base `86582be5` · [Alpha evidence](#vulkan-alpha-integration) · [Skin](skin.md) · [Raster profiles](../engine/device/README.md#prepare-a-second-raster-profile)
+
+**Moving scattering surfaces.** The two APIs had the same six mip reductions and tap coordinates. Native fractional sampling on D3D12 changed the interpolated depth enough to alter the light accepted at a moving edge. The [diffusion shader](../engine/device/shaders/scatter.slang) now samples the two neighbouring levels and blends depth with light on D3D12. Vulkan and WebGPU keep their native linear filters. Rebuild and restage the scattering programs. All eight WGSL stages matched their prior bytes.
+
+**Cost and result.** The four 1× and 4× DXIL programs match the [timed straight reads](#vulkan-studio-and-reconstructed-effects) by hash. Median change in mean pass time was +0.010 ms at 1× and +0.012 ms at 4× in three pairs each at 1620×1080. One 4× p95 increased by 0.048 ms. Accept the measured cost for this filter to keep light consistent in motion. No quality default changed. This does not qualify performance on other devices. In `scatter-r13b` all 19 pairs passed, worst 1/255, down from 80 pixels over 2/255. The earlier attempts remain in [the terrain and scattering checks](#vulkan-terrain-and-translucent-surfaces).
+
+**Exposure across switches.** `upscale-samples-r13b` lost the last completed Vulkan reading on a 4× to 1× change. Retain the window meter after waiting for the old submission. Count submitted views once and restart adaptation at a cut. Seven [meter readings](../engine/device/vulkan/upscale-samples-tests.cpp) now follow manual sample changes and FSR on and off on both APIs. The 12 sample-switch pairs passed within 1/255, 22 output and 13 state pairs were exact and all 56 temporal pairs passed within 2/255.
+
+**Replay.** Use the [paired check](#vulkan-studio-and-reconstructed-effects) with `--only scatter`, `--only upscale-samples`, `--only output`, `--only state` and `--only temporal` separately. Results under `out/vk-proof` use `r13b` for scattering and `r13c` for the other four. Windows RTX 4090, driver 616.92. Check sky lighting next. The two cloud comparisons are still open.
+
+**Linux diagnostic.** Regrading the earlier Mesa 22.2.5 software captures puts the 14,062 outliers in each identical joint-off and reset image at ramp extrema. An 8-bit interpolation model reproduced the painted card within one code, including 3,691 pixels over the hardware limit per sample count. Re-enabling software anisotropy also broke cutouts. Keep the software guard and compare on current Linux hardware before changing the hardware sampler.
+
 ## Keep the lit ledge
 
 29 December 2026 · Rendering P1.1, P1.4, P1.5, P4.1 and sun shadows · Base `7ef077cf` with the same renderer as `f43e75ed` · [Previous failure](#protect-thin-edges-after-reconstruction) · [Run the comparisons](../examples/sponza-gi/README.md#check-moving-highlights)

@@ -24,6 +24,7 @@ class OutputPass {
     float begin(unsigned slot, float hostGain, bool cut, const Effects&);
     std::optional<ExposureReading> reading(unsigned slot);
     void forget(unsigned slot);
+    void retainWindow(OutputPass& previous);
     [[nodiscard]] VkRenderPass hudPass() const;
     void enableHdr(const std::filesystem::path&, VkRenderPass);
     bool prepare(unsigned slot, const Effects&, detail::Constants&, const Image& color,

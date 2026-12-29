@@ -2,6 +2,7 @@
 #include "output.hpp"
 #include "focus.hpp"
 #include "../hud.hpp"
+#include <utility>
 
 namespace engine::gpu::vk {
 namespace {
@@ -106,6 +107,7 @@ struct OutputPass::State {
     static constexpr unsigned slots = 1u + unsigned(maxTargets);
     Context& context;
     detail::OutputTrack track{slots};
+    detail::OutputTrack::View next;
     unsigned pending = UINT32_MAX;
     bool cut = false, automatic = false, pyramid = false, blurred = false;
     float pre = 1, historyScale = 1;
@@ -254,14 +256,27 @@ float OutputPass::begin(unsigned slot, float hostGain, bool cut, const Effects& 
         throw std::invalid_argument(
             "Automatic exposure needs at least 256 Vulkan compute invocations per group");
     p.cut = cut;
+    // Only successful submissions count. A failed prepare or recording must
+    // leave the last frame, cut and pre-exposure unchanged.
+    auto& current = p.track.views.at(slot);
+    p.next = current;
     p.pre = p.track.begin(slot, hostGain, cut, p.automatic);
     p.historyScale = p.track.historyScale(slot, p.pre);
+    std::swap(p.next, current);
     return p.pre;
 }
 
 std::optional<ExposureReading> OutputPass::reading(unsigned slot) {
     state->poll();
     return state->track.latest(slot);
+}
+
+void OutputPass::retainWindow(OutputPass& previous) {
+    // The raster switch waited for the previous submission. Publish a
+    // pending read before retiring its gain buffer. The next frame is a
+    // cut, so only the CPU meter record follows the window.
+    previous.state->poll();
+    state->track.views[0] = previous.state->track.views[0];
 }
 
 void OutputPass::forget(unsigned slot) {
@@ -314,7 +329,7 @@ bool OutputPass::prepare(unsigned slot, const Effects& effects, detail::Constant
         {frame.finishTone, detail::finishEnabled(effects.finish),
          p.pyramid ? .25f * effects.finish.bloom : 0.f, effects.finish.sharpen},
         p.pre, p.cut, 0, color.extent.width, color.extent.height, high != nullptr,
-        high ? high->headroom : 1.f, high ? high->white : 1.f, p.track.views[slot].frames);
+        high ? high->headroom : 1.f, high ? high->white : 1.f, p.next.frames);
     camera->uniforms.write(&finish, sizeof(finish));
     return true;
 }
@@ -373,6 +388,7 @@ void OutputPass::finish(VkCommandBuffer cmd, unsigned slot, unsigned write, cons
 }
 
 void OutputPass::submitted(unsigned slot) {
+    state->track.views[slot] = state->next;
     if (state->automatic)
         state->pending = slot;
 }

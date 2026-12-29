@@ -60,6 +60,19 @@ float4 psGather(float4 position : SV_Position) : SV_Target0 {
     return float4(sum,depth)/count;
 }
 
+// The D3D12 fractional sample can change depth enough to reject light near a moving edge.
+// Use the same blend for depth and light, with explicit weights on that path.
+#ifdef WEB
+#define atLevel(image,uv,level) image.SampleLevel(smooth,uv,level)
+#else
+float4 atLevel(Texture2D<float4> image,float2 uv,float level) {
+    // See scatterLevels. SampleLevel clamps for smaller views.
+    float where=clamp(level,0.,6.), lower=floor(where);
+    float4 a=image.SampleLevel(smooth,uv,lower);
+    return lerp(a,image.SampleLevel(smooth,uv,lower+1.),where-lower);
+}
+#endif
+
 // One axis of the diffusion. Light that comes from another depth travelled further, and light from
 // another object is as far away as that object. What is left out goes to the other taps, so a flat
 // wall of light stays as it is.
@@ -73,7 +86,7 @@ float3 spread(Texture2D<float4> image,float2 position,float4 centre,uint profile
     float level=log2(SPAN[0]*frame.kernel[first+1].a*scale)-.5; // Below zero reads the light itself.
     float most=.5*min(frame.area.x,frame.area.y);               // A small view has fewer copies.
     float rim=min(.5*exp2(ceil(max(level,0.))),most);           // The sampler would wrap to the other border.
-    float4 near=image.SampleLevel(smooth,clamp(position,rim,frame.area.xy-rim)*texel,level);
+    float4 near=atLevel(image,clamp(position,rim,frame.area.xy-rim)*texel,level);
     float3 weight=frame.kernel[first].rgb, whole=weight;
     float3 sum=weight*lerp(centre.rgb,near.rgb,exp(-max(abs(near.a-centre.a)-slack,0.)*fade));
     [unroll] for(int k=1;k<=TAPS;++k) {
@@ -82,7 +95,7 @@ float3 spread(Texture2D<float4> image,float2 position,float4 centre,uint profile
         rim=min(.5*exp2(ceil(max(level,0.))),most);
         [unroll] for(int side=-1;side<=1;side+=2) {
             float2 q=clamp(position+axis*(float(side)*tap.a*scale),rim,frame.area.xy-rim);
-            float4 l=image.SampleLevel(smooth,q*texel,level);
+            float4 l=atLevel(image,q*texel,level);
             float gap=max(abs(l.a-centre.a)-slack,0.);
             float3 w=tap.rgb*exp((tap.a-sqrt(tap.a*tap.a+gap*gap))*fade);
             sum+=w*l.rgb;
@@ -91,6 +104,9 @@ float3 spread(Texture2D<float4> image,float2 position,float4 centre,uint profile
     }
     return sum/max(whole,1e-6);
 }
+#ifdef WEB
+#undef atLevel
+#endif
 // The mean of the scattering texels among four. Where none scatters the copy stays at zero too. So it
 // does where a surface ends in front of another one: a mean of the two would carry light across. The
 // next texel to the right and below counts, so that the sampler does not blend two copies of either.

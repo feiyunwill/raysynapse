@@ -854,7 +854,9 @@ void TransportPasses::replacePages(Pages& pages) {
     p.pages = &pages;
 }
 
-void TransportPasses::retainLights(const TransportPasses& previous) noexcept {
+void TransportPasses::retainLights(TransportPasses& previous) {
+    if (state->mapping && previous.state->mapping)
+        state->mapping->retainWindow(*previous.state->mapping);
     if (state->diffuse && previous.state->diffuse)
         state->diffuse->retain(*previous.state->diffuse);
 }
@@ -2091,8 +2093,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         picks->submitted();
     if (p.diffuse)
         p.diffuse->submitted();
-    if (linear)
-        p.mapping->submitted(view);
+    if (p.mapping)
+        p.mapping->submitted(view); // Manual views count even without a linear pass.
     if (p.occlusion)
         camera.field.submitted(viewport);
     if (camera.reflection)

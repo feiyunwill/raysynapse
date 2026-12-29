@@ -9,7 +9,7 @@ The starter matrix covers Windows D3D12 and browser WebGPU. [Native Vulkan](../e
 | [Scene and lighting](progress.md#vulkan-camera-and-lighting-checks) | Forward and photometric raster, live edits and temporal history | Check the device limits for the chosen samples and depth |
 | [Ray queries](progress.md#vulkan-clusters-and-ray-queries) | Shadow queries and full transport on RTX 4090 | Maps and raster when optional. Required transport reports an error |
 | [Reconstruction](upscaling.md#experimental-vulkan) | Built-in FSR 3.1, temporal and spatial scaling | Inspect `upscaleState()` for the active size and reason. Vendor providers are unavailable |
-| [Sky, weather and materials](progress.md#vulkan-studio-and-reconstructed-effects) | Shared cameras with effects and masks | Small cloud and skin scattering differences remain open |
+| [Sky, weather and materials](progress.md#vulkan-studio-and-reconstructed-effects) | Shared cameras with effects and masks | Small cloud differences remain open. [Skin scattering passed the Windows comparison](progress.md#vulkan-diffusion-and-exposure) |
 | [Display](progress.md#vulkan-hdr-and-installed-devices) | Windows SDR presentation and offscreen HDR | Automatic HDR needs an active HDR monitor signal. External surfaces default to SDR |
 
 ## Starter tiers

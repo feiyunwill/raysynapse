@@ -3,6 +3,7 @@
 // an implicit spare normalizes the coverage options, an explicit pair stays.
 #include "test-scene.hpp"
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <thread>
@@ -36,6 +37,75 @@ render::Scene cards() {
     scene.draws.push_back({2, 2, 0, 6, {-1, -1, 0}, {1, 1, 0}});
     scene.updateWorld();
     return scene;
+}
+
+// A raster change restarts adaptation, but it does not create a new window.
+// Keep the most recent reading visible and count each submitted view once.
+void checkMeter(const gpu::Config& config, gpu::Quality quality) {
+    auto scene = gpu::test::receiverAndBlocker();
+    scene.nodes[0].local[0][0] = 3;
+    scene.nodes[0].local[1][1] = 2;
+    scene.nodes[1].visible = false;
+    scene.materials[0].unlit = true;
+    scene.materials[0].base = {.5f, .5f, .5f, 1};
+    scene.updateWorld();
+    quality.outputPass = true;
+    quality.alternateRaster = single;
+    gpu::Pipeline p(scene, config, quality);
+    auto view = gpu::test::camera(config);
+    gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
+    effects.exposure.mode = gpu::ExposureMode::automatic;
+    effects.exposure.seconds = 0; // A new luminance takes effect only at a cut.
+    unsigned frames = 0;
+    const auto sample = [&](gpu::RasterProfile expected, float ev, Active provider = Active::off) {
+        view.sampling = provider == Active::off ? render::Sampling::single : render::Sampling::temporal;
+        view.time = float(frames + 1) / 60;
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        for (;;) {
+            gpu::FrameStats::Totals stats{};
+            p.draw(view, {}, effects, render::ScenePolicy{}, nullptr, &stats);
+            const auto state = p.upscaleState();
+            if (stats.views) {
+                if (p.rasterProfile() != expected || state.active != provider)
+                    throw std::runtime_error("Meter used the wrong raster profile");
+                break;
+            }
+            if (!state.preparing || std::chrono::steady_clock::now() >= limit)
+                throw std::runtime_error("Meter could not switch raster profiles. " + state.detail);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        ++frames;
+        const auto readLimit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        auto reading = p.exposure();
+        while ((!reading || reading->frame < frames) && std::chrono::steady_clock::now() < readLimit) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            reading = p.exposure();
+        }
+        if (!reading || reading->frame != frames || !std::isfinite(reading->ev100) ||
+            std::abs(reading->ev100 - ev) > .02f)
+            throw std::runtime_error("Lost exposure or cut at raster frame " + std::to_string(frames));
+    };
+    sample(native, 2);
+    sample(native, 2);
+    sample(native, 2);
+    const auto change = [&](gpu::RasterProfile profile, float luminance) {
+        if (!p.selectRaster(profile))
+            throw std::runtime_error("Completed window refused a reserved raster profile");
+        const auto held = p.exposure();
+        if (!held || held->frame != frames)
+            throw std::runtime_error("Raster change discarded the last completed exposure");
+        scene.materials[0].base = {luminance, luminance, luminance, 1};
+        scene.updateWorld();
+    };
+    change(single, .25f);
+    sample(single, 1);
+    change(native, .5f);
+    sample(native, 2);
+    p.setUpscale(request(Mode::quality));
+    sample(single, 2, Active::fsr31);
+    p.setUpscale(request(Mode::off));
+    sample(native, 2);
+    std::printf("Exposure retained across manual and FSR raster changes, %u frames\n", frames);
 }
 
 void check(const gpu::Config& config, const fs::path& output) {
@@ -144,6 +214,7 @@ void check(const gpu::Config& config, const fs::path& output) {
         p.setUpscale(request(Mode::off));
         draw(p, "retained-off", native, Active::off);
     }
+    checkMeter(config, base);
 }
 } // namespace
 
