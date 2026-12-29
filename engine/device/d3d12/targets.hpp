@@ -8,12 +8,17 @@
 #include "reflections.hpp"
 #include "slot.hpp"
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace engine::gpu::d3d12 {
 
 // Allocation size of one complete target set. Replacing a set briefly holds both.
 inline constexpr UINT64 targetMemoryLimit = UINT64(768) << 20;
+constexpr UINT64 minimumHistory(UINT64 w, UINT64 h) {
+    constexpr UINT64 alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    return 2 * ((w * h * 8 + alignment - 1) / alignment) * alignment;
+}
 
 // Shared over raster profile switches (which always cut history), never
 // over simultaneous targets. The write index follows the colour history.
@@ -22,6 +27,11 @@ struct TemporalPair {
     UINT64 bytes = 0;
     UINT64 allocationBytes = 0; // Committed size, cached when the pair is made.
     bool enhanced = false;
+    // An ordinary target can stay single-sampled for its entire life. Keep
+    // its place in the set's budget without reporting any resident buffers.
+    struct Plan {
+        UINT64 perBuffer = 0, charge = 0;
+    } plan;
 };
 
 struct TargetView {
@@ -33,7 +43,7 @@ struct TargetView {
         Resource shadows; // Page table and transforms. Created on first use with a page pool.
     };
     RenderTarget shape;
-    UINT64 imageBytes = 0;
+    UINT64 imageBytes = 0; // Charge against the set limit, including any planned detail.
     UINT64 stockColorBytes = 0; // The resident HISTORY0/1 subset of imageBytes.
     TemporalPair temporal;
     std::array<Resource, IMAGES> images;
@@ -45,6 +55,26 @@ struct TargetView {
     std::array<Flight, FRAME_COUNT> flights;
     unsigned write = 0;
     size_t cursor = 0;
+
+    [[nodiscard]] UINT64 residentBytes() const noexcept { return imageBytes - temporal.plan.charge; }
+
+    // The first temporal request follows a cut (including a sampling change).
+    // Publish only a complete pair. A refusal keeps stock sampling until the
+    // next target set or profile change, both of which also cut history.
+    template <class Make> bool prepareDetail(UINT64 available, Make&& make) {
+        if (temporal.plan.perBuffer) {
+            // The adapter budget can change after configuration. Keep the
+            // original tier if it fits, then try the output-only history.
+            const auto pixels = UINT64(shape.width) * shape.height;
+            const auto bytes = available >= temporal.plan.charge ? temporal.plan.perBuffer
+                             : available >= minimumHistory(shape.width, shape.height) ? pixels * 8 : 0;
+            auto pair = bytes ? make(bytes) : TemporalPair{};
+            pair.enhanced = pair.bytes && bytes == pixels * 40;
+            imageBytes = residentBytes() + pair.allocationBytes;
+            temporal = std::move(pair);
+        }
+        return temporal.bytes != 0;
+    }
 };
 
 struct TargetSet {
@@ -55,6 +85,13 @@ struct TargetSet {
     size_t cursor = 0;
     // Set while commands are recorded. It stays set if recording or submission throws.
     bool failed = false;
+
+    [[nodiscard]] UINT64 pendingHistory() const noexcept {
+        UINT64 bytes = 0;
+        for (const auto& target : targets)
+            bytes += target.temporal.plan.charge;
+        return bytes;
+    }
 };
 
 inline D3D12_RESOURCE_DESC targetDesc(const RenderTarget& shape, UINT image, UINT samples) {

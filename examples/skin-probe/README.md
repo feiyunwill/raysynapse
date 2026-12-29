@@ -3,7 +3,7 @@
 A noninteractive test host that compares GPU skinning (`gpu::Quality::skinning`) with the CPU reference (`animation::skinRange`) on the same pipeline settings. It is a standalone CMake consumer of `engine/`, and it uses no assets. `main.cpp` generates two tapered columns, their bone chains, weights and clips.
 
 - 640×360, single sampling, no jitter, no indirect or temporal feedback, raster shadows.
-- Static ground prefix, then a 250-vertex deformation tail of 158 + 92 vertices, so the last workgroup is partial.
+- Static ground prefix, then a deformation tail of 158 + 92 vertices by default. The last workgroup is partial.
 - By default, two actors with 3 and 4 joints and distinct palette offsets. Up to four weighted influences per vertex in sparse slots. Each tip uses slot 7.
 - Clips key rotation, translation and nonuniform scale. Both modes sample with `Player::seek`.
 - GPU mode writes palettes with `animation::writePose` and sets actor-local draw bounds from `Skinning::bounds`. CPU mode publishes vertex ranges.
@@ -41,8 +41,16 @@ Choose one weight option on the native executable or browser capture command. GP
 | Default | Eight slots, 64 bytes | `?cpu` and no query |
 | `--compact` | Four slots, 32 bytes | `?cpu` and `?compact` |
 | `--pairs` | Eight slots with two joint indices per word, 48 bytes | `?cpu&pairs` and `?pairs` |
+| `--shared-full` | Eight slots, 64 bytes, repeated weights | `?cpu&shared-full` and `?shared-full` |
+| `--shared-full --fixed-rest` | Same weights with identical immutable rest shapes | `?cpu&shared-full&fixed-rest` and `?shared-full&fixed-rest` |
 
 With `--pairs`, the right column has eight joints and blends five to eight per vertex. Its joint indices start after the left column's three joints. The left column keeps its sparse weights. The GPU requests `Skinning::Weights::compact` and checks that `compactWeights()` is false and `weightStride()` is 48. Both captures use the same longer chain on the right. Try each option with and without `--motion` and `--direct` in fresh directories. The checker needs only the directory and, for motion captures, `--motion`.
+
+### Repeated weights and independent palettes
+
+`--shared-full` gives two 158-vertex columns the same weight span with five to eight live influences. They use different rest cross sections, opposite animation tracks and separate palettes at joint offsets 0 and 8. Adding `--fixed-rest` makes both rest meshes identical and requests `Skinning::Rest::fixedScene`. GPU setup checks `Weights::shared` through the resulting shared rows and 64-byte stride. Frame 4 must show the left column from frame 1 alongside the right column from frame 2. Compare the motion captures too, including the cut on frame 5.
+
+On WebGPU the runner writes `skin.json` with the checked setup row counts and the reservation reported by `Pipeline::edit({}).skinning`. Expect 158 weight rows and 316 rest rows, or 158 rest rows with `--fixed-rest`. WebGPU expands both streams to 316 destinations, rebasing joint indices during upload. Its logical skin reservation is 40,448 bytes with direct output and 60,672 bytes with separate output in either case. These checks cover sharing in the setup and expansion on WebGPU. Device-side row reuse is specific to D3D12.
 
 ## Setup
 
@@ -95,6 +103,15 @@ node examples/skin-probe/check.mjs out/skin-probe-web/motion --motion
 
 node examples/skin-probe/capture.mjs out/skin-probe-web/player out/skin-probe-web/pairs --pairs --direct
 node examples/skin-probe/check.mjs out/skin-probe-web/pairs
+
+node examples/skin-probe/capture.mjs out/skin-probe-web/player out/skin-probe-web/shared --shared-full
+node examples/skin-probe/check.mjs out/skin-probe-web/shared
+
+node examples/skin-probe/capture.mjs out/skin-probe-web/player out/skin-probe-web/fixed --shared-full --fixed-rest --direct
+node examples/skin-probe/check.mjs out/skin-probe-web/fixed
+
+node examples/skin-probe/capture.mjs out/skin-probe-web/player out/skin-probe-web/fixed-motion --shared-full --fixed-rest --direct --motion
+node examples/skin-probe/check.mjs out/skin-probe-web/fixed-motion --motion
 ```
 
 The runner needs `@playwright/test` with its Chromium installed. If Playwright is outside this checkout, set `VIEWER_PLAYWRIGHT` to the absolute path of its module. The runner serves the player on a temporary loopback port and writes the PNG files, `browser.json` and `adapter-<mode>.json`. Use a new or empty output directory for each run. The runner accepts any hardware WebGPU adapter by default. On a machine with several GPUs, add the optional `--adapter` flag with part of a GPU name, such as `--adapter 4090`, to fail the run unless that GPU is active. The optional `--headed` flag shows the browser.

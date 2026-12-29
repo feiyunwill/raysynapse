@@ -88,6 +88,14 @@ class Evidence:
         for key, value in fields.items():
             if row.get(key) != value or type(row[key]) is not type(value):
                 raise ValueError(f"Expected {key}={value!r}, got {row.get(key)!r}")
+        if "action" in fields:
+            # Both online validation and the offline summary consume this header.
+            self.shared_full = row.get("sharedFull", False)
+            if type(self.shared_full) is not bool or (self.shared_full and row["action"] == "--stress"):
+                raise ValueError("Invalid shared full-row mode")
+            self.fixed_rest = row.get("fixedRest", False)
+            if type(self.fixed_rest) is not bool or (self.fixed_rest and not self.shared_full):
+                raise ValueError("Invalid fixed-rest mode")
         return row
 
     def stage(self, name, cycle):
@@ -96,6 +104,10 @@ class Evidence:
     def inputs(self, args):
         self.expect(action=args.mode, cycles=args.cycles, seconds=args.seconds, width=640, height=360,
                     samples=1, debug=True, raster=True)
+        if self.shared_full != getattr(args, "shared_full", False):
+            raise ValueError("Unexpected shared full-row mode")
+        if self.fixed_rest != getattr(args, "fixed_rest", False):
+            raise ValueError("Unexpected fixed-rest mode")
         self.adapter = self.expect("adapter")["adapter"]
         if not isinstance(self.adapter, str) or not args.adapter or args.adapter not in self.adapter:
             raise ValueError("Unexpected hardware adapter")
@@ -172,17 +184,24 @@ class Evidence:
 
     def recovery(self, args):
         stride = args.weight_stride
+        if self.shared_full and stride != 64:
+            raise ValueError("Shared full rows require 64 bytes")
+        repeated = stride != 64 or self.shared_full
         vertices = ((32 << 20) // (64 + stride) + 5) & ~1
+        if self.fixed_rest:
+            vertices *= 2
         for i in range(-1, args.cycles + 1):
             direct = i >= 0
             if i == 0:
                 self.stage("upload faults", 0)
                 retry = self.expect(interruptedAfterBatch=1, simulatedStagingRefusals=1, retryBatches=2)
                 # Older manifests predate the deferred-upload check.
-                if "shortSharedSubmissions" in retry:
-                    done = retry["shortSharedSubmissions"]
-                    if type(done) is not int or done != (0 if stride == 64 else 4):
+                if self.shared_full or "shortSharedSubmissions" in retry:
+                    done = retry.get("shortSharedSubmissions")
+                    if type(done) is not int or done != (2 if self.fixed_rest else 4 if repeated else 0):
                         raise ValueError("Incomplete short shared skin retry")
+                if self.fixed_rest and retry.get("reshapeRefused") is not True:
+                    raise ValueError("Missing immutable reshape refusal")
                 self.closed()
             label = {-1: "control", 0: "borrowed", 1: "recovered"}.get(i, "latest")
             self.stage(label, max(0, i))
@@ -212,10 +231,12 @@ class Evidence:
                     raise ValueError("Missing or changed mesh storage on retry")
                 shot(0, "retried")
             shot(1, "moved")
-            rows = vertices // 2 if direct and stride != 64 else vertices
-            storage = vertices * 64 + rows * stride if direct else vertices * 192
+            rows = vertices // 2 if direct and repeated else vertices
+            rest = rows if self.fixed_rest else vertices
+            storage = rest * 64 + rows * stride if direct else vertices * 192
+            extra = dict(restRows=rest) if self.fixed_rest else {}
             self.expect(weightStride=stride if direct else 64, vertices=vertices, weightRows=rows,
-                        skinBytes=storage, fileReads=i * 4 + 3 if direct else 0)
+                        skinBytes=storage, fileReads=i * 4 + 3 if direct else 0, **extra)
             self.memory()
             for width, height in ((320, 180), (640, 360)):
                 for age in range(3):
@@ -387,10 +408,16 @@ def main():
     parser.add_argument("cycles", type=int)
     parser.add_argument("--seconds", type=int)
     parser.add_argument("--weight-stride", type=int, choices=(32, 48, 64))
+    parser.add_argument("--shared-full", action="store_true", help="share repeated rows with the 64-byte shader")
+    parser.add_argument("--fixed-rest", action="store_true", help="also share identical immutable rest rows")
     args = parser.parse_args()
     if args.weight_stride is not None and args.mode == "--stress":
         parser.error("--weight-stride requires --recreate or --lose-device")
     args.weight_stride = args.weight_stride or 64
+    if args.shared_full and (args.mode == "--stress" or args.weight_stride != 64):
+        parser.error("--shared-full requires a 64-byte recovery test")
+    if args.fixed_rest and not args.shared_full:
+        parser.error("--fixed-rest requires --shared-full")
     if sys.platform != "win32" or sys.implementation.name != "cpython" or c.sizeof(HANDLE) != 8:
         parser.error("Use 64-bit CPython on Windows")
     if not 0.01 <= args.interval <= 3600 or not math.isfinite(args.timeout) or args.interval >= args.timeout:
@@ -411,6 +438,10 @@ def main():
         command.extend(["--seconds", str(args.seconds)])
     elif args.mode != "--stress":
         command.extend(["--weight-stride", str(args.weight_stride)])
+        if args.shared_full:
+            command.append("--shared-full")
+        if args.fixed_rest:
+            command.append("--fixed-rest")
     log = args.output.with_name(args.output.name + ".watch.jsonl")
     print(f"Watchdog log: {log}", flush=True)
     with log.open("x", encoding="utf-8") as file:

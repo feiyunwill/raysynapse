@@ -123,7 +123,12 @@ struct Geometry {
     D3D12_VERTEX_BUFFER_VIEW vbv{};
     Resource baked; // With Quality::bakedLight, Scene::baked for every vertex.
     UINT64 bakedCapacity = 0;
-    D3D12_VERTEX_BUFFER_VIEW bakedView{};
+    // Large scenes with open lamp channels share one white row until a
+    // vertex edit needs independent values. The other fields stay exact.
+    Resource lamps;
+    D3D12_VERTEX_BUFFER_VIEW bakedView{}, skyView{}, lampsView{};
+    static constexpr UINT SKY = 4, LAMPS = 5;
+    void lightViews(UINT count, bool varying);
     Resource numbers; // 0, 1, 2 and so on: which object each copy of a draw is. Room for more than there are.
     D3D12_VERTEX_BUFFER_VIEW numbersView{};
     static constexpr UINT NUMBERS = 3; // The slot that camera programs read them from.
@@ -186,8 +191,11 @@ struct Geometry {
     void bind(List& list) const {
         list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         list.IASetVertexBuffers(0, 1, &vbv);
-        if (baked) // Slot 1 holds the widths of thin draws. Only camera programs read this one.
+        if (baked) { // Slot 1 holds the widths of thin draws.
             list.IASetVertexBuffers(2, 1, &bakedView);
+            const D3D12_VERTEX_BUFFER_VIEW extra[]{skyView, lampsView};
+            list.IASetVertexBuffers(SKY, 2, extra);
+        }
         list.IASetVertexBuffers(NUMBERS, 1, &numbersView);
         list.IASetIndexBuffer(&ibv);
     }

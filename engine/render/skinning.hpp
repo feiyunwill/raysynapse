@@ -15,6 +15,7 @@
 #include <span>
 #include <stdexcept>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace engine::render {
@@ -23,6 +24,7 @@ struct SkinRun;
 namespace detail {
 inline void writeSkinWeights(std::byte*, const Skinning&, std::size_t, std::size_t);
 inline void writeStoredSkinWeights(std::byte*, const Skinning&, std::size_t, std::size_t);
+inline void writeStoredSkinRest(std::byte*, const Skinning&, std::size_t, std::size_t);
 template <class F> void visitSkinBlocks(const Skinning&, SkinRun, F&&);
 }
 // Up to eight joint influences per vertex. Zero weights need no valid joint.
@@ -144,29 +146,37 @@ class Skinning {
         glm::vec3 minimum{0}, maximum{0};
     };
 
-    enum class Rest { copy, scene };
+    enum class Rest { copy, scene, fixedScene };
     enum class Output { separate, scene };
-    enum class Weights { full, compact };
+    enum class Weights { full, compact, shared };
 
     // A fixed setup. Rest::scene borrows Scene::vertices from firstVertex to the end.
     // Keep that scene alive and its tail and deformation revision unchanged. The tail
     // must initially match the actors byte for byte. A vector reallocation is fine.
     // The first valid reshape takes a private copy. Invalid setups throw std::invalid_argument.
+    // Rest::fixedScene borrows the same tail permanently and refuses reshape.
+    // Direct3D 12 can then reuse rest vertices at the shared weight offsets
+    // when every repeated span also has byte-identical rest vertices.
     // Output::scene asks the device to pose directly into its scene vertex buffer.
     // Keep SceneEdit::vertices outside the tail even on devices that use a separate
     // result buffer. Use reshape() for new shapes. CPU rest ownership is independent.
-    // Weights::compact asks for four full-precision slots on the GPU. A vertex
+    // Weights::shared keeps the original eight slots and 64-byte shader layout.
+    // It shares repeated weight spans with matching joint counts on the CPU
+    // and Direct3D 12. WebGPU expands those rows during upload. Palettes,
+    // rest shapes and bounds stay independent. Weights::compact also shares
+    // these spans and asks for four full-precision slots on the GPU. A vertex
     // with more than four active weights keeps eight and packs two 16-bit joint
     // indices per word. Every index fits because palette rows start at zero.
-    // Repeated weight spans with matching joint counts share CPU storage in
-    // either case. Palettes, rest shapes and bounds stay independent.
     Skinning(const Scene& scene, std::span<const SkinActor> actors, Rest source = Rest::copy,
              Output destination = Output::separate, Weights weights = Weights::full)
-        : owner(&scene), borrowed(source == Rest::scene), tailRevision(scene.deform.revision), target(destination),
+        : owner(&scene), borrowed(source != Rest::copy), immutable(source == Rest::fixedScene),
+          tailRevision(scene.deform.revision), target(destination),
           packedJoints(weights == Weights::compact), compact(packedJoints) {
+        if (source != Rest::copy && source != Rest::scene && source != Rest::fixedScene)
+            throw std::invalid_argument("Invalid skinning rest source");
         if (target != Output::separate && target != Output::scene)
             throw std::invalid_argument("Invalid skinning output");
-        if (weights != Weights::full && weights != Weights::compact)
+        if (weights != Weights::full && weights != Weights::compact && weights != Weights::shared)
             throw std::invalid_argument("Invalid skinning weights");
         const auto first = scene.deform.firstVertex;
         if (actors.empty() || first == UINT32_MAX || scene.deform.firstDraw >= scene.draws.size() ||
@@ -191,29 +201,36 @@ class Skinning {
         if (!borrowed)
             rest_.resize(vertex - first);
         std::size_t stored = vertex - first;
-        if (compact && actors.size() > 1) {
+        if (weights != Weights::full && actors.size() > 1) {
             // Compare live spans only during construction. There is no cache of
             // caller addresses for a later load to hit after an allocator reuse.
-            std::unordered_map<const SkinWeights*, std::size_t> seen;
+            std::unordered_map<const SkinWeights*, std::pair<std::size_t, std::uint32_t>> seen;
             std::uint32_t rows = 0, base = 0;
+            bool matchingRest = immutable;
             blocks.reserve(actors.size());
             for (const auto& a : actors) {
                 if (!a.joints || a.joints > MAX_JOINTS - base)
                     throw std::invalid_argument("Invalid skinning joint count");
-                const auto [it, fresh] = seen.emplace(a.weights.data(), blocks.size());
-                const auto id = it->second;
+                const auto [it, fresh] = seen.try_emplace(a.weights.data(), blocks.size(), base);
+                const auto [id, originalBase] = it->second;
                 const auto& original = actors[id];
                 const auto start = a.firstVertex - first;
                 if (!fresh && a.weights.size() == original.weights.size() && a.joints == original.joints) {
-                    blocks.push_back({start, blocks[id].stored, base - blocks[id].base});
+                    if (matchingRest && a.rest.data() != original.rest.data() &&
+                        std::memcmp(a.rest.data(), original.rest.data(), a.rest.size_bytes()) != 0)
+                        matchingRest = false;
+                    blocks.push_back({start, blocks[id].stored, base - originalBase, rows});
                 } else {
-                    blocks.push_back({start, rows, 0, base});
+                    const auto from = rows;
                     rows += static_cast<std::uint32_t>(a.weights.size());
+                    blocks.push_back({start, from, 0, rows});
                 }
                 base += a.joints;
             }
             if (rows == stored)
                 std::vector<WeightBlock>().swap(blocks);
+            else
+                sharedRest = matchingRest;
             stored = rows;
         }
         influences_.resize(stored);
@@ -269,7 +286,7 @@ class Skinning {
     // influences, palette and number stay. Its next frame takes the motion from the vertices
     // that the last one posed, so the change of shape counts. See SkinHistory::plan.
     // Throws std::invalid_argument and changes nothing for another count or a value that
-    // is not finite. False for no actor.
+    // is not finite. False for no actor. Rest::fixedScene throws std::logic_error for a live actor.
     bool reshape(std::size_t actor, std::span<const Vertex> rest) {
         const SkinRun all{0, static_cast<std::uint32_t>(rest.size())};
         return reshape(actor, rest, std::span(&all, rest.empty() ? 0 : 1));
@@ -280,6 +297,8 @@ class Skinning {
     bool reshape(std::size_t actor, std::span<const Vertex> rest, std::span<const SkinRun> runs) {
         if (!alive(actor))
             return false;
+        if (immutable)
+            throw std::logic_error("Rest::fixedScene cannot reshape actors. Choose Rest::scene to change shapes");
         auto& a = cast[actor];
         if (rest.size() != a.count)
             throw std::invalid_argument("A reshaped actor keeps its vertex count");
@@ -427,6 +446,10 @@ class Skinning {
     // First palette row of the actor among joints().
     [[nodiscard]] std::size_t firstJoint(std::size_t actor) const { return cast.at(actor).base; }
     [[nodiscard]] bool borrowsRest() const { return borrowed; }
+    // True for Rest::fixedScene, even when every actor needs its own rest vertices.
+    [[nodiscard]] bool fixedRest() const noexcept { return immutable; }
+    // Rows required on Direct3D 12. WebGPU uses the complete rest() span.
+    [[nodiscard]] std::size_t restRows() const noexcept { return sharedRest ? weightRows() : vertices(); }
     // Reacquire after reshape(), follow(), add() or a reallocation of the borrowed scene vertices.
     [[nodiscard]] std::span<const Vertex> rest() const {
         if (!borrowed)
@@ -652,7 +675,9 @@ class Skinning {
     std::vector<Vertex> rest_;
     std::vector<SkinInfluence> influences_;
     struct WeightBlock {
-        std::uint32_t first, stored, shift, base = 0;
+        // storedEnd is the cumulative number of unique rows through this actor.
+        // It stays put across repeats even when their stored offsets go backwards.
+        std::uint32_t first, stored, shift, storedEnd;
     };
     std::vector<WeightBlock> blocks;
     mutable std::once_flag expand;
@@ -664,6 +689,7 @@ class Skinning {
     }
     friend void detail::writeSkinWeights(std::byte*, const Skinning&, std::size_t, std::size_t);
     friend void detail::writeStoredSkinWeights(std::byte*, const Skinning&, std::size_t, std::size_t);
+    friend void detail::writeStoredSkinRest(std::byte*, const Skinning&, std::size_t, std::size_t);
     template <class F> friend void detail::visitSkinBlocks(const Skinning&, SkinRun, F&&);
     void writeRows(std::byte* to, std::size_t first, std::size_t count, std::uint32_t shift) const;
     template <class F> void visitBlocks(std::size_t first, std::size_t count, F&& visit) const {
@@ -714,7 +740,7 @@ class Skinning {
     std::vector<glm::mat4> palettes, scratch;
     std::uint64_t revision_{}, layout_{};
     bool editable_{};
-    bool borrowed{};
+    bool borrowed{}, immutable{}, sharedRest{};
     std::uint64_t tailRevision{};
     Output target = Output::separate;
     bool packedJoints{}, compact{};
@@ -888,6 +914,32 @@ inline void writeStoredSkinWeights(std::byte* to, const Skinning& setup, std::si
         setup.writeRows(to, first, count, 0);
 }
 
+// Gather only first owners, in restRows() coordinates. Resolve the borrowed tail
+// again on each upload because the scene may have reallocated its vertices.
+inline void writeStoredSkinRest(std::byte* to, const Skinning& setup, std::size_t first, std::size_t count) {
+    const auto rows = setup.restRows();
+    if (first > rows || count > rows - first)
+        throw std::out_of_range("Skinning rest outside stored rows");
+    if (!count)
+        return;
+    const auto rest = setup.rest();
+    if (!setup.sharedRest) {
+        std::memcpy(to, rest.data() + first, count * sizeof(Vertex));
+        return;
+    }
+    auto b = std::ranges::upper_bound(setup.blocks, first, {}, &Skinning::WeightBlock::storedEnd);
+    while (count) {
+        if (!b->shift) {
+            const auto n = std::min(count, b->storedEnd - first);
+            std::memcpy(to, rest.data() + b->first + (first - b->stored), n * sizeof(Vertex));
+            to += n * sizeof(Vertex);
+            first += n;
+            count -= n;
+        }
+        ++b;
+    }
+}
+
 // One row per vertex, including ranges that start inside a repeated actor.
 inline void writeSkinWeights(std::byte* to, const Skinning& setup, std::size_t first, std::size_t count) {
     setup.visitBlocks(first, count, [&](SkinRun piece, std::uint32_t stored, std::uint32_t shift) {
@@ -901,7 +953,15 @@ inline void writeSkinWeights(std::byte* to, const Skinning& setup, std::size_t f
 inline void Skinning::writeRows(std::byte* to, std::size_t first, std::size_t count, std::uint32_t shift) const {
     const auto source = std::span(influences_).subspan(first, count);
     if (!packedJoints) {
-        std::memcpy(to, source.data(), source.size_bytes());
+        if (!shift) {
+            std::memcpy(to, source.data(), source.size_bytes());
+            return;
+        }
+        for (const auto& f : source) {
+            const auto row = rebased(f, shift);
+            std::memcpy(to, &row, sizeof(row));
+            to += sizeof(row);
+        }
         return;
     }
     for (const auto& f : source) {

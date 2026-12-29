@@ -277,13 +277,13 @@ Note: Low-level pass encoding (`Renderer`, `DrawQueue`, `Visibility`, `Lod`, `We
 - `static constexpr std::size_t JOINT_FLOATS = 12` — three float4 per joint
   - **`struct Box`**
   - `glm::vec3 minimum{0}`; `glm::vec3 maximum{0}`
-- `enum class Rest { copy, scene }`
+- `enum class Rest { copy, scene, fixedScene }`
 - `enum class Output { separate, scene }`
-- `enum class Weights { full, compact }`
-- `Skinning(const Scene& scene, std::span<const SkinActor> actors, Rest source = Rest::copy, Output destination = Output::separate, Weights weights = Weights::full)` — A fixed setup. Rest::scene borrows Scene::vertices from firstVertex to the end. Keep that scene alive and its tail and deformation revision unchanged. The tail must initially match the actors byte for byte. Invalid setups throw std::invalid_argument. Weights::compact asks for four full-precision slots on the GPU. Every index fits because palette rows start at zero.; `explicit Skinning(const Scene& scene)` — An empty setup that takes actors later. The scene needs no deformation tail yet.
+- `enum class Weights { full, compact, shared }`
+- `Skinning(const Scene& scene, std::span<const SkinActor> actors, Rest source = Rest::copy, Output destination = Output::separate, Weights weights = Weights::full)` — A fixed setup. Rest::scene borrows Scene::vertices from firstVertex to the end. Keep that scene alive and its tail and deformation revision unchanged. The tail must initially match the actors byte for byte. Invalid setups throw std::invalid_argument. Rest::fixedScene borrows the same tail permanently and refuses reshape. Direct3D 12 can then reuse rest vertices at the shared weight offsets when every repeated span also has byte-identical rest vertices. Weights::shared keeps the original eight slots and 64-byte shader layout. Weights::compact also shares these spans and asks for four full-precision slots on the GPU. Every index fits because palette rows start at zero.; `explicit Skinning(const Scene& scene)` — An empty setup that takes actors later. The scene needs no deformation tail yet.
 - `std::size_t add(const SkinActor& actor)` — Place one more actor in the tail of the scene. Append or reuse the actor's vertices in Scene::vertices first, declare the tail in Scene::deform and send the change with Pipeline::edit before the next draw. Returns its number, which stays valid until remove(). Throws std::invalid_argument and changes nothing when the actor cannot be used.
 - `bool remove(std::size_t actor)` — Its vertices and palette rows are free for another actor. False for a number that names no actor.
-- `bool reshape(std::size_t actor, std::span<const Vertex> rest)` — Replace the rest vertices of one actor, for example with shape keys applied. Throws std::invalid_argument and changes nothing for another count or a value that is not finite. False for no actor.; `bool reshape(std::size_t actor, std::span<const Vertex> rest, std::span<const SkinRun> runs)` — The same where only these vertices differ from the last shape, for example those of a face.
+- `bool reshape(std::size_t actor, std::span<const Vertex> rest)` — Replace the rest vertices of one actor, for example with shape keys applied. Throws std::invalid_argument and changes nothing for another count or a value that is not finite. False for no actor. Rest::fixedScene throws std::logic_error for a live actor.; `bool reshape(std::size_t actor, std::span<const Vertex> rest, std::span<const SkinRun> runs)` — The same where only these vertices differ from the last shape, for example those of a face.
 - `bool restart(std::size_t actor)` — Forget the actor's earlier pose, for example after it jumped to another place or was hidden for a while. False for no actor.
 - `bool show(std::size_t actor, bool shown = true)` — Stop or continue posing an actor. False for no actor.
 - `void follow()` — After the tail moved or grew in the scene. Actors keep their place relative to the start of the tail, so moving the whole tail up to make room for static meshes needs nothing else. add() calls it. Throws when live actors no longer fit.
@@ -302,6 +302,8 @@ Note: Low-level pass encoding (`Renderer`, `DrawQueue`, `Visibility`, `Lod`, `We
 - `std::uint32_t firstVertex(std::size_t actor) const` — First vertex of the actor in Scene::vertices.
 - `std::size_t firstJoint(std::size_t actor) const` — First palette row of the actor among joints().
 - `bool borrowsRest() const`
+- `bool fixedRest() const noexcept` — True for Rest::fixedScene, even when every actor needs its own rest vertices.
+- `std::size_t restRows() const noexcept` — Rows required on Direct3D 12.
 - `std::span<const Vertex> rest() const` — Reacquire after reshape(), follow(), add() or a reallocation of the borrowed scene vertices.
 - `bool sharedWeights() const noexcept`
 - `std::size_t weightRows() const noexcept` — Normalized rows retained for upload and recovery, excluding a flat inspection copy.

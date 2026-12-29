@@ -77,6 +77,17 @@ Two healthy recreations passed for each of the 32, 48 and 64 byte formats. With 
 
 **Follow-up on the same adapter.** Sharing repeated weight rows on Direct3D 12 reduced the direct 48-byte fixture from 33,554,976 to 26,364,624 bytes and the 32-byte fixture from 33,554,880 to 27,962,400. These are the requested skin buffers. The probes now vary successive weights and verify actual buffer widths after an interrupted upload. They compare to a fresh expanded reference. The peak over the entire 48-byte test remained 220,659,712 bytes because it includes the control. Both compact layouts passed two healthy recreations. The paired layout also passed two application-local removals.
 
+**Full weights and repeated bodies.** On the same adapter with validation enabled, the 64-byte shader passed the following tests with direct output and shared rows. Each row has its own separate-output control. Each configuration passed two consecutive recreations and a second run with two application-local removals. Each run checked 41 frames and 21 captures including edits, removal before submission and rejected uploads. The fixed rest path also refused a shape edit with its layout unchanged. The two first restored pictures and the edited control had the same SHA-256 digest.
+
+| Vertices | Rest rows | Weight rows | Control skin bytes | Direct skin bytes |
+|---:|---:|---:|---:|---:|
+| 262,148 | 262,148 | 131,074 | 50,332,416 | 25,166,208 |
+| 524,296 | 262,148 | 262,148 | 100,664,832 | 33,554,944 |
+
+The [browser probe](../examples/skin-probe/README.md) used Chromium WebGPU on a non-fallback NVIDIA Lovelace adapter. Two independently posed columns provided 316 vertices from 158 shared rows. With fixed rest and direct output it reported 40,448 bytes. With separate output and independent rest it reported 60,672. WebGPU expands both inputs. CPU and GPU matched exactly in all seven motion frames in each run, as they did in the compact and paired probes.
+
+**Other automatic storage changes.** The Direct3D 12 software tests read back all baked lighting rows across the 65,536-vertex threshold, disjoint edits, unpublished values, lamp expansion and growth. A native test exercised the offscreen temporal allocation plan, both tiers, first use, reuse, refusal and replacement. The window and provider fallback keep their earlier behavior. These checks do not measure frame cost or certify the production workload.
+
 **Handle growth remains open.** Across 27 shutdowns the process handle count rose from 250 to 302. A separate minimal Windows program reproduced two additional handles per iteration by creating and releasing a D3D12 device and one direct queue on the same adapter. Device creation alone held steady. With and without validation, the extra handles referred to the same named section and mutex. The application cannot safely close handles owned by other components. Repeat this control on other systems before assigning the cause or claiming leak-free recovery.
 
 ## Share rigid meshes and skin data
@@ -104,11 +115,11 @@ Frame, fog and volume CPU tests passed. The [recovery watchdog](../engine/device
 
 The browser tracker kept 4,097 label records for one live buffer and 4,096 explicitly destroyed buffers. The [scripted test](../tools/memory-watch.test.mjs) uses the actual tracking code on a fake device. It now leaves one record and one finalizer, then zero after the last destruction. The total peak stays at 96 bytes for that synthetic input. A native [bookkeeping test](../engine/render/memory-tests.cpp) exercises 4,096 recycled names with a surviving owner, both transfer directions, empty reports and values above 4 GiB. Both passed without graphics. These are counts and logical bytes, with no measured process savings.
 
-The [fixed skin option](skinning.md) can write directly into the scene instead of holding a third large buffer. The original path is still the default. The portable skinning executable passed on Windows with both output modes. Check actual selection on each adapter and compare ordinary poses, motion, edits and restored frames. No hardware savings or quality result yet.
+The [fixed skin option](skinning.md) can write directly into the scene instead of holding a third large buffer. The original path is still the default. The portable skinning executable passed on Windows with both output modes. Check actual selection on each adapter and compare ordinary poses, motion, edits and restored frames. See the [subsequent hardware checks](#rebuild-a-live-skin-on-a-replacement-device).
 
 The sound HUD and a state capture could observe opposite sides of the output opening during a single frame. In ten paired Windows launches, the offline `deviceReports` fixture failed ten times with the earlier mixer and passed ten times with the updated implementation. The fixture changes the device after reading the HUD, then simulates failure and restart. The mixer now captures device diagnostics at construction and once per update. A portable recipe test rejects inconsistent reasons. The recipe runner gives compilation, each hardware player and loading their own deadlines. A player that reaches its midpoint can use one further bounded interval. A group failure remains a failure.
 
-The [offscreen recovery check](../engine/device/d3d12/README.md#watch-for-stalls) and its watchdog require separate runs for healthy recreation, controlled application removal and sustained streaming. A synthetic stalled process produced a dump containing all five thread stacks. Validation on the actual device, warm and cold recipe runs, time series over an hour, WebGPU hardware and the complete release gate remain open.
+The [offscreen recovery check](../engine/device/d3d12/README.md#watch-for-stalls) and its watchdog require separate runs for healthy recreation, controlled application removal and sustained streaming. A synthetic stalled process produced a dump containing all five thread stacks. See the [hardware follow-up](#rebuild-a-live-skin-on-a-replacement-device). The complete release gate remains open.
 
 ## Check the support for a small skylight
 

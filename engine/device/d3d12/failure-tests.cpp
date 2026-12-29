@@ -5,7 +5,9 @@
 #endif
 #include "geometry.hpp"
 #include "skinning.hpp"
+#include "targets.hpp"
 #include "timing.hpp"
+#include "../../render/bindings.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -195,6 +197,69 @@ void memory() {
             after.transfers->peakUpload > 0 && after.transfers->peakReadback > 0, "retiring both copies preserves their peaks");
 }
 
+// Charge a pending pair to the target budget without reporting it as resident.
+void targetDetail() {
+    Context context({.software = true, .follow = true});
+    constexpr auto flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    constexpr UINT64 base = 1 << 20;
+    TargetView target;
+    target.shape.width = 64;
+    target.shape.height = 32;
+    target.write = 1;
+    const auto plan = [&](UINT64 stride) {
+        const auto bytes = UINT64(target.shape.width) * target.shape.height * stride;
+        const auto desc = bufferDesc(bytes, flags);
+        const auto charge = 2 * context.gpu->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+        target.temporal = {};
+        target.temporal.plan = {bytes, charge};
+        target.imageBytes = base + charge;
+        require(!context.memory().bytes && !target.temporal.bytes && target.residentBytes() == base,
+                "a plan is not a resident history");
+        return charge;
+    };
+    unsigned calls = 0;
+    const auto make = [&](UINT64 bytes) {
+        ++calls;
+        TemporalPair pair;
+        for (auto& side : pair.data)
+            side = context.buffer(bytes, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, L"Temporal detail", flags);
+        pair.bytes = bytes * 2;
+        pair.allocationBytes = context.memory().bytes;
+        return pair;
+    };
+    for (const UINT64 stride : {8u, 40u}) {
+        const auto charge = plan(stride);
+        const auto before = calls;
+        require(target.prepareDetail(charge, make) && target.prepareDetail(0, make) && calls == before + 1,
+                "one pair across repeated temporal views");
+        require(target.imageBytes == base + charge && context.memory().bytes == charge && target.write == 1 &&
+                    target.temporal.enhanced == (stride == 40) && !target.temporal.plan.perBuffer,
+                "the first draw keeps the chosen history, budget and colour index");
+    }
+    const auto minimum = minimumHistory(target.shape.width, target.shape.height);
+    plan(40);
+    require(target.prepareDetail(minimum, make) && !target.temporal.enhanced && target.residentBytes() == base + minimum,
+            "reduced headroom still fits the output pair");
+    plan(40);
+    require(!target.prepareDetail(minimum - 1, make) && target.imageBytes == base && !context.memory().bytes,
+            "without room even for output, leave the budget to other views");
+    const auto charge = plan(40);
+    try {
+        target.prepareDetail(charge, [](UINT64) -> TemporalPair { throw std::runtime_error("interrupted"); });
+        require(false, "history creation exception was swallowed");
+    } catch (const std::runtime_error& error) {
+        require(std::string_view(error.what()) == "interrupted", "unexpected history creation error");
+    }
+    require(target.imageBytes == base + charge && target.temporal.plan.perBuffer, "an exception preserves the plan");
+    require(!target.prepareDetail(charge, [](UINT64) { return TemporalPair{}; }) && !target.prepareDetail(charge, make) &&
+                target.imageBytes == base && !context.memory().bytes,
+            "a refusal releases only the reservation and keeps stock until a reset");
+    target.shape.width *= 2;
+    const auto resized = plan(8);
+    require(target.prepareDetail(resized, make) && target.temporal.bytes == UINT64(128) * 32 * 16,
+            "a replacement has a fresh plan at the new size");
+}
+
 // Read the first and last indices and both sides of the break between two copies.
 void sceneUpload() {
     constexpr size_t limit = gpu::detail::MapSet::limit;
@@ -250,6 +315,118 @@ void sceneUpload() {
             require(!std::memcmp(mapped.data() + 16, light.data(), sizeof(light)), "the baked light tail is neutral");
         }
         context.diagnostics();
+    }
+}
+
+// Compare every light, including the neutral suffix and the holes between
+// published edits. An unlisted change in Scene::baked must stay on the CPU.
+void bakedLamps() {
+    using Light = render::BakedLight;
+    using Range = render::SceneEdit::Range;
+    constexpr unsigned count = 65536;
+    enum class Fixture { belowThreshold, tinted, neutral };
+    enum class Storage { interleaved, constant, stream };
+    Context context({.software = true, .follow = true});
+    for (auto fixture : {Fixture::belowThreshold, Fixture::tinted, Fixture::neutral}) {
+        Descriptors heap;
+        Geometry geometry;
+        render::Scene scene;
+        scene.vertices.resize(fixture == Fixture::belowThreshold ? count - 1 : count);
+        scene.indices = {0, 1, 2};
+        scene.materials.emplace_back();
+        const auto maps = render::bindMaterials(scene);
+        scene.baked.resize(count - 3);
+        scene.baked[1] = {.bounce = 27, .sky = .25f};
+        scene.baked[127] = {.bounce = 81, .sky = .625f};
+        if (fixture == Fixture::tinted)
+            scene.baked.back().lamps = {255, 255, 255, 254};
+        auto expected = scene.baked;
+        geometry.upload(context, heap, scene, maps, {.bakedLight = true});
+        require(scene.baked == expected, "upload preserves CPU baked light");
+        expected.resize(scene.vertices.size());
+        const auto verify = [&](Storage storage) {
+            const bool split = storage != Storage::interleaved, constant = storage == Storage::constant;
+            const size_t stride = split ? 8 : sizeof(Light);
+            const size_t bytes = stride * expected.size();
+            const size_t lampBytes = split ? (constant ? 4 : 4 * expected.size()) : 0;
+            const size_t sky = split ? 4 : 8;
+            require(geometry.baked && geometry.bakedView.BufferLocation == geometry.baked->GetGPUVirtualAddress() &&
+                        geometry.bakedView.StrideInBytes == stride && geometry.bakedView.SizeInBytes == bytes &&
+                        geometry.skyView.BufferLocation == geometry.bakedView.BufferLocation + sky &&
+                        geometry.skyView.StrideInBytes == stride && geometry.skyView.SizeInBytes == bytes - sky &&
+                        bool(geometry.lamps) == split,
+                    "baked light view matches the live vertices");
+            if (split)
+                require(geometry.lampsView.BufferLocation == geometry.lamps->GetGPUVirtualAddress() &&
+                            geometry.lampsView.StrideInBytes == (constant ? 0u : 4u) &&
+                            geometry.lampsView.SizeInBytes == lampBytes &&
+                            (!constant || geometry.lamps->GetDesc().Width == 4),
+                        "one shared white word or one lamp word per vertex");
+            else
+                require(geometry.lampsView.BufferLocation == geometry.bakedView.BufferLocation + 4 &&
+                            geometry.lampsView.StrideInBytes == stride && geometry.lampsView.SizeInBytes == bytes - 4,
+                        "interleaved lamp view selects the middle word");
+            require(geometry.bakedCapacity == geometry.baked->GetDesc().Width + (split ? geometry.lamps->GetDesc().Width : 0),
+                    "baked capacity counts both streams once");
+            const auto result = context.buffer(bytes + lampBytes, D3D12_RESOURCE_STATE_COPY_DEST,
+                                               D3D12_HEAP_TYPE_READBACK, L"Baked light check");
+            const auto allocator = context.allocator();
+            const auto list = context.commandList(*allocator.Get());
+            list->CopyBufferRegion(result.Get(), 0, geometry.baked.Get(), 0, bytes);
+            if (split)
+                list->CopyBufferRegion(result.Get(), bytes, geometry.lamps.Get(), 0, lampBytes);
+            context.wait(context.submit(*list.Get()));
+            const Mapping mapped(*result.Get(), {0, bytes + lampBytes});
+            for (size_t i = 0; i < expected.size(); ++i) {
+                Light got;
+                const auto* row = mapped.data() + i * stride;
+                if (split) {
+                    std::memcpy(&got.bounce, row, 4);
+                    std::memcpy(&got.sky, row + 4, 4);
+                    std::memcpy(got.lamps.data(), mapped.data() + bytes + (constant ? 0 : i * 4), 4);
+                } else {
+                    std::memcpy(&got, row, sizeof(got));
+                }
+                if (got != expected[i])
+                    throw std::runtime_error("Wrong baked light at vertex " + std::to_string(i));
+            }
+            require(!geometry.collect(context), "completed lamp edits retire their buffers");
+            context.diagnostics();
+        };
+        if (fixture != Fixture::neutral) {
+            verify(Storage::interleaved);
+            continue;
+        }
+        verify(Storage::constant);
+        const auto edit = [&](const auto& ranges) {
+            const auto cpu = scene.baked;
+            const auto result = geometry.edit(context, heap, scene, {.vertices = ranges});
+            require(cpu == scene.baked, "lamp edits preserve the CPU light data");
+            expected.resize(scene.vertices.size());
+            for (const auto& range : ranges)
+                for (auto i = range.first; i < range.first + range.count; ++i)
+                    expected[i] = i < cpu.size() ? cpu[i] : Light{};
+            return result;
+        };
+        scene.vertices[9].position.x = 2;
+        edit(std::array{Range{9, 1}});
+        verify(Storage::constant);
+
+        scene.baked[1].lamps = {1, 2, 3, 4};
+        scene.baked[127].lamps = {5, 6, 7, 8}; // Pending in the gap.
+        scene.baked.back() = {.bounce = 77, .lamps = {9, 10, 11, 12}, .sky = .5f};
+        edit(std::array{Range{1, 2}, Range{count - 4, 4}});
+        verify(Storage::stream);
+
+        scene.vertices.resize(count + 5);
+        scene.baked.resize(count + 3);
+        scene.baked.back() = {.bounce = 123, .lamps = {13, 14, 15, 16}, .sky = .125f};
+        require(edit(std::array{Range{count, 5}}).grew, "growing geometry keeps the promoted lamp stream");
+        verify(Storage::stream);
+
+        scene.baked[1].lamps = Light{}.lamps;
+        edit(std::array{Range{1, 1}, Range{127, 1}});
+        verify(Storage::stream);
     }
 }
 
@@ -510,7 +687,9 @@ int main() {
     try {
         lose();
         memory();
+        targetDetail();
         sceneUpload();
+        bakedLamps();
         deferredImage();
         skinRetry(render::Skinning::Weights::full);
         skinRetry(render::Skinning::Weights::compact);

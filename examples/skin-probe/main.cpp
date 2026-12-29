@@ -30,6 +30,10 @@ namespace fs = std::filesystem;
 using namespace engine;
 
 constexpr unsigned WIDTH = 640, HEIGHT = 360;
+#ifdef __EMSCRIPTEN__
+// Recorded from the active setup and pipeline before the first pose.
+unsigned weightRows{}, restRows{}, skinBytes{};
+#endif
 
 // Clip seconds per actor: 0 rest, 1 moved, 2 opposite. Frame 3 holds frame 2
 // without publishing, 4 changes only the first actor, 5 returns to rest and 6
@@ -155,8 +159,11 @@ class Probe {
     // gpuSkinning selects Quality::skinning. There is no fallback: an unsupported
     // device or rejected setup throws. packMotion enables packed previous positions
     // and shows screen velocity (Finish::debug 2) instead of shaded colour.
-    Probe(const fs::path& shaders, bool gpuSkinning, bool packMotion, bool debug, bool direct, bool compact, bool pairs)
+    Probe(const fs::path& shaders, bool gpuSkinning, bool packMotion, bool debug, bool direct, bool compact, bool pairs,
+          bool sharedFull, bool fixedRest)
         : motion(packMotion) {
+        if (int(compact) + int(pairs) + int(sharedFull) > 1 || (fixedRest && !sharedFull))
+            throw std::invalid_argument("Invalid probe weight or rest mode");
         // Static prefix: a ground plane.
         scene.nodes = {{"Ground"}, {"Left column"}, {"Right column"}};
         scene.materials = {
@@ -170,12 +177,19 @@ class Probe {
         scene.indices = {0, 2, 1, 0, 3, 2};
         scene.draws.push_back({0, 0, 0, 6, {-4, 0, -3}, {4, 0, 2.5f}});
 
-        // Deformation tail: 158 + 92 vertices, so the last workgroup is partial.
+        // Deformation tail: 158 + 92 vertices by default, 158 + 158 for repeated weights.
         std::array<Shape, 2> shapes{
             Shape{1.5f, .26f, .16f, {1, .8f}, .55f, 13, 12, 3, {0, 3, 7, 0}, {.6f, .6f, .6f}, {1, 1, 1}, 1},
             Shape{
                 1.3f, .2f, .24f, {1.3f, .6f}, .7f, 9, 10, 4, {1, 2, 5, 7}, {1, 1, 1}, {.55f, .7f, .6f}, -1}};
-        if (pairs) {
+        if (sharedFull) {
+            shapes[0].bones = 8;
+            shapes[0].lanes = {0, 4, 1, 5, 2, 6, 3, 7};
+            shapes[1] = shapes[0];
+            shapes[1].sign = -1; // Same rows, independent palette and clip.
+            if (!fixedRest)
+                shapes[1].section = {1.15f, .7f}; // Change the rest shape without changing heights or weights.
+        } else if (pairs) {
             // Put dense weights on the actor with a nonzero palette offset. The first
             // actor still exercises sparse lanes in the same eight-slot dispatch.
             shapes[1].bones = 8;
@@ -210,16 +224,23 @@ class Probe {
         scene.updateWorld();
 
         if (gpuSkinning) {
-            const auto a = animation::skinWeights(actors[0].rig), b = animation::skinWeights(actors[1].rig);
+            const auto a = animation::skinWeights(actors[0].rig);
+            const auto b = sharedFull ? std::vector<render::SkinWeights>{} : animation::skinWeights(actors[1].rig);
             const std::array setup{animation::skinActor(actors[0].rig, a, actors[0].firstVertex),
-                                   animation::skinActor(actors[1].rig, b, actors[1].firstVertex)};
+                                   animation::skinActor(actors[1].rig, sharedFull ? a : b, actors[1].firstVertex)};
+            using Rest = render::Skinning::Rest;
             using Output = render::Skinning::Output;
             using Weights = render::Skinning::Weights;
-            skinning.emplace(scene, setup, render::Skinning::Rest::scene, direct ? Output::scene : Output::separate,
-                             compact || pairs ? Weights::compact : Weights::full);
+            skinning.emplace(scene, setup, fixedRest ? Rest::fixedScene : Rest::scene,
+                             direct ? Output::scene : Output::separate,
+                             sharedFull ? Weights::shared : compact || pairs ? Weights::compact : Weights::full);
             const unsigned stride = pairs ? 48 : compact ? 32 : 64;
             if (skinning->compactWeights() != compact || skinning->weightStride() != stride)
                 throw std::runtime_error("Probe did not select the requested skinning weight format");
+            if (sharedFull && (!skinning->sharedWeights() || skinning->vertices() != 316 || skinning->weightRows() != 158 ||
+                               skinning->fixedRest() != fixedRest || skinning->restRows() != (fixedRest ? 158u : 316u) ||
+                               skinning->firstJoint(1) != 8 || skinning->joints() != 16))
+                throw std::runtime_error("Unexpected repeated skin rows or palette offsets");
         }
         const gpu::Config config{
             .width = WIDTH, .height = HEIGHT, .shaderDirectory = shaders, .canvas = "#probe", .debug = debug};
@@ -228,6 +249,17 @@ class Probe {
         pipe = std::make_unique<gpu::Pipeline>(scene, config, quality);
         if (pipe->directSkinning() != (gpuSkinning && direct))
             throw std::runtime_error("Probe did not select the requested skinning output");
+#ifdef __EMSCRIPTEN__
+        if (gpuSkinning && sharedFull) {
+            // WebGPU expands both streams to one row per destination vertex.
+            const auto bytes = pipe->edit({}).skinning;
+            if (bytes != skinning->vertices() * (direct ? 128u : 192u))
+                throw std::runtime_error("Unexpected WebGPU skin reservation");
+            weightRows = unsigned(skinning->weightRows());
+            restRows = unsigned(skinning->restRows());
+            skinBytes = unsigned(bytes);
+        }
+#endif
     }
     Probe(const Probe&) = delete;
     Probe& operator=(const Probe&) = delete;
@@ -316,6 +348,9 @@ class Probe {
 extern "C" EMSCRIPTEN_KEEPALIVE unsigned probeFrames() {
     return Probe::frames;
 }
+extern "C" EMSCRIPTEN_KEEPALIVE unsigned probeWeightRows() { return weightRows; }
+extern "C" EMSCRIPTEN_KEEPALIVE unsigned probeRestRows() { return restRows; }
+extern "C" EMSCRIPTEN_KEEPALIVE unsigned probeSkinBytes() { return skinBytes; }
 
 namespace {
 // One mode per page load. Returns 0 and prints the reason on any failure.
@@ -326,11 +361,13 @@ int drawFrame(int flags, bool motion, unsigned index) try {
     if (!probe) {
         const bool gpuSkinning = (flags & 3) != 0, direct = (flags & 2) != 0;
         const bool compact = (flags & 4) != 0, pairs = (flags & 8) != 0;
-        probe.emplace("/shaders", gpuSkinning, motion, false, direct, compact, pairs);
+        const bool sharedFull = (flags & 16) != 0, fixedRest = (flags & 32) != 0;
+        probe.emplace("/shaders", gpuSkinning, motion, false, direct, compact, pairs, sharedFull, fixedRest);
         mode = flags;
         velocity = motion;
         std::cout << (gpuSkinning ? "gpu" : "cpu") << (direct ? " direct" : "") << (compact ? " compact" : "")
-                  << (pairs ? " pairs" : "") << (velocity ? " motion" : "") << " adapter: " << probe->adapter() << '\n';
+                  << (pairs ? " pairs" : "") << (sharedFull ? " shared-full" : "") << (fixedRest ? " fixed-rest" : "")
+                  << (velocity ? " motion" : "") << " adapter: " << probe->adapter() << '\n';
     } else if (mode != flags || velocity != motion) {
         throw std::logic_error("Reload the page to change skinning mode");
     }
@@ -350,9 +387,11 @@ extern "C" EMSCRIPTEN_KEEPALIVE int drawMotionProbe(int gpuSkinning, unsigned in
 }
 #else
 int main(int argc, char** argv) try {
-    constexpr auto usage = "Usage: skin-probe --out <new directory> [--motion] [--debug] [--direct] [--compact|--pairs]";
+    constexpr auto usage = "Usage: skin-probe --out <new directory> [--motion] [--debug] [--direct] "
+                           "[--compact|--pairs|--shared-full [--fixed-rest]]";
     std::optional<fs::path> out;
     bool debug = false, motion = false, direct = false, compact = false, pairs = false;
+    bool sharedFull = false, fixedRest = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--out" && i + 1 < argc && !out)
@@ -367,10 +406,14 @@ int main(int argc, char** argv) try {
             compact = true;
         else if (arg == "--pairs")
             pairs = true;
+        else if (arg == "--shared-full")
+            sharedFull = true;
+        else if (arg == "--fixed-rest")
+            fixedRest = true;
         else
             throw std::invalid_argument(usage);
     }
-    if (!out || (compact && pairs))
+    if (!out || int(compact) + int(pairs) + int(sharedFull) > 1 || (fixedRest && !sharedFull))
         throw std::invalid_argument(usage);
     // Never mix with earlier captures.
     if (fs::exists(*out) && (!fs::is_directory(*out) || !fs::is_empty(*out)))
@@ -379,9 +422,10 @@ int main(int argc, char** argv) try {
     const auto shaders = fs::absolute(argv[0]).parent_path() / "shaders";
     for (const bool gpuSkinning : {false, true}) {
         const std::string mode = gpuSkinning ? "gpu" : "cpu";
-        Probe probe(shaders, gpuSkinning, motion, debug, direct, compact, pairs);
+        Probe probe(shaders, gpuSkinning, motion, debug, direct, compact, pairs, sharedFull, fixedRest);
         std::cout << mode << (gpuSkinning && direct ? " direct" : "") << (gpuSkinning && compact ? " compact" : "")
-                  << (pairs ? " pairs" : "") << (motion ? " motion" : "") << " adapter: " << probe.adapter() << '\n';
+                  << (pairs ? " pairs" : "") << (sharedFull ? " shared-full" : "") << (fixedRest ? " fixed-rest" : "")
+                  << (motion ? " motion" : "") << " adapter: " << probe.adapter() << '\n';
         for (unsigned i = 0; i < Probe::frames; ++i) {
             probe.draw(i);
             probe.capture(*out / (mode + "-" + std::to_string(i) + ".png"));

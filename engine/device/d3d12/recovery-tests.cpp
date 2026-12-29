@@ -171,7 +171,8 @@ struct Run {
     unsigned frame = 0;
     render::Log messages;
 
-    Run(const fs::path &exe, const char *gpuName, const fs::path &output, std::string_view action, unsigned cycles, unsigned seconds)
+    Run(const fs::path &exe, const char *gpuName, const fs::path &output, std::string_view action, unsigned cycles, unsigned seconds,
+        bool sharedFull, bool fixedRest)
         : out(output), pack(exe.parent_path() / "studio.pack"), config{.width = width,
                                                                        .height = height,
                                                                        .shaderDirectory = exe.parent_path() / "shaders",
@@ -182,7 +183,9 @@ struct Run {
         record.exceptions(std::ios::badbit | std::ios::failbit);
         record.open(out / "manifest.jsonl");
         record << "{\"action\":" << quote(action) << ",\"cycles\":" << cycles << ",\"seconds\":" << seconds << ",\"width\":" << width
-               << ",\"height\":" << height << ",\"samples\":1,\"debug\":true,\"raster\":true}\n";
+               << ",\"height\":" << height << (sharedFull ? ",\"sharedFull\":true" : "")
+               << (fixedRest ? ",\"fixedRest\":true" : "")
+               << ",\"samples\":1,\"debug\":true,\"raster\":true}\n";
         adapter = selectHardware(gpuName, record);
         std::vector<fs::path> inputs{exe, pack};
         for (const auto &file : fs::directory_iterator(config.shaderDirectory))
@@ -357,8 +360,8 @@ struct Posed {
     std::shared_ptr<ImageSource> source;
     std::optional<render::Skinning> skin;
     bool repeated;
-    Posed(const fs::path &path, bool direct, unsigned stride, bool shortCast = false)
-        : scene(assets::loadScene(path, {.deferTextureBytes = direct ? 1u : 0u})), repeated(stride != 64) {
+    Posed(const fs::path &path, bool direct, unsigned stride, bool sharedFull, bool fixedRest, bool shortCast = false)
+        : scene(assets::loadScene(path, {.deferTextureBytes = direct ? 1u : 0u})), repeated(stride != 64 || sharedFull) {
         require(scene.vertices.size() == 4 && scene.draws.size() == 2 && scene.textures.size() == 1,
                 "Expected the studio card fixture");
         auto &image = scene.textures[0];
@@ -375,7 +378,8 @@ struct Posed {
         scene.indices.reserve(at + 12);
         scene.indices.resize(at);
         const auto split = shortCast ? 10u : (32u << 20) / (64u + stride);
-        const auto posedVertexCount = (split + 5u) & ~1u;
+        // Even after sharing rest rows, keep the constructor upload crossing the staging boundary.
+        const auto posedVertexCount = ((split + 5u) & ~1u) * (fixedRest && !shortCast ? 2u : 1u);
         const auto half = posedVertexCount / 2;
         const auto fill = scene.vertices.front();
         scene.vertices.resize(4 + posedVertexCount, fill);
@@ -384,13 +388,15 @@ struct Posed {
             if (repeated) {
                 // Nonzero joint ids on both actors, including the high half of the last packed pair.
                 weights[i].joints = {0, 1, 0, 1, 0, 0, 0, 1};
-                if (stride == 48)
+                if (sharedFull)
+                    weights[i].weights = {.25f, .125f, .125f, .0625f, .0625f, .125f, .125f, .125f};
+                else if (stride == 48)
                     weights[i].weights = {.5f, .125f, 0, .125f, 0, .125f, 0, .125f};
                 else
                     weights[i].weights = {.5f, .25f, .125f, .125f};
-                // Both repeated spans have odd length. A global row offset
-                // instead of an actor-local one changes the second card.
-                if (i % 2)
+                // The period does not divide the actor length. A global row
+                // offset instead of an actor-local one changes the second card.
+                if (i % (sharedFull ? 3u : 2u) == 1)
                     std::swap(weights[i].weights[0], weights[i].weights[3]);
             } else {
                 weights[i].weights[0] = 1.f;
@@ -402,6 +408,11 @@ struct Posed {
                 i ? std::array{split, split + 1, split + 2, split + 3} : std::array{0u, 1u, split - 2, split - 1};
             if (repeated)
                 ids = i ? std::array{split - 1, split, split + 1, posedVertexCount - 1} : std::array{0u, 1u, half - 2, half - 1};
+            if (fixedRest) {
+                ids = {0u, shortCast ? 1u : split - 1, shortCast ? half - 2 : split, half - 1};
+                for (auto &id : ids)
+                    id += i * half;
+            }
             const auto first = unsigned(scene.indices.size());
             for (unsigned j = 0; j < 4; ++j) {
                 auto &v = scene.vertices[4 + ids[j]];
@@ -422,14 +433,16 @@ struct Posed {
         const auto cast = std::span(actors).first(repeated ? 2 : 1);
         using Skin = render::Skinning;
         if (direct)
-            skin.emplace(scene, cast, Skin::Rest::scene, Skin::Output::scene,
-                         repeated ? Skin::Weights::compact : Skin::Weights::full);
+            skin.emplace(scene, cast, fixedRest ? Skin::Rest::fixedScene : Skin::Rest::scene, Skin::Output::scene,
+                         sharedFull ? Skin::Weights::shared : repeated ? Skin::Weights::compact : Skin::Weights::full);
         else
             skin.emplace(scene, cast);
         require(skin->borrowsRest() == direct, "Unexpected rest storage");
         require(skin->weightStride() == (direct ? stride : 64u) && skin->sharedWeights() == (direct && repeated),
                 "Unexpected skin weight storage");
         expect("Fixed weight rows", skin->weightRows(), direct && repeated ? half : posedVertexCount);
+        expect("Fixed rest mode", skin->fixedRest(), direct && fixedRest);
+        expect("Fixed rest rows", skin->restRows(), direct && fixedRest ? half : posedVertexCount);
         scene.poser = &*skin;
         pose(false);
     }
@@ -524,12 +537,12 @@ struct UploadTrial final : gpu::d3d12::Context {
 
 // Two seven-vertex actors share one set of rows. Exercise the deferred upload
 // and its retries on the same hardware as the large, constructor-time upload.
-void shortShared(Run &run, gpu::d3d12::Context &context, unsigned stride) {
+void shortShared(Run &run, gpu::d3d12::Context &context, unsigned stride, bool fixedRest) {
     using namespace gpu::d3d12;
-    Posed model(run.pack, true, stride, true);
+    Posed model(run.pack, true, stride, stride == 64, fixedRest, true);
     auto &skin = *model.skin;
     const auto bytes = skin.rest().size_bytes(), offset = skin.firstVertex() * sizeof(render::Vertex);
-    const auto payload = bytes + skin.weightRows() * stride;
+    const auto payload = skin.restRows() * sizeof(render::Vertex) + skin.weightRows() * stride;
     SkinPass pass;
     pass.create(context, run.config.shaderDirectory, skin, model.scene, false);
     require(!context.memory().bytes && pass.direct() && skin.weightRows() == 7, "Small skin must defer its shared upload");
@@ -575,10 +588,22 @@ void shortShared(Run &run, gpu::d3d12::Context &context, unsigned stride) {
     const auto moved = glm::translate(glm::mat4(1), {1.25f, 1.15f, 0});
     const std::array pair{moved, glm::translate(moved, {0, .25f, 0})};
     require(skin.setPalette(1, pair), "Move only the second actor");
-    pose(0);
     const auto rest = skin.rest().last(7);
     std::vector<render::Vertex> shape(rest.begin(), rest.end());
     const render::SkinRun changed{2, 1};
+    if (fixedRest) {
+        const auto layout = skin.layout();
+        shape[2].position.y += .125f;
+        try {
+            (void)skin.reshape(1, shape, std::span(&changed, 1));
+            throw std::runtime_error("Immutable shared rest accepted a reshape");
+        } catch (const std::logic_error &) {
+        }
+        require(skin.layout() == layout && skin.borrowsRest() && skin.restRows() == 7, "Reshape changed immutable rest");
+        pose(0); // Both current and prior positions must survive the refused edit.
+        return;
+    }
+    pose(0);
     for (unsigned i = 0; i < 2; ++i) {
         shape[2].position.y += .125f;
         require(skin.reshape(1, shape, std::span(&changed, 1)), "Reshape one repeated vertex");
@@ -615,24 +640,25 @@ void interruptedSetup(Run &run, const render::Skinning &skin) {
         require(retry.source && retry.influences && !retry.scratch && trial.latest() == start + 3 && trial.finished(trial.latest()),
                 "Retry did not complete both batches");
         expect("Retry influence buffer bytes", retry.influences->GetDesc().Width, skin.weightRows() * skin.weightStride());
+        expect("Retry rest buffer bytes", retry.source->GetDesc().Width, skin.restRows() * sizeof(render::Vertex));
     }
     require(!trial.memory().bytes, "Retained storage after retry");
     const auto before = trial.latest();
     if (skin.sharedWeights())
-        shortShared(run, trial, unsigned(skin.weightStride()));
+        shortShared(run, trial, unsigned(skin.weightStride()), skin.fixedRest());
     const auto submitted = trial.latest() - before;
-    expect("Short skin submissions", submitted, skin.sharedWeights() ? 4u : 0u);
+    expect("Short skin submissions", submitted, skin.fixedRest() ? 2u : skin.sharedWeights() ? 4u : 0u);
     require(!trial.memory().bytes, "Retained storage after short skin");
     run.record << "{\"simulatedStagingRefusals\":1,\"interruptedAfterBatch\":1,\"retryBatches\":2,\"shortSharedSubmissions\":"
-               << submitted << "}" << std::endl;
+               << submitted << (skin.fixedRest() ? ",\"reshapeRefused\":true" : "") << "}" << std::endl;
 }
 
-void recovery(Run &run, unsigned cycles, bool lose, unsigned stride) {
+void recovery(Run &run, unsigned cycles, bool lose, unsigned stride, bool sharedFull, bool fixedRest) {
     Frames reference;
     Pixels temporal;
     Storage initial;
     for (const bool direct : {false, true}) {
-        Posed model(run.pack, direct, stride);
+        Posed model(run.pack, direct, stride, sharedFull, fixedRest);
         if (direct) {
             run.progress("upload faults", 0);
             interruptedSetup(run, *model.skin);
@@ -726,13 +752,15 @@ void recovery(Run &run, unsigned cycles, bool lose, unsigned stride) {
                 model.pose(true);
                 shot(1, "moved");
                 const auto storage = p.edit({});
-                const auto skinBytes = std::uint64_t(model.skin->vertices()) * (direct ? 64u : 128u) +
+                const auto skinBytes = std::uint64_t(model.skin->restRows() + (direct ? 0 : model.skin->vertices())) * 64u +
                                        model.skin->weightRows() * model.skin->weightStride();
                 expect("Retiring bytes after capture", storage.retiring, std::uint64_t(0));
                 expect("Fixed skin storage bytes", storage.skinning, skinBytes);
                 run.record << "{\"skinBytes\":" << skinBytes << ",\"weightStride\":" << model.skin->weightStride()
-                           << ",\"weightRows\":" << model.skin->weightRows() << ",\"vertices\":" << model.skin->vertices()
-                           << ",\"fileReads\":" << (direct ? model.source->reads.load() : 0) << "}\n";
+                           << ",\"weightRows\":" << model.skin->weightRows() << ",\"vertices\":" << model.skin->vertices();
+                if (fixedRest)
+                    run.record << ",\"restRows\":" << model.skin->restRows();
+                run.record << ",\"fileReads\":" << (direct ? model.source->reads.load() : 0) << "}\n";
                 if (direct) {
                     if (i == 0)
                         initial = before;
@@ -977,27 +1005,32 @@ unsigned stress(Run &run, unsigned cycles, unsigned seconds) {
 } // namespace
 
 int main(int argc, char **argv) try {
-    require(argc == 5 || argc == 7,
-            "Usage: engine-hardware-recovery ADAPTER NEW_DIRECTORY (--recreate|--lose-device|--stress) CYCLES [--seconds N|--weight-stride 32|48|64]");
+    require(argc == 5 || argc == 7 || argc == 8 || argc == 9,
+            "Usage: engine-hardware-recovery ADAPTER NEW_DIRECTORY (--recreate|--lose-device|--stress) CYCLES "
+            "[--seconds N|--weight-stride 32|48|64 [--shared-full [--fixed-rest]]]");
     const std::string action = argv[3];
     require(action == "--recreate" || action == "--lose-device" || action == "--stress", "Unknown hardware check");
     const bool streaming = action == "--stress";
     require(argc == 5 || std::string_view(argv[5]) == (streaming ? "--seconds" : "--weight-stride"), "Wrong option for mode");
     const unsigned cycles = number(argv[4], 2), seconds = streaming && argc == 7 ? number(argv[6], 1) : 0;
-    const unsigned stride = !streaming && argc == 7 ? number(argv[6], 1) : 64;
+    const unsigned stride = !streaming && argc >= 7 ? number(argv[6], 1) : 64;
     require(stride == 32 || stride == 48 || stride == 64, "Expected 32, 48 or 64 bytes per skin weight row");
+    const bool sharedFull = argc >= 8, fixedRest = argc == 9;
+    require(!sharedFull || (!streaming && stride == 64 && std::string_view(argv[7]) == "--shared-full"),
+            "Expected --shared-full only after --weight-stride 64");
+    require(!fixedRest || std::string_view(argv[8]) == "--fixed-rest", "Expected --fixed-rest after --shared-full");
     check(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "Initialize COM");
     struct Cleanup {
         ~Cleanup() { CoUninitialize(); }
     } cleanup;
-    Run run(fs::canonical(argv[0]), argv[1], argv[2], action, cycles, seconds);
+    Run run(fs::canonical(argv[0]), argv[1], argv[2], action, cycles, seconds, sharedFull, fixedRest);
     try {
         unsigned done = cycles;
         if (action == "--stress") {
             done = stress(run, cycles, seconds);
             run.closed();
         } else {
-            recovery(run, cycles, action == "--lose-device", stride);
+            recovery(run, cycles, action == "--lose-device", stride, sharedFull, fixedRest);
         }
         run.progress("passed", done);
     } catch (const std::exception &e) {

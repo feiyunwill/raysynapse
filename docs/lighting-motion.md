@@ -52,7 +52,7 @@ For a separate coverage comparison, set `switchQuality = true` in the starter an
 
 ## Cost
 
-The smaller viewport reduces scene shading. Shadow maps, resolve, display and HUD retain their sizes. The `surface` request uses the same storage and capability checks as `automatic`. The ordinary pair of colour histories still takes 33.18 MB at 1080p. Each opted-in camera or monitor reserves an extra pair, regardless of scene scale. Check `active.historyBytes` after each draw.
+The smaller viewport reduces scene shading. Shadow maps, resolve, display and HUD retain their sizes. The `surface` request uses the same storage and capability checks as `automatic`. The ordinary pair of colour histories still takes 33.18 MB at 1080p. Direct3D 12 budgets offscreen pairs up front. Without prepared upscaling it allocates them on first temporal use. Check `active.historyBytes` after each draw.
 
 | History | Extra pair at 1080p | What you get |
 | --- | ---: | --- |

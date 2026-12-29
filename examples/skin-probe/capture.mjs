@@ -7,27 +7,32 @@ import {createServer} from "node:http";
 import {createRequire} from "node:module";
 import {isAbsolute, join, relative, resolve, sep} from "node:path";
 
-const usage = `Usage: node examples/skin-probe/capture.mjs <player directory> <new output directory> [--motion] [--direct] [--compact|--pairs] [--adapter "4090"] [--headed]
+const usage = `Usage: node examples/skin-probe/capture.mjs <player directory> <new output directory> [--motion] [--direct] [--compact|--pairs|--shared-full [--fixed-rest]] [--adapter "4090"] [--headed]
 Then:  node examples/skin-probe/check.mjs <new output directory> [--motion]`;
 const width = 640, height = 360, frames = 7;
 const mime = {".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm",
               ".data": "application/octet-stream"};
 
 function parse(argv) {
-    const out = {positional: [], motion: false, direct: false, compact: false, pairs: false, headed: false, adapter: undefined};
+    const out = {positional: [], motion: false, direct: false, compact: false, pairs: false,
+                 sharedFull: false, fixedRest: false, headed: false, adapter: undefined};
     for (let i = 0; i < argv.length; ++i) {
         const a = argv[i];
         if (a === "--motion") out.motion = true;
         else if (a === "--direct") out.direct = true;
         else if (a === "--compact") out.compact = true;
         else if (a === "--pairs") out.pairs = true;
+        else if (a === "--shared-full") out.sharedFull = true;
+        else if (a === "--fixed-rest") out.fixedRest = true;
         else if (a === "--headed") out.headed = true;
         else if (a === "--adapter" && i + 1 < argv.length && argv[i + 1]) out.adapter = argv[++i];
         else if (a.startsWith("--")) throw Error("Unknown option " + a);
         else out.positional.push(a);
     }
     if (out.positional.length !== 2) throw Error("Expected a player directory and an output directory");
-    if (out.compact && out.pairs) throw Error("Choose either --compact or --pairs");
+    if ([out.compact, out.pairs, out.sharedFull].filter(Boolean).length > 1)
+        throw Error("Choose either --compact, --pairs or --shared-full");
+    if (out.fixedRest && !out.sharedFull) throw Error("--fixed-rest requires --shared-full");
     return out;
 }
 
@@ -70,7 +75,7 @@ function pngSize(path) {
     return [b.readUInt32BE(16), b.readUInt32BE(20)];
 }
 
-async function capture(browser, url, destination, mode, {motion, direct, compact, pairs}) {
+async function capture(browser, url, destination, mode, {motion, direct, compact, pairs, sharedFull, fixedRest}) {
     const page = await browser.newPage({viewport: {width: 800, height: 600}, deviceScaleFactor: 1});
     page.setDefaultTimeout(60_000);
     const errors = [];
@@ -88,7 +93,8 @@ async function capture(browser, url, destination, mode, {motion, direct, compact
     };
     try {
         const options = [mode === "cpu" ? "cpu" : direct ? "direct" : "", motion ? "motion" : "",
-                         mode === "gpu" && compact ? "compact" : "", pairs ? "pairs" : ""].filter(Boolean);
+                         mode === "gpu" && compact ? "compact" : "", pairs ? "pairs" : "",
+                         sharedFull ? "shared-full" : "", fixedRest ? "fixed-rest" : ""].filter(Boolean);
         const query = options.length ? "?" + options.join("&") : "";
         await page.goto(url + query, {waitUntil: "load", timeout: 30_000});
         const info = await within(page.evaluate(() => window.ready), 60_000, mode + " startup");
@@ -97,6 +103,8 @@ async function capture(browser, url, destination, mode, {motion, direct, compact
         assert.equal(info.direct, mode === "gpu" && direct, "The probe needs the requested output mode");
         assert.equal(info.compact, mode === "gpu" && compact, "The probe needs the requested weight format");
         assert.equal(info.pairs, pairs, "CPU and GPU must use the requested joint chains");
+        assert.equal(info.sharedFull ?? false, sharedFull, "CPU and GPU must use the requested repeated weights");
+        assert.equal(info.fixedRest ?? false, fixedRest, "CPU and GPU must use the requested rest shapes");
         assert.equal(info.isFallbackAdapter, false, "Hardware WebGPU required, got fallback or unknown adapter");
         json(join(destination, "adapter-" + mode + ".json"), {query, ...info});
         for (let i = 0; i < frames; ++i) {
@@ -108,6 +116,11 @@ async function capture(browser, url, destination, mode, {motion, direct, compact
             assert(w === width && h === height, path + " is " + w + "x" + h + ", expected " + width + "x" + height);
         }
         await check();
+        if (mode === "gpu" && sharedFull) {
+            const skin = await within(page.evaluate(() => window.skinProbe.adapter.skin), 10_000, "skin storage");
+            assert.deepEqual(skin, {weightRows: 158, restRows: fixedRest ? 158 : 316, skinBytes: direct ? 40448 : 60672});
+            json(join(destination, "skin.json"), skin);
+        }
         return info;
     } finally {
         await page.close().catch(() => {});
@@ -139,6 +152,7 @@ async function main() {
         const active = gpu.devices.find(d => d.active) ?? gpu.devices[0];
         json(join(destination, "browser.json"), {
             version: browser.version(), motion: options.motion, direct: options.direct, compact: options.compact, pairs: options.pairs,
+            sharedFull: options.sharedFull, fixedRest: options.fixedRest,
             adapterFilter: options.adapter ?? null,
             active: active ?? null, devices: gpu.devices
         });
@@ -164,7 +178,7 @@ async function main() {
 
 main().catch(error => {
     console.error(error?.message ?? error);
-    if (/Expected a player|Unknown option|Choose either/.test(error?.message ?? "")) console.error(usage);
+    if (/Expected a player|Unknown option|Choose either|--fixed-rest requires/.test(error?.message ?? "")) console.error(usage);
     else console.error("Artifacts, if any, were kept for review.");
     process.exitCode = 1;
 });

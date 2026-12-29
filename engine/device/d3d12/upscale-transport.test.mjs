@@ -74,6 +74,23 @@ test('history charges are cached at creation and cleared with their images', () 
   assert.match(restore, /spare\.window\.stockColorBytes = stockColorBytes\(0\)/);
 });
 
+test('ordinary targets defer their budgeted pair until a temporal view while provider fallback stays eager', () => {
+  const pipeline = read('../pipeline.hpp');
+  assert.match(pipeline, /const bool temporal = input\.sampling == render::Sampling::temporal;/);
+  assert.match(pipeline, /temporal && prepareDetail\(target\) \? activeViews\.temporalScale : TemporalScale::off/);
+  const furnish = body(transport, 'void furnish(');
+  assert.match(furnish, /historyAllowance\(remaining, remaining, pending\), charge, !upscalePrepared,\s*upscalePrepared \? 0 : planned \+ pending\);/);
+  assert.match(furnish, /planned \+= view\.temporal\.plan\.charge;\s*view\.imageBytes \+= charge;\s*remaining -= charge;/);
+  const plan = body(transport, 'd3d12::TemporalPair prepareHistory(');
+  assert.match(plan, /charge = size;\s*if \(defer\) \{\s*pair\.plan = \{bytes, size\};\s*return pair;\s*\}\s*pair = historyPair/);
+  const prepare = body(transport, 'bool Pipeline::prepareDetail(');
+  assert.match(prepare, /pendingHistory\(\) - view\.temporal\.plan\.charge/);
+  assert.match(prepare, /view\.prepareDetail\(impl_->localHeadroom\(others\)[^;]+historyPair\(bytes, true\)/);
+  assert.match(body(transport, 'std::uint64_t Pipeline::targetStorage('), /targets\[index\]\.residentBytes\(\)/);
+  assert.match(body(transport, 'void configureViews('), /target\.temporal = std::move\(parts\[i\]\.temporal\)/);
+  assert.match(transport, /const auto& fields = detailPair\.bytes \? detailPair\.data : noDetail\.data/);
+});
+
 test('spatial binding refusal retries on an edit while idle off frames skip preparation', () => {
   const prepare = body(transport, 'upscaling::Choice Pipeline::prepareUpscale(');
   const edit = body(prepare, 'if (edited)');
