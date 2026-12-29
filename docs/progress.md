@@ -2,6 +2,14 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Duplicate texture uploads on D3D12 (29 December 2026)
+
+A new pipeline can share exact copies of an owned 2D image. It checks the input and target format, extent and mip count, then compares every original mip byte before sharing. A sampled fingerprint narrows the search. If a bucket fills, additional candidates upload separately. Deferred images, streaming chains, 1×1 defaults and volume images keep separate resources. Transcoding still runs before the comparison. Each texture retains its own logical slot and metadata.
+
+On an RTX 4090, two identical 512×512 sRGB chains used one 1,441,792-byte allocation. A distinct chain used another. Editing the first of the matching pair gave it a new allocation and left the other card unchanged. Restoring the original bytes kept the slots separate until the next pipeline creation. After an application-local device removal, the new pipeline shared them again and the captured controls matched exactly. Replacing the final alias retired its allocation once. The general recovery check also passed two planned recreations and five application-local removals. The maximum closed handle count was still 275.
+
+The WARP test initially compared a pool size with the return value of the operation updating it in a single expression. Reading the size after collection gave the expected 131,072 bytes of staging and 983,040 bytes of live texture memory in the split case. All three repeat runs passed, including rollback on a failed multi-slot edit, forced decompression, source reads and mip replacement.
+
 ## Shadow pages, animated crowds and HUD updates (29 December 2026)
 
 The shadow scheduler reuses the frustum tests for a page and filters changes to the casters that can affect it. A synthetic CPU test covered 16,384 items and 16 movers in MSVC Release. The two runs reversed the order of the builds. The page tables, updates and draws agreed (checksum `afccb866e843b78d`).

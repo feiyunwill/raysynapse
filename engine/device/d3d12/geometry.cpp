@@ -1,4 +1,5 @@
 #include "geometry.hpp"
+#include "texture-share.hpp"
 #include "../transport.hpp"
 #include <algorithm>
 #include <bit>
@@ -529,10 +530,27 @@ void Geometry::upload(Context& context, Descriptors& heap, const render::Scene& 
     sourceFormatList.resize(scene.textures.size());
     constexpr std::string_view path = "D3D12 scene upload";
     detail::TexturesAhead ahead(scene.textures, compression, path);
+    texture_share::Index shared;
     for (size_t i = 0; i < scene.textures.size(); ++i) {
-        textures.push_back(uploader.image(scene.textures[i], i, layout.volumes, {}, {}, compression, path,
-                                          &textureInfo[i], ahead.take(i)));
-        sourceFormatList[i] = scene.textures[i].format;
+        auto ready = ahead.take(i);
+        const auto& input = scene.textures[i];
+        sourceFormatList[i] = input.format;
+        std::optional<texture_share::Key> rememberKey;
+        if (scene.textures.size() > 1 && texture_share::eligible(input, i, layout.volumes)) {
+            const auto& resolved = ready.texture();
+            const auto key = texture_share::fingerprint(input, resolved.format);
+            if (const auto match = shared.find(key, input, scene.textures)) {
+                textures.push_back(textures[*match]);
+                textureInfo[i] = {input.byteCount(), resolved.bytes.size(), input.format,
+                                  resolved.format, render::isBlockFormat(resolved.format), ready.transcoded};
+                continue;
+            }
+            rememberKey = key;
+        }
+        textures.push_back(uploader.image(input, i, layout.volumes, {}, {}, compression, path,
+                                          &textureInfo[i], std::move(ready)));
+        if (rememberKey)
+            shared.remember(*rememberKey, i);
     }
     uploader.flush();
     const auto bind = [&](UINT slot, UINT image) {
@@ -689,7 +707,9 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
         for (size_t id = 0; id < images.size(); ++id) {
             if (!replaced[id])
                 continue;
-            if (images[id]) {
+            // Placed streaming heaps in `places` come only from Geometry::edit(levelsOnly) and are never shared;
+            // keep the placed unshared fast path to skip the alias scan during streaming updates.
+            if (images[id] && (nextPlaces[id] || !texture_share::stillShared(images, id))) {
                 const auto old = images[id]->GetDesc();
                 leaving.push_back({latest, images[id], {}, UINT32_MAX,
                                    nextPlaces[id] ? nextPlaces[id]->GetDesc().SizeInBytes : context.gpu->GetResourceAllocationInfo(0, 1, &old).SizeInBytes,

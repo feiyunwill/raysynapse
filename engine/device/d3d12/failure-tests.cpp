@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 #include "geometry.hpp"
+#include "texture-share.hpp"
 #include "lobes.hpp"
 #include "skinning.hpp"
 #include "slot.hpp"
@@ -14,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -873,6 +875,369 @@ void sceneColourResizeRetry() {
     context.diagnostics();
 }
 
+void textureSharing() {
+    struct Source final : render::TextureSource {
+        std::vector<std::uint8_t> data;
+        mutable std::atomic_uint reads{0};
+        unsigned failAfter = UINT32_MAX;
+        std::size_t size() const noexcept override { return data.size(); }
+        void read(std::span<std::uint8_t> out) const override {
+            if (++reads > failAfter)
+                throw std::runtime_error("Simulated texture read failure");
+            require(out.size() == data.size(), "complete texture source read");
+            std::ranges::copy(data, out.begin());
+        }
+    };
+    const auto makeChain = [](unsigned side, std::uint8_t seed) {
+        const unsigned levels = unsigned(std::bit_width(side));
+        std::vector<std::uint8_t> bytes(size_t(render::textureByteSize(render::Format::rgba8, side, side, levels)));
+        for (size_t i = 0; i < bytes.size(); ++i)
+            bytes[i] = std::uint8_t((seed + i * 37u + (i >> 8) * 13u) & 255u);
+        return bytes;
+    };
+    const auto makeSource = [](std::vector<std::uint8_t> data, unsigned failAfter = UINT32_MAX) {
+        auto s = std::make_shared<Source>();
+        s->data = std::move(data);
+        s->failAfter = failAfter;
+        return s;
+    };
+
+    // Pure helper checks: eligibility, stillShared bounds, collision verification and bucket saturation skip.
+    {
+        const render::Texture placeholder{"white", 1, 1, 1, render::Format::rgba8, {255, 255, 255, 255}};
+        render::Texture streamed{"stream", 4, 4, 1, render::Format::rgba8, std::vector<std::uint8_t>(64, 1)};
+        streamed.finer = std::make_shared<render::FinerLevels>();
+        const render::Texture deferred{"def", 4, 4, 1, render::Format::rgba8, {}, {}, makeSource(std::vector<std::uint8_t>(64, 3))};
+        const render::Texture normal{"normal", 4, 4, 1, render::Format::rgba8, std::vector<std::uint8_t>(64, 2)};
+        const std::array<Volume, 1> vols{{{3u, 4, 2, {}}}};
+        require(!texture_share::eligible(placeholder, 0, {}) && !texture_share::eligible(streamed, 1, {}) &&
+                    !texture_share::eligible(deferred, 2, {}) && !texture_share::eligible(normal, 3, vols) &&
+                    texture_share::eligible(normal, 4, vols),
+                "skip placeholders, streams, source-backed textures and external volumes");
+        require(!texture_share::stillShared({}, 0) && !texture_share::stillShared({}, 5),
+                "stillShared guards out-of-range slot indices");
+
+        // Extra collisions beyond MAX_BUCKET cleanly skip sharing instead of false-matching or growing unboundedly.
+        const auto base = makeChain(64, 11);
+        std::vector<render::Texture> colliding;
+        texture_share::Index index;
+        for (size_t k = 0; k <= texture_share::MAX_BUCKET; ++k) {
+            auto bytes = base;
+            bytes[64] = std::uint8_t(bytes[64] ^ (k + 1)); // Between sample windows [0..64) and [1452..1516).
+            colliding.push_back({"c" + std::to_string(k), 64, 64, 7, render::Format::rgba8, std::move(bytes)});
+            const auto key = texture_share::fingerprint(colliding.back(), render::Format::rgba8);
+            require(!index.find(key, colliding.back(), colliding), "distinct colliding texture never false-matches");
+            index.remember(key, k);
+        }
+        const auto key0 = texture_share::fingerprint(colliding[0], render::Format::rgba8);
+        const auto keyExtra = texture_share::fingerprint(colliding.back(), render::Format::rgba8);
+        require(key0 == keyExtra && index.find(key0, colliding[0], colliding) == std::optional<size_t>(0) &&
+                    !index.find(keyExtra, colliding.back(), colliding),
+                "first MAX_BUCKET colliding representatives match while extra collisions skip");
+    }
+
+    const auto run = [&](bool validate) {
+        Context context({.validate = validate, .software = true, .follow = true});
+        render::Scene scene;
+        scene.vertices.resize(3);
+        scene.indices = {0, 1, 2};
+
+        const auto chainA = makeChain(64, 17);
+        auto chainCollide = chainA;
+        chainCollide[64] ^= 0x5Au; // Between sample windows [0..64) and [1452..1516) on 64x64 full mip chain.
+        const auto chainB = makeChain(64, 91);
+        const auto chainC = makeChain(64, 143);
+        const auto chainD = makeChain(64, 189);
+        const std::vector<std::uint8_t> small4(64, 77);
+        const std::vector<std::byte> volBytes(4 * 4 * 2 * 4, std::byte{9});
+        const auto s0 = makeSource(chainA);
+        const auto s1 = makeSource(chainA);
+
+        require(texture_share::fingerprint({"a", 64, 64, 7, render::Format::rgba8, chainA}, render::Format::rgba8) ==
+                    texture_share::fingerprint({"c", 64, 64, 7, render::Format::rgba8, chainCollide}, render::Format::rgba8),
+                "collision fixture must share sample fingerprint");
+
+        scene.textures.push_back({"dup0", 64, 64, 7, render::Format::rgba8, chainA});                 // 0
+        scene.textures.push_back({"dup1", 64, 64, 7, render::Format::rgba8, chainA});                 // 1 -> shares 0
+        scene.textures.push_back({"collide", 64, 64, 7, render::Format::rgba8, chainCollide});        // 2 -> differs at byte 64
+        scene.textures.push_back({"srgbSameBytes", 64, 64, 7, render::Format::srgb8, chainA});        // 3 -> differs in format
+        scene.textures.push_back({"distinct", 64, 64, 7, render::Format::rgba8, chainB});             // 4 -> distinct key
+        scene.textures.push_back({"src0", 64, 64, 7, render::Format::rgba8, {}, {}, s0});             // 5 -> source-backed skipped
+        scene.textures.push_back({"src1", 64, 64, 7, render::Format::rgba8, {}, {}, s1});             // 6 -> source-backed skipped
+        scene.textures.push_back({"white", 1, 1, 1, render::Format::rgba8, {255, 255, 255, 255}});    // 7 -> placeholder
+        scene.textures.push_back({"free", 1, 1, 1, render::Format::rgba8, {255, 255, 255, 255}});     // 8 -> placeholder
+        scene.textures.push_back({"stream", 4, 4, 1, render::Format::rgba8, small4, std::make_shared<render::FinerLevels>()}); // 9 -> stream
+        scene.textures.push_back({"staticSameAsStream", 4, 4, 1, render::Format::rgba8, small4});     // 10 -> must not share stream
+        scene.textures.push_back({"vol", 4, 4, 1, render::Format::rgba8, small4});                    // 11 -> external volume
+        scene.textures.push_back({"staticSameAsVol", 4, 4, 1, render::Format::rgba8, small4});        // 12 -> shares 10, not 11
+        scene.textures.push_back({"triA0", 64, 64, 7, render::Format::rgba8, chainC});                // 13
+        scene.textures.push_back({"triA1", 64, 64, 7, render::Format::rgba8, chainC});                // 14 -> shares 13
+        scene.textures.push_back({"triA2", 64, 64, 7, render::Format::rgba8, chainC});                // 15 -> shares 13
+        scene.textures.push_back({"triB0", 64, 64, 7, render::Format::rgba8, chainD});                // 16
+        scene.textures.push_back({"triB1", 64, 64, 7, render::Format::rgba8, chainD});                // 17 -> shares 16
+        scene.textures.push_back({"triB2", 64, 64, 7, render::Format::rgba8, chainD});                // 18 -> shares 16
+
+        size_t uastcBase = SIZE_MAX;
+        if (gpu::detail::hasBasisTranscoder()) {
+            constexpr std::array<std::uint8_t, 16> block{23, 153, 76, 230, 63, 181, 138, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+            std::vector<std::uint8_t> uBytes(48);
+            for (size_t b = 0; b < 3; ++b)
+                std::ranges::copy(block, uBytes.begin() + std::ptrdiff_t(b * 16));
+            uastcBase = scene.textures.size();
+            scene.textures.push_back({"u0", 4, 4, 3, render::Format::uastc, uBytes});
+            scene.textures.push_back({"u1", 4, 4, 3, render::Format::uastc, uBytes});
+            scene.textures.push_back({"uSrgb", 4, 4, 3, render::Format::uastcsrgb, uBytes});
+        }
+
+        scene.materials.push_back({.name = "m0", .albedo = 0, .normal = 1, .orm = 2});
+        scene.materials.push_back({.name = "m1", .albedo = 13, .normal = 14, .orm = 15});
+        scene.materials.push_back({.name = "m2", .albedo = 16, .normal = 17, .orm = 18});
+        const auto maps = render::bindMaterials(scene); // Appends "flat" placeholder.
+        const std::array<Volume, 1> volumes{{{11u, 4, 2, volBytes}}};
+
+        Descriptors heap;
+        Geometry geometry;
+        geometry.upload(context, heap, scene, maps, {.volumes = volumes});
+
+        require(geometry.textures[0].Get() == geometry.textures[1].Get(), "identical in-memory mip chains share one resource");
+        require(geometry.textures[2].Get() != geometry.textures[0].Get(), "sample collision with different interior byte is never shared");
+        require(geometry.textures[3].Get() != geometry.textures[0].Get(), "different format with identical bytes is never shared");
+        require(geometry.textures[4].Get() != geometry.textures[0].Get(), "distinct textures keep separate resources");
+        require(geometry.textures[5].Get() != geometry.textures[0].Get() &&
+                    geometry.textures[5].Get() != geometry.textures[6].Get() &&
+                    s0->reads == 1 && s1->reads == 1,
+                "source-backed textures skip sharing and are read once");
+        require(geometry.textures[7].Get() != geometry.textures[8].Get(), "1x1 placeholders are skipped");
+        require(geometry.textures[9].Get() != geometry.textures[10].Get(), "streaming textures are skipped");
+        require(geometry.textures[11]->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D &&
+                    geometry.textures[11].Get() != geometry.textures[12].Get() &&
+                    geometry.textures[10].Get() == geometry.textures[12].Get(),
+                "external 3D volume is skipped while identical static 2D copies share");
+        require(geometry.textures[13].Get() == geometry.textures[14].Get() &&
+                    geometry.textures[13].Get() == geometry.textures[15].Get() &&
+                    geometry.textures[16].Get() == geometry.textures[17].Get() &&
+                    geometry.textures[16].Get() == geometry.textures[18].Get(),
+                "identical in-memory groups share one resource each");
+
+        size_t expectedShared = 6; // {1->0}, {12->10}, {14,15->13}, {17,18->16}
+        if (uastcBase != SIZE_MAX) {
+            require(geometry.textures[uastcBase].Get() == geometry.textures[uastcBase + 1].Get() &&
+                        geometry.textures[uastcBase].Get() != geometry.textures[uastcBase + 2].Get(),
+                    "identical in-memory UASTC pairs share transcoded BC7 and stay distinct from sRGB");
+            ++expectedShared;
+        }
+
+        const auto stats = geometry.textureStats();
+        std::uint64_t expectedSourceBytes = 0;
+        for (const auto& t : scene.textures)
+            expectedSourceBytes += t.byteCount();
+        require(stats.count == scene.textures.size() && stats.sourceBytes == expectedSourceBytes &&
+                    geometry.sourceFormats().size() == scene.textures.size() &&
+                    (uastcBase == SIZE_MAX ? stats.transcodedCount == 0u : stats.transcodedCount == 3u),
+                "per-slot logical metadata and counts are preserved");
+
+        const auto textureMemory = [&] {
+            std::pair<std::uint64_t, std::uint64_t> out{0, 0};
+            for (const auto& use : context.memory().uses)
+                if (use.kind == render::MemoryKind::texture)
+                    out.first += use.count, out.second += use.bytes;
+            return out;
+        };
+        const auto [initialCount, initialBytes] = textureMemory();
+        require(initialCount == scene.textures.size() - expectedShared,
+                "actual D3D12 memory tracking reflects shared GPU resources");
+
+        const auto readTexel = [&](ID3D12Resource* resource, UINT mip, UINT x, UINT y) {
+            const auto allocator = context.allocator();
+            const auto list = context.commandList(*allocator.Get());
+            const auto desc = resource->GetDesc();
+            D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+            UINT64 total = 0;
+            context.gpu->GetCopyableFootprints(&desc, mip, 1, 0, &fp, nullptr, nullptr, &total);
+            const auto out = context.buffer(total, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_HEAP_TYPE_READBACK, L"Texel");
+            D3D12_TEXTURE_COPY_LOCATION from{}, to{};
+            from.pResource = resource;
+            from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            from.SubresourceIndex = mip;
+            to.pResource = out.Get();
+            to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            to.PlacedFootprint = fp;
+            transition(*list.Get(), *resource, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+            transition(*list.Get(), *resource, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+            context.wait(context.submit(*list.Get()));
+            const Mapping mapped(*out.Get(), {0, SIZE_T(total)});
+            std::array<std::uint8_t, 4> pixel{};
+            std::memcpy(pixel.data(), mapped.data() + fp.Offset + SIZE_T(y) * fp.Footprint.RowPitch + SIZE_T(x) * 4, 4);
+            return pixel;
+        };
+        const auto at = [](const std::vector<std::uint8_t>& buf, size_t offset) {
+            return std::array<std::uint8_t, 4>{buf[offset], buf[offset + 1], buf[offset + 2], buf[offset + 3]};
+        };
+        const auto retiredFor = [&](ID3D12Resource* ptr) {
+            std::pair<unsigned, UINT64> info{0, 0};
+            for (const auto& item : geometry.retired)
+                if (item.object.Get() == ptr)
+                    ++info.first, info.second += item.bytes;
+            return info;
+        };
+        require(readTexel(geometry.textures[0].Get(), 0, 16, 0) == at(chainA, 64) &&
+                    readTexel(geometry.textures[2].Get(), 0, 16, 0) == at(chainCollide, 64) &&
+                    readTexel(geometry.textures[1].Get(), 6, 0, 0) == at(chainA, chainA.size() - 4),
+                "GPU texels match across mip 0, collision offset, and mip tail");
+
+        // Split shared pair {0, 1} via levelsOnly placed heap, recycle it, then return to committed and reclaim spareImages.
+        auto* const orig0 = geometry.textures[0].Get();
+        const auto desc0 = orig0->GetDesc();
+        const auto alloc64 = context.gpu->GetResourceAllocationInfo(0, 1, &desc0).SizeInBytes;
+        const auto edited0 = makeChain(64, 205);
+        scene.textures[0].bytes = edited0;
+        const std::array<std::uint32_t, 1> edit0{0u};
+        (void)geometry.edit(context, heap, scene, {.textures = edit0, .levelsOnly = true});
+        require(geometry.textures[0].Get() != orig0 && geometry.textures[1].Get() == orig0 &&
+                    geometry.places[0] != nullptr && !geometry.places[1] &&
+                    retiredFor(orig0) == std::pair{0u, UINT64(0)},
+                "levelsOnly split moves only edited slot to a placed heap with zero retirement on sibling");
+        auto* const firstPlace = geometry.places[0].Get();
+        context.drain();
+        // collect moves completed staging into the pool. Read its size only after the move.
+        const auto heldAfterSplit = geometry.collect(context);
+        require(heldAfterSplit == geometry.spareImages.held() &&
+                    textureMemory() == std::pair{initialCount + 1, initialBytes + alloc64},
+                "levelsOnly split increases live backing texture bytes by one allocation");
+        require(readTexel(geometry.textures[0].Get(), 0, 0, 0) == at(edited0, 0) &&
+                    readTexel(geometry.textures[1].Get(), 0, 0, 0) == at(chainA, 0),
+                "levelsOnly split preserves sibling GPU bytes");
+
+        scene.textures[0].bytes = makeChain(64, 206);
+        (void)geometry.edit(context, heap, scene, {.textures = edit0, .levelsOnly = true});
+        context.drain();
+        (void)geometry.collect(context);
+        scene.textures[0].bytes = makeChain(64, 207);
+        (void)geometry.edit(context, heap, scene, {.textures = edit0, .levelsOnly = true});
+        require(geometry.places[0].Get() == firstPlace, "unshared placed heap recycles across levelsOnly edits");
+        context.drain();
+        (void)geometry.collect(context);
+
+        scene.textures[0].bytes = edited0;
+        (void)geometry.edit(context, heap, scene, {.textures = edit0, .levelsOnly = false});
+        context.drain();
+        require(!geometry.collect(context) && !geometry.spareImages.held() && !geometry.places[0] &&
+                    textureMemory() == std::pair{initialCount + 1, initialBytes + alloc64},
+                "returning to committed reclaims all spareImages while sibling remains live");
+
+        // Replace last remaining slot of {0, 1}: retires orig0 once and keeps live byte count constant.
+        scene.textures[1].bytes = makeChain(64, 222);
+        const std::array<std::uint32_t, 1> edit1{1u};
+        (void)geometry.edit(context, heap, scene, {.textures = edit1});
+        require(retiredFor(orig0) == std::pair{1u, alloc64},
+                "replacing the last slot retires the shared resource once");
+        context.drain();
+        require(!geometry.collect(context) &&
+                    textureMemory() == std::pair{initialCount + 1, initialBytes + alloc64},
+                "retired shared resource frees its backing bytes after completion");
+
+        // Partial multi-id edit {13, 14} followed back-to-back (no drain) by {15} on 3-way group {13, 14, 15}.
+        auto* const orig13 = geometry.textures[13].Get();
+        const auto serialBefore = context.latest();
+        scene.textures[13].bytes = makeChain(64, 31);
+        scene.textures[14].bytes = makeChain(64, 32);
+        const std::array<std::uint32_t, 2> editPartial{13u, 14u};
+        (void)geometry.edit(context, heap, scene, {.textures = editPartial});
+        require(geometry.textures[13].Get() != orig13 && geometry.textures[14].Get() != orig13 &&
+                    geometry.textures[15].Get() == orig13 && retiredFor(orig13) == std::pair{0u, UINT64(0)},
+                "partial multi-id edit keeps remaining sibling live with zero retirement charge");
+        scene.textures[15].bytes = makeChain(64, 33);
+        const std::array<std::uint32_t, 1> editLast{15u};
+        (void)geometry.edit(context, heap, scene, {.textures = editLast});
+        UINT64 retiredSerial = 0;
+        for (const auto& item : geometry.retired)
+            if (item.object.Get() == orig13)
+                retiredSerial = item.serial;
+        require(retiredFor(orig13) == std::pair{1u, alloc64} && retiredSerial > serialBefore,
+                "back-to-back final edit retires shared resource once past flushed serial");
+        context.drain();
+        require(!geometry.collect(context) &&
+                    textureMemory() == std::pair{initialCount + 3, initialBytes + 3 * alloc64},
+                "back-to-back split and final retirement account for exact backing bytes");
+
+        // Failed mid-multi-id edit on 3-way group {16, 17, 18} rolls back cleanly, then all-3 edit retires once.
+        auto* const orig16 = geometry.textures[16].Get();
+        const auto memBeforeFail = textureMemory();
+        const auto totalBeforeFail = context.memory().bytes;
+        const auto retiredBeforeFail = geometry.retired.size();
+        const auto offsetsBeforeFail = geometry.materialOffset;
+        const auto mapsBeforeFail = geometry.maps;
+        scene.textures[16].bytes = makeChain(64, 51);
+        scene.textures[17].bytes.clear();
+        scene.textures[17].source = makeSource(chainD, 0); // Fails on first read mid-edit.
+        scene.textures[18].bytes = makeChain(64, 53);
+        const std::array<std::uint32_t, 3> editTri{16u, 17u, 18u};
+        bool editFailed = false;
+        try {
+            (void)geometry.edit(context, heap, scene, {.textures = editTri});
+        } catch (const std::runtime_error&) {
+            editFailed = true;
+        }
+        require(editFailed && geometry.textures[16].Get() == orig16 && geometry.textures[17].Get() == orig16 &&
+                    geometry.textures[18].Get() == orig16 && geometry.retired.size() == retiredBeforeFail &&
+                    geometry.materialOffset == offsetsBeforeFail && geometry.maps == mapsBeforeFail &&
+                    textureMemory() == memBeforeFail && context.memory().bytes == totalBeforeFail,
+                "failed mid-multi-id edit preserves shared group, descriptors and backing bytes");
+        require(readTexel(geometry.textures[16].Get(), 0, 0, 0) == at(chainD, 0),
+                "failed edit leaves shared GPU image untouched");
+
+        scene.textures[17].source.reset();
+        scene.textures[17].bytes = makeChain(64, 52);
+        (void)geometry.edit(context, heap, scene, {.textures = editTri});
+        require(retiredFor(orig16) == std::pair{1u, alloc64},
+                "replacing every slot of a shared group in one edit retires the resource once");
+        context.drain();
+        require(!geometry.collect(context) &&
+                    textureMemory() == std::pair{initialCount + 5, initialBytes + 5 * alloc64},
+                "simultaneous 3-way replacement accounts for exact backing bytes");
+        require(readTexel(geometry.textures[16].Get(), 0, 0, 0) == at(scene.textures[16].bytes, 0) &&
+                    readTexel(geometry.textures[17].Get(), 0, 0, 0) == at(scene.textures[17].bytes, 0) &&
+                    readTexel(geometry.textures[18].Get(), 0, 0, 0) == at(scene.textures[18].bytes, 0),
+                "all three replacements carry distinct GPU texels");
+
+        // Forced uncompressed UASTC sharing stays lossless and preserves per-slot transcoded metadata.
+        if (gpu::detail::hasBasisTranscoder()) {
+            render::Scene uScene;
+            uScene.vertices.resize(3);
+            uScene.indices = {0, 1, 2};
+            constexpr std::array<std::uint8_t, 16> block{23, 153, 76, 230, 63, 181, 138, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+            std::vector<std::uint8_t> uBytes(48);
+            for (size_t b = 0; b < 3; ++b)
+                std::ranges::copy(block, uBytes.begin() + std::ptrdiff_t(b * 16));
+            uScene.textures.push_back({"u0", 4, 4, 3, render::Format::uastc, uBytes});
+            uScene.textures.push_back({"u1", 4, 4, 3, render::Format::uastc, uBytes});
+            uScene.textures.push_back({"uSrgb", 4, 4, 3, render::Format::uastcsrgb, uBytes});
+            uScene.materials.push_back({.name = "u", .albedo = 0, .normal = 1, .orm = 2});
+            const auto uMaps = render::bindMaterials(uScene);
+            Descriptors uHeap;
+            Geometry uGeo;
+            uGeo.compression.forceUncompressed = true;
+            uGeo.upload(context, uHeap, uScene, uMaps);
+            const auto uStats = uGeo.textureStats();
+            require(uGeo.textures[0].Get() == uGeo.textures[1].Get() &&
+                        uGeo.textures[0].Get() != uGeo.textures[2].Get() &&
+                        uGeo.textures[0]->GetDesc().Format == DXGI_FORMAT_R8G8B8A8_UNORM &&
+                        uStats.transcodedCount == 3u && uGeo.sourceFormats()[0] == render::Format::uastc,
+                    "forceUncompressed UASTC pair shares resolved RGBA8 without losing metadata");
+        }
+        context.diagnostics();
+    };
+    run(false);
+    try {
+        run(true);
+    } catch (const std::runtime_error& problem) {
+        if (!std::string_view(problem.what()).contains("Graphics Tools"))
+            throw;
+        std::printf("Without the debug layer of Graphics Tools: %s\n", problem.what());
+    }
+}
+
 void messages() {
     render::Log log;
     log.show(render::LogLevel::detail);
@@ -916,6 +1281,7 @@ int main() {
         sceneUpload();
         bakedLamps();
         deferredImage();
+        textureSharing();
         skinRetry(render::Skinning::Weights::full);
         skinRetry(render::Skinning::Weights::compact);
         fixedSkin(render::Skinning::Output::separate);
