@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "resources.hpp"
+#include "geometry-memory.hpp"
 #include "../transcode.hpp"
 
 #include <algorithm>
@@ -140,17 +141,47 @@ Buffer::Buffer(Context& context, VkDeviceSize bytes, VkBufferUsageFlags usage, P
             preferred |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
     }
     const auto type = types.select(requirements.memoryTypeBits, required, preferred);
-    memory = types.allocate(device, type, requirements.size, {}, buffer, usage);
+    const auto local = placement == Placement::mapped
+                           ? mappedGeometryType(types.available, requirements, usage, type)
+                           : type;
+    // Some discrete adapters expose a small CPU-visible device heap. Probe
+    // the mapping before binding so an exhausted heap can use host memory.
+    if (local != type) {
+        try {
+            memory = types.allocate(device, local, requirements.size, {}, buffer, usage);
+            void* data{};
+            const auto result = vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &data);
+            if (result == VK_SUCCESS)
+                mapped = static_cast<std::byte*>(data);
+            else {
+                vkFreeMemory(device, memory, nullptr);
+                memory = VK_NULL_HANDLE;
+                if (result != VK_ERROR_MEMORY_MAP_FAILED && result != VK_ERROR_OUT_OF_HOST_MEMORY &&
+                    result != VK_ERROR_OUT_OF_DEVICE_MEMORY)
+                    check(result, "map Vulkan geometry");
+            }
+        } catch (const OutOfMemory&) {
+            // Ordinary allocation below still propagates a genuine shortage.
+        }
+    }
+    if (!memory)
+        memory = types.allocate(device, type, requirements.size, {}, buffer, usage);
+    const bool deviceMapped =
+        placement == Placement::mapped && (types.available.memoryTypes[mapped ? local : type].propertyFlags &
+                                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     const bool transfer = !(usage & ~(VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT));
     charge.add(context, requirements.size,
                transfer ? render::MemoryKind::transfer : render::MemoryKind::buffer,
-               transfer                                       ? "Vulkan staging"
-               : (usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)  ? "Vulkan vertices"
-               : (usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT)   ? "Vulkan indices"
+               transfer ? "Vulkan staging"
+               : (usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+                   ? (deviceMapped ? "Vulkan device-mapped vertices" : "Vulkan vertices")
+               : (usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT)
+                   ? (deviceMapped ? "Vulkan device-mapped indices" : "Vulkan indices")
                : (usage & VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ? "Vulkan uniforms"
+               : deviceMapped                                 ? "Vulkan device-mapped storage"
                                                               : "Vulkan storage");
     check(vkBindBufferMemory(device, buffer, memory, 0), "bind Vulkan buffer memory");
-    if (placement == Placement::local)
+    if (placement == Placement::local || mapped)
         return;
     if (!(types.available.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
         atom = context.properties.limits.nonCoherentAtomSize;

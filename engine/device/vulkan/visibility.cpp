@@ -171,7 +171,7 @@ void Visibility::draw(VkCommandBuffer cmd, hidden::Plan& plan, VkBuffer numbers,
                         : call.way == Way::listed ? p.expected.buffer
                                                   : p.objects.buffer;
     const VkDeviceSize offset = call.region * sizeof(unsigned);
-    vkCmdBindVertexBuffers(cmd, 1, 1, &buffer, &offset);
+    p.context.bindVertex(cmd, 1, buffer, offset, sizeof(uint32_t));
     if (call.way == Way::counted) {
         // The shared grouped shader leaves firstInstance zero. The bound
         // region selects the compacted list even on devices without drawIndirectFirstInstance.

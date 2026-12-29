@@ -705,12 +705,17 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
         const auto size = upscaling::renderSize(input.output, static_cast<UpscaleMode>(i));
         temporal.modes[i] = {temporal.available, temporal.reason, size.width, size.height, 0};
     }
-    // Reserve room for all currently live stock images and other views.
+    // Reserved histories and scene copies still count against upscaling
+    // budgets before a camera needs them. Reports count only live allocations.
     // The local replacement waits for the queue before releasing its old part.
     const auto totals = rasterStorage();
     const auto own = p.passes->upscaleBytes(slot);
-    const auto live = totals.window + totals.histories + totals.targets;
-    const auto local = slot ? targetStorage(target) : totals.window + totals.histories;
+    uint64_t pending = p.passes->pendingViewBytes(0);
+    for (unsigned i = 0; i < targets.size(); ++i)
+        pending += p.passes->pendingViewBytes(i + 1);
+    const auto live = totals.window + totals.histories + totals.targets + pending;
+    const auto local =
+        (slot ? targetStorage(target) : totals.window + totals.histories) + p.passes->pendingViewBytes(slot);
     const auto room = [own](uint64_t used, uint64_t cap) {
         return cap - std::min(cap, used - std::min(own, used));
     };
@@ -718,7 +723,8 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
         std::min(room(local, upscaling::viewBudget), room(live, upscaling::combinedBudget));
     if (input.request && input.request->mode != UpscaleMode::off) {
         if (const auto bytes = localMemoryHeadroom())
-            input.availableBytes = std::min(input.availableBytes, *bytes + own);
+            input.availableBytes =
+                std::min(input.availableBytes, *bytes + own - std::min(pending, *bytes + own));
     }
     auto choice = upscaling::choose(input, support);
     if (choice.active == UpscaleActive::fsr31) {

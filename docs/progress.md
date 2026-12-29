@@ -275,6 +275,16 @@ Keep this backend experimental. Repeat after all shader changes on the same revi
 
 **Remaining failure.** Run the [paired check](#vulkan-studio-and-reconstructed-effects) with `--only open-sky`, `--only weather` and `--only upscale-air` separately. All 33 sky and 32 weather pairs passed in `r14c`. Both air runs repeated and recovered exactly. Cross-API comparison still fails at four of 3,537,408 pixels, down from ten. Two isolated edge pixels per held low-cloud image, (349,157) and (29,181), differ by 3/255 at both depths. The second rose from 2 to 3. Keep the 2/255 limit. In `air-layers14`, `air-prepack14` and `air-steps14` the wall agreed, while two blue cloud march samples crossed adjacent half precision values before history packing. Changing rounding would move a difference to green. Keep the failing images and test matching atmospheric lighting inputs before considering another change.
 
+### Vulkan native integration checks
+
+29 December 2026 · P1.3, P1.5, P2.2, P3.1 and P3.5 · [Previous controls](#vulkan-sky-filtering) · [Device guide](../engine/device/README.md)
+
+A large animated scene exposed repeated reads from host memory and duplicate allocations on Vulkan. Prefer coherent, CPU-visible device memory for vertex, index and skin data. If unavailable, keep the host path. Share fixed rest and influence rows across independently posed actors. On devices with dynamic vertex stride, a large fully open bake shares one mask until the first shaded edit. Reserve offscreen detail history and glass copies within the same budgets and allocate them on demand.
+
+**Before the allocation changes.** At `8eae182e` on Windows RTX 4090, `node tests/vulkan-run.mjs out/vk/device out/vk-proof/matrix-r14freeze --d3d12 out/dx/engine/device --window --timing --keep-going` ran all 45 checks. Only `upscale-air` failed. Both APIs repeated and recovered exactly. Four of 3,537,408 pixels still differed by 3/255 at the two [held cloud edges](#vulkan-sky-filtering). Keep the 2/255 limit and original images. The separate `--only ray-shadows`, `ray-transport` and `upscale-rays` runs passed 59, 24 and 16 pairs. All 16 cutout pairs agreed exactly. Studio comparisons passed 114 Direct3D 12 and 64 hardware Chromium WebGPU pairs against Vulkan. The 13 host and diagnostic tests passed. The relocated SDK drew with the installed shaders. Linux software validation exercised mapped fallback and recovery. No physical Linux, Android or HDR qualification.
+
+**Next check.** Repeat the integrated run with the shared-row, lamp promotion and first-use camera controls. Inspect motion and memory with the same settings on a second workload. Keep private captures outside the project.
+
 ## Measure the walk without intermediate copies
 
 29 December 2026 · Rendering P1.4 and P4.1 · Base `a78845f4` · [Run the walk](../examples/sponza-gi/README.md#time-the-walk-without-intermediate-image-copies) · [Earlier edge recovery](#keep-the-lit-ledge)

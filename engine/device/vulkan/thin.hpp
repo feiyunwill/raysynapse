@@ -20,8 +20,8 @@ struct ThinGeometry {
         if (indices.buffer)
             vkCmdBindIndexBuffer(cmd, indices.buffer, 0, VK_INDEX_TYPE_UINT32);
         if (features) {
-            constexpr VkDeviceSize first = 0;
-            vkCmdBindVertexBuffers(cmd, geometry.baked.buffer ? 3 : 2, 1, &widths.buffer, &first);
+            const auto slot = geometry.lamps.buffer ? 4u : geometry.baked.buffer ? 3u : 2u;
+            geometry.owner.bindVertex(cmd, slot, widths.buffer, 0, sizeof(render::ThinFeature));
         }
         emit(std::span(features ? draws.features : draws.remainders),
              std::span(features ? draws.foreground : draws.background));

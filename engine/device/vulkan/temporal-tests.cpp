@@ -61,6 +61,14 @@ void check(gpu::Pipeline& pipeline, render::Scene& scene, const gpu::Config& con
         pipeline.renderTo(0, monitor, light, effects);
         state(monitor, age, "feed");
     };
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    // Idle targets retain their stock images. Neither the declaration nor a
+    // profile switch may allocate a pair before this target asks for one.
+    const auto stock = uint64_t(monitor.width) * monitor.height * 40;
+    const auto reserved = uint64_t(monitor.width) * monitor.height * (history == History::surface ? 80 : 16);
+    if (pipeline.targetStorage(0) != stock || pipeline.rasterStorage().targets != stock)
+        throw std::runtime_error(profile + " idle target already holds temporal detail");
+#endif
     draw(0, "single");
     view.sampling = render::Sampling::temporal;
     draw(0, "start");
@@ -68,6 +76,10 @@ void check(gpu::Pipeline& pipeline, render::Scene& scene, const gpu::Config& con
     std::printf("%s: %ux%u scene, %ux%u output, %llu history bytes\n", profile.c_str(), start.width,
                 start.height, view.width, view.height, static_cast<unsigned long long>(start.historyBytes));
     feed(0);
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    if (pipeline.targetStorage(0) != stock + reserved || pipeline.rasterStorage().targets != stock + reserved)
+        throw std::runtime_error(profile + " missing or duplicate target history pair");
+#endif
     draw(1, "hold");
     gpu::Hud hud;
     hud.target(0, {8, 8, 144, 96});

@@ -166,7 +166,7 @@ sky.lightning = {.color = {1, .5f, 2}, .bolts = .6f, .branches = 2}; // Violet, 
 
 ## Cost
 
-When refreshing the diffuse lighting tile, D3D12 blends the two adjacent cube map levels explicitly to preserve the intended footprint. This added a median 0.013 ms to the mean sky pass in the [forced refresh test](progress.md#vulkan-sky-filtering) on an RTX 4090. A steady sky can reuse the tile.
+Explicit D3D12 mip blending added 0.013 ms per [forced diffuse refresh](progress.md#vulkan-sky-filtering) on an RTX 4090.
 
 | Tier | Clouds | GPU time at 1080p on a MacBook Air M5 | On an RTX 4090 at 1080p and 4K | Memory at 1080p |
 |---|---|---|---|---|

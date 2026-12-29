@@ -35,13 +35,15 @@ Take a sample after loading, at the same camera on each visit and after the last
 
 | What you want to know | Where to look |
 |---|---|
-| How much the renderer owns | `bytes` is the sum of the live rows. On Windows each row names its heap. A device allocation need not be resident. |
+| How much the renderer owns | `bytes` is the sum of the live rows. On Direct3D 12 each row names its heap. A device allocation need not be resident. |
 | How much is moving between devices | `transfers.upload` and `transfers.readback` count allocated buffers, including idle space. Both are in `bytes`. Their peaks can happen in different frames. |
 | What the adapter charges this process | Compare `used` with `budget` for the local segment and `nonLocalUsed` with `nonLocalBudget` for the other segment. |
 | How much Windows has committed | `program` is private commit. Compare with `peakCommit`. `sharedCommit` is a separate counter. |
 | What is in RAM | `workingSet` includes shared pages. `privateWorkingSet` is the private part. Compare the whole with `peakWorkingSet`. |
 | What one heap holds | Compare `heapAllocated`, `heapCommitted` and `heapReserved` for the default Windows process heap only. A gap can include overhead and reusable space. |
 | Whether creation failed | `failedResourceAllocations` counts failed committed-resource calls through the Direct3D context, even when a fallback succeeded. |
+
+On Vulkan, look for `Vulkan device-mapped vertices` and `Vulkan device-mapped indices`. The renderer prefers coherent, CPU-visible device memory for these inputs and skin data. A small or missing heap can put them in host memory instead. Check frame time on the actual device. The tracked total includes mapped buffers. It cannot tell you physical VRAM use or the working set. Read process peaks from the OS when these counters are absent.
 
 ### Show it in the game
 

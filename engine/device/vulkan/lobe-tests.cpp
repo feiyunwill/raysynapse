@@ -111,7 +111,14 @@ void glass(const gpu::Config& config, const fs::path& output, unsigned samples) 
     draw("wall", true);
     scene.nodes[2].visible = true;
     draw("opaque", false);
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    const auto before = pipeline.memory().bytes;
+#endif
     draw("pane", true);
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    if (pipeline.memory().bytes < before + uint64_t(config.width) * config.height * 8)
+        throw std::runtime_error("Expected the first visible pane to allocate its scene copy");
+#endif
     scene.materials[0].base = {0, 1, 0, 1};
     draw("green", true);
     scene.materials[0].base = {1, 0, 0, 1};
@@ -120,7 +127,8 @@ void glass(const gpu::Config& config, const fs::path& output, unsigned samples) 
 } // namespace
 
 int main(int argc, char** argv) try {
-    const auto config = gpu::test::captureConfig(argc, argv);
+    auto config = gpu::test::captureConfig(argc, argv);
+    config.trackMemory = true;
     for (unsigned samples : {1u, 4u}) {
         pairs(config, argv[2], samples, false);
         pairs(config, argv[2], samples, true);

@@ -12,6 +12,7 @@
 #include "../capture-tool.hpp"
 #include "../lost-device.hpp"
 #include "../output.hpp"
+#include "geometry-memory.hpp"
 #include <bit>
 #include <cstdio>
 #include <stdexcept>
@@ -24,6 +25,34 @@ using gpu::vk::Diagnostics;
 void require(bool ok, const char* text) {
     if (!ok)
         throw std::runtime_error(text);
+}
+
+void geometryMemory() {
+    constexpr auto coherent = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    VkPhysicalDeviceMemoryProperties memory{};
+    memory.memoryHeapCount = 2;
+    memory.memoryHeaps[0].size = 8192;
+    memory.memoryHeaps[1].size = 4096;
+    memory.memoryTypeCount = 3;
+    memory.memoryTypes[0] = {coherent | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0};
+    memory.memoryTypes[1] = {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1};
+    memory.memoryTypes[2] = {coherent | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1};
+    const auto choose = [&](VkBufferUsageFlags usage, uint32_t mask = 7, VkDeviceSize size = 4096) {
+        return gpu::vk::mappedGeometryType(memory, {size, 16, mask}, usage, 0);
+    };
+    constexpr auto vertex = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    require(choose(vertex) == 2 && choose(VK_BUFFER_USAGE_INDEX_BUFFER_BIT) == 2 &&
+                choose(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) == 2,
+            "GPU inputs missed a coherent device heap");
+    require(choose(VK_BUFFER_USAGE_TRANSFER_DST_BIT) == 0 &&
+                choose(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT) == 0,
+            "Changed the readback heap");
+    require(choose(vertex, 3) == 0 && choose(vertex, 7, 4097) == 0, "Ignored memory mask or capacity");
+    memory.memoryTypes[2].propertyFlags |= VK_MEMORY_PROPERTY_PROTECTED_BIT;
+    require(choose(vertex) == 0, "Mapped protected memory");
+    memory.memoryTypes[2].propertyFlags =
+        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    require(choose(vertex) == 0, "Changed the noncoherent fallback");
 }
 
 void surfaceOutput() {
@@ -449,6 +478,7 @@ void rasterSwitch() {
 
 int main() try {
     surfaceTransforms();
+    geometryMemory();
     surfaceOutput();
     depthProfiles();
     messages();

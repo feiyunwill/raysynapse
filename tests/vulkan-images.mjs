@@ -178,6 +178,7 @@ function baked(load, compact) {
   const off = get('off'), sky = get('sky'), gradient = get('vertices');
   const draw = get('draw'), blocked = get('blocked'), right = get('right'), open = get('open');
   compare(off, get('neutral'), 0);
+  if (compact) compare(off, load('baked-compact-shared'), 0);
   compare(draw, blocked, 0);
   compare(open, get('rejected'), 0);
   const at = (image, x) => {
@@ -1680,10 +1681,16 @@ function deformation(load) {
   checkPixel(moved, 230, 137, orange, 'moved right edge');
   for (const name of ['bend-moved', 'skin-moved']) compare(moved, get(name), 0);
   for (const name of ['bend-reset', 'skin-rest', 'skin-reset']) compare(rest, get(name), 0);
-  for (const profile of ['four', 'pairs', 'shared', 'copy']) {
+  for (const profile of ['four', 'pairs', 'shared', 'copy', 'repeated']) {
     compare(rest, get(profile + '-rest'), 0);
     compare(moved, get(profile + '-moved'), 0);
     if (profile === 'shared') continue; // Immutable rest rejects shape changes.
+    if (profile === 'repeated') {
+      const hold = get(profile + '-hold');
+      for (const y of [54, 96, 137])
+        checkPixel(hold, 180, y, [128, 128, 0, 255], 'shared rows with independent prior palettes');
+      continue;
+    }
     const motion = get(profile + '-motion'), hold = get(profile + '-hold');
     const still = [128, 128, 0, 255];
     checkPixel(motion, 77, 96, still, 'static vertices before the pose');

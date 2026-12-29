@@ -10,6 +10,27 @@ constexpr auto uniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
 constexpr auto compute = VK_SHADER_STAGE_COMPUTE_BIT;
 constexpr auto usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 constexpr size_t vertex = sizeof(render::Vertex);
+
+// Row indices avoid storage descriptor alignment restrictions on clipped spans.
+struct Profile {
+    render::SkinProfile skin;
+    uint32_t restFirst, weightFirst, paletteShift, reserved{};
+};
+static_assert(sizeof(Profile) == 32);
+
+// Bound temporary packing storage even on first upload and device recovery.
+void writeStored(Buffer& target, const render::Skinning& setup, size_t width, size_t first, size_t count,
+                 void (*write)(std::byte*, const render::Skinning&, size_t, size_t)) {
+    const auto limit = (1u << 20) / width;
+    std::vector<std::byte> rows(std::min(count, limit) * width);
+    while (count) {
+        const auto n = std::min(count, limit);
+        write(rows.data(), setup, first, n);
+        target.write(rows.data(), n * width, first * width);
+        first += n;
+        count -= n;
+    }
+}
 } // namespace
 
 Deform::Deform(Context& ctx, const Config& config, const Quality& quality, const render::Scene& scene,
@@ -33,24 +54,31 @@ Deform::Deform(Context& ctx, const Config& config, const Quality& quality, const
         throw std::invalid_argument("The Vulkan deformation tail must cover the bind pose");
     const auto& limits = ctx.properties.limits;
     const auto bytes = source.size_bytes();
-    const auto weights = actors ? vertices * actors->weightStride() : 0;
+    const auto restRows = actors && !actors->editable() ? actors->restRows() : vertices;
+    const auto weightRows = actors && !actors->editable() ? actors->weightRows() : vertices;
+    const auto restBytes = restRows * vertex;
+    const auto weights = actors ? weightRows * actors->weightStride() : 0;
     const auto rows = actors ? actors->joints() * 2 * render::Skinning::JOINT_FLOATS * sizeof(float) : 0;
-    if (bytes > limits.maxStorageBufferRange || weights > limits.maxStorageBufferRange ||
-        rows > limits.maxStorageBufferRange || (vertices + 127) / 128 > limits.maxComputeWorkGroupCount[0] ||
+    if (bytes > limits.maxStorageBufferRange || restBytes > limits.maxStorageBufferRange ||
+        weights > limits.maxStorageBufferRange || rows > limits.maxStorageBufferRange ||
+        (vertices + 127) / 128 > limits.maxComputeWorkGroupCount[0] ||
         limits.maxComputeWorkGroupSize[0] < 128 || limits.maxComputeWorkGroupInvocations < 128 ||
         limits.maxPerStageDescriptorStorageBuffers < (actors ? 4u : 2u))
         throw std::length_error("Deformation tail exceeds Vulkan compute or storage limits");
     // Uniform offsets are powers of two on Vulkan. Bends dispatch only once.
-    stride = actors ? (std::max)(sizeof(render::SkinProfile), size_t(limits.minUniformBufferOffsetAlignment))
+    stride = actors ? (std::max)(sizeof(Profile), size_t(limits.minUniformBufferOffsetAlignment))
                     : sizeof(render::BendProfile);
-    rest = Buffer(ctx, bytes, usage);
-    rest.write(actors ? actors->rest().data() : source.data(), bytes);
+    rest = Buffer(ctx, restBytes, usage);
+    if (restRows < vertices)
+        writeStored(rest, *actors, vertex, 0, restRows, render::detail::writeStoredSkinRest);
+    else
+        rest.write(actors ? actors->rest().data() : source.data(), restBytes);
     if (!inScene)
         result = Buffer(ctx, bytes, usage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Buffer::Placement::local);
     std::vector<Slot> slots{{0, uniform, compute}, {1, storage, compute}, {2, storage, compute}};
     if (actors) {
         influences = Buffer(ctx, weights, usage);
-        writeWeights(0, vertices);
+        writeWeights(0, weightRows);
         seen = actors->layout();
         palette = Buffer(ctx, rows, usage);
         slots.push_back({3, storage, compute});
@@ -91,17 +119,7 @@ void Deform::writeWeights(size_t first, size_t count) {
         influences.write(actors->influences().data() + first, count * width, first * width);
         return;
     }
-    // Expand repeated blocks with the correct palette offset. Bound transient
-    // packing storage to one MiB even on first upload and device recovery.
-    const auto limit = (1u << 20) / width;
-    std::vector<std::byte> rows(std::min(count, limit) * width);
-    while (count) {
-        const auto n = std::min(count, limit);
-        render::detail::writeSkinWeights(rows.data(), *actors, first, n);
-        influences.write(rows.data(), n * width, first * width);
-        first += n;
-        count -= n;
-    }
+    writeStored(influences, *actors, width, first, count, render::detail::writeStoredSkinWeights);
 }
 
 void Deform::reserve(Context& ctx, size_t count) {
@@ -111,7 +129,7 @@ void Deform::reserve(Context& ctx, size_t count) {
         return;
     profiles = Buffer(ctx, count * stride, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     const VkDescriptorBufferInfo range{profiles.buffer, 0,
-                                       actors ? sizeof(render::SkinProfile) : sizeof(render::BendProfile)};
+                                       actors ? sizeof(Profile) : sizeof(render::BendProfile)};
     VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     write.dstSet = set;
     write.descriptorCount = 1;
@@ -123,6 +141,7 @@ void Deform::reserve(Context& ctx, size_t count) {
 void Deform::prepare(Context& ctx, const detail::SkinUpload& skin, const render::BendProfile& bend,
                      const render::SkinNeed& need, const Effects& effects, bool reset, bool share, bool target) {
     dispatches.clear();
+    copies.clear();
     planned = false;
     if (actors && !fits(skin))
         throw std::invalid_argument("Call Pipeline::edit after changing the Vulkan skinning setup");
@@ -132,7 +151,8 @@ void Deform::prepare(Context& ctx, const detail::SkinUpload& skin, const render:
     if (!actors) {
         (void)bend.groups(vertices, vertices);
         profiles.write(&bend, sizeof(bend));
-        dispatches.push_back({bend.outputBase, bend.count});
+        copies.push_back({bend.outputBase, bend.count});
+        dispatches.push_back({copies.front()});
         return;
     }
     auto job = actors->profile(effects.packedMotion, effects.firstPackedDraw);
@@ -152,7 +172,8 @@ void Deform::prepare(Context& ctx, const detail::SkinUpload& skin, const render:
             if (first >= vertices)
                 return;
             const auto n = (std::min)(size_t(count), vertices - first);
-            rest.write(actors->rest().data() + first, n * vertex, first * vertex);
+            if (!actors->fixedRest())
+                rest.write(actors->rest().data() + first, n * vertex, first * vertex);
             if (actors->editable())
                 writeWeights(first, n);
         };
@@ -160,20 +181,34 @@ void Deform::prepare(Context& ctx, const detail::SkinUpload& skin, const render:
             upload(0, uint32_t(vertices));
         seen = actors->layout();
     }
-    reserve(ctx, plan.runs.size());
+    // Keep transfer ranges whole. A clipped run may span several actors
+    // whose shared input rows and palette shifts differ.
+    if (!inScene)
+        copies.assign(plan.runs.begin(), plan.runs.end());
+    kept = 0;
+    for (size_t i = 0; i < plan.runs.size(); ++i) {
+        render::detail::visitSkinBlocks(*actors, plan.runs[i],
+                                        [&](render::SkinRun piece, uint32_t stored, uint32_t shift) {
+                                            dispatches.push_back({piece, stored, shift});
+                                        });
+        if (i < plan.kept)
+            kept = dispatches.size();
+    }
+    reserve(ctx, dispatches.size());
     const auto half = plan.current.size_bytes();
     palette.write(plan.current.data(), half);
     if (!plan.prior.empty())
         palette.write(plan.prior.data(), half, half);
-    dispatches.assign(plan.runs.begin(), plan.runs.end());
-    kept = plan.kept;
+    const bool sharedRest = actors->restRows() < vertices;
     packed.resize(dispatches.size() * stride);
     const auto motion = job.motion;
     for (size_t i = 0; i < dispatches.size(); ++i) {
-        job.motion = motion | (i < plan.kept ? 2u : 0u);
-        job.first = dispatches[i].first;
-        job.count = dispatches[i].count;
-        std::memcpy(packed.data() + i * stride, &job, sizeof(job));
+        const auto& d = dispatches[i];
+        job.motion = motion | (i < kept ? 2u : 0u);
+        job.first = d.run.first;
+        job.count = d.run.count;
+        const Profile profile{job, sharedRest ? d.stored : job.first, d.stored, d.shift};
+        std::memcpy(packed.data() + i * stride, &profile, sizeof(profile));
     }
     profiles.write(packed.data(), packed.size());
 }
@@ -188,7 +223,7 @@ void Deform::encode(VkCommandBuffer cmd, const Buffer& target) const {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, retained || i < kept ? posed : program);
         const auto offset = uint32_t(i * stride);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 1, &offset);
-        vkCmdDispatch(cmd, (dispatches[i].count + 127u) / 128u, 1, 1);
+        vkCmdDispatch(cmd, (dispatches[i].run.count + 127u) / 128u, 1, 1);
     }
     VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     ready.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -205,7 +240,7 @@ void Deform::encode(VkCommandBuffer cmd, const Buffer& target) const {
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &ready,
                          0, nullptr, 0, nullptr);
-    for (const auto& run : dispatches) {
+    for (const auto& run : copies) {
         const VkBufferCopy copy{run.first * vertex, destination + run.first * vertex, run.count * vertex};
         vkCmdCopyBuffer(cmd, result.buffer, target.buffer, 1, &copy);
     }

@@ -220,6 +220,7 @@ struct TransportPasses::State {
         View monitor;
         std::array<Image, 2> history;
         DetailPair locks;
+        VkDeviceSize pendingField = 0; // Part of the group budget until the first temporal draw.
         std::unique_ptr<FogPass::Camera> medium;
         std::unique_ptr<SceneCopy::Camera> copy;
         std::unique_ptr<ScatterPass::Camera> scatter;
@@ -235,10 +236,9 @@ struct TransportPasses::State {
 
         Camera(State& state, RenderTarget desc, bool display, VkDeviceSize perField = 0,
                bool reserveMirror = false)
-            : shape(desc),
-              scene(state.context, {desc.width, desc.height}, state.scenePass, state.depthType, state.samples,
-                    state.depthUsage),
-              locks(state.context, perField) {
+            : shape(desc), scene(state.context, {desc.width, desc.height}, state.scenePass, state.depthType,
+                                 state.samples, state.depthUsage),
+              pendingField(perField) {
             auto& ctx = state.context;
             const auto device = ctx.device;
             const auto extent = scene.a.extent;
@@ -278,9 +278,6 @@ struct TransportPasses::State {
             bindDetail(state);
             if (state.fog)
                 medium = std::make_unique<FogPass::Camera>();
-            if (state.copy)
-                copy = std::make_unique<SceneCopy::Camera>(ctx, *state.copy, scene.a, scene.b, scene.depth,
-                                                           history);
             if (state.profile.screenReflections)
                 reflection = makeReflection(state, display || reserveMirror);
         }
@@ -736,6 +733,10 @@ struct TransportPasses::State {
         return detail::temporalBytes(history, shape.width, shape.height, limit, available);
     }
 
+    uint64_t pending(const Camera& camera) const noexcept {
+        return 2 * camera.pendingField + (copy && !camera.copy ? copy->bytes(camera.scene.a.extent) : 0);
+    }
+
     struct Budget {
         VkDeviceSize locks = 0;
         bool mirror = false;
@@ -970,11 +971,6 @@ void TransportPasses::configureViews(const ViewProfile& profile) {
     for (const auto& camera : cameras)
         shapes.push_back(camera->shape);
     const auto budget = p.detailBudget(shapes, profile);
-    // Keep the entire old view set usable if allocating one of the new pairs fails.
-    std::vector<std::optional<DetailPair>> update(cameras.size());
-    for (size_t i = 0; i < cameras.size(); ++i)
-        if (cameras[i]->locks.bytes() != 2 * budget[i].locks)
-            update[i].emplace(p.context, budget[i].locks);
     const bool switched = profile.screenReflections != p.profile.screenReflections;
     std::unique_ptr<ReflectionPass::Camera> window;
     std::vector<std::unique_ptr<ReflectionPass::Camera>> feeds(cameras.size());
@@ -998,8 +994,11 @@ void TransportPasses::configureViews(const ViewProfile& profile) {
     for (size_t i = 0; i < cameras.size(); ++i) {
         if (switched || feeds[i])
             cameras[i]->reflection = std::move(feeds[i]);
-        if (update[i]) {
-            cameras[i]->locks = std::move(*update[i]);
+        // A profile change cuts history. Keep the last colour and monitors,
+        // and commit the new reservations only after all reflections succeeded.
+        cameras[i]->pendingField = budget[i].locks;
+        if (cameras[i]->locks.bytes()) {
+            cameras[i]->locks = {};
             cameras[i]->bindDetail(p);
         }
         cameras[i]->valid = false;
@@ -1014,19 +1013,35 @@ bool TransportPasses::prepareDetail(unsigned target) {
     auto& p = *state;
     if (!p.reconstructs() || (!p.temporalFallback && p.profile.temporalScale == TemporalScale::off))
         return false;
-    if (target != UINT32_MAX)
-        return target < p.feeds.cameras.size() && p.feeds.cameras[target]->locks.bytes() != 0;
-    // A window that only composites offscreen targets never needs a lock pair.
-    auto& camera = *p.window;
-    if (!camera.locks.bytes()) {
-        const auto bytes = p.detailBytes(camera.shape, p.profile.temporalHistory, uint64_t(256) << 20);
-        if (!bytes)
-            return false;
-        p.context.wait();
-        camera.locks = DetailPair(p.context, bytes);
-        camera.bindDetail(p);
-        camera.valid = false;
+    const bool window = target == UINT32_MAX;
+    if (!window && target >= p.feeds.cameras.size())
+        return false;
+    auto& camera = window ? *p.window : *p.feeds.cameras[target];
+    if (camera.locks.bytes())
+        return true;
+    auto bytes = window ? p.detailBytes(camera.shape, p.profile.temporalHistory, uint64_t(256) << 20)
+                        : camera.pendingField;
+    if (!bytes)
+        return false;
+    p.context.wait();
+    // Construct both fields before publishing either descriptor. A target
+    // refused even the compact pair keeps stock resolve until reconfigured.
+    while (bytes) {
+        try {
+            camera.locks = DetailPair(p.context, bytes);
+            break;
+        } catch (const OutOfMemory&) {
+            if (window)
+                throw;
+            const auto compact = uint64_t(camera.shape.width) * camera.shape.height * 8;
+            bytes = bytes > compact ? compact : 0;
+        }
     }
+    camera.pendingField = 0;
+    if (!camera.locks.bytes())
+        return false;
+    camera.bindDetail(p);
+    camera.valid = false;
     return true;
 }
 
@@ -1129,7 +1144,7 @@ void TransportPasses::reportTemporal(TemporalState& temporal) const noexcept {
 void TransportPasses::chargeViewStorage(RasterStorage& totals) const noexcept {
     totals.histories += state->window->locks.bytes();
     const auto extra = [&](const State::Camera& eye) {
-        return (state->copy ? state->copy->bytes(eye.scene.a.extent) : 0) +
+        return (eye.copy ? state->copy->bytes(eye.scene.a.extent) : 0) +
                (eye.scatter ? eye.scatter->bytes() : 0);
     };
     totals.window += extra(*state->window);
@@ -1145,10 +1160,17 @@ std::uint64_t TransportPasses::extraTargetBytes(unsigned index) const noexcept {
         return 0;
     const auto& camera = *cameras[index];
     const auto& shape = camera.shape;
-    return camera.locks.bytes() + (state->copy ? state->copy->bytes(camera.scene.a.extent) : 0) +
+    return camera.locks.bytes() + (camera.copy ? state->copy->bytes(camera.scene.a.extent) : 0) +
            (camera.scatter ? camera.scatter->bytes() : 0) +
            (camera.reflection ? detail::reflectionBytes(shape.width, shape.height) : 0) +
            (mirrorAvailable(index) ? state->reflections->mirrorBytes(shape.width, shape.height) : 0);
+}
+
+std::uint64_t TransportPasses::pendingViewBytes(unsigned slot) const noexcept {
+    const auto& p = *state;
+    if (!slot)
+        return p.pending(*p.window);
+    return slot <= p.feeds.cameras.size() ? p.pending(*p.feeds.cameras[slot - 1]) : 0;
 }
 
 bool TransportPasses::mirrorAvailable(unsigned target) const noexcept {
@@ -1327,11 +1349,16 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         lobes ? detail::LobeRoute(int(p.solids.hosts.size()), p.lobedHosts) : detail::LobeRoute{};
     const auto behind = [&](const render::Material& m) { return detail::seesBehind(p.seeing, m.shader); };
     const auto glass = [&](const render::Material& m) { return lobes && detail::transmissive(m, route); };
-    const bool copy = camera.copy && !inspect &&
+    const bool copy = p.copy && !inspect &&
                       (detail::anySeeing(opaque, source, p.seeing) ||
                        detail::anySeeing(packet.transparent, source, p.seeing) ||
                        (lobes && (detail::anyTransmissive(opaque, source, route) ||
                                   detail::anyTransmissive(packet.transparent, source, route))));
+    // A view without visible glass or a behind-reading surface needs no
+    // scene pyramid. Keep it once requested, including across material edits.
+    if (copy && !camera.copy)
+        camera.copy = std::make_unique<SceneCopy::Camera>(p.context, *p.copy, camera.scene.a, camera.scene.b,
+                                                          camera.scene.depth, camera.history);
     const bool skin = lobes && !inspect && detail::anyScattering(opaque, source);
     bool blur = skin && p.scatter && geometry.lobes->packed && detail::scatterShown(effects);
     if (blur && !camera.scatter) {
@@ -1341,7 +1368,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             for (unsigned index = 0; index < p.feeds.cameras.size(); ++index) {
                 const auto target = p.feeds.cameras[index]->scene.a.extent;
                 reserved += uint64_t(target.width) * target.height * (20u * unsigned(p.samples) + 20u);
-                reserved += extraTargetBytes(index);
+                reserved += extraTargetBytes(index) + p.pending(*p.feeds.cameras[index]);
             }
         if (view && reserved + detail::scatterBytes(extent.width, extent.height, unsigned(p.samples)) > room)
             blur = false;
@@ -1634,9 +1661,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         p.studio->mark(cmd, StudioTimer::scene);
 #endif
     constexpr VkDeviceSize first = 0;
-    vkCmdBindVertexBuffers(cmd, 1, 1, &p.numbers.buffer, &first);
-    if (geometry.baked.buffer)
-        vkCmdBindVertexBuffers(cmd, 2, 1, &geometry.baked.buffer, &first);
+    p.context.bindVertex(cmd, 1, p.numbers.buffer, first, sizeof(uint32_t));
+    geometry.bindLight(cmd);
     if (picks) {
         p.timing.pass("Pick clusters");
         picks->camera(cmd);
@@ -1781,7 +1807,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (test) {
         testing = false;
         plan->enter(hidden::NONE);
-        vkCmdBindVertexBuffers(cmd, 1, 1, &p.numbers.buffer, &first);
+        p.context.bindVertex(cmd, 1, p.numbers.buffer, first, sizeof(uint32_t));
         test->close(*plan);
     }
     const auto drawThin = [&](bool features) {

@@ -26,7 +26,7 @@ void check(const gpu::Config& config, const fs::path& output, bool compact) {
     scene.draws[1].firstIndex = 6;
     // The visible left quad straddles two packed pages. Its neighbour
     // starts in the implicit neutral tail, as in the dense control.
-    const unsigned first = compact ? unsigned(render::BakedStorage::pageRows) - 2 : 0;
+    const unsigned first = compact ? 65536u + unsigned(render::BakedStorage::pageRows) - 2 : 0;
     scene.vertices.insert(scene.vertices.begin(), first, square.front());
     for (auto& index : scene.indices)
         index += first;
@@ -53,14 +53,24 @@ void check(const gpu::Config& config, const fs::path& output, bool compact) {
         draw(ordinary, "off");
     }
     const auto closed = render::bakeLight(glm::vec3(0), 0, shade);
-    scene.baked.assign(first + 4, closed);
+    scene.baked.assign(first + 4, compact ? render::BakedLight{} : closed);
     if (compact && !scene.compactBaked())
         throw std::runtime_error("Expected compact uniform baked light pages");
     gpu::Pipeline pipeline(scene, config, {.shadowResolution = 128, .photometric = true, .bakedLight = true});
     std::printf("Baked light on %s\n", pipeline.adapter().c_str());
+    const render::SceneEdit::Range left{first, 4};
+    if (compact) {
+        // The large, initially white stream can use a zero-stride lamp
+        // binding. A single edited quad promotes it without touching its neighbour.
+        draw(pipeline, "shared");
+        for (unsigned i = 0; i < 4; ++i)
+            scene.setBaked(first + i, closed);
+        const auto upload = pipeline.edit({.vertices = {&left, 1}});
+        std::printf("Lamp masks after the first edit: grew=%d, uploaded=%llu\n", int(upload.grew),
+                    static_cast<unsigned long long>(upload.uploaded));
+    }
     draw(pipeline, "sky");
 
-    const render::SceneEdit::Range left{first, 4};
     const auto edit = [&] {
         const auto upload = pipeline.edit({.vertices = {&left, 1}});
         if (upload.grew || upload.uploaded != 4 * (sizeof(render::Vertex) + sizeof(render::BakedLight)))

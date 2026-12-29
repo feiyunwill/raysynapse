@@ -15,7 +15,7 @@ Remove-Item Env:RAYSYNAPSE_PSO_CACHE
 
 Remove the variable to return to normal compilation. D3D12 writes a `.pso` file per distinct supported pipeline. Vulkan uses a separate `vulkan/` subdirectory.
 
-## Experimental Vulkan
+### Experimental Vulkan
 
 Set the same variable before creating a device. On Linux, try the [forward check](../engine/device/vulkan/tests.cpp) twice from a Vulkan build's `device` directory. Choose fresh capture folders.
 
@@ -36,9 +36,7 @@ Include [`engine/device/vulkan/cache.hpp`](../engine/device/vulkan/cache.hpp) an
 - `stores` counts new or changed files. `skipped` counts empty or oversized results and `evicted` counts old files removed.
 - `rejected` counts corrupt or refused entries. The device retries with an empty cache. A file, setting or driver error increments `failures`. Rendering can continue without caching. Device loss still requires [recovery](graphics-failures.md).
 
-## Direct3D 12
-
-### Set it from a host
+### Set it from a D3D12 host
 
 Set the variable before you create a `Device` or `Pipeline`, then read the counters afterwards. The directory is read again for each pipeline, so change it only while no renderer is being created.
 
@@ -107,9 +105,9 @@ The native loader checks the fixed header and file size before allocating the pa
 - **No protection against tampering.** The checksum detects damage only. Blobs go to the graphics driver, so use a directory that only the current user can write. Do not ship or download entries.
 - **Capture tools and debug layers** can withhold or refuse blobs. Those builds fall back to normal compilation.
 
-## When D3D12 caching fails
+## When it fails
 
-A cache problem never prevents rendering. A pipeline that fails to compile still throws as it does without the cache. The first failure prints one line to standard error.
+For Vulkan, [check the device counters](#experimental-vulkan). On D3D12 a cache problem never prevents rendering. A pipeline that fails to compile still throws as it does without the cache. The first failure prints one line to standard error.
 
 | Problem | What happens and what to do |
 |---|---|

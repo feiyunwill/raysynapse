@@ -19,7 +19,12 @@ class Deform {
     size_t vertices{}, joints{}, destination{}, stride{}, kept{};
     uint64_t seen{};
     bool planned{}, retained{}, holds{}, inScene{};
-    std::vector<render::SkinRun> dispatches;
+    struct Dispatch {
+        render::SkinRun run;
+        uint32_t stored{}, shift{};
+    };
+    std::vector<Dispatch> dispatches;
+    std::vector<render::SkinRun> copies;
     std::vector<std::byte> packed;
 
     void reserve(Context&, size_t count);

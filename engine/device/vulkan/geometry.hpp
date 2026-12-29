@@ -10,6 +10,7 @@
 namespace engine::gpu::vk {
 class LobeMaps;
 struct Geometry {
+    Context& owner;
     detail::SkinUpload skin;
     std::unique_ptr<Deform> deformation;
     std::vector<render::Draw> draws;
@@ -19,8 +20,8 @@ struct Geometry {
     std::shared_ptr<Pictures> pictures;
     std::shared_ptr<TerrainLayers> terrain;
     std::shared_ptr<LobeMaps> lobes;
-    Buffer vertices, indices, instances, baked;
-    size_t vertexBytes{}, indexBytes{}, bakedBytes{};
+    Buffer vertices, indices, instances, baked, lamps;
+    size_t vertexBytes{}, indexBytes{}, bakedBytes{}, lampBytes{};
     TextureSet textures;
     SetLayout materials;
     struct Bindings {
@@ -42,6 +43,7 @@ struct Geometry {
                   std::span<const VkImageView> monitors = {}) const;
     void upload(std::span<const render::Instance> values);
     void use(VkCommandBuffer) const;
+    void bindLight(VkCommandBuffer) const;
 };
 // Construct all replacement bindings first. The live buffers do not change
 // until the pass owner has also accepted the updated material table.
@@ -50,7 +52,7 @@ class SceneUpdate {
     Geometry& old;
     Buffer uploads;
     bool skinEdited{};
-    std::vector<VkBufferCopy> vertexCopies, indexCopies, bakedCopies;
+    std::vector<VkBufferCopy> vertexCopies, indexCopies, bakedCopies, lampCopies;
 
   public:
     std::unique_ptr<Geometry> next;

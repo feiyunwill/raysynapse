@@ -147,7 +147,7 @@ Program graphics(const Context& context, const Graphics& g) {
     using render::BakedLight;
     using render::ThinFeature;
     using render::Vertex;
-    VkVertexInputBindingDescription binding[4] = {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX},
+    VkVertexInputBindingDescription binding[5] = {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX},
                                                   {1, sizeof(uint32_t), VK_VERTEX_INPUT_RATE_INSTANCE},
                                                   {2, sizeof(BakedLight), VK_VERTEX_INPUT_RATE_VERTEX}};
     VkVertexInputAttributeDescription attributes[11] = {
@@ -167,6 +167,14 @@ Program graphics(const Context& context, const Graphics& g) {
         vertices.pVertexBindingDescriptions = binding;
         vertices.vertexAttributeDescriptionCount = g.bakedLight ? 9 : g.numbered ? 6 : 5;
         vertices.pVertexAttributeDescriptions = attributes;
+        if (g.bakedLight && context.splitLamps) {
+            binding[2].stride = 8;
+            binding[3] = {3, 0, VK_VERTEX_INPUT_RATE_VERTEX};
+            ++vertices.vertexBindingDescriptionCount;
+            attributes[7].binding = 3;
+            attributes[7].offset = 0;
+            attributes[8].offset = 4;
+        }
         if (g.thin) {
             // In SPIR-V the width axes follow the object number, ahead
             // of any baked light. Keep the existing buffer slots stable.
@@ -271,10 +279,17 @@ Program graphics(const Context& context, const Graphics& g) {
     VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     blend.attachmentCount = g.depthOnly ? 0 : g.scatterSurface ? 4 : coverage ? 3 : g.dual ? 2 : 1;
     blend.pAttachments = colors.data();
-    constexpr VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
-                                         VK_DYNAMIC_STATE_STENCIL_REFERENCE};
+    VkDynamicState states[4] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    uint32_t stateCount = 2;
+    if (g.markStencil)
+        states[stateCount++] = VK_DYNAMIC_STATE_STENCIL_REFERENCE;
+#ifdef VK_EXT_extended_dynamic_state
+    // Keep the stride live across shadow, fullscreen and camera pipeline binds.
+    if (context.splitLamps)
+        states[stateCount++] = VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE_EXT;
+#endif
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    dynamic.dynamicStateCount = g.markStencil ? 3 : 2;
+    dynamic.dynamicStateCount = stateCount;
     dynamic.pDynamicStates = states;
     VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     info.stageCount = g.depthOnly && !g.ps ? 1u : 2u;

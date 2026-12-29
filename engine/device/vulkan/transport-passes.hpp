@@ -46,6 +46,7 @@ class TransportPasses {
     void reportTemporal(TemporalState&) const noexcept;
     void chargeViewStorage(RasterStorage&) const noexcept;
     [[nodiscard]] std::uint64_t extraTargetBytes(unsigned index) const noexcept;
+    [[nodiscard]] std::uint64_t pendingViewBytes(unsigned slot) const noexcept;
     [[nodiscard]] bool mirrorAvailable(unsigned target) const noexcept;
     float beginExposure(unsigned view, float gain, bool cut, const Effects&);
     [[nodiscard]] std::optional<ExposureReading> reading(unsigned view) const;

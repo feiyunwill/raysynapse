@@ -393,16 +393,71 @@ void Context::createDevice(const Config& config) {
     RayRequest query;
     auto requestedDevice = info;
     bool enabled = query.enable(rays, physical, requestedDevice);
+#ifdef VK_EXT_extended_dynamic_state
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT dynamic{};
+    dynamic.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT;
+    if (hasExtension(physical, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME)) {
+        VkPhysicalDeviceFeatures2 all{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &dynamic};
+        vkGetPhysicalDeviceFeatures2(physical, &all);
+    }
+#endif
     VkDevice made{};
-    auto result = vkCreateDevice(physical, &requestedDevice, nullptr, &made);
-    if (enabled && (result == VK_ERROR_FEATURE_NOT_PRESENT || result == VK_ERROR_EXTENSION_NOT_PRESENT)) {
+    const auto unsupported = [](VkResult result) {
+        return result == VK_ERROR_FEATURE_NOT_PRESENT || result == VK_ERROR_EXTENSION_NOT_PRESENT;
+    };
+    const auto create = [&](const VkDeviceCreateInfo& request) {
+#ifdef VK_EXT_extended_dynamic_state
+        if (dynamic.extendedDynamicState) {
+            // Prepend to either feature chain. Retry the same request without
+            // dynamic stride before giving up any optional ray features.
+            auto next = request;
+            std::vector<const char*> names(request.ppEnabledExtensionNames,
+                                           request.ppEnabledExtensionNames + request.enabledExtensionCount);
+            names.push_back(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+            next.ppEnabledExtensionNames = names.data();
+            ++next.enabledExtensionCount;
+            dynamic.pNext = const_cast<void*>(request.pNext);
+            next.pNext = &dynamic;
+            const auto result = vkCreateDevice(physical, &next, nullptr, &made);
+            if (result == VK_SUCCESS)
+                bindVertices = reinterpret_cast<PFN_vkCmdBindVertexBuffers2EXT>(
+                    vkGetDeviceProcAddr(made, "vkCmdBindVertexBuffers2EXT"));
+            if (!unsupported(result))
+                return result;
+        }
+#endif
+        return vkCreateDevice(physical, &request, nullptr, &made);
+    };
+    auto result = create(requestedDevice);
+    if (enabled && unsupported(result)) {
         enabled = false;
-        result = vkCreateDevice(physical, &info, nullptr, &made);
+        result = create(info);
     }
     verify(result, "vkCreateDevice");
     device = made;
     rayQueries = enabled && rays.connect(device);
     vkGetDeviceQueue(device, family, 0, &queue);
+}
+
+bool Context::dynamicStride() const noexcept {
+#ifdef VK_EXT_extended_dynamic_state
+    return bindVertices != nullptr;
+#else
+    return false;
+#endif
+}
+
+void Context::bindVertex(VkCommandBuffer cmd, uint32_t slot, VkBuffer buffer, VkDeviceSize offset,
+                         VkDeviceSize stride) const {
+#ifdef VK_EXT_extended_dynamic_state
+    if (splitLamps && dynamicStride()) {
+        bindVertices(cmd, slot, 1, &buffer, &offset, nullptr, &stride);
+        return;
+    }
+#else
+    (void)stride;
+#endif
+    vkCmdBindVertexBuffers(cmd, slot, 1, &buffer, &offset);
 }
 
 Context::Context(const Config& config, bool requestRays) : requested{config.width, config.height}, vsync(config.vsync) {

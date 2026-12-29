@@ -67,12 +67,16 @@ class Context final {
     RayDevice rays;
     bool rayQueries = false;
     bool memoryBudget = false;
+    bool splitLamps = false; // Geometry selects the layout before compiling any mesh pipelines.
     OutputCheck outputCheck;
     [[nodiscard]] std::optional<uint64_t> headroom() const noexcept;
     std::uint64_t presented = 0; // Images accepted by vkQueuePresentKHR, excluding skipped and out-of-date frames.
 
     [[nodiscard]] VkPipelineCache pipelineCache() const noexcept;
     [[nodiscard]] VkInstance instanceHandle() const noexcept { return instance; }
+    [[nodiscard]] bool dynamicStride() const noexcept;
+    void bindVertex(VkCommandBuffer cmd, uint32_t slot, VkBuffer buffer, VkDeviceSize offset,
+                    VkDeviceSize stride) const;
     [[nodiscard]] VkCommandBuffer begin();
     void markPass(const char* name) {
         if (diagnostics && recording)
@@ -105,6 +109,9 @@ class Context final {
 
     std::unique_ptr<PipelineCache> pipelines;
     std::unique_ptr<Diagnostics> diagnostics;
+#ifdef VK_EXT_extended_dynamic_state
+    PFN_vkCmdBindVertexBuffers2EXT bindVertices{};
+#endif
     VkInstance instance = VK_NULL_HANDLE;
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     void (*destroySurface)(VkInstance, VkSurfaceKHR) noexcept = nullptr;

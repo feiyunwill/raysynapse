@@ -36,13 +36,26 @@ render::Scene cards() {
 // Two actors use the very same weight span, but only the lower edge gets a
 // translated joint. A missing palette offset moves both edges.
 void weights(const gpu::Config& config, const fs::path& output, const std::string& profile, size_t width,
-             bool direct) {
+             bool direct, bool repeated = false) {
     using Skin = render::Skinning;
     auto scene = cards();
     scene.deform.firstVertex = 4;
     scene.deform.firstDraw = 1;
+    if (repeated) {
+        // Identical blocks start with the upper edge. Drawing rows [2,6)
+        // clips both blocks, using the lower edge of the first actor and
+        // the upper edge of the second, each with a separate palette.
+        const std::array block{scene.vertices[6], scene.vertices[7], scene.vertices[4], scene.vertices[5]};
+        scene.vertices.resize(4);
+        for (int i = 0; i < 2; ++i)
+            scene.vertices.insert(scene.vertices.end(), block.begin(), block.end());
+        for (auto& index : std::span(scene.indices).subspan(6))
+            index += 2;
+    }
     const auto tail = std::span(scene.vertices).subspan(4);
-    std::array<render::SkinWeights, 2> rows{};
+    const auto count = repeated ? 4u : 2u;
+    std::array<render::SkinWeights, 4> storageRows{};
+    const auto rows = std::span(storageRows).first(count);
     for (auto& row : rows) {
         row.joints = {0, 1, 0, 1, 0, 1, 0, 1};
         if (width == 32)
@@ -51,14 +64,15 @@ void weights(const gpu::Config& config, const fs::path& output, const std::strin
             row.weights = {.5f, .125f, 0, .125f, 0, .125f, 0, .125f};
     }
     const std::array<render::SkinActor, 2> actors{{
-        {tail.first(2), rows, 2, 4},
-        {tail.last(2), rows, 2, 6},
+        {tail.first(count), rows, 2, 4},
+        {tail.last(count), rows, 2, 4 + count},
     }};
-    const bool fixed = width == 64;
+    const bool fixed = width == 64 || repeated;
     Skin setup(scene, actors, fixed ? Skin::Rest::fixedScene : Skin::Rest::scene,
                direct ? Skin::Output::scene : Skin::Output::separate,
-               fixed ? Skin::Weights::shared : Skin::Weights::compact);
-    if (!setup.sharedWeights() || setup.weightRows() != 2 || setup.weightStride() != width)
+               width == 64 ? Skin::Weights::shared : Skin::Weights::compact);
+    if (!setup.sharedWeights() || setup.weightRows() != count || setup.weightStride() != width ||
+        setup.restRows() != (repeated ? count : setup.vertices()))
         throw std::runtime_error("Wrong skin influence fixture");
     scene.poser = &setup;
     gpu::Pipeline pipeline(
@@ -79,15 +93,8 @@ void weights(const gpu::Config& config, const fs::path& output, const std::strin
     };
     draw("rest");
     const auto storage = pipeline.edit({});
-    // Vulkan expands repeated rows once at upload, folding the actor's joint
-    // offset into each influence. DX binds each shared span at its own base.
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
-    const auto stored = setup.vertices();
-#else
-    const auto stored = setup.weightRows();
-#endif
-    const auto skinBytes =
-        (setup.restRows() + (direct ? 0 : setup.vertices())) * sizeof(render::Vertex) + stored * width;
+    const auto skinBytes = (setup.restRows() + (direct ? 0 : setup.vertices())) * sizeof(render::Vertex) +
+                           setup.weightRows() * width;
     if (storage.skinning != skinBytes || storage.uploaded || storage.grew)
         throw std::runtime_error(profile + " unexpected skin storage after empty edit");
     if (direct) {
@@ -113,6 +120,12 @@ void weights(const gpu::Config& config, const fs::path& output, const std::strin
         setup.revision() != revision)
         throw std::runtime_error("Rejected skin palette changed the actor");
     draw("moved");
+    if (repeated) {
+        // The shifted actor must also select its own prior palette.
+        effects.finish.layer = gpu::PictureLayer::motion;
+        pipeline.draw(view, light, effects);
+        draw("hold");
+    }
     if (fixed)
         return;
 
@@ -196,6 +209,7 @@ void check(const gpu::Config& config, const fs::path& output) {
     weights(config, output, "pairs", 48, true);
     weights(config, output, "shared", 64, true);
     weights(config, output, "copy", 32, false);
+    weights(config, output, "repeated", 32, true, true);
 }
 } // namespace
 
