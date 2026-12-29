@@ -9,7 +9,7 @@ The browser player needs WebGPU, and the page checks for it before it downloads 
 | Where | Result |
 |---|---|
 | Windows Direct3D 12 | Supported. Default native Windows build |
-| [Windows Vulkan](../examples/vulkan/README.md#desktop) | Experimental. RTX 4090 studio, offscreen and presentation checks. [Image comparisons and open differences](progress.md#vulkan-studio-and-reconstructed-effects) |
+| [Windows Vulkan](../examples/vulkan/README.md#desktop) | Experimental. RTX 4090 studio, offscreen and presentation checks. [Image comparisons and frame time limits](progress.md#vulkan-native-integration-checks) |
 | [Linux Vulkan](../examples/vulkan/README.md#desktop) | Experimental. Offscreen Ubuntu under WSL with Mesa llvmpipe and Vulkan validation. Hardware and window presentation pending |
 | [Android Vulkan](../examples/vulkan/README.md#android) | Experimental. ARM64 build instructions, shader packaging and simulated lifecycle checks. APK and phone runs pending |
 | Chromium and Edge on Windows | The starter plays and starts at high. [District](../examples/district/README.md#check-it) plays in Chromium |

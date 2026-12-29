@@ -2,7 +2,7 @@
 
 Use the [starter](../examples/starter/README.md) to play, then [choose your features](choose.md) to change the picture. The [game API](game-api.md) lists the exact staging, lifetime and rejection rules. The library's bare Quality and Effects structs use different defaults.
 
-The starter matrix covers Windows D3D12 and browser WebGPU. [Native Vulkan](../examples/vulkan/README.md) is an experimental C++ opt-in on Windows, Linux and Android. See [device coverage](devices.md#where-it-runs) and [checks by feature](progress.md#bring-up-native-vulkan).
+The starter matrix covers Windows D3D12 and browser WebGPU. [Native Vulkan](../examples/vulkan/README.md) is an experimental C++ opt-in on Windows, Linux and Android. See [device coverage](devices.md#where-it-runs), [checks by feature](progress.md#bring-up-native-vulkan) and [frame time limits](progress.md#vulkan-native-integration-checks).
 
 | Experimental Vulkan | Checked path | Fallback or limit |
 |---|---|---|
