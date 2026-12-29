@@ -2534,7 +2534,7 @@ void finish() {
     static_assert(offsetof(gpu::detail::Constants, probes) == 576);
 
     const gpu::Finish off{};
-    require(!off.filmic && off.temperature == 0.f && off.contrast == 1.f && off.saturation == 1.f &&
+    require(!off.filmic && !off.luminanceShoulder && off.temperature == 0.f && off.contrast == 1.f && off.saturation == 1.f &&
                 off.bloom == 0.f && off.debug == 0 && !gpu::detail::finishEnabled(off),
             "Default finish must be disabled");
     gpu::detail::validateFinish(off);
@@ -2774,7 +2774,9 @@ void finish() {
                 gpu::detail::constants(packet, light, covered, 512, UINT32_MAX).finishBloom.z == 2,
             "Coverage extraction is a display-only option");
 
-    const std::array<gpu::Finish, 8> singles{{{.filmic = true},
+    const std::array<gpu::Finish, 10> singles{{{.filmic = true},
+                                               {.luminanceShoulder = true},
+                                               {.filmic = true, .luminanceShoulder = true},
                                               {.temperature = .35f},
                                               {.contrast = 1.25f},
                                               {.saturation = .75f},
@@ -2792,8 +2794,8 @@ void finish() {
                 "A simultaneous lighting change still invalidates history");
         auto packed = gpu::detail::constants(packet, light, active, 512, UINT32_MAX);
         require(packed.finishTone ==
-                        glm::vec4(setting.filmic ? 1.f : 0.f, setting.temperature, setting.contrast,
-                                  setting.saturation) &&
+                        glm::vec4(setting.luminanceShoulder ? 2.f : setting.filmic ? 1.f : 0.f,
+                                  setting.temperature, setting.contrast, setting.saturation) &&
                     packed.finishBloom == glm::vec4(setting.bloom, float(setting.debug), 1.f, 0.f),
                 "Active finish uniform packing");
         gpu::detail::configurePhotometry(packed, active, true, true);
@@ -2819,7 +2821,46 @@ void displayCurves() {
             const float actual = contrastLuma(float(p) * shoulderGain(float(p)), k);
             require(std::abs(actual - expected) < 2e-6 && actual > previous && actual < 1.f,
                     "No reversal or clipped highlights on the twenty-stop grey ramp");
+            for (float white : {1.f, 4.f})
+                require(std::abs(shoulderValue(float(p), float(p), k, white) -
+                                 outputGrey(float(p), 1.f, k, white)) < 2e-6f,
+                        "The luminance shoulder must preserve neutral cards on both outputs");
             previous = actual;
+        }
+    }
+    require(shoulderChroma(.75f, 1.f) == .75f && shoulderChroma(1.f, 1.f) == .875f &&
+                shoulderChroma(100.f, 0.f) == 0.f,
+            "Keep the first three quarters of the chroma range linear, soften the rest");
+    for (float limit : {.05f, 1.f, 4.f}) {
+        float previous = 0;
+        for (int step = 1; step <= 256; ++step) {
+            const float desired = step * limit / 64;
+            const float actual = shoulderChroma(desired, limit);
+            require(actual > previous && actual <= desired && actual < limit,
+                    "No reversal, boost or hard clipping on the highlight shoulder");
+            previous = actual;
+        }
+    }
+    for (auto rgb : {glm::vec3(2.f, .3f, .2f), glm::vec3(.02f, .9f, .6f),
+                     glm::vec3(.04f, .1f, 1.5f), glm::vec3(1.f, 0.f, 0.f)}) {
+        const glm::vec3 weights(.2126f, .7152f, .0722f);
+        const float y = glm::dot(rgb, weights);
+        const float low = std::min({rgb.x, rgb.y, rgb.z}), high = std::max({rgb.x, rgb.y, rgb.z});
+        for (float white : {1.f, 4.f}) {
+            float previous = 0;
+            for (int step = -80; step <= 80; ++step) {
+                const float light = std::exp2(step / 8.f);
+                const float target = shoulderValue(light * y, light * high, 1.25f, white);
+                const float desired = std::min(1.2f * target / y, target / (y - low));
+                const float scale = shoulderChroma(desired, (white - target) / (high - y));
+                const glm::vec3 result = target + (rgb - y) * scale;
+                require(target > previous && scale > 0 &&
+                            glm::all(glm::greaterThanEqual(result, glm::vec3(-1e-6f))) &&
+                            glm::all(glm::lessThanEqual(result, glm::vec3(white + 1e-6f))) &&
+                            std::abs(glm::dot(result, weights) - target) < 1e-6f,
+                        "Coloured light must brighten continuously and stay in gamut");
+                previous = target;
+            }
         }
     }
     require(highlightFade(1.f) == 0 && highlightFade(2.f) > 0 && highlightFade(65000.f) < .51f,

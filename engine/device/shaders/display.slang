@@ -75,6 +75,19 @@ float srgbDecode(float encoded) {
     return x<=.04045f ? x/12.92f : pow((x+.055f)/1.055f,2.4f);
 }
 
+// Keep the low end on the original peak curve until near the maximum of
+// shoulderGain. Above it let Rec.709 luminance drive the shoulder.
+float shoulderValue(float y,float peak,float contrast,float headroom) {
+    float gain=shoulderGain(min(peak,max(.25f,y)));
+    float value=min(headroom,max(0.f,y*gain*outputLift(peak*gain,headroom)));
+    return value<1.f ? contrastLuma(value,contrast) : value;
+}
+// Preserve hue along the Rec.709 grey axis. The first 75% of the
+// available range stays linear. Above it approach white smoothly.
+float shoulderChroma(float desired,float limit) {
+    if(desired<=.75f*limit) return desired;
+    return limit*(1.f-.0625f*limit/max(desired-.5f*limit,1e-12f));
+}
 #ifndef __cplusplus
 // Both targets are UNORM. Apply display encoding exactly once.
 float3 linearToSrgb(float3 mapped) {
@@ -97,9 +110,21 @@ float3 filmicShoulder(float3 linear) {
     float white=max(mapped.r,max(mapped.g,mapped.b));
     return lerp(mapped,float3(white),highlightFade(peak));
 }
+// As in chromaGain, limit a single scale around the neutral axis. Roll
+// off smoothly at the upper boundary instead of clipping the peak.
+float3 luminanceShoulder(float3 c,float4 tone,float headroom) {
+    float peak=max(c.r,max(c.g,c.b));
+    float low=min(c.r,min(c.g,c.b));
+    float y=dot(c,float3(.2126,.7152,.0722));
+    float target=shoulderValue(y,peak,tone.z,headroom);
+    float desired=min(tone.w*target/max(y,1e-12),target/max(y-low,1e-12));
+    float limit=(headroom-target)/max(peak-y,1e-12);
+    return clamp(target+(c-y)*shoulderChroma(desired,limit),0.,headroom);
+}
 float3 toFinishedDisplay(float3 linear,float4 tone) {
     float3 c=max(0,linear);
     if(tone.y!=0.) c=whiteBalance(c,tone.y);
+    if(tone.x>1.5) return linearToSrgb(luminanceShoulder(c,tone,1.));
     float3 mapped=tone.x>.5 ? filmicShoulder(c) : c/(1.+c);
     if(tone.z!=1. || tone.w!=1.) {
         float y=saturate(dot(mapped,float3(.2126,.7152,.0722)));
@@ -115,6 +140,7 @@ float3 toFinishedDisplay(float3 linear,float4 tone) {
 float3 toOutputDisplay(float3 linear,float4 tone,float headroom) {
     float3 c=max(0,linear);
     if(tone.y!=0.) c=whiteBalance(c,tone.y);
+    if(tone.x>1.5) return luminanceShoulder(c,tone,headroom);
     float3 mapped=saturate(tone.x>.5 ? filmicShoulder(c) : c/(1.+c));
     mapped*=outputLift(max(mapped.r,max(mapped.g,mapped.b)),headroom);
     if(tone.z!=1. || tone.w!=1.) {

@@ -19,8 +19,24 @@ static const float4 fieldVertices[12]={
     float4(2.,-2.,1.,0.),float4(0.),float4(0.),float4(0.),
     float4(-2.,2.,1.,0.),float4(0.),float4(0.),float4(0.)};
 struct FakeQuery<let flags : uint> {
-    void TraceRayInline(uint scene,uint options,uint mask,RayDesc ray) { lightSet[388]=options; }
-    bool Proceed() { return false; }
+    uint index;
+    [mutating] void TraceRayInline(uint scene,uint options,uint mask,RayDesc ray) {
+        lightSet[388]=options;
+        index=0u;
+    }
+    [mutating] bool Proceed() {
+        return (flags&RAY_FLAG_FORCE_NON_OPAQUE)!=0u && ++index<=lightSet[389u];
+    }
+    uint CandidateInstanceID() { return lightSet[390u+3u*index]; }
+    uint CandidatePrimitiveIndex() { return lightSet[391u+3u*index]; }
+    float CandidateTriangleRayT() { return asfloat(lightSet[392u+3u*index]); }
+    float3x4 CandidateWorldToObject3x4() {
+        // The triangle lies on local z=1. Model a small error in the reported t.
+        float t=CandidateTriangleRayT();
+        // A translation along the triangle can preserve t while the hit falls outside.
+        float shift=t==2.25001?asfloat(lightSet[402]):0.;
+        return float3x4(1.,0.,0.,shift,0.,1.,0.,0.,0.,0.,1.,1.-(t==2.25001?2.25:t));
+    }
     uint CommittedStatus() { return lightSet[384u]; }
     uint CommittedInstanceID() { return lightSet[385u]; }
     float CommittedRayT() { return asfloat(lightSet[386u]); }
@@ -89,8 +105,24 @@ void checkWalk() {
         float tilt=float(k)*.01;
         if(fieldAperture(tilt,.25,.005,.8,8.,1.)*fieldSkyRim(tilt,.25,.8,8.,1.)!=0.) ++failures;
     }
-    if(fieldApertureTransmission(1.,.5)!=.125 || fieldApertureTransmission(1.,fieldSkyCorner)!=1. ||
-       fieldApertureTransmission(0.,0.)!=1.) ++failures;
+    // A planar sample, a valley and a single edge preserve support.
+    if(fieldRidgeSupport(0.,1.,float2(1.,1.))!=1. || fieldRidgeSupport(-1.,1.,float2(1.,1.))!=1. ||
+       fieldRidgeSupport(1.,1.,float2(1.,0.))!=1. || fieldRidgeSupport(1.,1.,float2(0.,1.))!=1. ||
+       fieldRidgeSupport(.25,1.,float2(.25,.25))!=.75 || fieldRidgeSupport(1.,4.,float2(1.,1.))!=.75 ||
+       fieldRidgeSupport(1.,1.,float2(2.,2.))!=0.) ++failures;
+    // One expected observation leaves exp(-1) through. A larger opening
+    // supports stronger occlusion. No evidence must mean no shadow.
+    float unit=1./864.;
+    if(abs(fieldApertureTransmission(1.,.5,unit)-.36787944)>.00001 ||
+       fieldApertureTransmission(1.,.5,0.)!=1. || fieldApertureTransmission(1.,fieldSkyCorner,unit)!=1. ||
+       fieldApertureTransmission(0.,0.,unit)!=1.) ++failures;
+    for(int k=0;k<32;++k) {
+        float a=float(k)/4096.,b=float(k+1)/4096.;
+        float strong=fieldApertureTransmission(1.,.5,b);
+        float weak=fieldApertureTransmission(1.,.5,a);
+        float fade=fieldApertureTransmission(1.,.5*(fieldSkyReach+fieldSkyCorner),b);
+        if(!(strong>=0. && strong<=weak && weak<=1. && strong<=fade && fade<=1.)) ++failures;
+    }
     // The box starts at 5.5 m. An any-hit box keeps the old ray limit,
     // but an aperture ray needs the actual distance even on an early exit.
     float limit=10.;
@@ -136,6 +168,35 @@ void checkWalk() {
         winner=firstSurface(0u,miss,from,d,t);
         if(winner!=2u || t!=expected) ++failures;
     }
+    // A close back face alone cannot shadow the camera. The unfiltered
+    // software tree would report a hit at 2 m. Check a second candidate
+    // at a different distance in each order and with ambiguous inputs.
+    lightSet[386]=asuint(1.5);
+    lightSet[389]=1u;
+    lightSet[393]=2u;
+    lightSet[395]=asuint(1.5);
+    float segment=10.;
+    if(fieldTrace(0u,from,d,segment,n,back)!=miss || segment!=10.) ++failures;
+    uint other=gridShape(0u,1u);
+    lightSet[other+25u]=1u;
+    lightSet[other+27u]=3u;
+    for(uint i=0u;i<10u;++i) {
+        uint near=i==1u?396u:393u,far=i==1u?393u:396u;
+        lightSet[389]=i==2u?3u:2u;
+        lightSet[near]=2u;
+        lightSet[near+1u]=0u;
+        lightSet[near+2u]=asuint(i==3u?2.:1.5);
+        lightSet[far]=i==4u?0u:(i==5u?3u:1u);
+        lightSet[far+1u]=i==6u?1u:0u;
+        lightSet[far+2u]=asuint(i==7u?10.:2.25001);
+        lightSet[399]=1u;
+        lightSet[401]=asuint(2.25);
+        lightSet[402]=asuint(i==8u?4.:i==9u?-4.:0.);
+        segment=10.;
+        uint winner=fieldTrace(0u,from,d,segment,n,back);
+        if(winner!=(i<2u?1u:2u) || segment!=(i<2u?2.25:2.) || !back || n.z!=1.) ++failures;
+    }
+    lightSet[389]=0u;
     lightSet[386]=asuint(2.25);
     for(uint issue=0u;issue<4u;++issue) {
         lightSet[385]=issue==0u?3u:2u;

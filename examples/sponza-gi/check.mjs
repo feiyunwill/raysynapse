@@ -131,6 +131,10 @@ function check(args) {
     assert.equal(typeof report.filmic, 'boolean');
     assert(Number.isFinite(report.contrast) && report.contrast >= 0.5 && report.contrast <= 2);
   }
+  if ('luminanceShoulder' in report) {
+    assert.equal(typeof report.luminanceShoulder, 'boolean');
+    if (report.luminanceShoulder) assert.equal(report.filmic, true);
+  }
   invoke([pack, dir, '--sun', '0', '0', '0'], /nonzero --sun/);
   invoke([pack, dir, '--eye', '1', '0', '1', '--target', '1', '3', '1'], /--eye and --target/);
 

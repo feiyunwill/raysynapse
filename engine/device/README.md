@@ -292,6 +292,8 @@ Rigid transforms can change. A different compact selection, including a change o
 
 With traced contact at light points, a view updating hardware probes can borrow that draw's hierarchy, vertices and matching index stream. Ambiguous close hits retry on the shared tree. The separate panel build, per-pixel evaluation, WebGPU, a view reusing a field and a missing optional query file keep software contact. A corrupt file is an error. Rebuild and restage `engine_stage_ambient_occlusion` with `engine_stage_diffuse_grid` to install the new 1× and 4× shaders. Neither `occlusionTraced()` nor the last probe technique identifies which contact shader ran. Check the ambient occlusion dispatch or compare with the [software control](../../docs/progress.md#reuse-probe-geometry-for-contact).
 
+If the nearest triangle is a back face inside the mesh tolerance, an inline query visits triangles on the original segment. It checks winding, coverage and distance in the same centred frame as the software tree. [Unsupported geometry and uncertain hits](../../docs/progress.md#look-past-a-close-back-face) keep the software retry. At narrow skylights both players use the [same receiver test](../../docs/progress.md#check-the-support-for-a-small-skylight) for light points.
+
 ### Probe updates
 
 When a rigid blocker appears or disappears, the window can refresh nearby cached rays using the same boxes as object motion. This handles up to four nearby changes per update in complete sets below the draw cap. Objects 0.2 to 3 m across their longest axis qualify. A full grid replacement, a jump, a deforming object or a larger span keeps the usual schedule. The first draw can still show the old shadow. See the [removal test](../../docs/progress.md#clear-the-shadow-of-a-removed-object).
@@ -778,6 +780,8 @@ pipe.draw(input, light, effects, engine::render::ScenePolicy{}, &field);
 The [field](../render/README.md#local-bend-field) is borrowed for this call. The pipeline remembers the prior parameters for motion vectors, computes the current vertices before lighting, and refits the moving ray geometry on DXR. Camera cuts and changes to the pivot, scale, reach, vertical gains or collar discard prior positions. A single pipeline uses one field for the whole tail. Keep its revision fixed and disable CPU skinning there. For mixed or independent streams, use the lower-level device passes and provide a separate field per range. Keep the CPU skinning path for poses driven by a skeleton.
 
 ## Choose the size and filter
+
+For bright saturated material, try `effects.finish.luminanceShoulder = true;` with a photometric raster camera. This optional [display curve](../../docs/finish.md) takes precedence over `filmic`. Reset the flag to restore the selected curve. Rebuild consumers and restage the display shaders together. Use named fields when setting `Finish` because the new flag precedes `bloomFilter`.
 
 `Pipeline::localMemoryHeadroom()` returns an optional byte count. D3D12 queries the active adapter's current DXGI local segment budget minus current usage, clamped to zero. A query failure or WebGPU returns `std::nullopt`. This is a snapshot, with no reservation or prediction of throughput. The [starter](../../docs/reach.md) checks once at startup and leaves the choice with the player.
 

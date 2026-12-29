@@ -111,6 +111,10 @@ test('API digest is up to date and within every line budget', () => {
   assert(pipelineMd.includes('setSunCascades'), 'pipeline.md must cover sun cascades');
   assert(pipelineMd.includes('ExposureMode'), 'pipeline.md must cover automatic exposure');
   assert(pipelineMd.includes('setOutput'), 'pipeline.md must cover HDR display output');
+  const pictures = pipelineMd.split('\n').find((line) => line.includes('static constexpr int shadedNormals'));
+  assert.match(pictures, /shadedNormals = 6.*albedoMip = 7.*layers = 8/);
+  assert(!pictures.includes('filmic'), 'keep diagnostic picture numbers separate from colour settings');
+  assert(pipelineMd.includes('`bool luminanceShoulder = false`'));
   const renderMd = res.files.get('render.md');
   assert(renderMd.includes('CompressionSupport'), 'render.md must cover compressed textures');
   const animMd = res.files.get('animation.md');
