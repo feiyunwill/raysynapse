@@ -824,6 +824,122 @@ test('parseBuildProblems parses structured RS_PROBLEM (M5), Slang caret identifi
   assert.equal(clang.problems[0].line, 42);
 });
 
+test('parseBuildProblems ignores GCC/Slang warning arrows, reports Ninja FAILED assertion as primary with safe path, and preserves real Slang errors', () => {
+  const project = 'D:/game';
+
+  // 1. Regression: unrelated GCC + Slang warning arrows before a Ninja FAILED subcommand assertion.
+  const ninjaAbort = parseBuildProblems(
+    '[1/3] Compiling shader shaders/toon.slang\n' +
+    'warning[E30081]: implicit conversion may hide error value\n' +
+    '  --> D:/game/shaders/toon.slang:8:12\n' +
+    '   |\n' +
+    ' 8 |     int x = a;\n' +
+    '   |             ^ implicit conversion\n' +
+    '[2/3] Compiling CXX object main.cpp.obj\n' +
+    'D:/game/main.cpp:12:5: warning: unused variable \'error\' [-Wunused-variable]\n' +
+    '   12 |     int error = 0;\n' +
+    '      |         ^~~~~\n' +
+    '[3/3] Importing models/prop.glb\n' +
+    'FAILED: [code=3221226505] imports/prop.pack\n' +
+    'C:\\WINDOWS\\system32\\cmd.exe /C "cd /D D:\\game\\out\\windows && C:\\Program Files\\nodejs\\node.exe import.mjs"\n' +
+    'models/prop.glb imported, 1 draw\n' +
+    'Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), file src\\win\\async.c, line 94\n' +
+    'ninja: build stopped: subcommand failed.\n',
+    project,
+  );
+  assert.equal(ninjaAbort.stage, 'build');
+  assert.equal(ninjaAbort.problems.length, 1);
+  assert.equal(ninjaAbort.problems[0].code, 'RS-BUILD-FAILED');
+  assert.equal(ninjaAbort.problems[0].file, 'imports/prop.pack');
+  assert.equal(ninjaAbort.problems[0].line, undefined);
+  assert(ninjaAbort.problems[0].message.includes('3221226505'), ninjaAbort.problems[0].message);
+  assert(
+    ninjaAbort.problems[0].message.includes('Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), file src\\win\\async.c, line 94'),
+    ninjaAbort.problems[0].message,
+  );
+  assert(!ninjaAbort.problems[0].message.includes('toon.slang'), ninjaAbort.problems[0].message);
+  assert(ninjaAbort.problems[0].message.length <= MAX_MESSAGE_CHARS);
+  assert(ninjaAbort.problems[0].fix && ninjaAbort.problems[0].fix.length <= MAX_MESSAGE_CHARS);
+  assertCliSchema({
+    ok: false, command: 'build', target: 'windows', stage: ninjaAbort.stage,
+    folder: 'D:/game/out/windows', player: 'D:/game/out/windows/player', durationMs: 500,
+    dropped: ninjaAbort.dropped, problems: ninjaAbort.problems,
+  }, 'ninja FAILED assertion build output');
+
+  // 2. Direct FAILED: [code=3221226505] artifact immediately followed by Assertion failed (no echoed command line).
+  const directAbort = parseBuildProblems(
+    'warning 30081: unused binding\n' +
+    '  --> shaders/toon.slang:4:5\n' +
+    '   |\n' +
+    ' 4 | Texture2D unused;\n' +
+    '   |           ^^^^^^\n' +
+    'FAILED: [code=3221226505] artifact\n' +
+    'Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), file src\\win\\async.c, line 94\n' +
+    'ninja: build stopped: subcommand failed.\n',
+    project,
+  );
+  assert.equal(directAbort.problems[0].code, 'RS-BUILD-FAILED');
+  assert.equal(directAbort.problems[0].file, 'artifact');
+  assert(directAbort.problems[0].message.includes('3221226505'));
+  assert(directAbort.problems[0].message.includes('UV_HANDLE_CLOSING'));
+
+  // 3. Real Slang error and caret span are preserved even after Slang/GCC warnings and before a note arrow.
+  const mixedSlang = parseBuildProblems(
+    'D:/game/main.cpp:5:1: warning: unused parameter\n' +
+    'warning[E30081]: implicit conversion\n' +
+    '  --> D:/game/shaders/toon.slang:4:5\n' +
+    '   |\n' +
+    ' 4 |     int w = a;\n' +
+    '   |             ^ implicit conversion\n' +
+    'error[E30015]: undefined identifier\n' +
+    '  --> D:/game/shaders/toon.slang:13:22\n' +
+    '   |\n' +
+    '13 |     float x = flor(a);\n' +
+    '   |               ^^^^ undefined identifier \'flor\'\n' +
+    'note: see previous declaration\n' +
+    '  --> D:/game/shaders/toon.slang:2:1\n',
+    project,
+  );
+  assert.equal(mixedSlang.stage, 'build');
+  assert.equal(mixedSlang.problems.length, 1);
+  assert.equal(mixedSlang.problems[0].code, 'RS-BUILD-SHADER');
+  assert.equal(mixedSlang.problems[0].line, 13);
+  assert.equal(mixedSlang.problems[0].column, 22);
+  assert.equal(mixedSlang.problems[0].message, "error[E30015]: undefined identifier 'flor'");
+
+  // 4. Standalone Slang and GCC warnings (even containing the word "error") never mislabel as RS-BUILD-SHADER/CPP.
+  const warningsOnly = parseBuildProblems(
+    'warning[E30081]: potential error in unused branch\n' +
+    '  --> D:/game/shaders/toon.slang:8:12\n' +
+    '   |\n' +
+    ' 8 |     int x = a;\n' +
+    '   |             ^ potential error\n' +
+    'D:/game/main.cpp:12:5: warning: unused variable \'error\' [-Wunused-variable]\n' +
+    '   12 |     int error = 0;\n' +
+    '      |         ^~~~~\n',
+    project,
+  );
+  assert.equal(warningsOnly.stage, 'build');
+  assert.equal(warningsOnly.problems.length, 1);
+  assert.equal(warningsOnly.problems[0].code, 'RS-BUILD-FAILED');
+  assert.equal(warningsOnly.problems[0].file, undefined);
+  assert.equal(warningsOnly.problems[0].message, 'The build failed. Read the build log for details.');
+
+  // 5. Unsafe traversal, external absolute, and unbounded artifact paths are never emitted in file or unbounded payload.
+  for (const unsafeTarget of ['../../outside.pack', 'C:/Windows/System32/tool.exe', '\\\\server\\share\\x.pack', 'a/'.repeat(200) + 'x.pack']) {
+    const res = parseBuildProblems(
+      `FAILED: [code=3221226505] ${unsafeTarget}\n` +
+      `Assertion failed: ${'x'.repeat(600)}\n` +
+      'ninja: build stopped: subcommand failed.\n',
+      project,
+    );
+    assert.equal(res.problems[0].code, 'RS-BUILD-FAILED');
+    assert.equal(res.problems[0].file, undefined, `unsafe target leaked: ${unsafeTarget}`);
+    assert(res.problems[0].message.includes('3221226505'));
+    assert(res.problems[0].message.length <= MAX_MESSAGE_CHARS);
+  }
+});
+
 // ---------- M4, M10, AGENTS.md, CLAUDE.md, gitignore & dist cleanliness ----------
 
 test('AGENTS.md <= 120 lines, zero WebGL mentions (M10), runnable hints (M4), gitignore & clean dist/', (t) => {

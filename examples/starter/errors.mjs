@@ -542,6 +542,81 @@ export function problemFromError(error, defaultStage = 'setup', defaultCode = 'R
   });
 }
 
+const MAX_ARTIFACT_PATH_CHARS = 260;
+const SLANG_ERROR_HEADER = /^(?:fatal\s+)?error(?:\s*\[[^\]]*\]|\s*\([^)]*\)|\s+[A-Z]?\d+)?\s*:/i;
+const NON_ERROR_DIAGNOSTIC = /^(?:warning|note|help|info)(?:\s*\[[^\]]*\]|\s*\([^)]*\)|\s+[A-Z]?\d+)?\s*:/i;
+const PREFIXED_WARNING_OR_NOTE = /:\s*(?:warning|note|help|info)(?:\s*\[[^\]]*\]|\s*\([^)]*\)|\s+[A-Z]?\d+)?\s*:/i;
+const PREFIXED_ERROR_DIAGNOSTIC = /:\s*(?:fatal\s+)?error(?:\s*\[[^\]]*\]|\s*\([^)]*\)|\s+[A-Z]?\d+)?\s*:/i;
+const NINJA_FAILED = /^FAILED:\s*(?:\[code=([^\]]*)\]\s*)?(.*)$/i;
+const NINJA_BOUNDARY = /^(?:FAILED:|ninja:|\[\d+\/\d+\]\s)/;
+const ABORT_DIAGNOSTIC = /^(?:assertion failed:|fatal\b|panic\b|terminate called\b|segmentation fault\b|aborted\b|uncaught\b|unhandled\b)/i;
+
+function firstTargetToken(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  if (s.startsWith('"')) {
+    const end = s.indexOf('"', 1);
+    return end > 1 ? s.slice(1, end) : '';
+  }
+  const space = s.search(/\s/);
+  return space < 0 ? s : s.slice(0, space);
+}
+
+// Extract a bounded, traversal-free artifact path from a Ninja FAILED: line.
+function safeArtifactPath(rawTarget, project = '') {
+  const token = firstTargetToken(rawTarget);
+  if (!token || token.length > MAX_ARTIFACT_PATH_CHARS) return undefined;
+  if (/[\x00-\x1f\x7f*?"<>|]/.test(token) || /^(?:\\\\|\/\/)/.test(token)) return undefined;
+  const norm = token.replaceAll('\\', '/').replace(/\/{2,}/g, '/');
+  if (norm.split('/').some((seg) => seg === '..')) return undefined;
+  const winAbs = /^[A-Za-z]:\//.test(norm);
+  if (winAbs || norm.startsWith('/')) {
+    if (!project) return undefined;
+    const normProj = String(project).trim().replaceAll('\\', '/').replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+    if (!normProj) return undefined;
+    const cmpTarget = winAbs ? norm[0].toLowerCase() + norm.slice(1) : norm;
+    const cmpProj = /^[A-Za-z]:\//.test(normProj) ? normProj[0].toLowerCase() + normProj.slice(1) : normProj;
+    if (!cmpTarget.startsWith(cmpProj + '/')) return undefined;
+    const rel = norm.slice(normProj.length + 1).replace(/\/+$/, '');
+    return rel && rel.length <= MAX_ARTIFACT_PATH_CHARS ? rel : undefined;
+  }
+  if (norm.includes(':')) return undefined;
+  const cleaned = norm.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+  return cleaned && cleaned !== '.' ? cleaned : undefined;
+}
+
+function slangArrowErrorHeader(lines, arrowIndex) {
+  for (let j = arrowIndex - 1; j >= Math.max(0, arrowIndex - 3); --j) {
+    const prev = lines[j].trim();
+    if (!prev) break;
+    if (SLANG_ERROR_HEADER.test(prev)) return prev;
+    if (NON_ERROR_DIAGNOSTIC.test(prev) || PREFIXED_WARNING_OR_NOTE.test(prev)) return null;
+    if (/^(?:\[\d+\/\d+\]\s|FAILED:|ninja:|-->|\d*\s*\|)/.test(prev)) break;
+  }
+  return null;
+}
+
+function isSnippetLine(line) {
+  return /^(?:\d*\s*\||-->\s)/.test(line);
+}
+
+function isWarningOrNoteLine(line) {
+  if (SLANG_ERROR_HEADER.test(line)) return false;
+  return NON_ERROR_DIAGNOSTIC.test(line) || PREFIXED_WARNING_OR_NOTE.test(line);
+}
+
+function isErrorDiagnosticLine(line) {
+  if (line.startsWith('FAILED:') || isWarningOrNoteLine(line) || isSnippetLine(line)) return false;
+  return SLANG_ERROR_HEADER.test(line) || PREFIXED_ERROR_DIAGNOSTIC.test(line);
+}
+
+function pickFailedBlockDiagnostic(blockLines) {
+  const trimmed = blockLines.map((l) => l.trim()).filter(Boolean);
+  return trimmed.find((l) => ABORT_DIAGNOSTIC.test(l))
+    ?? trimmed.find((l) => isErrorDiagnosticLine(l))
+    ?? null;
+}
+
 function resolveProjectFile(project, raw) {
   if (!raw) return undefined;
   const cleaned = raw.trim().replace(/^["']|["']$/g, '');
@@ -650,14 +725,11 @@ export function parseBuildProblems(output, project = '', { maxProblems = MAX_PRO
     const line = lines[i];
     const slangArrow = /^\s*-->\s*(.+?\.slang):(\d+)(?::(\d+))?\s*$/i.exec(line);
     if (slangArrow) {
-      let msg = 'Shader compilation failed';
-      for (let j = i - 1; j >= Math.max(0, i - 3); --j) {
-        if (/\berror\b/i.test(lines[j])) {
-          msg = lines[j].trim();
-          break;
-        }
-      }
+      let msg = slangArrowErrorHeader(lines, i);
+      if (!msg) continue;
       for (let j = i + 1; j <= Math.min(lines.length - 1, i + 4); ++j) {
+        const next = lines[j].trim();
+        if (NINJA_BOUNDARY.test(next) || /^-->/.test(next) || SLANG_ERROR_HEADER.test(next) || NON_ERROR_DIAGNOSTIC.test(next)) break;
         const caret = /\^+\s+(.+)$/.exec(lines[j]);
         if (caret) {
           const detail = caret[1].trim();
@@ -758,8 +830,39 @@ export function parseBuildProblems(output, project = '', { maxProblems = MAX_PRO
     return { stage: 'build', problems, dropped };
   }
 
-  // Fallback generic build error with the most informative trimmed line.
-  const firstError = lines.map((l) => l.trim()).find((l) => /\berror\b/i.test(l) && !l.startsWith('FAILED:'));
+  // 5. Ninja FAILED: subcommand blocks (prefer the failing step over unrelated earlier warnings).
+  for (let i = 0; i < lines.length; ++i) {
+    const failedMatch = NINJA_FAILED.exec(lines[i].trim());
+    if (!failedMatch) continue;
+    const rawCode = failedMatch[1]?.trim() ?? '';
+    const exitCode = /^[+-]?(?:0x[0-9a-f]{1,16}|\d{1,20})$/i.test(rawCode) ? rawCode : null;
+    const artifact = safeArtifactPath(failedMatch[2], project);
+    const blockLines = [];
+    for (let j = i + 1; j < lines.length; ++j) {
+      if (NINJA_BOUNDARY.test(lines[j].trim())) break;
+      blockLines.push(lines[j]);
+    }
+    const detail = pickFailedBlockDiagnostic(blockLines);
+    const targetPart = artifact ? ` for ${artifact}` : '';
+    const codePart = exitCode ? ` (exit code ${exitCode})` : '';
+    const message = detail
+      ? (targetPart || codePart ? `Build step failed${targetPart}${codePart}: ${detail}` : detail)
+      : (targetPart || codePart ? `Build step failed${targetPart}${codePart}.` : 'The build failed. Read the build log for details.');
+    rawProblems.push(makeProblem('RS-BUILD-FAILED', {
+      stage: 'build',
+      file: artifact,
+      message,
+    }));
+  }
+  if (rawProblems.length) {
+    const { problems, dropped } = boundProblems(rawProblems, { maxProblems });
+    return { stage: 'build', problems, dropped };
+  }
+
+  // Fallback generic build error with the most informative non-warning line.
+  const trimmedLines = lines.map((l) => l.trim()).filter(Boolean);
+  const firstError = trimmedLines.find((l) => ABORT_DIAGNOSTIC.test(l))
+    ?? trimmedLines.find((l) => /\berror\b/i.test(l) && !l.startsWith('FAILED:') && !isWarningOrNoteLine(l) && !isSnippetLine(l));
   rawProblems.push(makeProblem('RS-BUILD-FAILED', {
     stage: 'build',
     message: firstError || 'The build failed. Read the build log for details.',
