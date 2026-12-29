@@ -149,9 +149,11 @@ struct OcclusionStep {
     unsigned read = 0, write = 0;
     unsigned frame = 0; // Frames this view has recorded. Moves the noise of rays.
     OcclusionCamera camera{}; // Of this frame.
+    bool current = false; // Trace from a complete depth prepass before the camera draws.
+    unsigned cameraField() const { return current ? write : read; }
 };
-// A cut, a new size, new settings or a jump of the camera start again: no occlusion for one
-// frame, never stale. The renderer decides what a jump is. While it keeps the motion of the
+// A cut, a new size, new settings or a camera jump invalidate the old field. Only a complete
+// early pass can supply a new one immediately. While the renderer keeps the motion of the
 // frame, that motion finds the field at any speed. Packet::effectCut
 // follows host cuts, plus any colour-history reset when using shared reconstruction.
 // `reset` is the renderer's FrameView::reset: it also follows a change of lens or effects,
@@ -160,7 +162,7 @@ struct OcclusionStep {
 // its own spatially filtered field.
 inline OcclusionStep occlusionStep(const OcclusionTrack& track, const AmbientOcclusion& settings, unsigned width,
                                    unsigned height, bool cut, bool reset, const OcclusionCamera& camera,
-                                   bool accumulate) {
+                                   bool accumulate, bool earlyPoints = false) {
     if (!settings.enabled)
         return {};
     // A reset hides whether the camera jumped or only the lens or an effect changed.
@@ -171,21 +173,28 @@ inline OcclusionStep occlusionStep(const OcclusionTrack& track, const AmbientOcc
                       track.height == height && !cut && still;
     // A few rays a pixel need the frames before, also in a view that itself keeps none.
     accumulate = accumulate || settings.quality == OcclusionQuality::traced;
+    // No motion or history is needed to filter a new field. At light points the
+    // complete camera depth already exists, so shade from this field on a cut.
+    const bool current = !same && earlyPoints && settings.quality == OcclusionQuality::traced;
     return {true, same, same && accumulate && !reset, same && reset, track.parity, 1 - track.parity,
-            unsigned(track.frames % 1024), camera};
+            unsigned(track.frames % 1024), camera, current};
 }
 // After the passes are recorded.
 inline void occlusionRecorded(OcclusionTrack& track, const AmbientOcclusion& settings, unsigned width,
                               unsigned height, const OcclusionStep& step) {
     track = {settings, step.camera, width, height, step.write, track.frames + 1, true};
 }
-// The camera pass constant: strength while last frame's field applies, plus 4 when traced, 1 to reproject
+// The camera pass constant: strength when the field applies, plus 4 when traced, 1 to reproject
 // through the field's header, field size.
 inline glm::vec4 occlusionConstant(const OcclusionStep& step, const AmbientOcclusion& settings, unsigned width,
                                    unsigned height) {
     const float traced = settings.quality == OcclusionQuality::traced ? 4.f : 0.f;
-    return step.apply ? glm::vec4(settings.strength + traced, step.reproject ? 1.f : 0.f, float(width), float(height))
-                      : glm::vec4(0);
+    if (!step.apply && !step.current)
+        return glm::vec4(0);
+    // With only spatial support, one dark ray can erase a narrow fold. Keep a third
+    // of the probe estimate on this draw only. The stored field stays unbiased by this mix.
+    const float strength = step.current ? settings.strength * (2.f / 3.f) : settings.strength;
+    return {strength + traced, step.reproject || step.current ? 1.f : 0.f, float(width), float(height)};
 }
 
 // Jimenez et al. 2016, equation 10: multiple bounces from surfaces of the same albedo.

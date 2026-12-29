@@ -75,6 +75,55 @@ void shapeSample(uint3 id:SV_DispatchThreadID) {
                             fieldRangeGain(3.*across,up,1.,1.,1.),fieldRangeGain(across,0.,0.,0.,0.));
         // A lift can turn away from the receiver close to a probe.
         results[651]=float4(fieldThrough(1.,-1.),fieldThrough(1.,0.),fieldThrough(1.,.5),fieldThrough(1.,1.001));
+        // A partial footprint, a nearby blocker, the receiver and a coincident probe.
+        results[668]=float4(fieldCrossing(.75,.25,1.),fieldCrossing(1.,.25,1.),
+                            fieldCrossing(1.,1.,1.),fieldCrossing(1.,1.,0.));
+        results[669]=float4(fieldRefill(0.),fieldRefill(.04),fieldRefill(.16),fieldRefill(1.));
+        // No visible light, half coverage, full coverage and a projected ratio of one.
+        results[670]=float4(fieldHorizon(float3(0.,.5,1.),1.,1.),fieldHorizon(.5,1.,.5).x);
+        float3 plain=float3(1.,.5,0.);
+        results[671]=float4(fieldHorizon(plain,plain,1.),fieldHorizon(0.,0.,0.).x);
+        float2 wall=fieldBlocker(.99,.1,1.,.9);
+        float2 farHit=wall+fieldBlocker(.01,100.,1.,.9);
+        results[672]=float4(fieldCrossing(wall.x,wall.y,1.),fieldCrossing(farHit.x,farHit.y,1.),
+                            fieldBlocker(1.,.1,1.,0.));
+        float weak=fieldRemaining(1.,0.,1.,1.,true);
+        results[673]=float4(weak,fieldRemaining(weak,0.,1.,1.,true),
+                            fieldRemaining(1.,0.,1.,1.,false),fieldRemaining(1.,.16,1.,1.,true));
+        results[674]=float4(fieldRemaining(1.,0.,0.,1.,true),fieldRemaining(1.,0.,1.,0.,true),
+                            fieldRemaining(1.,0.,1.,.5,true),fieldRemaining(1.,.02,.02,1.,true));
+        // A narrow sky with its centre a quarter of the way up the face.
+        // Compare a broad sky, one high above the horizon and one behind it.
+        results[675]=float4(fieldSkyRim(.25,.5,.75,4.,1.),fieldSkyRim(.25,.5,.4,4.,1.),
+                            fieldSkyRim(.75,.5,.75,4.,1.),fieldSkyRim(-.1,.5,.75,4.,1.));
+        results[676]=float4(fieldSkyRim(.25,.5,.75,0.,1.),fieldSkyRim(.25,.5,.75,2.,1.),
+                            fieldSkyRim(.25,.5,.75,3.,1.),fieldSkyRim(.25,0.,1.,4.,1.));
+        results[677]=float4(fieldRimTransmission(1.,.25),fieldRimTransmission(1.,.375),
+                            fieldRimTransmission(1.,.5),fieldRimTransmission(0.,0.));
+        // A local blocker, the receiver itself, a foreground and a gap behind the sample.
+        results[678]=float4(fieldScreenBlocker(.08,.1,.01,1.,.25),fieldScreenBlocker(.08,0.,.01,1.,.25),
+                            fieldScreenBlocker(.3,.1,.01,1.,.25),fieldScreenBlocker(-.1,.1,.01,1.,.25));
+        results[679]=float4(fieldReflectionTrust(0u),fieldReflectionTrust(1u<<8u),
+                            fieldReflectionTrust(2u<<8u),fieldReflectionTrust(3u<<8u));
+        results[680]=float4(fieldReflectionTrust(4u<<8u),fieldReflectionTrust(7u<<8u),
+                            fieldReflectionTrust(8u<<8u),fieldReflectionTrust(0xfffff0ffu));
+        // The largest hit uses every bit. A box still carries its shape in shade.
+        uint last=fieldHitPack(2047u,fieldHitOffset(2047u,1048575u,false),true);
+        uint box=fieldHitPack(9u,2u,false);
+        results[681]=float4(fieldHitWord(last),fieldHitShape(last),fieldHitSun(last)?1.:0.,last==0xffffffffu?1.:0.);
+        results[682]=float4(fieldHitWord(box),fieldHitShape(box),fieldHitSun(box)?1.:0.,fieldHitOffset(fieldMiss,0u,false));
+        // Oversized mesh, excess shape, incomplete sky ray and exhausted mesh walk.
+        results[683]=float4(fieldHitOffset(0u,1048576u,false),fieldHitOffset(2048u,8u,false),
+                            fieldHitOffset(fieldMiss,0u,true),fieldHitOffset(9u,1u,false));
+    }
+    // The same world normal after either winding. Test the front, back,
+    // a tangent and a ray just across the tangent for all four flag pairs.
+    if(id.x<4u && id.y<4u) {
+        float3 face=float3(-.6,.8,0.);
+        float3 d=float3(0.,id.y==0u?-1.:1.,0.);
+        if(id.y>=2u) d=float3(0.,id.y==2u?0.:1.e-7,1.);
+        bool back=fieldBack(id.x,d,face);
+        results[652u+4u*id.x+id.y]=float4(face,back?1.:0.);
     }
     uint at=2u*(64u*id.x+id.y);
     results[at]=float4(got.rgb,narrow);

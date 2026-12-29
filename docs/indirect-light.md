@@ -14,7 +14,7 @@ Run the [light room](../examples/light-room/README.md#run), turn bloom off with 
 
 *Windows player at 1920 × 1080, High, experimental shared visibility. The panel is the only light. Bloom is off.*
 
-[Replay a sun turn in Intel Sponza](../examples/sponza-gi/README.md#replay-a-light-change). A sharp turn refreshes two levels for 16 draws. [Check flicker at rest](../examples/sponza-gi/README.md#check-a-stationary-camera).
+[Replay a sun turn in Intel Sponza](../examples/sponza-gi/README.md#replay-a-light-change). A sharp turn refreshes half the field for 16 draws. A still camera can refresh the view ahead first. [Check flicker at rest](../examples/sponza-gi/README.md#check-a-stationary-camera).
 
 ### In your own loop
 
@@ -61,7 +61,7 @@ Use `fx.diffuseSamples` of 4, 8 or 16. Start with 8. Low and probes use fixed co
 
 ### Light a level with probes
 
-Restage the grid shaders together, including [`diffuse-snapshot`](progress.md#give-every-probe-the-same-previous-light). Set `fx.diffuseLight = engine::gpu::DiffuseLight::probes;` and `fx.indirect = 1;`. In [District](../examples/district/README.md) set `DISTRICT=probes` for warm light across the street.
+Restage [`diffuse-snapshot` and `diffuse-field` together](progress.md#reuse-first-hits-while-starting-probes). Set `fx.diffuseLight = engine::gpu::DiffuseLight::probes;` and `fx.indirect = 1;`. In [District](../examples/district/README.md) set `DISTRICT=probes` for warm light across the street.
 
 In the [light room](../examples/light-room/README.md) press **6** twice for probes and **Space** to slide the block. Watch the wall. A covered probe can move outside the box and retrace its rays. Press **6** again for [traced contact](ambient-occlusion.md#contact-shadows-for-probes).
 
@@ -165,7 +165,7 @@ Keep `indirectGrid² × source rectangles × all rectangles ≤ 256` per active 
 
 **Probes alone miss small contact.** A ball or a table leg casts no soft shadow, because the probes stand 0.75 m apart. Turn on [traced contact shadows](ambient-occlusion.md#contact-shadows-for-probes) to add them, and [body shade](body-shade.md) for characters. A change of light, or the first clouds, take up to half a second to settle. Probes see `Quality::diffuseDraws` draws, and no animated character.
 
-**Some draws read the probes at every pixel**, with the same light at a higher cost: blended surfaces, mirrored views and some cut-outs. So does a whole view with layer inspection, `Effects::jointFiltering` or, on Direct3D 12, no shadow pages. Light points soften narrow corners.
+**Per-pixel reads** cost more for blends, mirrors, some cut-outs, layer inspection, `Effects::jointFiltering` and D3D12 without shadow pages. Light points [limit backlighting](progress.md#light-both-sides-of-a-sheet) and [check blockers](progress.md#check-a-skylight-from-the-surface) as [sunlight returns](progress.md#renew-a-reflection-after-sunrise). Restage both [depth variants](../engine/device/README.md#lighting-and-quality).
 
 Keep `Quality::tracing` at `Tracing::raster`. Choose the grid or supplied panels for one Pipeline. Both replace the sun gather. Ambient light and probes remain additive. Exclude dynamic light from the bake. Enhanced falls back to shared when unavailable.
 

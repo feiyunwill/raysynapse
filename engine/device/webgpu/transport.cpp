@@ -2965,7 +2965,7 @@ fn gone(p: vec3<f32>) -> f32 {
                                             track.views[outputSlot].frames, kept);
         }
         const bool accumulate = packet.view.sampling == render::Sampling::temporal;
-        // Rays start at the points after the camera pass and keep a history. The horizon needs neither.
+        // Traced points keep a history. Only a fresh field can run before the camera pass.
         const bool raysAtPoints = atPoints.occlusion && occlude.quality == OcclusionQuality::traced;
         const bool shadeAtPoints = atPoints.occlusion && !raysAtPoints;
         if (shadeAtPoints) {
@@ -2978,7 +2978,8 @@ fn gone(p: vec3<f32>) -> f32 {
             uniforms.occlusion = occlusion.prepare(
                 outputSlot, packet.temporal.width, packet.temporal.height, occlude,
                 packet.effectCut || (target && !display.rendered[packet.target]), packet.view.reset,
-                detail::occlusionCamera(packet.view.inverseVP, glm::vec3(packet.view.eyeTime)), accumulate, raysAtPoints);
+                detail::occlusionCamera(packet.view.inverseVP, glm::vec3(packet.view.eyeTime)), accumulate, raysAtPoints,
+                raysAtPoints && packet.mirror.index == UINT32_MAX);
         const bool occluding = !shadeAtPoints && occlusion.ready() && occlusion.running();
         const bool reflectionCut = packet.effectCut || (fsr && packet.view.reset);
         const bool reflections = reflect.ready() && profile.screenReflections && effects.reflections > 0 &&
@@ -3360,7 +3361,8 @@ fn gone(p: vec3<f32>) -> f32 {
                                                   .colorAttachments = colors.data(),
                                                   .depthStencilAttachment = &depthTarget};
             auto cmds = beginPass(encoder, desc);
-            cmds.SetBindGroup(0, shading);
+            // A cold traced field does not exist until this depth has placed the points.
+            cmds.SetBindGroup(0, occluding && occlusion.current() ? sun.shading : shading);
             viewport(cmds);
             depthDraws(cmds, opaqueDraws, everyHost);
             cmds.End();
@@ -3555,6 +3557,23 @@ fn gone(p: vec3<f32>) -> f32 {
                                                   packet.temporal.height, reverse, atPoints.probes ? packet.diffuseBegin() / 4 : 0,
                                                   unsigned(pointsBegin / 4), occlude, packet.shadeOffset),
                                {.probes = atPoints.probes, .occlusion = shadeAtPoints});
+        const auto drawOcclusion = [&] {
+            auto lens = detail::occlusionFrame(uniforms.vp, glm::vec3(uniforms.eyeTime),
+                                               glm::vec2(uniforms.jitter.z, uniforms.jitter.w), packet.temporal.width,
+                                               packet.temporal.height, occlude, occlusion.history(), occlusion.history(),
+                                               unsigned(uniforms.temporal.y), reverse);
+            if (occlude.quality == OcclusionQuality::traced) {
+                lens.control.y = packet.lampMoved ? 5.f : 15.f; // The longest memory, as a stored count.
+                lens.control.z = float(occlusion.frame());
+                lens.depth.w = -uniforms.bounce.w; // The grid, as the camera pass finds it.
+                if (raysAtPoints)
+                    lens.eye.w = float(pointsBegin / 4);
+            }
+            occlusion.encode(queue, encoder, outputSlot, images.depth.view, images.motion.view,
+                             lens, occlude, localData, cloudsOnBounce);
+        };
+        if (occluding && occlusion.current())
+            drawOcclusion();
         const bool smoky = smoke.any();
         const bool cloudy = opened && pictured && openSky->marched();
         const bool split = needColour || blurs || smoky || cloudy || (fsr && !packet.transparent.empty());
@@ -3798,21 +3817,8 @@ fn gone(p: vec3<f32>) -> f32 {
                     upPart->reactive(encoder, {unsigned(low.x), unsigned(low.y), unsigned(high.x-low.x), unsigned(high.y-low.y)});
             }
         }
-        if (occluding) {
-            auto lens = detail::occlusionFrame(uniforms.vp, glm::vec3(uniforms.eyeTime),
-                                               glm::vec2(uniforms.jitter.z, uniforms.jitter.w), packet.temporal.width,
-                                               packet.temporal.height, occlude, occlusion.history(), occlusion.history(),
-                                               unsigned(uniforms.temporal.y), reverse);
-            if (occlude.quality == OcclusionQuality::traced) {
-                lens.control.y = packet.lampMoved ? 5.f : 15.f; // The longest memory, as a stored count.
-                lens.control.z = float(occlusion.frame());
-                lens.depth.w = -uniforms.bounce.w; // The grid, as the camera pass finds it.
-                if (raysAtPoints)
-                    lens.eye.w = float(pointsBegin / 4);
-            }
-            occlusion.encode(queue, encoder, outputSlot, images.depth.view, images.motion.view,
-                             lens, occlude, localData, cloudsOnBounce);
-        }
+        if (occluding && !occlusion.current())
+            drawOcclusion();
         const auto feedback = fsr ? upPart->resultView() : images.history[images.write].view;
         if (cameraPending() || (spatial && !upPart->status().spatialReady))
             return sendUnseen();

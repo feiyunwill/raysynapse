@@ -449,6 +449,10 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
                 simple = false;
         }
         store(at, {center, kind});
+        // Probe triangles use the chart slot for winding (bit 0) and sidedness
+        // (bit 1). Include sidedness in the field hash for either traversal.
+        if (effects.diffuseLight == DiffuseLight::probes)
+            words[at + 26] = unsigned(meshSources[id].mirrored) | (scene.materials[draw.material].doubleSided ? 2u : 0u);
         store(at + 16, {detail::diffuseReflectance(scene, scene.materials[draw.material], vec3(instance.base),
                                                   instance.surface.y, instance.detail.w > 0, diffuseTextureMips), 0});
         const bool dark = !chosen(id).bounces || packet.diffuseSet.dark(id) || (!open.empty() && chosen(id).glow > 0 && !detail::DiffuseSet::walled(open, chosen(id)));
@@ -567,7 +571,7 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
             // A retry can add to this sweep, but must not rotate away the last
             // submitted bounds twice or use an unsubmitted pose for a matched ray.
             const bool retry = std::exchange(moversPending, true);
-            if (!retry) {
+            if (!retry && !probeView.light.retainMovers(fieldUpdate)) {
                 for (auto& m : fieldMovers) {
                     ++m.age;
                     if (fieldUpdate % 8 == 0)
@@ -633,10 +637,24 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
             put(words, info + 36 + 8 * k, to + .02f, 0);
             ++words[info + 31];
         }
-        const auto schedule = detail::probeSchedule(fieldUpdate, settle, replace, next.light.haste != 0,
-                                                    probeView.refill, next.light.turn);
+        auto schedule = detail::probeSchedule(fieldUpdate, settle, replace, next.light.haste != 0,
+                                              probeView.refill, next.light.turn);
+        if (leads && schedule.levels == 2) {
+            auto& light = next.light;
+            if (light.turn == 16) {
+                const bool posed = chosen(count - 1).draw >= scene.deform.firstDraw;
+                const bool split = fieldMovers.empty() && !posed && !packet.hostCut && !packet.camera.orthographic();
+                light.columns = split ? detail::ProbeColumns::begin(next.eye, packet.camera.forward) : detail::ProbeColumns{};
+            }
+            // Bits 12 and 13 select X or Z. Bits 16..31 hold a start column per level.
+            const bool moved = probeView.eye != next.eye || probeView.target != next.target;
+            words[start + packet.bounceFlags] |= light.columns.select(light.turn, packet.camera.forward, moved, schedule.level);
+        }
         if (leads)
             detail::advanceProbeLight(next.light, schedule, settle || replace);
+        // Bits 8–11 count potentially stale directions after this draw.
+        // Follower views use the count from the last submitted leader.
+        words[start + packet.bounceFlags] |= unsigned(next.light.pendingSun) << 8;
         words[start + 1] = fieldCount * schedule.level;
         packet.diffuseCells = fieldCount * schedule.levels;
         words[start + 5] = packet.diffuseCells; // Only the updated levels need a snapshot.
@@ -679,6 +697,11 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
         const bool resting = fieldStill > 400;
         words[start + 31] = replace ? packet.nextFieldEpoch : fieldEpoch;
         packet.diffuseOffset = start;
+        // All the passes of this draw see one scene and one sun.
+        if (schedule.reuseHits(first, effects.probeTracing == ProbeTracing::software, words[info + 31])) {
+            words[start + packet.bounceFlags] |= packet.bounceHits;
+            words[info + 32] = 0; // The empty mover list holds the pass marker for this draw only.
+        }
         packet.diffuseField = schedule.passes;
         packet.lampMoved = fieldMoved > 0;
         packet.diffuseWide = false;
@@ -708,7 +731,6 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
                 const auto at = start + header + stride * id;
                 words[at + 24] = draw.firstIndex;
                 words[at + 25] = draw.indexCount / 3;
-                words[at + 26] = unsigned(meshSources[id].mirrored);
                 words[at + 27] = unsigned(scene.vertices.size());
                 masks[source] = 1;
             }

@@ -3,6 +3,29 @@
 // tools/light-shape runs this file on the CPU against the exact answer.
 #pragma once
 static const float3 fieldGrey=float3(.2126,.7152,.0722);
+// A first hit in a fresh probe sweep. The low 20 bits hold the word
+// offset from a mesh root (0 miss, 1 retrace, 2 box), then 11 shape bits
+// and one bit for the sun. A partial walk cannot certify even a miss.
+static const uint fieldMiss=65535u;
+uint fieldHitOffset(uint shape,uint offset,bool incomplete) {
+    if(incomplete || offset>=1048576u || (shape!=fieldMiss && shape>=2048u)) return 1u;
+    return offset;
+}
+uint fieldHitPack(uint shape,uint offset,bool sunlit) {
+    return offset|((shape&2047u)<<20u)|(sunlit?0x80000000u:0u);
+}
+uint fieldHitWord(uint record) { return record&1048575u; }
+uint fieldHitShape(uint record) { return (record>>20u)&2047u; }
+bool fieldHitSun(uint record) { return (record&0x80000000u)!=0u; }
+// Triangle winding already accounts for mirroring (bit 0). A two-sided
+// sheet blocks the ray from either side without enclosing the probe.
+bool fieldBack(uint flags,float3 d,inout float3 normal) {
+    if(dot(normal,d)>0.) {
+        if((flags&2u)==0u) return true;
+        normal=-normal;
+    }
+    return false;
+}
 // Test the segment from a receiver towards a narrow opening, in units of the probe spacing.
 // Reach half a cell diagonal. Count a hit plane only if the two ends lie on opposite sides
 // and the receiver sees its front. Soften both tests for the 8-bit octahedral normal and
@@ -18,6 +41,30 @@ float fieldSkyCrossing(float3 hit,float3 normal,float range,float3 direction,flo
 float fieldSkySpread(float size,float mean) {
     return sqrt(max(0.,2.-2.*size/max(mean,1.e-6)));
 }
+// A narrow patch of sky can straddle the horizon even though its centre is
+// above the receiver. Limit the extra test to that rim, on the two coarser
+// grids. On the finer grids the depth planes already reach the local detail.
+float fieldSkyRim(float tilt,float width,float narrow,float reach,float spacing) {
+    float confidence=smoothstep(.5,.7,narrow)*smoothstep(0.,.25,tilt);
+    confidence*=1.-smoothstep(.5*width,width+.0001,tilt);
+    return confidence*smoothstep(2.*spacing,4.*spacing,reach);
+}
+// The axis of the opening is only one ray. Keep some light even on a hit.
+float fieldRimTransmission(float confidence,float relativeDistance) {
+    return 1.-.875*confidence*(1.-smoothstep(.25,.5,relativeDistance));
+}
+// After a solar power increase the first few updated directions need not
+// represent the whole reflection. Ramp back in once a majority is fresh.
+float fieldReflectionTrust(uint flags) {
+    return 1.-smoothstep(0.,4.,float((flags>>8u)&15u));
+}
+// The view sees a surface short of the sample by gap, and above the
+// receiving plane by height. Reject a distant foreground or the plane itself.
+float fieldScreenBlocker(float gap,float height,float bias,float reach,float stepFraction) {
+    float mask=smoothstep(bias,bias+.04*reach,gap)*(1.-smoothstep(.1*reach,.25*reach,gap));
+    mask*=smoothstep(bias,bias+.05*reach,height);
+    return mask*(1.-smoothstep(.25,.625,stepFraction));
+}
 float fieldSkyTransmission(float crossing,float narrow) {
     // Discount isolated taps near an edge. A broad sky has no single opening to test.
     return 1.-smoothstep(.25,.75,narrow)*saturate(crossing*crossing);
@@ -32,6 +79,38 @@ float fieldNearHit(float depth,float reach,float height,bool moving) {
 float fieldThrough(float nearby,float agreement) {
     // At an edge require more than three quarters of the bilinear footprint.
     return 1.-smoothstep(.75,1.,nearby)*smoothstep(0.,1.,agreement);
+}
+// Reuse the same support interval for the second look and for coarse refill.
+float fieldRefill(float weight) {
+    return 1.-smoothstep(.04,.16,weight);
+}
+// What a place gets that no probe sees, as in a gap narrower than their spacing: a share of the light
+// around it. In a slot of 0.5 m between tall blocks a wall gets 4 to 12% of the light outside from 1 m in.
+static const float fieldUnseen=.1;
+// Fade uncertain light once, even when several levels see the same wall.
+// The last level has no coarser donor to screen. Keep its ordinary fallback.
+float fieldRemaining(float through,float weights,float blocked,float fade,bool more) {
+    float mask=more?fade*fieldRefill(weights)*smoothstep(.002,.03,blocked)*blocked/max(weights+blocked,1.e-9):0.;
+    return min(through,lerp(1.,fieldUnseen,mask));
+}
+// Keep the distance and the vote together. A far hit at the edge of a
+// footprint must not dilute the depth of the blockers.
+float2 fieldBlocker(float w,float depth,float reach,float crossing) {
+    float radius=.01+.2*depth;
+    float vote=w*smoothstep(radius,2.*radius,crossing)*(1.-smoothstep(.25*reach,.5*reach+.00001,depth));
+    return float2(vote,vote*depth);
+}
+// Require most of the footprint to cross an obstruction. The closer the
+// sampled depths are to the receiver, the less certain the obstruction.
+float fieldCrossing(float blocked,float depth,float reach) {
+    return 1.-smoothstep(.75,1.,blocked)*saturate(1.-depth/max(blocked*reach,.0001));
+}
+// Approximate Chiang et al., Taming the Shadow Terminator, eqs. 1 and 2,
+// with integrated reflected light instead of a single incident direction.
+// A normal map cannot turn a light behind the face into a bright highlight.
+float3 fieldHorizon(float3 face,float3 mapped,float cosine) {
+    float3 g=saturate(face/max(1.e-8,mapped*cosine));
+    return mapped*(g*(1.+g-g*g));
 }
 // Fit one inverse range to the directional part of reflected light. Both
 // slopes use the same solid angles. Only the second weights each return by

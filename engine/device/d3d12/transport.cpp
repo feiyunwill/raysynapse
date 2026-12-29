@@ -2995,7 +2995,7 @@ struct Pipeline::Impl {
                                               packet.temporal.height, reverse, unsigned(contactBegin / 4));
         lastContact = contact;
         lastContactLamps = contactPlan.count - unsigned(contactPlan.sun);
-        // Rays start at the points after the camera pass and keep a history. The horizon needs neither.
+        // Traced points keep a history. Only a fresh field can run before the camera pass.
         const bool raysAtPoints = atPoints.occlusion && occlude.quality == OcclusionQuality::traced;
         const bool shadeAtPoints = atPoints.occlusion && !raysAtPoints;
         if (shadeAtPoints) {
@@ -3010,7 +3010,8 @@ struct Pipeline::Impl {
             frame.occlusion = occlusion.prepare(
                 context, outputSlot, packet.temporal.width, packet.temporal.height, occlude,
                 packet.effectCut || (offscreen && !views->drawn[packet.target]), packet.view.reset,
-                detail::occlusionCamera(packet.view.inverseVP, glm::vec3(packet.view.eyeTime)), accumulate, raysAtPoints);
+                detail::occlusionCamera(packet.view.inverseVP, glm::vec3(packet.view.eyeTime)), accumulate, raysAtPoints,
+                raysAtPoints && packet.mirror.index == UINT32_MAX);
         const bool scatters = colour && !effects.disableLobes && detail::anyScattering(packet.opaque, scene);
         const bool blurs = scatters && scatter.ready() && detail::scatterShown(effects) &&
                            scatterFits(outputSlot, viewWidth, viewHeight);
@@ -3287,7 +3288,7 @@ struct Pipeline::Impl {
         // Any buffer serves while the field is off: the shader reads it only with a strength.
         D3D12_GPU_VIRTUAL_ADDRESS cameraField = 0;
         if (states.occlusionField) {
-            cameraField = occlusion.ready() && frame.occlusion.x > 0 && !shadeAtPoints
+            cameraField = occlusion.ready() && frame.occlusion.x > 0 && !shadeAtPoints && !occlusion.current()
                               ? occlusion.field(outputSlot)
                               : localData->GetGPUVirtualAddress();
             list.SetGraphicsRootShaderResourceView(states.occlusionField, cameraField);
@@ -3857,6 +3858,31 @@ struct Pipeline::Impl {
                                                   unsigned(pointsBegin / 4), occlude, packet.shadeOffset),
                                {.probes = atPoints.probes, .occlusion = shadeAtPoints});
         }
+        const auto drawOcclusion = [&] {
+            auto lens = detail::occlusionFrame(frame.vp, glm::vec3(frame.eyeTime), glm::vec2(frame.jitter.z, frame.jitter.w),
+                                               packet.temporal.width, packet.temporal.height, occlude,
+                                               occlusion.history(), occlusion.history(), unsigned(frame.temporal.y), reverse);
+            if (occlude.quality == OcclusionQuality::traced) {
+                lens.control.y = packet.lampMoved ? 5.f : 15.f; // The longest memory, as a stored count.
+                lens.control.z = float(occlusion.frame());
+                lens.depth.w = -frame.bounce.w; // The grid, as the camera pass finds it.
+                if (raysAtPoints)
+                    lens.eye.w = float(pointsBegin / 4);
+            }
+            const TimedPass pass(list, "Ambient occlusion");
+            occlusion.record(context, list, outputSlot, UINT(offscreen ? offscreen->cursor : cursor), depth,
+                             *surface(*raster, MOTION, offscreen).Get(),
+                             lens, occlude, localData.Get(), cloudsOnBounce);
+            list.SetDescriptorHeaps(1, heaps);
+        };
+        if (!shadeAtPoints && occlusion.ready() && occlusion.running() && occlusion.current()) {
+            drawOcclusion();
+            // Keep the new field out of earlier passes, including the depth prepass.
+            if (states.occlusionField) {
+                cameraField = occlusion.field(outputSlot);
+                list.SetGraphicsRootShaderResourceView(states.occlusionField, cameraField);
+            }
+        }
         if (points || contact || tracing)
             restore(reflecting);
         pointsDrawn = atPoints.probes;
@@ -4129,23 +4155,8 @@ struct Pipeline::Impl {
             auto& targetMirror = offscreen ? offscreen->mirror : windowReflection.mirror;
             transition(list, *targetMirror.motion.Get(), READ, DRAWING);
         }
-        if (!shadeAtPoints && occlusion.ready() && occlusion.running()) {
-            auto lens = detail::occlusionFrame(frame.vp, glm::vec3(frame.eyeTime), glm::vec2(frame.jitter.z, frame.jitter.w),
-                                               packet.temporal.width, packet.temporal.height, occlude,
-                                               occlusion.history(), occlusion.history(), unsigned(frame.temporal.y), reverse);
-            if (occlude.quality == OcclusionQuality::traced) {
-                lens.control.y = packet.lampMoved ? 5.f : 15.f; // The longest memory, as a stored count.
-                lens.control.z = float(occlusion.frame());
-                lens.depth.w = -frame.bounce.w; // The grid, as the camera pass finds it.
-                if (raysAtPoints)
-                    lens.eye.w = float(pointsBegin / 4);
-            }
-            const TimedPass pass(list, "Ambient occlusion");
-            occlusion.record(context, list, outputSlot, UINT(offscreen ? offscreen->cursor : cursor), depth,
-                             *surface(*raster, MOTION, offscreen).Get(),
-                             lens, occlude, localData.Get(), cloudsOnBounce);
-            list.SetDescriptorHeaps(1, heaps);
-        }
+        if (!shadeAtPoints && occlusion.ready() && occlusion.running() && !occlusion.current())
+            drawOcclusion();
 #ifdef ENGINE_STUDIO_BENCHMARK
         timer.mark(list, StudioTimestamps::RESOLVE_START);
 #endif

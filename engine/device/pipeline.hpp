@@ -1239,7 +1239,7 @@ class Pipeline final {
         static constexpr unsigned distantScale = 21; // Words from there to the scale of that light.
         // The word of flags in the header of bounce light, and the flag for a map of what clouds leave of the sun. The
         // transport sets it once it has that map. See shaders/cloud-shade.slang.
-        static constexpr unsigned bounceFlags = 10, bounceClouds = 16, bouncePanel = 32;
+        static constexpr unsigned bounceFlags = 10, bounceClouds = 16, bouncePanel = 32, bounceHits = 64;
         bool lampMoved = false;    // A mesh light moved in the last frames. Traced occlusion forgets faster.
         bool diffuseMasks = false;
         bool hasLocalLights() const { return (shadeOffset ? shadeOffset : lobeOffset ? lobeOffset : diffuseOffset ? diffuseOffset : patchOffset ? patchOffset : lightWords.size()) > 4; }
