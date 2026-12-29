@@ -3,6 +3,7 @@
 #include "diffuse-mesh.hpp"
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <span>
 #include <stdexcept>
@@ -42,11 +43,82 @@ inline bool disjointProbeFields(glm::vec3 previous, glm::vec3 current, unsigned 
     return glm::any(glm::greaterThanEqual(glm::abs(current - previous), glm::vec3(16, 8, 16) * spacing));
 }
 
+inline bool nearTurnPair(unsigned remaining) {
+    return (remaining > 8) != (remaining % 4 == 2);
+}
+
+// A turn normally renews two levels at a time. In a static perspective
+// view, spend the same 4096 groups on the forward half of all four.
+// Freeze the wrapped columns for this turn, even if the eye moves.
+struct ProbeColumns {
+    unsigned packed = 0;
+    unsigned rearAt = 8;
+    glm::vec3 direction{0};
+
+    static ProbeColumns begin(glm::vec3 eye, glm::vec3 forward) {
+        const auto magnitude = glm::abs(forward);
+        const bool z = magnitude.z > magnitude.x;
+        const int axis = z ? 2 : 0;
+        if (magnitude[axis] <= magnitude.y)
+            return {};
+        const bool negative = forward[axis] < 0.f;
+        unsigned columns = z ? 8192u : 4096u;
+        // Match fieldOrigin and fieldShift. Include the column nearest
+        // the eye and the next seven along the dominant horizontal axis.
+        for (unsigned level = 0; level < 4; ++level) {
+            const float q = eye[axis] / (DIFFUSE_SPACING * float(1u << level)) - (z ? .43f : .37f);
+            if (!std::isfinite(q))
+                return {};
+            const int centre = int(std::fmod(std::floor(q + .5f), 16.f));
+            columns |= (unsigned(centre - (negative ? 7 : 0)) & 15u) << (16 + 4 * level);
+        }
+        return {.packed = columns, .direction = forward};
+    }
+
+    unsigned select(unsigned remaining, glm::vec3 forward, bool moved, unsigned& firstLevel) {
+        if (!packed)
+            return 0;
+        // If the camera moves after k draws, give the rear the same k
+        // draws. Both halves now have k phases at every level.
+        const unsigned draw = 16 - remaining;
+        if (draw && draw < rearAt && (moved || forward != direction))
+            rearAt = draw;
+        if (draw < rearAt)
+            return packed;
+        if (draw < 2 * rearAt)
+            return packed ^ 0x88880000u;
+
+        // Finish in the normal whole-level order, skipping the first k
+        // visits to each pair. A second reversal cannot restart the sweep.
+        unsigned skip[]{rearAt, rearAt};
+        unsigned index = draw - 2 * rearAt;
+        for (unsigned left = 16; left; --left) {
+            const bool nearPair = nearTurnPair(left);
+            if (skip[nearPair])
+                --skip[nearPair];
+            else if (!index) {
+                firstLevel = nearPair ? 0u : 2u;
+                break;
+            } else
+                --index;
+        }
+        return 0;
+    }
+};
+
 struct ProbeLight {
     glm::vec3 direction{0};
     float total = 0, sun = 0;
     unsigned haste = 0;
     std::uint16_t turn = 0, pendingSun = 0;
+    ProbeColumns columns;
+
+    // A new blocker can miss the whole rear sweep and then wait for the
+    // ordinary stagger or another turn. Retain its bounds across a bucket
+    // boundary in the last eight draws and the first draw after the sweep.
+    bool retainMovers(unsigned update) const {
+        return columns.packed && turn <= 8 && update % 8 == 0;
+    }
 
     // Compare an upper bound on the change of the cosine term at fixed power
     // with the same quarter-of-scene threshold used for a brightness jump.
@@ -127,7 +199,7 @@ inline ProbeSchedule probeSchedule(unsigned update, unsigned settle, bool replac
     // A turn renews eight phases per level. Start near the camera, but
     // visit the other pair every fourth draw so distant walls respond too.
     if (turn) {
-        const bool nearPair = (turn > 8) != (turn % 4 == 2);
+        const bool nearPair = nearTurnPair(turn);
         return {.level = nearPair ? 0u : 2u, .levels = 2};
     }
     constexpr unsigned levels[]{0, 1, 0, 2, 0, 1, 0, 3};
@@ -144,8 +216,11 @@ inline void advanceProbeLight(ProbeLight& light, const ProbeSchedule& schedule, 
         light.pendingSun = std::uint16_t(light.pendingSun - std::min<unsigned>(light.pendingSun, schedule.passes));
     if (schedule.levels == 2)
         --light.turn;
-    else if (restarted)
-        light.turn = 0;
+    else {
+        light.columns = {};
+        if (restarted)
+            light.turn = 0;
+    }
 }
 
 // Relocate one complete, internally built mesh from the previous packing.

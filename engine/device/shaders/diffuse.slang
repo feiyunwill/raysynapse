@@ -165,7 +165,7 @@ float3 meshIrradiance(uint base,uint self,float3 p,float3 n,uint emitter,uint co
 [numthreads(64,1,1)]
 void snapshotField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     uint base=uint(-frame.bounce.w);
-    uint src=diffuseData[base+27u]+fieldStride*(diffuseData[base+1u]+group.x);
+    uint src=diffuseData[base+27u]+fieldStride*(fieldUpdateIndex(base,group.x));
     uint dst=fieldSnapshot(base)+fieldSnapshotStride*group.x;
     if(fieldReuseHits(base)) {
         // Leave the 256 plane words available for hit records. Ignore any
@@ -268,7 +268,7 @@ bool fieldMeets(uint base,uint movers,float3 p,float3 d) {
 [numthreads(fieldRays,1,1)]
 void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     uint base=uint(-frame.bounce.w);
-    uint index=diffuseData[base+1u]+group.x,level=index/fieldProbes;
+    uint index=fieldUpdateIndex(base,group.x),level=index/fieldProbes;
     int3 wrapped=int3(int(index&15u),int((index>>8u)&7u),int((index>>4u)&15u));
     int3 origin=fieldOrigin(base,level);
     int3 cell=origin+((wrapped-origin)&(fieldSize-1));

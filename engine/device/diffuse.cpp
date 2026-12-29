@@ -571,7 +571,7 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
             // A retry can add to this sweep, but must not rotate away the last
             // submitted bounds twice or use an unsubmitted pose for a matched ray.
             const bool retry = std::exchange(moversPending, true);
-            if (!retry) {
+            if (!retry && !probeView.light.retainMovers(fieldUpdate)) {
                 for (auto& m : fieldMovers) {
                     ++m.age;
                     if (fieldUpdate % 8 == 0)
@@ -637,8 +637,19 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
             put(words, info + 36 + 8 * k, to + .02f, 0);
             ++words[info + 31];
         }
-        const auto schedule = detail::probeSchedule(fieldUpdate, settle, replace, next.light.haste != 0,
-                                                    probeView.refill, next.light.turn);
+        auto schedule = detail::probeSchedule(fieldUpdate, settle, replace, next.light.haste != 0,
+                                              probeView.refill, next.light.turn);
+        if (leads && schedule.levels == 2) {
+            auto& light = next.light;
+            if (light.turn == 16) {
+                const bool posed = chosen(count - 1).draw >= scene.deform.firstDraw;
+                const bool split = fieldMovers.empty() && !posed && !packet.hostCut && !packet.camera.orthographic();
+                light.columns = split ? detail::ProbeColumns::begin(next.eye, packet.camera.forward) : detail::ProbeColumns{};
+            }
+            // Bits 12 and 13 select X or Z. Bits 16..31 hold a start column per level.
+            const bool moved = probeView.eye != next.eye || probeView.target != next.target;
+            words[start + packet.bounceFlags] |= light.columns.select(light.turn, packet.camera.forward, moved, schedule.level);
+        }
         if (leads)
             detail::advanceProbeLight(next.light, schedule, settle || replace);
         // Bits 8–11 count potentially stale directions after this draw.

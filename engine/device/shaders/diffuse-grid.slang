@@ -130,6 +130,16 @@ uint fieldSlot(uint base,uint level,int3 cell) {
 // words a probe reads from another probe. Shape follows the offset here.
 static const uint fieldSnapshotStride=268u;
 uint fieldSnapshot(uint base) { return GRID[GRID[base+23u]+28u]; }
+// During a turn each level contributes eight columns. The other eight
+// are renewed on the other half of the sweep.
+uint fieldUpdateIndex(uint base,uint group) {
+    uint flags=GRID[base+10u],axis=(flags>>12u)&3u;
+    if(axis==0u) return GRID[base+1u]+group;
+    uint level=group>>10u,first=(flags>>(16u+4u*level))&15u;
+    uint part=(first+(group&7u))&15u,side=(group>>3u)&15u;
+    uint x=axis==1u?part:side,z=axis==1u?side:part;
+    return fieldProbes*level+((group&896u)<<1u)+16u*z+x;
+}
 bool fieldReuseHits(uint base) { return (GRID[base+10u]&64u)!=0u; }
 // Never interpret a plain snapshot of planes as mesh offsets. The step
 // uses only the low 30 bits. The snapshot writes the marker before capture.
@@ -409,6 +419,8 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
         uint start=updating?fieldSnapshot(base):GRID[base+27u];
         uint stride=updating?fieldSnapshotStride:fieldStride;
         if(updating) shapeWord=fieldSnapshotStride-1u;
+        uint flags=GRID[base+10u],axis=(flags>>12u)&3u;
+        uint column=(flags>>(16u+4u*level))&15u;
 #endif
         // Beside a ball the lifted point can lie inside it, where few probes see it. Then look once more
         // from straight above the surface. Both looks share one mean, so neither leaves an edge.
@@ -417,7 +429,15 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
                 int3 o=int3(int(k&1u),int((k>>1u)&1u),int(k>>2u)),cell=lo+o;
                 // A new probe waits until it has looked everywhere once.
 #ifdef DIFFUSE_FIELD
-                uint slot=start+stride*(fieldIndex(level,cell)-(updating?first:0u));
+                uint slot;
+                if(axis==0u) slot=start+stride*(fieldIndex(level,cell)-(updating?first:0u));
+                else {
+                    uint3 c=uint3(cell)&uint3(15u,7u,15u);
+                    uint part=((axis==1u?c.x:c.z)-column)&15u,side=axis==1u?c.z:c.x;
+                    uint rank=level*1024u+c.y*128u+side*8u+part;
+                    slot=part<8u?fieldSnapshot(base)+fieldSnapshotStride*rank:fieldSlot(base,level,cell);
+                    shapeWord=part<8u?fieldSnapshotStride-1u:526u;
+                }
 #else
                 uint slot=fieldSlot(base,level,cell);
 #endif

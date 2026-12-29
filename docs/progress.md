@@ -92,6 +92,24 @@ All 14 receiver counts match the earlier verdict on both backends. Main at `77e0
 
 All eight body misses match main at `9c4f4c49`. Pixels over three codes on Windows and WebGPU were 10/12 at rest, 8/7 sharp, 32/40 moving, 35/40 on CPU, 1/1 for star-CPU and 12/9 for lit-fine. Lit-star reached 0.22% against 0.16% for detail levels, both peaking at 5.8. Rising baked light had nine affected blocks against six for the sun. The limit allows two more.
 
+## Refresh the view ahead after a sun turn
+
+29 December 2026 · P4.1 · [Replay](../examples/sponza-gi/README.md#replay-a-light-change) · [Previous schedule](#refresh-probes-after-a-sun-turn) · [Snapshot](#give-every-probe-the-same-previous-light)
+
+The stone above the [Sponza](../examples/sponza-gi/CREDITS.md) arch kept the previous sun colour. After eight draws the two farther probe levels had refreshed just two of eight direction sets. [Production DDGI](https://jcgt.org/published/0010/02/01/paper-lowres.pdf) describes the cost of retaining old light. [Godot](https://github.com/godotengine/godot/blob/4.5-stable/servers/rendering/renderer_rd/shaders/environment/sdfgi_integrate.glsl#L178-L187) staggers directions and [EA](https://advances.realtimerendering.com/s2024/content/EA-GIBS2/Apers_Advances-s2024_Shipping-Dynamic-GI.pdf#page=18) prioritises probes under a ray budget.
+
+Use the same 4,096 groups of 32 directions and the same 4,390,912 bytes of snapshot storage. For a stationary perspective view, visit the forward half of every level for eight leading draws, then the opposite half for eight. Both passes use the same wrapped columns. Neighbours in the selected half read the snapshot. Other neighbours read unchanged slots. Vertical views, cuts, posed and moving geometry at the start keep whole levels.
+
+Giving the rear eight draws right after a reversal flattened the blue folds for four frames. If the camera moves during the first half, match the number of forward draws with rear draws before returning to whole levels. A six-step camera reversal and a 3.2 m walk then tracked the earlier timing of the light. The independent review found a brief darker patch on the right pillar at tick 259. No lasting seam. On the fixed view a short dip on the cloth came earlier. A new blocker needs its swept bounds until its probes run. Keep them through the last eight draws and the next submission. The CPU check covered 524,288 camera sequences and 130,560 mover schedules. Only four mover bounds can be sent. A new coarse cell after draw eight can still need 71 more draws to mature.
+
+Compared with `8981f8e7` on RTX 4090, D3D12 software probes, 960 × 540. The sun turns at tick 258. At 265 mean absolute RGB error against the earlier tick 353 fell from 2.95 to 0.43 and 2.83 to 0.42 looking the other way. Peaks fell from 46 to 11 and 56 to 9. With temporal antialiasing error fell from 4.46 to 2.80, with traced contact from 4.26 to 2.77. These are 8-bit recovery errors. A settled frame cannot establish correct brightness. Off and earlier frames matched exactly, as did five other stills.
+
+In a 768 × 432 room with no local lights, draw eight error fell from 9.90 to 6.81 and 14.56 to 9.36 across two headings. D3D12 and Chromium WebGPU differed by at most one code. The unmodified room controls matched their earlier output.
+
+On the same route with temporal antialiasing and filtered normals, alternate three runs per build after 96 warmup frames. The first 48-sample runs showed a 6.6% higher steady p95 with traced contact, beyond the 5% limit. Reversing the order with 144 samples per run gave 6.70 to 6.57 ms. For probes alone p95 went from 5.32 to 5.36 ms. With contact, steady medians were 5.25 and 5.29 ms and turn medians were 6.09 and 6.11 ms. Treat the cost as similar. First draw still took about 78 ms. These are serialized GPU totals before readback, without CPU work or presentation. A private timing program linked against an old header failed before rendering. Recompiling the caller against the matching engine cleared it.
+
+An offline test on 1,538 held-out pairs of probe updates reduced relative angular RGB error from 0.606% for conventional packing to 0.568%. The temporal 99th percentile went from 0.0702 to 0.0707. No neural pass ships. Check a moving blocker entering late in a turn, live frame pacing, newly exposed coarse cells and an independent physical reference before broader qualification.
+
 ## Reuse first hits while starting probes
 
 29 December 2026 · P4.1 · [Replay](../examples/sponza-gi/README.md#replay-a-light-change) · [Earlier field snapshot](#give-every-probe-the-same-previous-light) · [First contact](#keep-contact-on-the-first-frame)

@@ -14,7 +14,7 @@ Run the [light room](../examples/light-room/README.md#run), turn bloom off with 
 
 *Windows player at 1920 × 1080, High, experimental shared visibility. The panel is the only light. Bloom is off.*
 
-[Replay a sun turn in Intel Sponza](../examples/sponza-gi/README.md#replay-a-light-change). A sharp turn refreshes two levels for 16 draws. [Check flicker at rest](../examples/sponza-gi/README.md#check-a-stationary-camera).
+[Replay a sun turn in Intel Sponza](../examples/sponza-gi/README.md#replay-a-light-change). A sharp turn refreshes half the field for 16 draws. A still camera can refresh the view ahead first. [Check flicker at rest](../examples/sponza-gi/README.md#check-a-stationary-camera).
 
 ### In your own loop
 

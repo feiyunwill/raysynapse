@@ -458,6 +458,83 @@ void probeSolidity() {
     }
 }
 
+void probeColumns() {
+    using namespace engine::gpu::detail;
+    const glm::vec3 eye{-11.5f, 1.5f, 21.f};
+    require(!ProbeColumns::begin(eye, {0, 1, 0}).packed, "A vertical view keeps whole levels");
+    for (const int axis : {0, 2}) {
+        for (const float sign : {-1.f, 1.f}) {
+            glm::vec3 forward(0);
+            forward[axis] = sign;
+            for (unsigned flip = 1; flip <= 8; ++flip) {
+                ProbeLight light;
+                light.turn = 16;
+                light.columns = ProbeColumns::begin(eye, forward);
+                unsigned visits[4][16]{};
+                for (unsigned draw = 0; draw < 16; ++draw) {
+                    auto schedule = probeSchedule(draw, 0, false, false, 0, light.turn);
+                    const bool moved = axis == 2 && draw == flip;
+                    const auto facing = axis == 0 && draw == flip ? -forward : forward;
+                    const auto flags = light.columns.select(light.turn, facing, moved, schedule.level);
+                    advanceProbeLight(light, schedule, false);
+                    if (draw >= 2 * flip) {
+                        require(!flags && (schedule.level == 0 || schedule.level == 2), "Resume whole pairs after motion");
+                        for (unsigned level : {schedule.level, schedule.level + 1})
+                            for (auto& visitsHere : visits[level])
+                                ++visitsHere;
+                        continue;
+                    }
+                    require(((flags >> 12) & 3) == (axis == 0 ? 1u : 2u), "Freeze the split axis across a reversal");
+                    const bool rear = draw >= flip;
+                    for (unsigned level = 0; level < 4; ++level) {
+                        const unsigned first = (flags >> (16 + 4 * level)) & 15;
+                        const float q = eye[axis] / (DIFFUSE_SPACING * float(1u << level)) - (axis == 0 ? .37f : .43f);
+                        const unsigned centre = unsigned(int(std::floor(q + .5f)));
+                        for (unsigned i = 0; i < 8; ++i) {
+                            const unsigned column = (first + i) & 15;
+                            ++visits[level][column];
+                            const unsigned ahead = sign > 0 ? column - centre : centre - column;
+                            require(((ahead & 15) >= 8) == rear, "Select the same eight wrapped columns at every level");
+                        }
+                    }
+                }
+                for (const auto& level : visits)
+                    for (const unsigned count : level)
+                        require(count == 8, "Each column must receive a complete sweep, even across a rapid double turn");
+                require(light.retainMovers(16), "A mover can still be waiting on the first ordinary draw");
+                advanceProbeLight(light, probeSchedule(16, 0, false, false, 0), false);
+                require(!light.retainMovers(24), "Resume normal mover expiry after the sweep");
+            }
+        }
+    }
+}
+
+// A blocker first moves on draw 9, just after the front sweep. If a
+// second turn starts on draw 24, level 3 next sees it on draw 26.
+// Neither a bucket rollover nor the age cutoff may erase it before then.
+void probeTurnMover() {
+    using namespace engine::gpu::detail;
+    ProbeLight light;
+    light.turn = 16;
+    light.columns = ProbeColumns::begin(glm::vec3(0), {1, 0, 0});
+    unsigned age = 0, rotations = 0;
+    for (unsigned draw = 0; draw < 26; ++draw) {
+        if (draw > 8 && !light.retainMovers(draw)) {
+            ++age;
+            rotations += draw % 8 == 0;
+        }
+        if (draw == 23)
+            light.turn = 16; // The retained mover keeps this turn on whole levels.
+        const auto schedule = probeSchedule(draw, 0, false, false, 0, light.turn);
+        if (draw >= 16) {
+            require(!light.turn || !light.columns.packed, "A new turn has no stale column flags");
+            require((schedule.level + schedule.levels > 3) == (draw == 25), "The distant probe waits for its next visit");
+        }
+        advanceProbeLight(light, schedule, false);
+    }
+    require(age <= 16 && rotations < 2, "Keep the mover in the transmitted bounds until the distant update");
+}
+
 void probeSunTurn() {
     using namespace engine::gpu::detail;
     static_assert(probeSnapshotBytes(4096) == 4390912);
@@ -474,7 +551,7 @@ void probeSunTurn() {
     for (unsigned i = 0; i < 16; ++i) {
         const auto work = probeSchedule(i, 0, false, false, 0, next.turn);
         require(work.levels == 2 && work.passes == 1 && (work.level == 0 || work.level == 2),
-                "A turn snapshots two adjacent levels");
+                "A turn reserves exactly two levels of snapshot space");
         ++visits[work.level];
         ++visits[work.level + 1];
         if (i == 7)
@@ -3511,6 +3588,8 @@ int main() try {
     mirroredViews();
     probeFieldCuts();
     probeSolidity();
+    probeColumns();
+    probeTurnMover();
     probeSunTurn();
     diffuseTextureMips();
     diffuseReservations();
