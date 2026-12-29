@@ -53,6 +53,53 @@ Repeat the aisle command with a fresh directory and `--texture-mips`. This opts 
 
 Repeat the reverse view with `--taa` and a fresh output directory. This uses the renderer's native-resolution jitter and history. Add `--filter-normals` to sample normal detail over the pixel footprint. Try both together by appending `--taa --filter-normals`. The same switches apply to every image in a run. Look at `sampling` for the active technique in each mode. The settled native view can report `supersampled`. The [still review](../../docs/progress.md#inspect-sponza-curtain-detail) keeps these results separate from the single-frame GI measurements.
 
+## Compare nearby reflections
+
+Use this view across the aisle to see reflected light on the stone and in the curtain folds. Run the same command with the previous player and a different output directory.
+
+```powershell
+& $player "$d/sponza.pack" "$d/across" --eye 3.3 1.9 -1.3 --target -4.2 2.4 2 --sun -0.09 1 0.27 --ambient 2.4 --energy 32 --width 1280 --height 720 --warmup 96 --texture-mips --filter-normals --contact --taa --timings 3
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/across"
+```
+
+Keep the exposure fixed. Check `off.png` for identical pixels, then inspect the shaded pillars and the statue through the rear arch in both GI modes. The [range test](../../docs/progress.md#estimate-the-distance-to-reflected-light) also measures the reverse view and reports where the estimate is too dark. To check the bulbs separately, add `--lamps` in a new directory. That run reports limited coverage.
+
+## Check the shade under a ledge
+
+Repeat the reverse view with `--taa --filter-normals --timings 48` on a timestamp build. Keep the same warmup, exposure and texture settings. Compare `probes.png` and `contact.png` with the same modes on the earlier build. Inspect the stone below the upper arches, the upper right curtain and the partially lit floor. A ledge should darken the wall beneath it without dimming the entire arcade. Check `off.png` separately. See the [measurements and remaining leaks](../../docs/progress.md#check-the-sky-from-the-wall).
+
+## Look under the arcade
+
+With the same pack and player, point the camera along the side aisle.
+
+```powershell
+& $player "$d/sponza.pack" "$d/arcade" --eye -1.85 1.68 4.4 --target 6.9 3.9 3.75 --sun 0.37 1 -0.15 --ambient 2.7 --energy 36 --width 1280 --height 720 --fov 58.512001 --warmup 96 --texture-mips --filter-normals
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/arcade"
+```
+
+Compare `off.png` and `probes.png` at the same exposure. Look for bounced light on the brick and stone beneath the ceiling. Small openings should still admit sky. The check confirms the run and its settings. It cannot tell whether a bright area comes from sky or a reflection. For that distinction see the [linear measurements](../../docs/progress.md#catch-a-ceiling-between-samples).
+
+### Check reflections at the curtain
+
+In the same `arcade/probes.png`, look at the stone arch immediately right of the hanging fabric, near pixel (560, 150) from the top left. The wall should stay in shade even where the nearby floor sees sunlight. Also inspect the folds at (269, 648). A bright patch on the fabric can reveal light coming from beyond the curtain. Keep the camera, frame count and filtering fixed for the [comparison](../../docs/progress.md#keep-reflections-behind-folds).
+
+### Look across the folds
+
+Inspect the red fabric in the upper left of `arcade/probes.png`. Compare its dark recesses with the folds on the other side of the aisle. Those reflect sunlight from the floor. Keep the same settings for each off and on pair.
+
+```powershell
+& $player "$d/sponza.pack" "$d/opposite" --eye 6.85 1.6 -4.1 --target -0.6 2.05 0.4 --sun -0.12 1 0.20 --ambient 2.1 --energy 29 --width 1280 --height 720 --fov 58.512001 --warmup 96 --texture-mips --filter-normals --contact
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/opposite"
+```
+
+Open `opposite/probes.png` and `opposite/contact.png`. Inspect the creases in the center and the stone above them. Check for [lost detail, light leaks and dark seams](../../docs/progress.md#light-both-sides-of-a-sheet). Use a fresh directory for each run.
+
+### Check the vault
+
+Use the same `opposite` run. Compare the stone near (578, 104) above the red drape and (368, 8) at the top of the frame. The ceiling blocks the sky, but reflected light should still reveal the stone. The wall at (908, 14) still gets excess light from the floor. See [measurements and remaining defects](../../docs/progress.md#check-a-skylight-from-the-surface).
+
+Confirm `lightPoints.probes` is true for `probes.png` in `report.json`. If a shader is missing, rebuild the example and copy its complete `shaders` directory beside the new player. Keep `off.png` as the control.
+
 ## Replay a light change
 
 From the same directory as the still test, run
@@ -63,6 +110,8 @@ node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/walk"
 ```
 
 Each mode starts cold after the still. The camera walks forward and back over two probe cells. The sun goes out on tick 161 and returns on 193. The camera cuts on 225. The sun turns at constant power on 258. Near vertical it turns sideways. Elsewhere it swaps sides at the same elevation. Keep the default single sample to isolate GI. Repeat with `--taa --filter-normals --contact` in a fresh directory to check history and contact shadows.
+
+In the second run, compare `contact-194.png` and `contact-197.png` with `contact-224.png`. Inspect the 8 × 8 pixels starting at (520, 64) from the top left. The arch should brighten as the sun returns, without briefly getting darker than the surrounding stone. Compare the same frames for probes and off. This checks [how quickly light returns](../../docs/progress.md#renew-a-reflection-after-sunrise). A held frame cannot tell you if the final brightness is right.
 
 The route runs for 354 ticks at a fixed 30 Hz simulation step and saves 34 PNGs per mode. Stay within 2,073,600 pixels. For a short walk, move `--target` farther away. The checker compares matching poses and light settings. For example, `265vs353` measures the eighth frame after the turn against a later frame. These differences measure recovery. With `--timings` each entry of `routeGpuMs` gives serialized lighting and total GPU milliseconds for one tick before any screenshot readback. This excludes capture cost and does not measure live frame pacing.
 

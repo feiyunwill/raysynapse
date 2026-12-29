@@ -67,7 +67,9 @@ uint meshIntersection(uint root,float3 o,float3 v,float leave,inout float distan
     return node<stop?65534u:closest;
 }
 
-uint firstSurface(uint base,uint self,float3 p,float3 d,inout float distance,bool anyHit=false) {
+// A light point can stop sooner. On exhaustion return the reserved
+// incomplete result even if the walk has found a hit so far.
+uint firstSurface(uint base,uint self,float3 p,float3 d,inout float distance,bool anyHit=false,uint cap=1024u) {
     if(!(distance>.0001)) return miss;
 #ifdef DIFFUSE_QUERY
     RayDesc ray={p,.0001,d,distance};
@@ -84,7 +86,7 @@ uint firstSurface(uint base,uint self,float3 p,float3 d,inout float distance,boo
     float3 worldInv=inverseDirection(d);
     uint top=GRID[base+9u],end=GRID[base+4u];
     uint visits=0u;
-    uint budget=(GRID[base+10u]&4u)!=0u?1024u:256u;
+    uint budget=min(cap,(GRID[base+10u]&4u)!=0u?1024u:256u);
     [loop] while(top<end && visits<budget) {
         ++visits;
         uint next=GRID[top+3u],leaf=GRID[top+7u];
@@ -154,12 +156,12 @@ bool fieldInstance(uint base,uint id,float3 p,float3 d,inout float distance,inou
     if(tri!=0u) {
         hit=id;
         normal=normalize(b.world(cross(gridRGB(tri+3u),gridRGB(tri+6u))));
-        back=dot(normal,d)>0.;
+        back=fieldBack(GRID[at+26u],d,normal);
     }
     return true;
 }
-// The closest surface with its outward normal. Back is set when the ray meets a surface from
-// behind, or starts inside a closed box.
+// A back hit starts inside a box or meets a one-sided triangle from behind.
+// On a two-sided triangle the normal faces the ray origin.
 uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 normal,out bool back) {
     normal=-d;
     back=false;
@@ -202,11 +204,11 @@ uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 norm
                 float3 v=fieldVertices[4u*index.z].xyz-a;
                 // Match diffuseCorners on mirrored draws, then apply the inverse transpose.
                 float3 face=gridBound(at+28u).world(cross(u,v));
-                if(GRID[at+26u]!=0u) face=-face;
+                if((GRID[at+26u]&1u)!=0u) face=-face;
                 float area=dot(face,face);
                 if(area>0. && isfinite(area)) {
                     normal=face*rsqrt(area);
-                    back=dot(normal,d)>0.;
+                    back=fieldBack(GRID[at+26u],d,normal);
                     distance=limit;
                     return winner;
                 }

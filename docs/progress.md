@@ -2,6 +2,33 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Release alpha 13
+
+29 December 2026 · Adoption P0.1 · [v0.1.0-alpha.13](https://github.com/georgevibing/raysynapse/releases/tag/v0.1.0-alpha.13) · [Release checklist](releases.md#maintain-a-release)
+
+| Check on the release commit `d7ee618` | Result |
+| --- | --- |
+| CI on the branch and on the tag | Pass on both. The parked check on Linux without a graphics card failed on the branch, was skipped on the tag and does not count |
+| The unpacked source archive on Windows: the portable suite | 114 of 115 tests pass. The held mouse of the input window test had no window in front on this PC. An earlier build failed the same way there, and input has not changed since alpha 12 |
+| `packaging/candidate.mjs` on Windows | All 19 steps pass, vcpkg and Conan, with the modules and the device. The first draw reached an RTX 4090 |
+| The packaged viewer in Chromium on the RTX 4090, and without WebGPU | Opens a model. Explains itself before the download |
+| The npm file: installed, compiled and bundled | Pass |
+| The TypeScript example with that file in Chromium | Plays without an error |
+| The site | Built and tested by CI |
+| The six published files, downloaded again | The same to the byte as the tested ones. npm serves the same file as `latest` |
+
+**The first candidate did not build all of kit-check with MSVC.** The check for refused graphics memory named two fields of `gpu::Config` in the wrong order. The next commit repairs that one file. The SDK, web and npm files came out the same to the byte, so their checks above ran once, on the first candidate `038f176`. The source archive differs in that file and in the commit it names, and the vcpkg archive only in the commit. The whole of kit-check then built. A first run of the repaired program stopped at its time limit in the thirteenth scene, so it has no verdict yet. A full run follows.
+
+**Kit-check on an RTX 4090**, on Direct3D 12 with the debug layer and in Chromium: `--scroll`, `--receiver`, `--clusters`, `--cluster-layer`, `--indirect` and `--dense-light` have the results of [sun tiles on High](#sun-tiles-on-high) and no new miss. Neither backend reported a validation message.
+
+**Not tried.** The other kit-check modes on this commit, Safari, another graphics card, phones and real gamepads.
+
+## Pack browser shaders tighter
+
+29 December 2026. The District download passed its limit of 10 MiB on `main` at `8f0f9a47`. The live copy had 39 KB left. The sun tiles add 6.5 KB to each of its five shaders with shadow pages, 32 KB in all, and the sky test at the surface adds 3 KB to a shader with probes. The limit stays.
+
+The build step that drops the indents of a browser shader now drops the spaces beside brackets, commas and colons too. Over 490 programs, those of kit check and of the live District, this saves 5.6% of the text. Each keeps every word in its order, and Chromium accepts all of them on a GeForce RTX 4090. In the District that is about 130 KB. `node --test tools/plain-loops.test.mjs` covers the step.
+
 ## Sun tiles on High
 
 28 December 2026 · [Sun shadows](sun-shadows.md) · [How the cache works](engineering/how-it-works.md#sun-shadows)
@@ -64,6 +91,212 @@ Before the High selection change, all ten rows passed their existing checks. Dir
 All 14 receiver counts match the earlier verdict on both backends. Main at `77e01caa` carries the same receiver, checker and shadow page code as the alpha.12 capture. All 3,182 Windows receiver images matched that archive byte for byte.
 
 All eight body misses match main at `9c4f4c49`. Pixels over three codes on Windows and WebGPU were 10/12 at rest, 8/7 sharp, 32/40 moving, 35/40 on CPU, 1/1 for star-CPU and 12/9 for lit-fine. Lit-star reached 0.22% against 0.16% for detail levels, both peaking at 5.8. Rising baked light had nine affected blocks against six for the sun. The limit allows two more.
+
+## Renew a reflection after sunrise
+
+29 December 2026 · P4.1 · [Replay the walk](../examples/sponza-gi/README.md#replay-a-light-change) · [Earlier visibility test](#check-a-skylight-from-the-surface)
+
+When the sun returned in [Intel Sponza](../examples/sponza-gi/CREDITS.md), a shaded arch stayed too dark for four ticks. Disabling the check along the mean reflected direction recovered the arch but lost the improvement on the right wall. [Majercik et al.](https://jcgt.org/published/0010/02/01/paper-lowres.pdf) adapt probe hysteresis to lighting changes. [Kajiya](https://github.com/EmbarkStudios/kajiya/blob/main/docs/gi-overview.md) checks old lighting against new samples. [Epic](https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-global-illumination-and-reflections-in-unreal-engine) explains the cost of faster updates. Here the existing update already visits every level. Count full passes after a large rise in both sunlight and total power. Wait for a majority of the eight angular phases before using the direction again. Fade the depth check back in through pass eight. This adds no rays, passes or buffers. Older bounces can still lag.
+
+On the 960 × 540 walk with TAA, filtered normals, mips and contact, compare display luma against tick 224 in the 8 × 8 patch at (520, 64). Over ticks 193–224 the mean absolute difference fell from 4.30 to 3.54 codes for probes and 4.22 to 3.44 for contact against `db16f561`. Peak extra error relative to `123cabc1` fell from 5.56 to 0.25 and 5.63 to 0.42 respectively, below the two-code limit. These are recovery measurements. All 21 settled linear planes at seven cameras matched `db16f561`.
+
+Independent review of every tick from 192 through 257 found no new visible pulse. The six other patches gained less than .004 codes of error each. Elsewhere two isolated pixels got worse briefly. The worst additional error over any other 8 × 8 window outside the arch region was .54 codes rounded up. All off frames, the cut through tick 257 and the other standard samples outside the recovery interval were unchanged. The extra capture changed only the readback list. Its report needed a stray leading comma removed from each route array before parsing. All nine overlapping ticks matched the normal player exactly.
+
+GeForce RTX 4090, Direct3D 12, 1920 × 1080, software traversal, three alternating pairs with 96 warmup frames and 48 serialized GPU intervals each. Median total GPU time went from 4.02 to 4.01 ms off, 5.83 to 5.81 with probes and 7.97 to 7.93 with contact. Both GI medians stayed within 5%. Probe p95 went from 7.32 to 7.09 ms but p99 rose from 7.67 to 7.95. Contact p95 went from 10.25 to 10.02 ms and p99 from 10.81 to 10.34. No speedup established. Probe storage remained 64,694,784 bytes. These intervals exclude presentation and startup.
+
+All 14 room captures per API matched the previous build. Inline queries ran in the native room. Chromium WebGPU used the software tree on the same GPU. Front, doorway and yard comparisons against per-pixel evaluation passed with one and four samples. The large atrium still fell back to software when requesting DXR. At the banner edge (608, 93), tick 195 brightened by 43 luma codes off, 169 with probes and 170 with contact. This is a step at the edge, with only a three-code reversal on the next contact frame. The off control includes ambient light and TAA. Check foreground coverage before attributing the difference to transport. Browser motion in Sponza and live pacing remain open.
+
+## Check a skylight from the surface
+
+29 December 2026 · P4.1 · [Replay](../examples/sponza-gi/README.md#check-the-vault) · [Earlier review](#light-both-sides-of-a-sheet)
+
+In [Intel Sponza](../examples/sponza-gi/CREDITS.md), a probe saw both a wall and the sunlit floor. A ray from the wall toward the floor hit a curtain bracket 13 cm away. At two other sites a ceiling blocked the sky. No change in the weight of the visible probe could tell those paths apart. [GI-1.0](https://gpuopen.com/download/GPUOpen2022_GI1_0.pdf) describes the loss of local structure near blockers. [Assassin’s Creed Shadows](https://advances.realtimerendering.com/s2025/content/Advances%202025%20-%20Raytracing%20the%20world%20of%20Assassin%27s%20Creed%20Shadows.pdf#page=103) relates hit distance to probe spacing. [Kajiya](https://github.com/EmbarkStudios/kajiya/blob/main/docs/gi-overview.md) uses short rays for local visibility. [Epic](https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-performance-guide-for-unreal-engine) describes the resolution tradeoff for the final gather.
+
+Tracing both mean directions cost about 13% in a first 1080p check. Camera depth alone missed an off-screen ceiling. Combining both tests for sky and checking depth for reflections cost 5.7% across three pairs, above the 5% limit. The [light point pass](../engine/device/shaders/light-points.slang) now reserves a software ray for grazing sky on the two coarser grids, at most half a blended cell and 192 tree nodes. It keeps at least an eighth of that sky and leaves broad openings alone. Reflected light uses eight or fewer depth samples. [Limits and deployment](../engine/device/README.md#lighting-and-quality).
+
+Against `123cabc1`, mean absolute error in linear incident light fell from .06785 to .04885 on four selected stone patches. The largest gains were above the red and blue drapes. At (908, 14), light still reached .03184 against .00888 in the full-mesh reference. Across seven views and 313 patches, excluding direct sunlight on the primary surface, error fell 0.86%. The independent daylight view barely changed. On the separate 306 upper curtain samples error fell from .00461 to .00393. These local path comparisons use geometric normals. They do not measure error across the whole screen.
+
+On a GeForce RTX 4090, D3D12 software probes, 1920 × 1080, 96 warm frames and 48 serialized GPU intervals per mode, three alternating pairs, median frame time went from 3.99 to 4.02 ms off, 5.69 to 5.83 ms with probes, and 7.77 to 7.91 ms with traced contact. Both GI medians stayed within 5%. Their p95 times fell from 7.29 to 7.02 ms and 10.01 to 9.66 ms. Contact p99 rose from 10.35 to 10.83 ms. Diffuse storage stayed at 64,694,784 bytes. This measures GPU work, excluding startup and presentation. Sponza requested DXR in one extra view and fell back to software.
+
+The [room](../examples/kit-check/indirect-images.mjs) retained all 14 earlier images on each API, including the closed sky and repeat checks. D3D12 used inline queries when requested. Chromium WebGPU used software traversal on the same GPU. Front, doorway and yard comparisons against per-pixel evaluation passed with one and four samples. The WebGPU harness waited for pipelines to finish compiling and recorded the matching point shader at each sample count. Compare settled images only.
+
+Keep the feature opt-in. The 34 walk samples with GI off were byte-identical. Independent review found darker stone under the right arcade and slower local recovery after the sun came back. A second capture saved every tick from 192 through 257, changing only the readback list. At (520, 64) in the 960 × 540 walk, the 8 × 8 contact patch was 5.6 display luma codes farther from its own settled frame at tick 194. The extra deficit exceeded two codes at ticks 194–197 only. The darker right wall at (731, 381) was closer to the path estimate. Both patches were in shade. The full-mesh comparison omits the temporal filter and glossy response. A moving foreground can hide a reflection, and a single ray cannot measure an entire opening. Next check the secondary light at each update after the sun returns and try a moving character against both depth layers.
+
+## Light both sides of a sheet
+
+29 December 2026 · P4.1 · [Replay both views](../examples/sponza-gi/README.md#look-across-the-folds) · [Earlier visibility test](#keep-reflections-behind-folds)
+
+A ray into the back of a curtain counted as an exit from a solid. In [Intel Sponza](../examples/sponza-gi/CREDITS.md), two probes moved over half a metre through fabric. At their starting positions a separate full-mesh trace saw 84 and 76 back faces out of 256 directions. Both counts fell to zero when it respected the second side. Keep the relocation rule for solids. Reverse the normal on the second side of an opaque sheet, after correcting for mirroring. The CPU includes the flag in the field hash before either traversal. This reuses the draw record and existing rays.
+
+[Scaling DDGI](https://jcgt.org/published/0010/02/01/paper-lowres.pdf#page=15) and [RTXGI](https://github.com/NVIDIAGameWorks/RTXGI-DDGI/blob/main/rtxgi-sdk/shaders/ddgi/ProbeRelocationCS.hlsl) infer containment from back hits. Distinguish the [authored second side](https://github.com/KhronosGroup/glTF/blob/main/specification/2.0/Specification.adoc#double-sided) first. Check the four sampled planes at the true receiver as well as the offset position. Only blockers contribute to the distance estimate. Light points also approximate [Chiang et al.](https://media.disneyanimation.com/technology/publications/2019/TamingtheShadowTerminator.pdf#page=2) with the ratio of reflected irradiance at the two normals. This approximation can miss detail from a broad source.
+
+Counting a blocked probe as a dark sample erased the light on a ceiling. At 60 stable sites the reference predicted about 40 levels out of 255 and the old image showed 67. Reject the version that gave zero. A blocker may reduce borrowed light, but only a real sample can replace the fallback. Preserve finer evidence at a grid boundary and the usual fallback on the last grid. Run `ctest -R light-shape` in a test build for the two-sided, grazing, blocked, sparse and horizon controls.
+
+Against `4dad9166`, the D3D12 software probe path on an RTX 4090 reduced mean absolute error in linear incident light by 6.25% on 143 patches from five cameras and 11.34% on 88 patches from an independent sixth camera. Across all 231 the reduction was 9.16% for sky plus reflected light and 10.83% for reflected light alone. Keep the 306 upper curtain sites separate. Their mean error fell from .049806 to .004610 without a fivefold boundary, and error on 61 nearby arch patches fell 40.8%. These compare a meter after 96 warmup frames to full-mesh path traces. They exclude direct sun on the receiver, albedo and display mapping.
+
+The sixth camera still loses reflected sunlight on some bright folds. Fifteen of its patches added more than .005 absolute error. Its 24 stone patches worsened from .02046 to .02212. The gain on that camera drops to 1.88% in a sensitivity test with mapped normals. Inspect the upper arch at (906, 12), about 14 RGB8 luma codes brighter than before, and the cloth at (583, 7). In a separate lower fold the new estimate .0067 still exceeds the reference .0007. The daylight ceiling retained the earlier brightness. Treat the result as an improvement to an opt-in path, with no change to presets.
+
+The 34 saved walk frames with GI disabled matched exactly. Independent review preferred the revised stills. The shaded aisle is dark and a dotted highlight remains. Review found isolated glints on frames 49 and 111, temporary red spill at 161 and a darker seam at 258 that settled by 273. Check the room too. D3D12 switched from software to DXR and back without changing a pixel. Chromium WebGPU used the software traversal on NVIDIA hardware. Both passed the sealed room, repeat and fallback controls. Compared with the prior build, a few contacts darken substantially. The largest change in the 320 × 180 window test was 90 RGB8 codes on D3D12. Sponza itself fell back to software when asked for DXR.
+
+At 1920 × 1080 on the RTX 4090, alternate `4dad9166` and the new build in AB BA AB order. After 96 warmup frames per mode, pool three runs of 48 serialized GPU intervals. Median total frame time went from 3.98 to 4.02 ms off, 5.63 to 5.71 ms with probes, and 7.67 to 7.82 ms with traced contact. The two GI medians stayed within 5%. Their p95 times increased from 6.87 to 7.40 ms and 9.48 to 9.75 ms. Active diffuse storage stayed at 64,694,784 bytes. These timings do not establish frame pacing or performance on other devices. Next, isolate the excess light on the upper arch and repeat in a game with moving characters.
+
+The learned visibility filter removed 48.5% of blocked weight on stable test segments but also discarded 10.4% of clear reflected energy on the arch. A clear receiver lost its only probe. The learned skip test avoided three of 162,420 lookups with no lost support. Both were CPU experiments and stay out of the player.
+
+## Keep reflections behind folds
+
+29 December 2026 · P4.1 · [Side aisle replay](../examples/sponza-gi/README.md#check-reflections-at-the-curtain) · [Earlier sky test](#catch-a-ceiling-between-samples)
+
+At pixel (560, 150) a probe could see a sunlit floor. A ray from the stone arch to that probe met a curtain after 0.64 m of the 1.27 m journey. The renderer tests visibility from a point lifted towards the camera to avoid self-shadow. All four neighbouring rays from the probe hit fabric within 0.18 m, well short of that point. The largest weight went to a fold almost parallel to the test segment. Its plane let 98% of the light through.
+
+[Dynamic diffuse GI](https://jcgt.org/published/0008/02/01/) and [RTXGI](https://github.com/NVIDIAGameWorks/RTXGI-DDGI/blob/main/rtxgi-sdk/shaders/ddgi/Irradiance.hlsl) use distance moments for visibility. [Godot SDFGI](https://github.com/godotengine/godot/blob/master/servers/rendering/renderer_rd/shaders/environment/gi.glsl) samples a separate occlusion volume. We already read four distances. Count static hits in front of the receiver surface, with full depth weight through the first quarter of the segment and none from halfway. Above three quarters of the bilinear footprint, fade out the probe's contribution. Keep its interpolation weight. Dropping that weight let a farther probe light a dark fold at (269, 648), raising linear luminance from 0.0078 to 0.251 against a 0.0012 reference. Keeping it prevented that transfer.
+
+The first version then erased the upper curtain weave. At (139, 71), the lift changed the direction to the probe by about 62 degrees. The samples described a different fold. We now ease the extra occlusion by the cosine of that angle, with a smooth transition between perpendicular and aligned. At (269, 648) that gives 0.0020.
+
+A separate 306-point scan of the upper cloth, with 4,096 paths per point, found almost identical mean illumination inside the suspect patch and immediately above and below it. The ratio of outside to inside was 0.85 on main, 5.90 with the failed correction, 1.30 with the angle test and 1.00 in the geometric reference. Independent inspection confirmed that the weave returned. The inside is still much too bright at 0.044 against 0.0044. Keep these outliers separate from the preselected regions below.
+
+[GI-1.0 `2.1.3](https://gpuopen.com/download/GPUOpen2022_GI1_0.pdf#page=4) corrects parallax for individual samples. We have one [range estimate](#estimate-the-distance-to-reflected-light) per probe. Moving sideways should reduce the apparent area of a small patch. Applying that to a whole sunlit floor lost 0.0086 at a column across the aisle. We estimate the emitting radius in cells as distance times the tangent of the half angle of a uniform cone with the same second moment. Above a cell in radius the sideways term falls with inverse area. The column lost 0.0019. The original half-to-full gain limits still apply. Neither change adds rays, bindings or persistent storage. The next bounce still uses the original estimate.
+
+### Compare the receivers
+
+Against `0fa2a4ab`, repeat the [five camera measurements](#catch-a-ceiling-between-samples) and separately trace 16,211,968 paths over 100 more regions of the side aisle. Choose patches by geometry before running the trial. One anchor was already known. The table gives sums of absolute errors in linear incident luminance, with equal weight per patch, before temporal filtering and traced contact.
+
+| Regions | Before | After |
+| --- | ---: | ---: |
+| Five cameras, 143 | 2.18204 | 2.13409 |
+| Arch including anchor, 61 | 0.69306 | 0.53599 |
+| Neighbouring plaster, 20 | 0.15417 | 0.15876 |
+| Separate checks, 19 | 0.14806 | 0.14560 |
+
+Across the original 143 samples, reflected error fell 2.76%. The camera across the aisle slipped from 0.58381 to 0.58517. The anchor fell from 0.04675 to 0.00461 against 0.00483 ± 0.00012. A separate inspection of the largest changes found one fold at (271, 664) still at 0.080 against 0.0017. Those outliers were selected after rendering and are separate from the table.
+
+### Check the cost and motion
+
+Three alternating comparisons at 1920 × 1080 on the RTX 4090, Direct3D 12 software traversal, used the [reverse camera](../examples/sponza-gi/README.md#try-textured-bounce) with texture mips, filtered normals, temporal sampling, 96 warmup frames and 48 measured frames per run. These are serialized whole-frame GPU pass sums. The diffuse allocation stayed at 64,694,784 bytes. An earlier trial overlapped another workload and was excluded.
+
+| Mode | Mean ms before → after | Median ms | p95 ms | p99 ms | Worst ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Off | 3.908 → 3.946 | 3.958 → 3.980 | 4.513 → 4.555 | 4.673 → 4.838 | 4.682 → 5.054 |
+| Probes | 5.721 → 5.774 | 5.575 → 5.637 | 7.071 → 7.116 | 7.708 → 7.655 | 7.754 → 7.834 |
+| With traced contact | 7.826 → 7.975 | 7.624 → 7.793 | 9.011 → 9.160 | 9.579 → 9.779 | 9.847 → 9.860 |
+
+Both medians stayed within the 5% regression limit. Contact scene time rose 5.043 → 5.291 ms while the light pass fell 2.246 → 2.144 ms. The off control also shifted. Do not infer a speedup. The classic room passed 14 controls on each of Direct3D 12 and hardware Chromium WebGPU on the RTX 4090, including the closed sky and the switch to preferred traversal and back. Direct3D used DXR on request. The browser stayed on software traversal. Neither changed any display channel by more than two codes. The same limit held on a separate 63-frame native sequence moving the block and the lamp.
+
+The 34 saved walk frames with GI off were identical. Independent inspection of the first candidate found no broad new motion issue. On the final shader a single sunlit stitch at (780, 115) still differs by 131 red codes from the previous version at tick 226. A diagnostic preserved the displayed red while showing the new sample and history flags. The new red sample was 72 on both builds. A change to thin-detail detection kept the highlight at 215 instead of 84. Investigate that switch and the remaining light between tightly spaced folds before considering any default. This is a sampled walk, with no uninterrupted playback sign-off.
+
+A small learned correction to the angular distribution missed the dark-direction test. On separate probes in the side aisle, packing the full second moments reduced normalized reflected angular error from 3.842% to 1.140%. A linear fit with a bias term reached 0.974% and a small network reached 0.952%. Even that network increased responses in 636,298 of 2,318,343 fully dark direction tests. This was an isolated CPU study. Neither the new packing nor the model runs in the renderer.
+
+## Catch a ceiling between samples
+
+29 December 2026 · P4.1 · [Replay under the arcade](../examples/sponza-gi/README.md#look-under-the-arcade) · [Earlier sky test](#check-the-sky-from-the-wall)
+
+One patch in the upper arcade of Intel Sponza received 0.074 units of sky light where the full meshes blocked almost all of it. A ray from the receiver hit a ceiling after 0.78 m. One nearby probe supplied 94% of the weight. From that probe the end of the short test segment lay past the ceiling.
+
+[DDGI](https://jcgt.org/published/0008/02/01/) and [RTXGI](https://github.com/NVIDIAGameWorks/RTXGI-DDGI/blob/main/rtxgi-sdk/shaders/ddgi/Irradiance.hlsl) weight probes using stored distance information. [Streaming probe visibility](https://arxiv.org/pdf/2103.05875#page=5) describes the cost of retaining it. [Lumen](https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-technical-details-in-unreal-engine) can miss occluders when a trace ends too early. Our test keeps the same reach. It reads the same probe's depth planes from another angle and affects only sky reaching the receiver.
+
+We test four planes at the projected endpoint and up to four at the projected midpoint. At both positions we ask whether the plane crosses the full segment. Use the larger weighted crossing to avoid counting the same surface twice. The extra lookup alone wrongly darkened another opening by 0.012 in a CPU replay. For the midpoint only, subtract `sqrt(max(0, 2 − 2|slope| / mean))` from the facing cosine. This is the root mean square chord from a sky ray to the mean direction. It bounds how much the dot product could change within that chord, though some rays lie outside it. A wide opening gives less reason to believe a grazing blocker.
+
+### Linear reference under the arches
+
+The [same diagnostic](#reference-measurements) compares 16 × 16 patch averages to independent full-mesh path estimates. Each patch has equal weight. The first four cameras repeat the [distance test](#sponza-reference-patches). A fifth looks along a shaded arcade and was chosen before rendering the trial. Its reference used 1,024 paths per pixel, 8,388,608 in total. The table shows summed absolute luminance errors after 96 draws, before contact and temporal filtering, compared with `3b0db5ca`. Incident light excludes direct sunlight.
+
+| Patches | Sky before → after | Incident before → after |
+| --- | ---: | ---: |
+| Forward and reverse, 23 | 0.2611 → 0.2561 | 0.5170 → 0.5119 |
+| Upper arcade, 56 | 0.5992 → 0.5145 | 0.7822 → 0.6975 |
+| Across the aisle, 32 | 0.3732 → 0.3423 | 0.6144 → 0.5838 |
+| Along the aisle, 32 | 0.0736 → 0.0736 | 0.3888 → 0.3888 |
+
+False sky at (572, 228) in the upper arcade fell from 0.0739 to 0.0008. Across the aisle one patch lost 0.0014 too much sky. Two slivers of sky in the last camera stayed too dim at 0.125 and 0.047 against 0.153 and 0.089. The new test preserved both. Overall sky error fell 9.2% and incident error fell 5.2%. Reflected light was unchanged. Finite angular resolution and a single direction for separate openings still limit this method.
+
+### Cost and motion under the arcade
+
+On the RTX 4090, D3D12 software traversal, the reverse 1920 × 1080 camera used texture colour, normal filtering and temporal supersampling. Three alternating pairs each used 96 warmup frames and 48 serialized GPU measurements per mode. Times exclude presentation and readback. The ambient comparison averaged 3.906 → 3.904 ms. Diffuse storage stayed at 64,694,784 bytes with the same ray budget.
+
+| Mode | Mean ms before → after | p95 ms | p99 ms | Worst ms |
+| --- | ---: | ---: | ---: | ---: |
+| Probes | 5.618 → 5.665 | 6.854 → 7.003 | 7.151 → 7.820 | 7.898 → 8.261 |
+| With traced contact | 7.746 → 7.829 | 9.103 → 9.453 | 9.638 → 10.003 | 9.913 → 10.398 |
+
+The (572, 228) 16 × 16 patch averaged 46.5 → 30.9 display codes with probes. Independent review found a continuous shadow under the arch. The rear niche is still very dark. A streak at (560, 150) in the side aisle had 0.0463 reflected luminance against 0.0047 from 262,144 paths. It was unchanged. Investigate reflected light across adjacent surfaces next.
+
+All 34 saved GI-off pairs matched on the 960 × 540 walk. Review found three isolated curtain edge pixels differing by over 64 RGB8 codes. Recording the intervening frames around ticks 48, 197 and 226 with the same route narrowed the largest difference to one draw. After the cut at tick 225, red at (780, 115) went 217 → 215 → 77 before and 217 → 84 → 75 after. Both versions shimmer. With `--taa` omitted that pixel stayed at 90 before and 89 after. Across the three 21 × 21 neighbourhoods the largest single-sample difference was four codes. Temporal sampling remains a risk. Uninterrupted play still needs review.
+
+The [light room](../examples/kit-check/indirect-images.mjs) passed repeat, closed sky and traversal checks including DXR on D3D12 and software traversal on hardware WebGPU. The fourteen saved images per API matched the previous result on that API. The browser build also includes the whitespace change in `14698855`.
+
+## Estimate the distance to reflected light
+
+29 December 2026 · P4.1 · [Replay](../examples/sponza-gi/README.md#compare-nearby-reflections) · [Earlier sky test](#check-the-sky-from-the-wall)
+
+A probe near sunlit stone can spread too much of that light onto a more distant wall. Changing probe weights also changed direct sky. Moving the lattice helped one view and hurt another. A fuller angular representation still left a spatial error. Replaying the individual hit colours and interpolation weights isolated the excess in reflected sunlight.
+
+[DDGI](https://jcgt.org/published/0008/02/01/) and [RTXGI](https://github.com/NVIDIAGameWorks/RTXGI-DDGI/blob/main/rtxgi-sdk/shaders/ddgi/Irradiance.hlsl) use distance to test visibility. [AMD GI-1.0, section 2.1.3](https://gpuopen.com/download/GPUOpen2022_GI1_0.pdf#page=4) uses hit positions to correct parallax before combining directional samples. Here the receiver only has a mean and angular moments. We estimate the change in solid angle of one bright patch. This approximation cannot separate opposing sources.
+
+For each probe, take the first moment `G` of reflected luminance. Accumulate another first moment `V` with each ray additionally weighted by `s / sqrt(s² + r²)` for spacing `s` and hit range `r`. Sky and moving hits have zero weight in `V`. Fit `D = clamp(dot(G,V) / dot(G,G), 0, 1)` with a denominator floor near zero. For displacement from receiver to probe in cells, project the slope divided by mean luminance onto the displacement and clamp below at zero to get `u`. Scale the light by `max(0.5, 1 / (1 + uD)²)`. [The shader](../engine/device/shaders/light-shape.slang) fades the fit for directly sampled lights. It leaves the sky, direct sun and feedback untouched. See the [shader staging requirement](../engine/device/README.md#lighting-and-quality).
+
+### Sponza reference patches
+
+Compared with 8f0f9a47, using the same linear diagnostic and CPU reference as the [sky measurement](#reference-measurements). Mean absolute error per 16 × 16 patch, with equal patch weights. Incident light here includes sky and reflected light and excludes direct sun. The last camera was chosen independently of the trial results and uses 1024 paths per pixel.
+
+| View | Patches | Earlier bounce | New bounce | Earlier incident | New incident |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reverse aisle | 11 | 0.01274 | 0.00951 | 0.02300 | 0.02085 |
+| Forward aisle | 12 | 0.02100 | 0.01949 | 0.02532 | 0.02397 |
+| Intel camera | 24 | 0.01004 | 0.00741 | 0.01736 | 0.01477 |
+| Additional Intel patches | 32 | 0.00876 | 0.00686 | 0.01301 | 0.01336 |
+| Across the aisle | 32 | 0.01236 | 0.01074 | 0.02142 | 0.01920 |
+| All | 111 | 0.01179 | 0.00972 | 0.01870 | 0.01724 |
+
+Uniformly reducing bounce to the same overall brightness gave 0.01060 bounce and 0.01739 incident error. A simpler mean inverse range scored better on this asset but wrongly dimmed an infinite directional source mixed with nearby uniform light by 27.8%. The fit preserved it. Run the `light-shape` test for this control, approach and retreat, the gain bound and lamp fade.
+
+The shaded upper patch improved from 0.0980 to 0.0845 against 0.0334. The sunlit one worsened from 0.3589 to 0.3529 against 0.4683. Both partial floor losses stayed under 0.0015. At pixel (668, 20) on the Intel camera the patch bounce error fell from 0.04335 to 0.00027, exposing a sky deficit that the excess bounce had masked. Across the aisle the patch at (1124, 132) lost 0.01423 of incident light. Check thin trim and sunlit upper surfaces next.
+
+### Frame cost and remaining risks
+
+Three alternating pairs on an RTX 4090, D3D12 software traversal, reverse view at 1920 × 1080 with textured hits, normal filtering and temporal sampling. Each run used 96 warmup frames and 48 serialized GPU measurements without readback or presentation.
+
+| Mode | Mean ms before → after | p95 ms | p99 ms | Worst ms |
+| --- | ---: | ---: | ---: | ---: |
+| Probes | 5.592 → 5.547 | 6.667 → 6.297 | 7.192 → 6.969 | 7.350 → 7.003 |
+| With traced contact | 7.630 → 7.662 | 8.625 → 8.725 | 8.955 → 9.132 | 9.481 → 9.586 |
+
+Diffuse storage stayed at 64,694,784 bytes. Mean changes were within 1% in both modes. The 34 saved GI-off pairs matched on the 960 × 540 walk. Independent inspection found slightly darker statue detail in the rear niche and brief edge stippling in both versions after cuts, with no obvious new flash. The largest contact difference on frame 1 was a bright curtain tip that dipped in the earlier run. The bulb test still reports limited coverage. The light room passed closed sky, repeat and traversal controls on D3D12 including DXR and Chromium 160 hardware WebGPU with software traversal. The open yard changed by up to 13 RGB8 codes. These checks do not qualify real-time motion, animated geometry or other GPUs.
+
+We also replayed the 320 × 180 [room measurements](../examples/kit-check/indirect-images.mjs) against the saved [Cycles samples](../examples/kit-check/indirect-reference.mjs) with the two sets of D3D12 shaders. For probes the relative green bleed error fell from 0.1614 to 0.1475 and excess wall light from 0.0260 to 0.0234 of mean floor light. With traced contact those went from 0.1963 to 0.1825 and 0.0122 to 0.0096. Mean errors on the four surfaces changed by less than 0.0004. The moving block still missed the shared 0.4 change limit with probes alone (0.5782), while contact measured 0.1358. After moving the lamp the difference to frame 90 at frame 30 was 0.0431 for probes and 0.0461 with contact. Only selected ticks were read back.
+
+### Can a probe skip the next update?
+
+On saved 640 × 360 Sponza sequences, giving a small network the last 32 returns for the phase about to refresh cut mean prediction error on the second view from 70.27 to 32.24 millionths while the worst rose from 0.009155 to 0.023094. An affine predictor got 44.72 millionths. A learned guard still skipped changing groups. Of 20,166,400 mature rays, none changed packed hit planes but 5,086,187 changed colour. A separate static sky reuse test with a geometry guard reproduced the records. Mean 1080p lighting time went from 2.134 to 2.116 ms and whole-frame time from 5.579 to 5.585 ms. Neither shortcut ships.
+
+## Check the sky from the wall
+
+29 December 2026 · P4.1 · [Sponza replay](../examples/sponza-gi/README.md#check-the-shade-under-a-ledge) · [Earlier stationary control](#keep-stationary-probes-stable)
+
+A probe can see a wall and an opening above it while the wall itself sits under a ledge. Even replacing the probe-to-wall test with triangle visibility left 0.0559 of direct sky on an upper patch where a path tracer found zero. Reducing the surface offset hurt the opposite view. Treating every nearby hit as a blocker also darkened three clear openings.
+
+[DDGI](https://jcgt.org/published/0008/02/01/) and [RTXGI](https://github.com/NVIDIAGameWorks/RTXGI-DDGI/blob/main/rtxgi-sdk/shaders/ddgi/Irradiance.hlsl) weight a probe by its view of the receiver. [Unity APV](https://github.com/Unity-Technologies/Graphics/blob/master/Packages/com.unity.render-pipelines.core/Runtime/Lighting/ProbeVolume/ProbeVolume.hlsl) can redistribute weight among valid neighbours. [Local reconstruction](https://arisilvennoinen.github.io/Publications/Real-time_Global_Illumination_by_Precomputed_Local_Reconstruction_from_Sparse_Radiance_Probes.pdf) motivated a separate directional test here. For a narrow patch of sky, project a point half a square cell diagonal from the wall towards that opening into the probe's depth map. Four nearby planes vote on whether the segment crosses a static surface. Fade out at the horizon to avoid treating a column as its own blocker. Only the sky coefficients change. No extra rays or allocations. The `light-shape` test runs the [shader math](../engine/device/shaders/light-shape.slang) on the CPU.
+
+### Reference measurements
+
+Compared with a2421407 on the RTX 4090, D3D12 software probes, textured hits, 96 warmup draws, fixed exposure, no temporal filter or contact. A diagnostic shader measured incident luminance in linear units before tone mapping, excluding direct sun. Values are mean absolute errors of 16 × 16 patch averages against a separate CPU path tracer. It uses geometric normals, so differences also include shading and sampling error. These are local controls on a single asset.
+
+| View | Patches | Paths per pixel | Earlier | With segment test |
+| --- | ---: | ---: | ---: | ---: |
+| Reverse aisle, 1920 × 1080 | 11 | 1024 | 0.02987 | 0.02300 |
+| Forward aisle, 1600 × 900 | 12 | 4096 | 0.03051 | 0.02532 |
+| Intel camera, 1280 × 720 | 24 | 2048 | 0.01968 | 0.01736 |
+| Further patches on the Intel camera | 32 | 512 | 0.01334 | 0.01301 |
+
+The covered upper patch fell from 0.0563 to 0.0066 of direct sky. Both partially lit floor patches changed by less than 0.0001. One upper surface went from 0.3638 to 0.3589 against 0.4683. Its direct sky estimate improved while the missing reflected light remained. Thin trim still leaks. The fresh 32 patches saw one regression over 0.00001, with error up 0.00246.
+
+### Player cost and limits
+
+Three alternating pairs of 48 serialized GPU samples after warmup on the reverse view at 1080p with temporal sampling and normal filtering. Mean frame time moved from 5.562 to 5.608 ms for probes and 7.477 to 7.662 ms with traced contact. The respective p95 values moved from 6.595 to 6.953 ms and 8.971 to 9.199 ms. Both paths still report 64,694,784 diffuse bytes. The timing excludes readback and presentation.
+
+At 960 × 540 all 34 off frames matched along the walk, cuts and sun turn, with and without temporal sampling. One red fold differed by 143 RGB8 codes at tick 226 with temporal sampling. Only two pixels on that frame exceeded 40. Without history the same pixel differed by six. The same two high-contrast edge cases remained small with normal filtering on and temporal sampling off. An independent review of all 34 pairs per active mode found no obvious new flash, trail or broad shadow loss. Check the history threshold and unsampled frames before claiming motion stability. All 14 light-room controls on each of D3D12 and Chromium WebGPU matched their respective baselines, including zero sky in the closed house. D3D12 also returned from hardware to software probes. The atrium still uses software rays.
+
+A private 12-input network tried to skip whole probe updates. It missed two limits on the second route. Even perfect selection under the safety rules could defer at most 8.15% of estimated lighting work there and none on the first held segment. Eight-probe blocks offered more theoretical savings but the small classifier still missed four safety checks at about 2% coverage. Refreshing eight probes in each block of 32 first allowed the network to defer 5.84% and 3.58% after charging for the fresh probes. It missed three limits on the second route. A linear predictor with zero measured misses deferred only 2.93% and 2.69%. These percentages estimate work on saved probe records, before inference and dispatch costs. An exact unchanged-hit shortcut reproduced every measured probe word yet raised mean lighting time from 2.192 to 2.204 ms. None of these trials ship.
+
+After integrating b953092d, the reverse 1080p stills and 105 route images per build exactly matched their earlier counterparts, both with and without this change. The nine diagnostic images across all three cameras also matched. These controls use the benchmark's explicit shadow settings.
 
 ## Keep stationary probes stable
 

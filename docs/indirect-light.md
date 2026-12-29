@@ -51,7 +51,7 @@ Read these values after each draw. `technique` is the active `gpu::DiffuseTechni
 | `gpu::DiffuseLight` request | What the player uses |
 |---|---|
 | `off` | Default. The previous sun gather can still run. Set `fx.indirect = 0` for a comparison without either return. |
-| `probes` | `probes` by default, or [hardware tracing](#try-hardware-tracing-for-probes) on supported devices. Start here for a level with streets, rooms and moving characters. Nearby probes sit 0.75 m apart and collect bounce and [sky light](progress.md#keep-the-sky-out-of-closed-rooms). |
+| `probes` | `probes` by default, or [hardware tracing](#try-hardware-tracing-for-probes) on supported devices. Start here for a level with streets, rooms and moving characters. Nearby probes sit 0.75 m apart and collect bounce and [sky light](progress.md#keep-the-sky-out-of-closed-rooms). [Bounce range](progress.md#estimate-the-distance-to-reflected-light) and [nearby blockers](progress.md#keep-reflections-behind-folds). |
 | `shared` | `surface` on both players. Finer contact in one small room. Start there for a repeatable comparison. |
 | `automatic` | Also `surface` on both players. It keeps Windows and WebGPU on the same path. |
 | `low` | `surface` with a coarser grid, two area samples and eight visibility rays per cell. |
@@ -65,9 +65,9 @@ Restage the grid shaders together, including [`diffuse-snapshot`](progress.md#gi
 
 In the [light room](../examples/light-room/README.md) press **6** twice for probes and **Space** to slide the block. Watch the wall. A covered probe can move outside the box and retrace its rays. Press **6** again for [traced contact](ambient-occlusion.md#contact-shadows-for-probes).
 
-Views share unbaked probes for `Lighting::ambient` and environment light. Updates pause after 400 unchanged frames. Rapid [long jumps](progress.md#keep-light-in-its-own-room) can look dim until probes refill.
+[Check for sky leaks](../examples/sponza-gi/README.md#look-under-the-arcade) under static roofs. Views share unbaked probes for `Lighting::ambient` and environment light. Updates pause after 400 unchanged frames. Rapid [long jumps](progress.md#keep-light-in-its-own-room) can look dim until probes refill.
 
-The renderer reads the probes at a few **light points** of the picture and spreads the result. Textures, normals and shadows keep every pixel. `pipeline.lightPoints()` tells whether the last view did so. Set `fx.lightPoints = engine::gpu::LightPoints::everyPixel;` to compare.
+The renderer shares probes across nearby pixels using **light points**. Textures, normals and shadows retain full resolution. `pipeline.lightPoints()` reports the active path. Set `fx.lightPoints = engine::gpu::LightPoints::everyPixel;` to compare.
 
 ### Try hardware tracing for probes
 
@@ -165,7 +165,7 @@ Keep `indirectGrid² × source rectangles × all rectangles ≤ 256` per active 
 
 **Probes alone miss small contact.** A ball or a table leg casts no soft shadow, because the probes stand 0.75 m apart. Turn on [traced contact shadows](ambient-occlusion.md#contact-shadows-for-probes) to add them, and [body shade](body-shade.md) for characters. A change of light, or the first clouds, take up to half a second to settle. Probes see `Quality::diffuseDraws` draws, and no animated character.
 
-**Some draws read the probes at every pixel**, with the same light at a higher cost: blended surfaces, mirrored views and some cut-outs. So does a whole view with layer inspection, `Effects::jointFiltering` or, on Direct3D 12, no shadow pages. Light points soften narrow corners.
+**Per-pixel reads** cost more for blends, mirrors, some cut-outs, layer inspection, `Effects::jointFiltering` and D3D12 without shadow pages. Light points [limit backlighting](progress.md#light-both-sides-of-a-sheet) and [check blockers](progress.md#check-a-skylight-from-the-surface) as [sunlight returns](progress.md#renew-a-reflection-after-sunrise). Restage both [depth variants](../engine/device/README.md#lighting-and-quality).
 
 Keep `Quality::tracing` at `Tracing::raster`. Choose the grid or supplied panels for one Pipeline. Both replace the sun gather. Ambient light and probes remain additive. Exclude dynamic light from the bake. Enhanced falls back to shared when unavailable.
 

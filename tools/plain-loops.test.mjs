@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { plainLoops, withoutIndents } from '../engine/device/plain-loops.mjs';
+import { plainLoops, withoutIndents, withoutSpaces } from '../engine/device/plain-loops.mjs';
 
 // Run a program written in the part of WGSL that is nearly JavaScript, and keep what it shows with see().
 const evaluate = (code, ...values) => {
@@ -205,6 +205,17 @@ test('dropping indents keeps every word and its order', () => {
   assert.deepEqual(short.split(/\s+/), code.split(/\s+/));
   assert.equal(withoutIndents(short), short);
   assert(short.length < code.length);
+});
+
+test('dropping spaces keeps every word apart that could join another', () => {
+  const code = 'fn a_0( b_0 : i32,  c_0 : f32) -> i32\n{\nvar d_0 : array<i32, i32(2)> = array<i32, i32(2)>( 1 , - -b_0 );\nvar e_0 : i32 = d_0[ 0 ];\ne_0 = -b_0;\n' +
+    'if(b_0 >= 1 && (b_0 == - -2)) { return b_0 - -e_0; }\nreturn 1 + +2;\n}\n';
+  const short = withoutSpaces(code), words = (text) => text.match(/\w+|--|\+\+|>=|<=|==|&&|->|[^\s\w]/g);
+  assert.deepEqual(words(short), words(code));
+  assert.equal(withoutSpaces(short), short);
+  assert.equal(short.split('\n').length, code.split('\n').length, 'One statement a line stays');
+  assert.match(short, /^fn a_0\(b_0:i32,c_0:f32\) -> i32$/m);
+  assert.match(short, /> = array</, 'No >= appears');
 });
 
 test('the build step rewrites a file in place', () => {

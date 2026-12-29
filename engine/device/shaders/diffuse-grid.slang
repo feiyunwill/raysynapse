@@ -150,6 +150,13 @@ float3 octahedron(float2 uv) {
 }
 static const uint fieldOpenSky=0xffffffffu;
 static const uint fieldAnimated=0x8000u; // The sign of a distance: the ray met an animated mesh.
+// The opposite sides of each folded edge meet in reverse order.
+int2 fieldTexel(int2 c) {
+    if(c.x<0||c.x>15) { c.x=clamp(c.x,0,15); c.y=15-c.y; }
+    if(c.y<0||c.y>15) { c.y=clamp(c.y,0,15); c.x=15-c.x; }
+    return clamp(c,int2(0),int2(15));
+}
+#include "light-shape.slang"
 // How much of a place a probe sees. The four nearest rays each met a plane. The place is hidden
 // from a ray when it lies behind that plane by more than a curved or bent surface would explain.
 // A flat wall explains less. The place was lifted from a surface at foot with the normal n. A wall that
@@ -157,23 +164,34 @@ static const uint fieldAnimated=0x8000u; // The sign of a distance: the ray met 
 // so, and no normals that turn a little from ray to ray, which tell of a curve. An animated mesh is
 // never a wall: it has moved on since the ray met it, and left a dark spot there. A ray that met nothing
 // passes beside the place, so it goes by the wall as well.
-float fieldSees(uint slot,float3 probe,float3 p,float3 foot,float3 n) {
+// Return interpolation weight, transmitted light and evidence of a nearby blocker.
+float3 fieldSees(uint slot,float3 probe,float3 p,float3 foot,float3 n) {
     float2 uv=octahedral(normalize(p-probe))*16.-.5;
     int2 lo=int2(floor(uv));
     float2 f=uv-float2(lo);
     float seen=0.,met=0.,walls=0.,agree=0.,curve=0.;
+#ifndef DIFFUSE_CAPTURE
+    float reach=length(p-probe),nearby=0.;
+    float range=length(foot-probe);
+    float2 block=0.;
+#endif
     float4 facing[4]={float4(0),float4(0),float4(0),float4(0)};
     [unroll] for(int k=0;k<4;++k) {
-        int2 c=lo+int2(k&1,k>>1);
-        if(c.x<0||c.x>15) { c.x=clamp(c.x,0,15); c.y=15-c.y; }
-        if(c.y<0||c.y>15) { c.y=clamp(c.y,0,15); c.x=15-c.x; }
-        c=clamp(c,int2(0),int2(15));
+        int2 c=fieldTexel(lo+int2(k&1,k>>1));
         float2 b=select(int2(k&1,k>>1)==1,f,1.-f);
         float w=b.x*b.y;
         uint plane=GRID[slot+10u+uint(c.x+16*c.y)];
         if(plane==fieldOpenSky) continue;
         float3 m=octahedron(float2(float((plane>>16u)&255u),float(plane>>24u))/255.);
-        float3 hit=probe+octahedron((float2(c)+.5)/16.)*f16tof32(plane&0x7fffu),delta=p-hit;
+        float depth=f16tof32(plane&0x7fffu);
+        float3 hit=probe+octahedron((float2(c)+.5)/16.)*depth,delta=p-hit;
+#ifndef DIFFUSE_CAPTURE
+        // A lift can cross a fold. Check the same planes at the true receiver.
+        // Leave the hit a centimetre plus the angular footprint at its depth.
+        float crosses=min(dot(hit-foot,m),dot(hit-foot,n));
+        if((plane&fieldAnimated)==0u) block+=fieldBlocker(w,depth,range,crosses);
+        nearby+=w*fieldNearHit(depth,reach,dot(hit-foot,n),(plane&fieldAnimated)!=0u);
+#endif
         float behind=-dot(delta,m)-.01,far=length(delta)+.02;
         seen+=w*(1.-smoothstep(.15,.35,behind/far));
         float thick=(plane&fieldAnimated)!=0u?0.:behind-max(0.,dot(foot-hit,n));
@@ -191,16 +209,66 @@ float fieldSees(uint slot,float3 probe,float3 p,float3 foot,float3 n) {
     walls*=smoothstep(.6,.95,agree/max(met,1.e-6))*(1.-saturate(8.*curve/max(met*met,1.e-6)));
     // Of the rays that met the wall, and of all four.
     seen=min(seen,met-walls)+(1.-met)*(1.-walls*min(4.,1./max(met,1.e-6)));
+#ifndef DIFFUSE_CAPTURE
+    // Close to a probe the offset can point into an entirely different fold.
+    float agreement=dot(p-probe,foot-probe)/max(1.e-8,reach*length(foot-probe));
+    float transmission=fieldThrough(nearby,agreement);
+    float cover=1.-transmission;
+    transmission=min(transmission,fieldCrossing(block.x,block.y,range));
+#else
+    float transmission=1.,cover=0.;
+#endif
     // One ray in four is no sight. In a closed white room even a sliver would bounce on for ever.
     seen=saturate(seen*1.5-.5);
-    return seen*seen;
+    return float3(seen*seen,transmission,cover);
 }
 // Three 9-bit mantissas and a shared exponent.
 float3 fieldUnpack(uint w) {
     return float3(float(w&511u),float((w>>9u)&511u),float((w>>18u)&511u))*exp2(float(w>>27u)-24.);
 }
 float2 fieldHalf(uint word) { return float2(f16tof32(word&65535u),f16tof32(word>>16u)); }
-#include "light-shape.slang"
+#ifndef DIFFUSE_CAPTURE
+// A probe can see both a wall and a skylight while the wall itself sits under a ledge.
+// Test the probe's depth planes along one direction from the receiver.
+// A plane on a moving mesh might already be elsewhere.
+float fieldSkyPlanes(uint slot,float3 q,float s,float3 d,float distance,float margin) {
+    float3 target=q+distance*d;
+    if(dot(target,target)<1.e-10) return 0.;
+    float2 uv=octahedral(target)*16.-.5;
+    int2 lo=int2(floor(uv));
+    float2 f=uv-float2(lo);
+    float crossing=0.;
+    [unroll] for(int k=0;k<4;++k) {
+        int2 off=int2(k&1,k>>1),c=fieldTexel(lo+off);
+        uint plane=GRID[slot+10u+uint(c.x+16*c.y)];
+        if(plane==fieldOpenSky||(plane&fieldAnimated)!=0u) continue;
+        float3 m=octahedron(float2(float((plane>>16u)&255u),float(plane>>24u))/255.);
+        float range=f16tof32(plane&0x7fffu)/s;
+        float3 hit=octahedron((float2(c)+.5)/16.)*range-q;
+        float2 b=select(off==1,f,1.-f);
+        crossing+=b.x*b.y*fieldSkyCrossing(hit,m,range,d,margin);
+    }
+    return crossing;
+}
+// A segment can pass through an overhang and end in the clear. Also look
+// halfway along it. Extrapolate a plane there only if it blocks the segment
+// even after allowing for the angular spread of the opening.
+float fieldSkyWindow(uint slot,float3 probe,float3 p,float s,float3 slope,float mean,float narrow,float3 n) {
+    float size=length(slope);
+    float3 d=slope/max(size,1.e-9);
+    // An opening centred behind the surface can still light it at the rim.
+    float horizon=smoothstep(0.,.125,dot(n,d));
+    if(horizon<=0.) return 1.;
+    float3 q=(p-probe)/s;
+    float crossing=fieldSkyPlanes(slot,q,s,d,fieldSkyReach,0.);
+    // Root mean square chord from a sky ray to the mean direction.
+    float spread=fieldSkySpread(size,mean);
+    [branch] if(crossing<1. && spread<1.) {
+        crossing=max(crossing,fieldSkyPlanes(slot,q,s,d,.5*fieldSkyReach,spread));
+    }
+    return lerp(1.,fieldSkyTransmission(crossing,narrow),horizon);
+}
+#endif
 // Light arriving at a surface from others, as irradiance over pi, and the open share of the sky.
 // Traced occlusion takes the emitters' own light apart from the rest.
 #if defined(FIELD_ONLY) || defined(LIGHT_POINTS) || (defined(OCCLUSION) && !defined(DIFFUSE_CAPTURE))
@@ -212,9 +280,6 @@ static const bool fieldSplits=bodyPass; // Only bodies ask, shadePanels.
 #endif
 // Points that differ by more than this in the share of the emitters' light do not stand for a pixel.
 static const float panelSpread=.06;
-// What a place gets that no probe sees, as in a gap narrower than their spacing: a share of the light
-// around it. In a slot of 0.5 m between tall blocks a wall gets 4 to 12% of the light outside from 1 m in.
-static const float fieldUnseen=.1;
 struct FieldLight {
     float3 bounce;
     float sky;
@@ -230,10 +295,16 @@ struct FieldLight {
 };
 // What the probes give a place as light from all sides, turned to a normal later. See points.slang.
 struct FieldPoint {
+    float reach; // Local to the fill pass. The spacings blended here, in metres.
     float4 mean,x,y,z; // Light, and the open share of the sky in w.
     float3 shape; // How narrow the light and the open sky are, and the emitters' share. See fieldShape.
 };
 #ifndef DIFFUSE_CAPTURE
+// A nonnegative low half is the lamp mean. A negative one stores the
+// range fit instead, so take the mean from the same probe's lamp colour.
+float fieldLampMean(uint slot,uint word) {
+    return (word&0x8000u)!=0u?dot(fieldUnpack(GRID[slot+525u]),fieldGrey):f16tof32(word&65535u);
+}
 // The mean light of the nearest probes, whether they see the place or not, and the open share of the sky.
 // Rest: the brightness of that light without what comes straight from emitters.
 float4 fieldAround(uint base,float3 p,out float rest) {
@@ -253,7 +324,7 @@ float4 fieldAround(uint base,float3 p,out float rest) {
             float w=t.x*t.y*t.z;
             float4 light=float4(fieldHalf(GRID[slot+2u]),fieldHalf(GRID[slot+3u]).x,fieldHalf(GRID[slot+8u]).x);
             sum+=w*light;
-            rest+=w*max(0.,dot(light.rgb,fieldGrey)-fieldHalf(GRID[slot+523u]).x);
+            rest+=w*max(0.,dot(light.rgb,fieldGrey)-fieldLampMean(slot,GRID[slot+523u]));
             weights+=w;
         }
     }
@@ -286,13 +357,14 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
 #ifndef FIELD_ONLY
     static const float clear=1.e9;
 #endif
-    float left=1.,hidden=0.,outside=1.;
+    float left=1.,hidden=0.,outside=1.,through=1.;
     float4 guess=0.;
 #ifdef LIGHT_POINTS
     float4 rows[4]={float4(0),float4(0),float4(0),float4(0)},guesses[4]={float4(0),float4(0),float4(0),float4(0)};
     FieldMoments spread[2],spreadGuess[2];
     [unroll] for(int b=0;b<2;++b) spread[b].squares=spread[b].mixed=spreadGuess[b].squares=spreadGuess[b].mixed=0.;
     float lampsAll=0.,lampsGuess=0.;
+    point.reach=0.;
 #endif
     [loop] for(uint level=0u;level<fieldLevels;++level) {
         float s=fieldSpacing(base,level);
@@ -307,7 +379,10 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
         int3 lo=int3(floor(q));
         float3 f=q-float3(lo);
         float3 sum=0.;
-        float open=0.,weights=0.,rest=0.,trust=1.;
+        float open=0.,weights=0.,rest=0.,trust=1.,blocked=0.;
+        // At a cascade boundary the finer field can still provide the fallback.
+        // A poorly supported coarse probe must not replace it with a shadow.
+        float refill=fieldRefill(hidden);
 #ifdef FIELD_ONLY
         float4 farAround=0.,openAround=0.;
 #endif
@@ -344,12 +419,39 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
                 float3 probe=(float3(cell)+fieldShift)*s+fieldStep(slot,s),to=probe-p;
                 float w=.5+.5*dot(normalize(to),n);
                 w=w*w+.05;
-                w*=fieldSees(slot,probe,seen,p,n);
+                float3 visibility=fieldSees(slot,probe,seen,p,n);
+#ifdef DIFFUSE_CAPTURE
+                w*=visibility.x;
+#endif
                 w*=t.x*t.y*t.z*min(float(age-7u),8.)*.125*trust;
+                // Keep the blocked part in the denominator. Dropping this probe can give its
+                // share to a brighter probe behind the obstruction or even a coarser level.
+#ifndef DIFFUSE_CAPTURE
+                blocked+=w*(1.-visibility.x)*visibility.z*refill;
+                w*=visibility.x;
+#endif
+                float support=w;
+                w*=visibility.y;
                 float2 a=fieldHalf(GRID[slot+2u]),b=fieldHalf(GRID[slot+3u]),c=fieldHalf(GRID[slot+4u]);
                 float2 d=fieldHalf(GRID[slot+5u]),e=fieldHalf(GRID[slot+6u]),g=fieldHalf(GRID[slot+7u]);
                 float2 h=fieldHalf(GRID[slot+8u]),j=fieldHalf(GRID[slot+9u]);
                 float4 shape=fieldShape(GRID[slot+shapeWord]);
+#ifndef DIFFUSE_CAPTURE
+                [branch] if(w>0. && h.x>0. && shape.z>.25) {
+                    float sky=fieldSkyWindow(slot,probe,p,s,float3(h.y,j),h.x,shape.z,n);
+                    h*=sky;
+                    j*=sky;
+                }
+                // Read the full record only at the receiver. A snapshot used for
+                // another bounce omits both the lamp and the range estimate.
+                uint lampWord=GRID[slot+523u];
+                float gain=1.;
+                if((lampWord&0x8000u)!=0u) {
+                    float3 slope=float3(dot(float3(b.y,c),fieldGrey),dot(float3(d,e.x),fieldGrey),dot(float3(e.y,g),fieldGrey));
+                    gain=fieldRangeGain(to/s,slope,dot(float3(a,b.x),fieldGrey),f16tof32(lampWord&0x7fffu),shape.x);
+                    a*=gain;b*=gain;c*=gain;d*=gain;e*=gain;g*=gain;
+                }
+#endif
                 float4 arriving=fieldBend(float4(a,b.x,h.x),float4(b.y,c,h.y),float4(d,e.x,j.x),float4(e.y,g,j.y),shape.xxxz,shape.w,n);
                 sum+=w*arriving.rgb;
                 open+=w*arriving.a;
@@ -367,11 +469,11 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
 #endif
 #ifdef FIELD_SPLIT
                 if(fieldSplits) {
-                light.lamp+=w*fade*fieldUnpack(GRID[slot+525u]);
+                light.lamp+=w*fade*gain*fieldUnpack(GRID[slot+525u]);
                 // Take the lamps away before the curve: a lamp alone bends more than the whole.
                 float3 grey=float3(.2126,.7152,.0722);
                 float4 other=float4(dot(float3(a,b.x),grey),dot(float3(b.y,c),grey),dot(float3(d,e.x),grey),dot(float3(e.y,g),grey))-
-                             float4(fieldHalf(GRID[slot+523u]),fieldHalf(GRID[slot+524u]));
+                             gain*float4(fieldLampMean(slot,lampWord),f16tof32(lampWord>>16u),fieldHalf(GRID[slot+524u]));
                 other.x=max(other.x,0.);
                 rest+=w*fieldBend(other.xxxx,other.yyyy,other.zzzz,other.wwww,shape.yyyy,0.,n).x;
 #ifdef FIELD_ONLY
@@ -380,11 +482,16 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
 #endif
                 }
 #endif
-                weights+=w;
+                weights+=support;
             }
-            trust=.15*(1.-smoothstep(.04,.16,weights));
+            trust=.15*fieldRefill(weights);
             seen=p+n*(.2*s);
         }
+        // A blocker can reduce the remaining light. It cannot count as a
+        // measurement and consume the fallback that lights a sparse corner.
+        float next=fieldRemaining(through,weights,blocked,fade,level+1u<fieldLevels);
+        left*=next/through;
+        through=next;
         float share=left*fade*smoothstep(.002,.03,weights);
         light.bounce+=sum*(share/max(weights,1.e-9));
         light.sky+=open*(share/max(weights,1.e-9));
@@ -411,6 +518,8 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
             spreadGuess[m].squares+=spreadAround[m].squares*fade;
             spreadGuess[m].mixed+=spreadAround[m].mixed*fade;
         }
+        // A blind fallback and the open sky supply no local scale.
+        point.reach+=s*share;
         lampsAll+=lampsAround*part;
         lampsGuess+=lampsAround*fade;
 #endif
@@ -419,7 +528,7 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
         // The small remainder is a level blend, not a view of the open sky.
         // On early exit a coarser grid still covers the receiver. Preserve the
         // real sky fade only at the outer boundary of the last level.
-        if(left<.01) {
+        if(left<.01*through) {
             if(level+1u<fieldLevels) outside=0.;
             break;
         }
@@ -541,6 +650,8 @@ FieldLight fieldPoints(uint base,PointView view,float3 n) {
     shape=shape*scale*float3(1.5/2047.,1.5/2047.,1./1023.)-float3(.5,.5,0.);
     float4 arriving=fieldBend(mean*scale,x*scale,y*scale,z*scale,shape.xxxy,shape.z,n);
     FieldLight light;
+    float3 unperturbed=fieldBend(mean*scale,x*scale,y*scale,z*scale,shape.xxxy,shape.z,view.face).rgb;
+    arriving.rgb=fieldHorizon(unperturbed,arriving.rgb,dot(view.face,n));
     light.bounce=arriving.rgb;
     light.sky=saturate(arriving.a);
 #ifdef FIELD_SPLIT

@@ -45,7 +45,8 @@ inline bool disjointProbeFields(glm::vec3 previous, glm::vec3 current, unsigned 
 struct ProbeLight {
     glm::vec3 direction{0};
     float total = 0, sun = 0;
-    unsigned haste = 0, turn = 0;
+    unsigned haste = 0;
+    std::uint16_t turn = 0, pendingSun = 0;
 
     // Compare an upper bound on the change of the cosine term at fixed power
     // with the same quarter-of-scene threshold used for a brightness jump.
@@ -53,8 +54,14 @@ struct ProbeLight {
         const float length = glm::length(towards);
         const auto unit = length > 0 ? towards / length : glm::vec3(0);
         const float threshold = .25f * std::max(total, power);
+        // Until all eight angular phases have seen a brighter sun, a few
+        // new hits can point the mean reflection at an unrelated blocker.
         if (first)
-            haste = turn = 0;
+            haste = turn = pendingSun = 0;
+        else if (power - total > threshold && energy - sun > threshold)
+            pendingSun = 8;
+        else if (sun - energy > threshold)
+            pendingSun = 0;
         if (clouds || (!first && std::abs(total - power) > threshold))
             haste = 24;
         if (haste)
@@ -123,6 +130,12 @@ inline ProbeSchedule probeSchedule(unsigned update, unsigned settle, bool replac
 
 inline void advanceProbeLight(ProbeLight& light, const ProbeSchedule& schedule, bool restarted) {
     light.haste -= light.haste > 0;
+    // A restart replaces the old rays. A partial update may leave an
+    // entire coarse level untouched, even if it takes several passes.
+    if (restarted)
+        light.pendingSun = 0;
+    else if (schedule.levels == 4)
+        light.pendingSun = std::uint16_t(light.pendingSun - std::min<unsigned>(light.pendingSun, schedule.passes));
     if (schedule.levels == 2)
         --light.turn;
     else if (restarted)
