@@ -266,6 +266,11 @@ struct FieldPoint {
     float3 shape; // How narrow the light and the open sky are, and the emitters' share. See fieldShape.
 };
 #ifndef DIFFUSE_CAPTURE
+// A nonnegative low half is the lamp mean. A negative one stores the
+// range fit instead, so take the mean from the same probe's lamp colour.
+float fieldLampMean(uint slot,uint word) {
+    return (word&0x8000u)!=0u?dot(fieldUnpack(GRID[slot+525u]),fieldGrey):f16tof32(word&65535u);
+}
 // The mean light of the nearest probes, whether they see the place or not, and the open share of the sky.
 // Rest: the brightness of that light without what comes straight from emitters.
 float4 fieldAround(uint base,float3 p,out float rest) {
@@ -285,7 +290,7 @@ float4 fieldAround(uint base,float3 p,out float rest) {
             float w=t.x*t.y*t.z;
             float4 light=float4(fieldHalf(GRID[slot+2u]),fieldHalf(GRID[slot+3u]).x,fieldHalf(GRID[slot+8u]).x);
             sum+=w*light;
-            rest+=w*max(0.,dot(light.rgb,fieldGrey)-fieldHalf(GRID[slot+523u]).x);
+            rest+=w*max(0.,dot(light.rgb,fieldGrey)-fieldLampMean(slot,GRID[slot+523u]));
             weights+=w;
         }
     }
@@ -388,6 +393,15 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
                     h*=sky;
                     j*=sky;
                 }
+                // Read the full record only at the receiver. A snapshot used for
+                // another bounce omits both the lamp and the range estimate.
+                uint lampWord=GRID[slot+523u];
+                float gain=1.;
+                if((lampWord&0x8000u)!=0u) {
+                    float3 slope=float3(dot(float3(b.y,c),fieldGrey),dot(float3(d,e.x),fieldGrey),dot(float3(e.y,g),fieldGrey));
+                    gain=fieldRangeGain(to/s,slope,dot(float3(a,b.x),fieldGrey),f16tof32(lampWord&0x7fffu));
+                    a*=gain;b*=gain;c*=gain;d*=gain;e*=gain;g*=gain;
+                }
 #endif
                 float4 arriving=fieldBend(float4(a,b.x,h.x),float4(b.y,c,h.y),float4(d,e.x,j.x),float4(e.y,g,j.y),shape.xxxz,shape.w,n);
                 sum+=w*arriving.rgb;
@@ -406,11 +420,11 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
 #endif
 #ifdef FIELD_SPLIT
                 if(fieldSplits) {
-                light.lamp+=w*fade*fieldUnpack(GRID[slot+525u]);
+                light.lamp+=w*fade*gain*fieldUnpack(GRID[slot+525u]);
                 // Take the lamps away before the curve: a lamp alone bends more than the whole.
                 float3 grey=float3(.2126,.7152,.0722);
                 float4 other=float4(dot(float3(a,b.x),grey),dot(float3(b.y,c),grey),dot(float3(d,e.x),grey),dot(float3(e.y,g),grey))-
-                             float4(fieldHalf(GRID[slot+523u]),fieldHalf(GRID[slot+524u]));
+                             gain*float4(fieldLampMean(slot,lampWord),f16tof32(lampWord>>16u),fieldHalf(GRID[slot+524u]));
                 other.x=max(other.x,0.);
                 rest+=w*fieldBend(other.xxxx,other.yyyy,other.zzzz,other.wwww,shape.yyyy,0.,n).x;
 #ifdef FIELD_ONLY

@@ -46,6 +46,14 @@ void shapeSample(uint3 id:SV_DispatchThreadID) {
         results[641]=float4(fieldSkyCrossing(float3(1.,0.,0.),-up,1.,up),
                             fieldSkyCrossing(.0005*up,-up,.99,up),
                             fieldSkyTransmission(.5*near,1.),fieldSkyTransmission(near,.25));
+        // A distant directional source over nearby balanced light has no
+        // directional inverse range. A finite emitter does, until it fills the view.
+        results[642]=float4(fieldRangeFit(up,up*.75,1.),fieldRangeFit(up,up-up,2.),
+                            fieldRangeFit(0.,up,1.),fieldRangeFit(up,-up,1.));
+        results[643]=float4(fieldRangeGain(up,up,1.,.25),fieldRangeGain(-up,up,1.,1.),
+                            fieldRangeGain(up,up,1.,1.),fieldRangeGain(up,up,1.,0.));
+        results[644]=float4(fieldRangeWeight(1.,0.),fieldRangeWeight(1.,1./32.),
+                            fieldRangeWeight(1.,1./16.),fieldRangeWeight(1.,1.));
     }
     uint at=2u*(64u*id.x+id.y);
     results[at]=float4(got.rgb,narrow);
