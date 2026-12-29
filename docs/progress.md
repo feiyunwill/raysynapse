@@ -211,6 +211,18 @@ Keep this backend experimental. Repeat after all shader changes on the same revi
 
 **Website.** Checked the generated home page, Vulkan guide, Android link and search in Chromium at 1440, 390 and 320 pixels wide, including keyboard activation. A partial website test lacked `robots.txt`. A full site rebuild still needs matching browser game bundles.
 
+## Measure the walk without intermediate copies
+
+29 December 2026 · Rendering P1.4 and P4.1 · Base `a78845f4` · [Run the walk](../examples/sponza-gi/README.md#time-the-walk-without-intermediate-image-copies) · [Earlier edge recovery](#keep-the-lit-ledge)
+
+**Player change.** The Windows Sponza benchmark can keep the still and the final picture in each mode while timing the complete walk. Saving every checkpoint otherwise interrupts the sequence with a GPU readback and PNG encoding. Leave the normal walk on for visual review. The option changes no lighting or renderer defaults.
+
+**Check.** The 960 by 540 example at 50% on a GeForce RTX 4090, driver 616.92, kept the same camera, active techniques and history at 34 checkpoints in each mode. The six remaining images matched byte for byte across both modes of capture. A second final-only run passed `--identical`. PNG data fell from 71.64 to 4.19 MB. Elapsed time in this single comparison fell from 9.01 to 4.45 seconds. All 354 serialized intervals still count. This saves benchmark time and storage. It gives no frame-rate gain in a game. The checker also passed software probes at 960 by 540 and hardware probes at 1920 by 1080. The sample targets D3D12. No Vulkan or browser timing claim.
+
+**Half resolution.** On `86582be5` a local extension of edge recovery took two native frames on restart. The 960 by 540 hardware probe walk matched all 34 overlap pictures in the dense replay per control. Mean lit columns above the arch rose from 31.44 to 54.81 out of 55 at ticks 193–224. In 52 recovery frames, mean absolute RGB error against native fell from 4.105 to 2.116 codes. But reversals over four luma codes rose from 297 to 1,166 per frame. At (607,323) on ticks 209–211, the trial fell from 37 to 11 and returned to 31. Native stayed above 100. Keeping depth steps at a fixed scale still introduced a dip there. The step disappeared for one jitter phase. Storing the prior rear depth and marking the last supported step separately both added flashes. Keep the 50% extension out of the player.
+
+**Motion.** [Yang et al.](https://www.leiy.cc/publications/TAA/TemporalAA.pdf) distinguish reconstruction blur from invalid history. [Marrs et al.](https://research.nvidia.com/sites/default/files/pubs/2018-08_Adaptive-Temporal-Antialiasing/adaptive-temporal-antialiasing-preprint.pdf) selectively add samples. [FSR 2](https://gpuopen.com/download/GDC_FidelityFX_Super_Resolution_2_0.pdf) filters at the jitter phase. [Epic](https://dev.epicgames.com/documentation/en-us/unreal-engine/temporal-super-resolution-in-unreal-engine) describes the cost of a larger history. Our five-tap cubic test improved moving error from 4.229 to 3.699 but added 1,810 large reversals absent from both lower-cost and native images. The 62% reference reached 3.606. Changing sample positions also failed. Recheck foreground and background separately when both have a colour sample to follow. These are reconstruction tests. They cannot establish transport accuracy or a speed advantage over another engine.
+
 ## Keep the lit ledge
 
 29 December 2026 · Rendering P1.1, P1.4, P1.5, P4.1 and sun shadows · Base `7ef077cf` with the same renderer as `f43e75ed` · [Previous failure](#protect-thin-edges-after-reconstruction) · [Run the comparisons](../examples/sponza-gi/README.md#check-moving-highlights)

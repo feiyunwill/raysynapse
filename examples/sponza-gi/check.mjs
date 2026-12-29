@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
-import { timingSummary } from './timing.mjs';
+import { routeFile, timingSummary } from './timing.mjs';
 
 const usage = 'node examples/sponza-gi/check.mjs PLAYER INPUT.pack CAPTURE_DIR [--identical BASELINE_DIR]';
 
@@ -54,8 +54,7 @@ function gradeRoute(dir, report, shot) {
     'Walk must cross two probe cells');
   for (const f of route) {
     const { tick } = f;
-    const suffix = '-' + String(tick).padStart(3, '0') + '.png';
-    assert.equal(f.file, shot.file.replace('.png', suffix));
+    assert.equal(f.file, routeFile(shot.file, tick, ticks.at(-1), report.lastOnly), 'Capture at tick ' + tick);
     assert.equal(f.energy, tick >= 161 && tick <= 192 ? 0 : report.energy);
     assert.equal(f.cut, tick === 225);
     assert.equal(typeof f.recovering, 'boolean');
@@ -76,6 +75,11 @@ function gradeRoute(dir, report, shot) {
       assert(Math.abs(f.eye[i] - expected) < 0.00001 + Math.abs(expected) * 0.0000003, f.file + ' pose');
       assert(Number.isInteger(f.cell[i]) && Math.abs(f.eye[i] - 0.75 * (f.cell[i] + [0.37, 0.31, 0.43][i])) <= 0.377, f.file + ' cell');
     }
+  }
+  if (report.lastOnly) {
+    const final = route.at(-1);
+    pixels(dir, final.file, report);
+    return { lastOnly: true, finalTick: final.tick, file: final.file };
   }
   // Compare only like poses under the same light. Zero differences are valid during recovery.
   // The initial route pose is also the still pose. Vary --warmup to
@@ -116,6 +120,7 @@ function identical(dir, report, baseline) {
   let count = 0;
   for (const shot of report.captures) {
     for (const { file } of [shot, ...(shot.route ?? [])]) {
+      if (report.lastOnly && file === null) continue;
       const current = pixels(dir, file, report);
       const reference = pixels(other, file, report);
       assert(current.equals(reference), file + ' differs from ' + other);
@@ -178,6 +183,12 @@ function check(args) {
   invoke([pack, dir, '--sun', '0', '0', '0'], /nonzero --sun/);
   invoke([pack, dir, '--eye', '1', '0', '1', '--target', '1', '3', '1'], /--eye and --target/);
 
+  if (report.lastOnly !== undefined) {
+    assert.equal(report.lastOnly, true);
+    assert(report.timings && report.routeHz, 'Expected a timed walk with --last-only');
+    invoke([pack, dir, '--route', '--last-only'], /--last-only requires/);
+    invoke([pack, dir, '--timings', '1', '--last-only'], /--last-only requires/);
+  }
   const { width, height, captures, adapter } = report;
   if (report.routeHz !== undefined) {
     assert.equal(report.routeHz, 30);

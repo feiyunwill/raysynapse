@@ -54,6 +54,7 @@ The output directory must be new. report.json records the actual technique per v
   --lamps            Keep the original emissive bulbs (exceeds the probe light budget)
   --dxr              Prefer hardware probes, with reported software fallback
   --debug            Enable the D3D12 debug layer
+  --last-only        With --route and --timings, read back only the last walking frame in each mode
   --timings N        Sample 1..240 additional still frames per mode with SPONZA_TIMESTAMPS=ON
   --json             Print report.json on stdout as well
 )";
@@ -64,7 +65,7 @@ struct Options {
     vec3 sun{-28.18274f, 42.39006f, -5.39046f};
     float fov = 58.512f, energy = 8, ambient = .3f, exposure = 1, contrast = 1;
     unsigned width = 1280, height = 720, warmup = 32, timings = 0;
-    bool taa = false, filterNormals = false, route = false, filmic = false;
+    bool taa = false, filterNormals = false, route = false, lastOnly = false, filmic = false;
     bool luminanceShoulder = false;
     unsigned renderPercent = 100;
     bool outputHistory = false, groupSun = false, recoverEdges = false;
@@ -125,6 +126,8 @@ Options options(int argc, char** argv) {
             o.groupSun = true;
         else if (flag == "--route")
             o.route = true;
+        else if (flag == "--last-only")
+            o.lastOnly = true;
         else if (flag == "--timings")
             o.timings = number(1u, 240u);
         else if (flag == "--contact")
@@ -160,6 +163,8 @@ Options options(int argc, char** argv) {
         throw std::invalid_argument("--recover-edges requires --taa --render-percent 67 --output-history");
     if (!o.taa && (o.renderPercent != 100 || o.outputHistory))
         throw std::invalid_argument("Reduced resolution and --output-history require --taa");
+    if (o.lastOnly && (!o.route || !o.timings))
+        throw std::invalid_argument("--last-only requires --route and --timings");
     if (o.route) {
         if (o.width * o.height > 1920u * 1080u)
             throw std::invalid_argument("--route accepts up to 2,073,600 pixels. Reduce --width or --height");
@@ -277,10 +282,17 @@ void route(std::ostream& report, const fs::path& still, gpu::Pipeline& pipeline,
             continue;
         std::ostringstream name;
         name << still.stem().string() << '-' << std::setfill('0') << std::setw(3) << tick << ".png";
-        pipeline.capture(still.parent_path() / name.str());
+        const bool capture = !o.lastOnly || tick == ticks.back();
+        if (capture)
+            pipeline.capture(still.parent_path() / name.str());
         if (tick)
             report << ',';
-        report << "\n{\"tick\":" << tick << ",\"file\":" << std::quoted(name.str()) << ",\"eye\":";
+        report << "\n{\"tick\":" << tick << ",\"file\":";
+        if (capture)
+            report << std::quoted(name.str());
+        else
+            report << "null";
+        report << ",\"eye\":";
         vectorJson(report, view.camera.eye);
         report << ",\"cell\":";
         vectorJson(report, cell(view.camera.eye));
@@ -338,6 +350,8 @@ void capture(std::ostream& report, const fs::path& output, const fs::path& shade
     report << ",\"renderPercent\":" << o.renderPercent << ",\"outputHistory\":" << o.outputHistory;
     if (o.route)
         report << ",\"routeHz\":30";
+    if (o.lastOnly)
+        report << ",\"lastOnly\":true";
     quality.diffuseDraws = 2048;
 #ifdef ENGINE_STUDIO_BENCHMARK
     quality.benchmark = o.timings != 0;
