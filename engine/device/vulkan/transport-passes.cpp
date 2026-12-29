@@ -1096,7 +1096,7 @@ uint64_t TransportPasses::upscaleBytes(unsigned slot) const noexcept {
 
 void TransportPasses::configureTemporal(detail::Constants& frame, unsigned slot,
                                         const TemporalState& temporal, bool unchangedSurfaces,
-                                        bool accumulate, bool resetDetail) const {
+                                        bool accumulate, bool resetDetail, bool recoverEdges) const {
     if (temporal.scale == TemporalScale::off)
         return;
     const auto& p = *state;
@@ -1107,7 +1107,7 @@ void TransportPasses::configureTemporal(detail::Constants& frame, unsigned slot,
         frame.reserved[3].w = temporal.splitCoverage ? -1.f : -2.f;
     const bool entering = temporal.splitCoverage && unchangedSurfaces;
     const float mode = accumulate ? 28.f : entering ? 20.f : 12.f;
-    frame.finishBloom.w += camera.supersampled() ? mode : 4.f;
+    frame.finishBloom.w += camera.supersampled() ? mode : recoverEdges ? 8.f : 4.f;
     if (resetDetail)
         frame.temporal.x = 0;
     frame.reserved[2].z = float(camera.shape.width);

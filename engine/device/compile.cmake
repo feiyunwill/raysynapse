@@ -51,6 +51,10 @@ function(engine_shader output directory name source entry stage)
     endif()
     cmake_path(GET file PARENT_PATH place) # A name can begin with a folder.
     set(options -target "${shaderTarget}" -matrix-layout-column-major -O2 ${flags} ${ARGN})
+    if(RAYSYNAPSE_EXPERIMENTAL_SUN_FILTER AND source MATCHES "/transport[.]slang$" AND
+       "-DDIFFUSE_GRID=1" IN_LIST ARGN AND "-DPHOTOMETRIC=1" IN_LIST ARGN AND entry STREQUAL "psScene")
+        list(APPEND options -DRAYSYNAPSE_EXPERIMENTAL_SUN_FILTER=1)
+    endif()
     if(RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND (source MATCHES "/ambient-occlusion[.]slang$" OR
        (source MATCHES "/transport[.]slang$" AND "-DDIFFUSE_GRID=1" IN_LIST ARGN AND "-DOCCLUSION=1" IN_LIST ARGN)))
         list(APPEND options -DRAYSYNAPSE_EXPERIMENTAL_PANEL_GI=1)

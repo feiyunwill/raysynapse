@@ -68,6 +68,9 @@ struct Options {
     // holds only what stands still: no dynamic draw and none with State::moves. Turning the camera never draws them
     // again, moving it by an eighth of their reach does. Zero is none.
     float sunReach = 0;
+    // Experimental. Move each view's fitted sun pages in groups of whole texels to reuse
+    // more depths in motion. Only 512 and 1024 pages. The cascade blend moves in larger steps.
+    bool groupSunTexels = false;
     bool operator==(const Options&) const = default;
 
     // Sun shadows out to `distance` metres in `count` cascades fitted to each view, with wide maps
@@ -643,20 +646,15 @@ inline Projection sun(glm::vec3 center, glm::vec3 toSun, float radius, float dep
     return {glm::transpose(glm::mat4(snapped(x), snapped(y), vz, glm::vec4(0, 0, 0, 1))), 2 * radius};
 }
 
-// A cascade around a view slice. The basis depends on the sun alone and the centre moves in
-// whole root texels along all three axes, so a camera turn or a move smaller than a texel
-// leaves the matrix bit for bit unchanged. Depth spans `below` away from the sun, where the
-// receivers in the column are, and `above` toward it, where casters outside the view stand.
-inline Projection fitted(glm::vec3 center, glm::vec3 toSun, float radius, float above, float below,
-                         uint32_t interior) {
+// A fitted cascade at an origin already snapped in the light basis. The depth
+// and the exact column used to find its casters have to agree.
+inline Projection fitted(glm::vec3 place, glm::vec3 toSun, float radius, float above, float below) {
     const auto x = right(-toSun);
     const auto y = glm::cross(x, -toSun);
-    const float step = 2 * radius / float(interior);
-    const auto snap = [&](glm::vec3 axis) { return std::round(glm::dot(axis, center) / step) * step; };
-    const auto row = [&](glm::vec3 axis) { return glm::vec4(axis, -snap(axis)) / radius; };
-    const float range = below + above, bottom = snap(toSun) - below;
+    const auto row = [&](glm::vec3 axis, float offset) { return glm::vec4(axis, -offset) / radius; };
+    const float range = below + above, bottom = place.z - below;
     const auto z = glm::vec4(toSun, -bottom) / range;
-    return {glm::transpose(glm::mat4(row(x), row(y), z, glm::vec4(0, 0, 0, 1))), 2 * radius};
+    return {glm::transpose(glm::mat4(row(x, place.x), row(y, place.y), z, glm::vec4(0, 0, 0, 1))), 2 * radius};
 }
 
 inline glm::mat4 crop(const glm::mat4& projection, uint32_t size, uint32_t n, uint32_t x, uint32_t y) {
@@ -1204,11 +1202,18 @@ inline void Set::prepare(uint32_t count, uint32_t pageSize, const Options& optio
             const auto ax = glm::abs(x), ay = glm::abs(y), az = glm::abs(toSun);
             const auto fit = [&](glm::vec3 center, float radius, bool wide) {
                 const float step = 2 * radius / float(table[3]);
-                const glm::vec3 middle(glm::dot(x, center), glm::dot(y, center), glm::dot(toSun, center));
-                // The column of the map with its guard band, around the place where fitted() puts it. Then a
-                // move by less than a texel changes no depth.
+                glm::vec3 middle(glm::dot(x, center), glm::dot(y, center), glm::dot(toSun, center));
+                const auto texel = glm::round(middle / step);
+                auto place = texel * step;
+                if (options.groupSunTexels && !wide && pageSize >= 512) {
+                    // The slice already has a 2% margin. The maximum shift per axis,
+                    // 9/504 or 17/1016 of the radius, fits within 1 - 1/1.02. Keep
+                    // the texel size and the guard. Fit depth around the shifted column.
+                    const float stride = pageSize == 512 ? 9.f : 17.f;
+                    place = glm::round(texel / stride) * stride * step;
+                    middle = place;
+                }
                 const float column = radius + float(GUARD + 1) * step;
-                const auto place = glm::round(middle / step) * step;
                 const auto foot = x * place.x + y * place.y + toSun * place.z, spread = column * (ax + ay);
                 // Every caster in the column toward the sun, including those outside the view,
                 // and every receiver in the column away from it, so no receiver inside the
@@ -1257,7 +1262,7 @@ inline void Set::prepare(uint32_t count, uint32_t pageSize, const Options& optio
                 const float above = quantize(top), below = quantize(low);
                 if (!std::isfinite(above) || !std::isfinite(below))
                     throw std::invalid_argument("Non-finite sun caster bounds");
-                return fitted(center, toSun, radius, above, below, table[3]);
+                return fitted(place, toSun, radius, above, below);
             };
             float from = camera->nearClip;
             for (uint32_t i = 0; i < faces; ++i) {

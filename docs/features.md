@@ -118,6 +118,7 @@ All means active on each starter tier. Opt-in needs an edit or explicit input. E
 | [Filter surface normals and lights together](game-api.md) | Yes | Yes | Experimental | `Quality::jointFiltering`, `Effects::jointFiltering` | Reserve the integrated shader. Requires filterNormals. Cost scales with shaded pixels. |
 | [Limit temporal history memory](lighting-motion.md) | Yes | Yes | Experimental | `Quality::temporalHistory` | Use output for the smaller history, automatic for the finer one when it fits or surface to test stationary coverage. Check historyBytes. |
 | [Reconstruct a temporal view](lighting-motion.md) | Yes | Yes | Experimental | `Quality::temporalScale` | Use one sample at native or 67%. Read temporalState for history size, radialCoverage and solidFallback. Direct3D 12 can defer target history until first use. At 50% narrow slats can disappear. Keep off for stock. |
+| [Recover lit edges](lighting-motion.md) | Yes | Yes | Experimental | `Effects::recoverEdges` | At 67% with output-size history, budget two native frames after a cut. Check for persistent highlights. |
 | [Compare history filters](lighting-motion.md) | Yes | Yes | Experimental | `Effects::guardHistory`, `Effects::recenter` | Key 4 changes two controls together. Extra history taps do not solve the thin-line gate. |
 | [Inspect lighting](frame-stats.md) | Yes | Yes | Experimental | `Quality::benchmark`, `Quality::layerInspection`, `Effects::measurement`, `Effects::channel`, `Effects::exposedPeak` | Diagnostics and readbacks affect timing. Disable for play. |
 | [Tune sampling](game-api.md) | Yes | Yes | Opt-in | `Effects::samples`, `Effects::filterNormals`, `Effects::continuousLighting` | Cost depends on shading, samples and the active path. Measure with the same view. |
@@ -254,6 +255,7 @@ The renderer checks both construction and draw state. This list uses the same di
 | `Effects::measurement` | Use fixed exposure and SDR | `Effects::exposure`, `Effects::recenter` |
 | `Effects::channel` | Measurement channel | — |
 | `Effects::traceLocalShadows` | Automatic DXR or raster shadow pages on fallback | — |
+| `Effects::recoverEdges` | Try native samples after cuts with 67% output history | — |
 | `Effects::filterNormals` | Normal-footprint filtering | — |
 | `Effects::continuousLighting` | Keep history across smooth edits | — |
 | `Effects::seaLevel` | Requires `Quality::atmosphere`. Supply a baked atmosphere or leave seaLevel at zero | — |

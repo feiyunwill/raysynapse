@@ -42,7 +42,7 @@ class TransportPasses {
     void releaseUpscale(unsigned slot);
     [[nodiscard]] uint64_t upscaleBytes(unsigned slot) const noexcept;
     void configureTemporal(detail::Constants&, unsigned slot, const TemporalState&, bool unchangedSurfaces,
-                           bool accumulate, bool resetDetail) const;
+                           bool accumulate, bool resetDetail, bool recoverEdges) const;
     void reportTemporal(TemporalState&) const noexcept;
     void chargeViewStorage(RasterStorage&) const noexcept;
     [[nodiscard]] std::uint64_t extraTargetBytes(unsigned index) const noexcept;

@@ -63,3 +63,12 @@ float3 brdf(float3 pigment,float rough,float metal,float3 n,float3 v,float3 l,fl
     }
     return base*nl;
 }
+
+// A temporal reconstruction gathers many projected samples. Average direct
+// sunlight over one output pixel at this jitter location. Off, collapsed and
+// downsampled views keep the full internal footprint on both axes.
+float2 sunPixelScale(float finishFlags,float2 sceneSize,float2 outputSize) {
+    if(finishFlags>=4. && all(sceneSize>=2.) && all(sceneSize<=outputSize))
+        return sceneSize/max(1.,outputSize);
+    return float2(1.);
+}

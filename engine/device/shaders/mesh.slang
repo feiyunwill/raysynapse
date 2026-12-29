@@ -537,11 +537,15 @@ float3 litSurface(Surface s,Instance a,float3 view,float3 source) {
 #ifdef PHOTOMETRIC
 // Integrate radiance across the pixel instead of broadening the directional
 // specular tail twice. Each stratum selects the mip of its own footprint.
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SUN_FILTER
+float3 integrateSun<let dim:int>(Surface s,Instance a,float3 normal,float4 tangent,float2 st,float2 du,float2 dv,bool front,float3 view,float3 source,bool plain) {
+#else
 float3 keyFootprint(Surface s,Instance a,float3 normal,float4 tangent,float2 st,float2 du,float2 dv,bool front,float3 view,float3 source
 #ifdef SUN_ROWS
                     ,bool plain=false
 #endif
 ) {
+#endif
     float3 n=unit(normal);
     float3 t=unit(tangent.xyz-n*dot(n,tangent.xyz));
     float3 b=cross(n,t)*tangent.w;
@@ -552,11 +556,13 @@ float3 keyFootprint(Surface s,Instance a,float3 normal,float4 tangent,float2 st,
 #ifdef SCATTER
     float3 lit=0;
 #endif
+#ifndef RAYSYNAPSE_EXPERIMENTAL_SUN_FILTER
     const int dim=5;
+#endif
     du/=dim; dv/=dim;
 #ifdef SUN_ROWS
     if(plain) a.detail.z=0.;
-    // Five independent texture pairs per iteration, still in row order.
+    // Independent texture pairs per iteration, still in row order.
     [loop] for (int row=0;row<dim;++row) [ForceUnroll] for (int col=0;col<dim;++col) {
         int j=row*dim+col;
 #else
@@ -591,6 +597,16 @@ float3 keyFootprint(Surface s,Instance a,float3 normal,float4 tangent,float2 st,
 #endif
     return sum/(dim*dim);
 }
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SUN_FILTER
+float3 keyFootprint(Surface s,Instance a,float3 normal,float4 tangent,float2 st,float2 du,float2 dv,bool front,float3 view,float3 source,bool plain=false) {
+    // At small internal scales, integrate one output pixel at this jitter
+    // position. The other positions arrive over time through reconstruction.
+    float2 extent=sunPixelScale(frame.finishBloom.w,frame.screen.xy,frame.reserved[2].zw);
+    if(all(extent<=.68))
+        return integrateSun<3>(s,a,normal,tangent,st,du*extent.x,dv*extent.y,front,view,source,plain);
+    return integrateSun<5>(s,a,normal,tangent,st,du,dv,front,view,source,plain);
+}
+#endif
 #endif
 
 #ifdef SAMPLE_CUTOUTS

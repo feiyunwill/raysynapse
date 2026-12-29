@@ -415,7 +415,22 @@ class Renderer {
             if (fresh || !reborn.empty())
                 packet.unchangedSurfaces = false;
         }
-        detail::advance(packet.view, pace, input, previous, cuts, fresh);
+        // A reconstruction pass can keep an unchanged output grid when its first
+        // samples were drawn at output size. Never ignore an arbitrary resize.
+        const auto advance = [&](const ViewInput& last) { detail::advance(packet.view, pace, input, last, cuts, fresh); };
+        if constexpr (requires { packet.resumeOutput; }) {
+            if (!fresh && !input.cut && packet.resumeOutput == glm::uvec2(previous.width, previous.height) &&
+                input.width < previous.width && input.height < previous.height) {
+                auto aligned = previous;
+                aligned.width = input.width;
+                aligned.height = input.height;
+                advance(aligned);
+            } else {
+                advance(previous);
+            }
+        } else {
+            advance(previous);
+        }
         fresh = true; // A failed host callback invalidates the partial frame.
         for (size_t i = 0; i < Layers; ++i) {
             packet.refreshShadows[i] = shadows[i].refresh;

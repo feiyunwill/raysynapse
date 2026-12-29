@@ -13,10 +13,11 @@ using History = gpu::TemporalHistory;
 using Technique = gpu::TemporalTechnique;
 
 void check(gpu::Pipeline& pipeline, render::Scene& scene, const gpu::Config& config, const fs::path& output,
-           const std::string& profile, Scale scale, History history) {
+           const std::string& profile, Scale scale, History history, bool recover = false) {
     pipeline.selectViews({scale, history});
     const gpu::Lighting light{.ambient = glm::vec3(.08f), .direction = {1, .25f, 1}};
-    const gpu::Effects effects{.extent = 3, .indirect = 0, .reflections = 0, .shadows = false};
+    gpu::Effects effects{.extent = 3, .indirect = 0, .reflections = 0, .shadows = false};
+    effects.recoverEdges = recover;
     auto view = gpu::test::camera(config);
     auto monitor = view;
     monitor.width = 144;
@@ -26,7 +27,10 @@ void check(gpu::Pipeline& pipeline, render::Scene& scene, const gpu::Config& con
     const auto state = [&](const render::ViewInput& input, unsigned age, const char* name) {
         const auto actual = pipeline.temporalState();
         const bool temporal = input.sampling == render::Sampling::temporal;
-        const auto selected = temporal ? scale : Scale::off;
+        // A scheduled switch back to 67% must keep the display history.
+        const bool native = effects.recoverEdges && input.jitter && scale == Scale::percent67 &&
+                            history == History::output && age < 2;
+        const auto selected = !temporal ? Scale::off : native ? Scale::native : scale;
         const auto percent = selected == Scale::percent67 ? 67u : selected == Scale::percent50 ? 50u : 100u;
         const auto expected = [percent](unsigned n) { return (n * percent + 99) / 100; };
         const bool finer = history == History::surface && temporal;
@@ -74,11 +78,47 @@ void check(gpu::Pipeline& pipeline, render::Scene& scene, const gpu::Config& con
     draw(3, "move", true);
     // Replay the same ticks with no second camera or HUD. The main view
     // must not have read or advanced the monitor's history.
-    pipeline.reset();
+    if (recover)
+        view.cut = true;
+    else
+        pipeline.reset();
     draw(0, "reset");
+    view.cut = false;
     draw(1, "alone");
     draw(2, "plain");
     draw(3, "repeat", true);
+    if (!recover)
+        return;
+
+    // Turning the option off invalidates history and returns directly to 67%.
+    effects.recoverEdges = false;
+    draw(0, "disabled");
+    view.jitter = false;
+    draw(0, "fixed");
+    effects.recoverEdges = true;
+    draw(0, "fixed-requested");
+    view.jitter = true;
+    scale = Scale::percent50;
+    pipeline.selectViews({scale, history});
+    draw(0, "half");
+    scale = Scale::percent67;
+    history = History::surface;
+    pipeline.selectViews({scale, history});
+    draw(0, "surface");
+
+    // Reach a warm 67% frame again. A real resize alone must restart the pair.
+    history = History::output;
+    pipeline.selectViews({scale, history});
+    draw(0, "restart");
+    draw(1, "warm");
+    draw(2, "reduced");
+    pipeline.resize(307, 209);
+    view.width = 307;
+    view.height = 209;
+    view.camera.aspect = float(view.width) / float(view.height);
+    draw(0, "resize");
+    draw(1, "resize-hold");
+    draw(2, "resumed");
 }
 
 void run(const gpu::Config& config, const fs::path& output) {
@@ -95,6 +135,7 @@ void run(const gpu::Config& config, const fs::path& output) {
     check(pipeline, scene, config, output, "67", Scale::percent67, History::output);
     check(pipeline, scene, config, output, "50", Scale::percent50, History::output);
     check(pipeline, scene, config, output, "surface", Scale::percent67, History::surface);
+    check(pipeline, scene, config, output, "recover", Scale::percent67, History::output, true);
 }
 } // namespace
 

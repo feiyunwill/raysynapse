@@ -174,11 +174,33 @@ Keep this backend experimental. Repeat after all shader changes on the same revi
 
 29 December 2026 · P1.3, P1.4, P1.5, P3.1, P3.5 · Experimental · Base `73787eed` · [Native builds](../examples/vulkan/README.md) · [Device coverage](devices.md#where-it-runs) · [Contribution checks](../AGENTS.md#develop-on-all-three-backends)
 
-**Mixed shadows.** The first `ray-shadows-r12a` control combined custom shaders with per-sample cutouts. The common API rejected it. Kept that rejection and split the [fixture](../engine/device/vulkan/ray-shadow-tests.cpp) into two legal profiles, each with a lit thin strip and an opaque caster. Run the [paired check](#vulkan-studio-and-reconstructed-effects) with `--only ray-shadows`. All 43 hardware pairs in `ray-shadows-r12b` stayed within 1/255 on an RTX 4090, driver 616.92. Both mixed cases traced two triangles and darkened 493 pixels at the tested edge. The host cutout stayed in the map. Vulkan maps all alpha casters. The new mixed software fallback still needs a device run.
+**Mixed shadows.** The first `ray-shadows-r12a` control combined custom shaders with per-sample cutouts. The common API rejected it. Kept that rejection and split the [fixture](../engine/device/vulkan/ray-shadow-tests.cpp) into two legal profiles, each with a lit thin strip and an opaque caster. Run the [paired check](#vulkan-studio-and-reconstructed-effects) with `--only ray-shadows`. All 43 hardware pairs in `ray-shadows-r12b` stayed within 1/255 on an RTX 4090, driver 616.92. Both mixed cases traced two triangles and darkened 493 pixels at the tested edge. The host cutout stayed in the map. Vulkan maps all alpha casters. On Ubuntu under WSL, Mesa 22.2.5 llvmpipe was refused by default. Run `engine-vulkan-ray-shadows <shaders> <output> --software` with that adapter. All 21 image controls passed in `linux-mixed-r12/checks-12a`, including six unavailable versus mapped pairs identical by hash with zero traced triangles. Khronos validation 1.4.313 reported no warnings or errors.
 
 **Fixed ticks.** Follow [Measure a Vulkan frame](../engine/sample/README.md#measure-a-vulkan-frame) with `ENGINE_STUDIO_BENCHMARK=ON` and run `node tests/vulkan-benchmark.mjs out/vk-bench out/vk-proof/benchmark-12b --rays`. Raster and ray studios produced the two requested 60 Hz ticks and nonzero query ranges. Disabled queries reported zero. Raster, ray and legacy meter control images matched the timed final image exactly at 321×241. DXR and software switches were rejected. Timestamp wrap, missing parts, invalid order and interval tests passed. These checks cover one offscreen camera. The existing multi-platform benchmark scripts and production timing gates remain separate.
 
 **Reach.** The [feature matrix](features.md) separates the starter from the native experiment. The platform links use plain badges. The project CI badge still reports its own workflow. Develop the three rendering paths together and record capability fallbacks, device coverage and failures for each. The [starter](../examples/starter/README.md) keeps D3D12 and WebGPU as before. No mobile or Linux hardware claim follows from the Windows controls.
+
+**Integration.** Merged `22faed0e` with `7795617f`. Carried the [lit edge switch](#keep-the-lit-ledge) through Vulkan and checked its exclusions. Rebuilt both Windows backends and the WebGPU studio. On the RTX 4090, driver 616.92, the [paired check](#vulkan-studio-and-reconstructed-effects) passed 201 pairs in `temporal`, `ray-shadows`, `state`, `pages`, `compare`, `upscale-samples`, `deformation` and `light-points`. These include 56 temporal pairs at or below 2/255. The studio passed 114 D3D12 and 64 hardware Chromium WebGPU comparisons against Vulkan within 1/255, with exact repeat and recovery. Device, transcode, diagnostic, shader include and staging tests passed.
+
+**Still failing.** Kept the 2/255 limit and the `r12m` captures in `out/vk-proof`. Run the paired check separately with `--only open-sky` (2 pixels over, worst 3), `--only upscale-air` (46, worst 8) and `--only scatter` (80, worst 6). Follow the first low cloud difference through reconstruction and measure the cost of matching diffusion filters. Linux software results remain separate.
+
+**Website.** Checked the generated home page, Vulkan guide, Android link and search in Chromium at 1440, 390 and 320 pixels wide, including keyboard activation. A partial website test lacked `robots.txt`. A full site rebuild still needs matching browser game bundles.
+
+## Keep the lit ledge
+
+29 December 2026 · Rendering P1.1, P1.4, P1.5, P4.1 and sun shadows · Base `7ef077cf` with the same renderer as `f43e75ed` · [Previous failure](#protect-thin-edges-after-reconstruction) · [Run the comparisons](../examples/sponza-gi/README.md#check-moving-highlights)
+
+**Decision.** Leave all three trials off by default. Try `--recover-edges` first. The bright stone above the arch survives the light switch for longer. When the old 67% view misses the ledge, colour clipping can throw away the earlier bright observation. Two native observations alone also fade. Letting a stationary step retain the earlier colour works better. Reject mismatched motion, depth, transparent coverage, lost support and real resizes. [Epic's coverage analysis](https://dev.epicgames.com/documentation/en-us/unreal-engine/thin-geometry-detection-with-temporal-super-resolution) explains why shading samples alone miss thin surfaces.
+
+**Fixed comparison.** Intel Sponza with Curtains, 960 × 540 display, 67% internal width and height, output-sized history, hardware probes and traced contact on RTX 4090, driver 616.92. Count columns whose maximum display luma exceeds 120 on rows 167–171, columns 505–559. The longest continuous run at ticks 193, 194 and 197 changed from 51, 51, 13 to 54, 54, 55. The 32-frame mean lit count went from 30.31 to 54.81. Stopped mean absolute RGB error against native at 53 samples fell from 2.470 to 2.195 on a 0–255 scale. Above-four-code reversals fell from 303 to 277 per frame. Two new stopped reversals exceeded 16 where the original was at most four. The tip after the cut and small persistent highlights remain open. The 34 overlapping frames from the integrated player matched the dense diagnostic. Check the original route with the switch omitted.
+
+**Sunlight.** At low scale a 5 by 5 filter covers more than one output pixel. The optional smaller footprint uses 3 by 3 strata and preserves gradients for each stratum. [Kaplanyan et al.](https://research.nvidia.com/sites/default/files/pubs/2016-06_Filtering-Distributions-of/NDFFiltering.pdf) and [Tokuyoshi and Kaplanyan](https://yusuketokuyoshi.com/papers/2019/ImprovedGeometricSpecularAA.pdf) discuss normal filtering, distribution width and outliers. This trial still integrates the material directly. At 1080p with both other options on, mean absolute RGB difference from the matched hardware Lumen still fell from 8.749 to 8.656. Vertical contrast at the red cloth rose from 8.50 to 10.24 against 21.62. The full combination raised small stationary reversals to 325 at 540p. Avoid it where shimmer matters. The comparison includes different materials and output pipelines.
+
+**Moving shadows.** `--group-sun` moved the fitted maps less often. Across 64 moving ticks the CPU replay submitted 205 million triangles instead of 700 million. With the smaller filter at 1080p the pilot's 354-tick p95 fell from 3.31 to 3.17 ms. The blend can step. Compare both settings on more geometry before enabling it. For the D3D12 smoother, a second group on the Z axis immediately returned. Dispatch only the first one. Browser smoothing still needs both. With the options off, 105 PNGs matched the previous player byte for byte.
+
+**Reconstruction study.** A separate six-unit learned detail pass at 62% with finer texture sampling, grouped updates, both recovery frames and the smaller filter improved moving error from 3.668 to 3.606 and stationary error from 1.885 to 1.842 against a fitted linear filter with identical inputs. The classic room also improved slightly. Clean and resized images from unrelated content regressed. Neither the model nor the custom scales ship. The 1080p 62% walk remained over 3 ms at p95. Dropping to 50% gave a 2.93 ms pooled p95 in one three-run set, with one run at 3.07 ms. Moving error rose to 4.229 against 3.930 at stock 67%. The speed gain came from the smaller raster. These are serialized renderer timestamps including the cold tick and output, excluding presentation and readback. The other engine lacks matching walk timestamps.
+
+**Checks and remaining work.** Windows D3D12 probes with software and hardware traversal, hardware Chromium WebGPU on the room, single sample. Test contact toggles with matched resets. The first browser comparison used different jitter histories. The next checker applied the reduced-resolution dispatch expectation to native frames. Replaying with the native point dispatch and the reduced per-pixel dispatch distinguished both. Independent inspection favored the recovered ledge. No broad trail was seen, but the right tip, a pinpoint on the red cloth and a bright upper recess remain. Check these under camera and object motion, with transparent and animated edges and in a third project. Require the previous flash limits, stable lighting changes and repeated sub-3 ms p95 on the same setting before promotion.
 
 ## Protect thin edges after reconstruction
 
@@ -284,6 +306,40 @@ The [browser probe](../examples/skin-probe/README.md) used Chromium WebGPU on a 
 **Other automatic storage changes.** The Direct3D 12 software tests read back all baked lighting rows across the 65,536-vertex threshold, disjoint edits, unpublished values, lamp expansion and growth. A native test exercised the offscreen temporal allocation plan, both tiers, first use, reuse, refusal and replacement. The window and provider fallback keep their earlier behavior. These checks do not measure frame cost or certify the production workload.
 
 **Handle growth remains open.** Across 27 shutdowns the process handle count rose from 250 to 302. A separate minimal Windows program reproduced two additional handles per iteration by creating and releasing a D3D12 device and one direct queue on the same adapter. Device creation alone held steady. With and without validation, the extra handles referred to the same named section and mutex. The application cannot safely close handles owned by other components. Repeat this control on other systems before assigning the cause or claiming leak-free recovery.
+
+### Windows recipe replay
+
+29 December 2026 · RTX 4090 · player sources at `5a4733f8`
+
+The Windows [recipe suite](../examples/starter/recipes.test.mjs) passed all 66 recipes, the pickup replay and the negative controls. Building the fixture and exercising it ran under separate deadlines. Three more launches of `show-the-sounds` agreed on the alarm reason. An independent offline test forced the output transition ten times, reproducing the inconsistency on every run before the [frame observation fix](sound-tools.md) and passing all ten afterward.
+
+The unpaced native harness could also change the reconstruction mode again before the camera programs finished compiling. Two isolated runs reported this wait and required three redraws each. The complete run required two. The harness now services pending draws on the same simulation tick, bounded by 600 attempts and ten seconds. Quality, Off and the corrected request must each complete. The last picture used built-in FSR 3.1 at 853 × 480 into 1280 × 720.
+
+### Browser coverage and remaining failure
+
+29 December 2026 · Emscripten 7.0.5 · Chromium · NVIDIA Lovelace
+
+All 66 recipe translation units compiled separately with Slang on both Windows and Emscripten. Both compiler checks rejected the negative control. On hardware WebGPU, seven moving frames per skin layout matched the CPU reference exactly for paired and compact weights with direct output, shared full precision with separate output, and shared full precision with fixed rest and direct output.
+
+The browser hardware run passed 62 recipes before `upscaling` failed. It drew Off during the Quality request and never recorded the required recovery picture. A diagnostic replay held the simulation at the first Quality request and yielded to the browser between draws. After 600 draws the view still reported pending preparation at tick 2. The shader group was present on the server. The captured status cannot distinguish a pending shader fetch, bridge, camera or FSR setup. Record each stage separately before changing the runtime or deadline. Browser upscaling and the rest of that run remain unqualified. The Windows result above applies only to Windows.
+
+The Windows-hosted browser site rebuild passed the licence checks for all six hosted games. Only Physics Yard included Jolt. The site and manual checks passed 31 of 32 tests. District's `game.data` measured 10,591,683 bytes in the default fast texture mode, 105,923 bytes above the 10 MiB download limit. The limit still applies. This run did not isolate the change responsible for the excess.
+
+### One hour of streaming
+
+29 December 2026 · RTX 4090, D3D12 Release with the debug layer · [Run the recovery workload](../engine/device/d3d12/README.md#request-a-controlled-loss)
+
+The standalone streaming workload ran for 3,600.016 seconds on one device. All 83,299 cycles finished, covering 4,748,044 frames and 15 image checks. Each cycle exercised 18,579,456 bytes of mesh data and 8,389,120 bytes of edits. There were no reported graphics allocation failures. The watchdog took 13,449 process samples. Every one of the 1,391 recorded returns had exactly 22 live allocations using 25,296,896 bytes. Graphics allocations peaked at 33,685,504 bytes.
+
+| Counter | First steady period | Last steady period | Peak |
+|---|---:|---:|---:|
+| Private commit, MiB | 422.4 | 425.1 | 430.8 |
+| Working set, MiB | 143.9 | 137.0 | 176.6 |
+| Process handles | 390.6 | 389.4 | 398 |
+
+The periods average the first and last fifth of samples after discarding the initial tenth. Peaks use the Windows high water marks for memory and observed samples for handles. Private commit rose 2.7 MiB between periods. Live graphics totals showed no growth. A longer run would help distinguish cache changes and allocator retention from a slow process leak.
+
+Median, p95 and p99 asynchronous load waits were 0.711, 0.926 and 1.083 ms. The same percentiles for a complete 57-frame cycle were 42.52, 50.56 and 73.27 ms. In the slowest cycle (70,994), 1,905 ms elapsed. The watchdog also had a 2.13 s sampling gap at that time. The longest CPU submission there took 1.14 ms, the longest edit 3.31 ms and the load wait 0.67 ms. The remaining time is unattributed. Across the run no measured submission exceeded 12.80 ms. These measurements cover a small streaming scene on a shared machine. They do not establish gameplay pacing, GPU execution time or the handle cost of repeatedly creating queues.
 
 ## Share rigid meshes and skin data
 

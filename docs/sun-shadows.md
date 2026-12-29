@@ -82,6 +82,18 @@ It works for the pages of the sun and of [shadowed lamps](display.md#cast-spotli
 
 **The starter uses soft pages.** Hard edges and remaining receiver specks make the other filters a choice for your scene. In `raster.hpp` add `q.pageFilter = engine::gpu::PageFilter::compact;` in `prepared` before returning q. Add `engine_stage_page_filters(game)`. In your loop reserve pages with `q.shadowPages = 4;` before creating the Pipeline. There is no Effects selector. Use `engine::gpu::PageFilter::soft` to restore the default. Keep the compact filter separate from lobes, occlusion, reflections, atmosphere and directional refinement.
 
+### Group fitted updates
+
+Try this experiment between batches with four sun pages and no local shadows.
+
+```cpp
+auto options = render::shadows::Options::sun(4, 48);
+options.groupSunTexels = true;
+pipeline.setShadowPages(options);
+```
+
+With local lights, change your existing selection. Fitted 512 and 1024 pages move in steps of 9 and 17 texels. Smaller pages, wide maps, active tiles and local lights keep their placement. If the blend steps visibly while panning, apply the selection with the flag off. Changing the selection resets history. Rebuild callers after updating the header.
+
 ## Cost
 
 | Tier | Suggestion | Page memory | Sun depth passes per view per frame |

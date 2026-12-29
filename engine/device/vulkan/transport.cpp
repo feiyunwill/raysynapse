@@ -495,7 +495,7 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     if (impl_->pages)
         impl_->pages->prepare(packet.shadowWords, packet.changes);
     impl_->passes->configureTemporal(frame, slot, packet.temporal, packet.unchangedSurfaces,
-                                     packet.accumulate, packet.resetDetail);
+                                     packet.accumulate, packet.resetDetail, packet.recoverEdges);
     auto* picks = packet.store && packet.picked.active() ? impl_->picks.get() : nullptr;
     if (picks) {
         const auto plain =

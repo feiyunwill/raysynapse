@@ -480,6 +480,18 @@ test('every package carries the licences of what is built into it', (t) => {
   assert.deepEqual(writeNotices(join(project, 'solid'), { project, title: 'x', web: false, build: away }), []);
   assert.equal(readFileSync(join(project, 'solid/licenses/JoltPhysics.txt'), 'utf8'), 'Jolt terms');
   assert.equal(existsSync(join(project, 'plain/licenses/JoltPhysics.txt')), false);
+  const saved = readFileSync(join(away, 'CMakeCache.txt'), 'utf8');
+  const source = join(away, '_deps/jolt-src').replaceAll('\\', '/');
+  writeFileSync(join(away, 'CMakeCache.txt'), saved + `ENGINE_BUILD_PHYSICS:BOOL=OFF\nFETCHCONTENT_SOURCE_DIR_JOLT:PATH=${source}\n`);
+  writeFileSync(join(project, 'solid/licenses/project.txt'), 'Project terms');
+  assert.deepEqual(writeNotices(join(project, 'solid'), { project, title: 'x', web: false, build: away }), []);
+  assert.equal(existsSync(join(project, 'solid/licenses/JoltPhysics.txt')), false);
+  assert.equal(readFileSync(join(project, 'solid/licenses/project.txt'), 'utf8'), 'Project terms');
+  assert.doesNotMatch(readFileSync(join(project, 'solid/licenses/NOTICES.txt'), 'utf8'), /Jolt Physics/);
+  mkdirSync(join(away, 'renderer/physics'), { recursive: true });
+  assert.deepEqual(writeNotices(join(project, 'physics'), { project, title: 'x', web: false, build: away }), []);
+  assert.equal(readFileSync(join(project, 'physics/licenses/JoltPhysics.txt'), 'utf8'), 'Jolt terms');
+  writeFileSync(join(away, 'CMakeCache.txt'), saved);
   // The changed copy of Recast comes with the navigation module.
   assert.equal(existsSync(join(project, 'solid/licenses/Recast.txt')), false);
   mkdirSync(join(away, 'renderer/navigation'), { recursive: true });

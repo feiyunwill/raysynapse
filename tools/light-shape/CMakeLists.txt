@@ -31,3 +31,15 @@ endfunction()
 add_contact_check(light-contact)
 add_contact_check(light-contact-query -DCONTACT_QUERY=1)
 add_contact_check(light-sky-walk -DSKY_WALK=1)
+
+# Direct sun samples on a reconstructed surface, with no graphics device.
+set(sun "${CMAKE_CURRENT_BINARY_DIR}/sun-footprint-cpu.hpp")
+add_custom_command(OUTPUT "${sun}"
+    COMMAND "${SLANGC}" "${CMAKE_CURRENT_SOURCE_DIR}/sun-footprint.slang" -stage compute -entry checkFootprint
+        -I "${root}/engine/device/shaders" -target cpp -O2 -o "${sun}"
+    DEPENDS sun-footprint.slang "${root}/engine/device/shaders/surface.slang" VERBATIM)
+add_executable(sun-footprint sun-footprint.cpp "${sun}")
+target_compile_features(sun-footprint PRIVATE cxx_std_23)
+set_target_properties(sun-footprint PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+target_include_directories(sun-footprint PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME sun-footprint COMMAND sun-footprint)

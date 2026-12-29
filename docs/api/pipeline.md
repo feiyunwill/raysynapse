@@ -235,6 +235,7 @@ Headers: `engine/device/pipeline.hpp`, `engine/device/output.hpp`
 - `unsigned diffuseSamples = 8` — 4, 8 or 16 area samples and four times as many visibility rays.
 - `ResolveFrame resolve{}`
 - `ProbeTracing probeTracing = ProbeTracing::software` — Experimental DXR 1.1 acceleration for DiffuseLight::probes.
+- `bool recoverEdges = false` — Experimental.
 - `float motionStart(unsigned firstDynamic, std::size_t drawCount) const`
 - `bool sharesHistory(Effects previous, bool reflectionsReserved = false) const` — Surface inspection replaces scene colour before the history write. reflectionsReserved: Quality::screenReflections is on, so a change of reflections (the strength) changes the scene colour smoothly and keeps history, like fog.
 

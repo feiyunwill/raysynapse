@@ -1109,10 +1109,12 @@ function outline(load) {
   }
 }
 
-function temporal(load) {
+function temporal(load, recovery) {
   let single, native;
-  for (const profile of ['native', '67', '50', 'surface']) {
-    const get = name => load(`temporal-${profile}-${name}`);
+  const profiles = ['native', '67', '50', 'surface'];
+  if (recovery) profiles.push('recover');
+  for (const profile of profiles) {
+    const get = (name, ...extent) => load(`temporal-${profile}-${name}`, ...extent);
     const control = get('single'), start = get('start'), hold = get('hold'), move = get('move');
     compare(start, get('reset'), 0);
     compare(hold, get('alone'), 0);
@@ -1138,6 +1140,30 @@ function temporal(load) {
     if (profile === 'native') {
       single = control;
       native = hold;
+    } else if (profile === 'recover') {
+      compare(single, control, 0);
+      compare(start, load('temporal-native-start'), 0);
+      compare(get('disabled'), load('temporal-67-start'), 0);
+      compare(get('fixed'), get('fixed-requested'), 0);
+      compare(get('half'), load('temporal-50-start'), 0);
+      compare(get('surface'), load('temporal-surface-start'), 0);
+      compare(start, get('restart'), 0);
+      compare(hold, get('warm'), 0);
+      compare(plain, get('reduced'), 0);
+      // The third sample is back at 67% and must carry the two native samples.
+      const ordinary = load('temporal-67-plain');
+      let changed = 0;
+      for (let y = 65; y < 171; ++y) for (let x = 196; x < 280; ++x) {
+        const i = 4 * (y * plain.width + x) + 1;
+        if (Math.abs(plain.data[i] - ordinary.data[i]) > 4) ++changed;
+      }
+      if (changed < 20) throw new Error(`${plain.path} lost the native samples on the return to 67%`);
+      for (const name of ['resize', 'resize-hold', 'resumed']) {
+        const image = get(name, 307, 209);
+        const i = 4 * (96 * image.width + 189);
+        if (image.data[i] < 120 || image.data[i] < 1.5 * image.data[i + 1])
+          throw new Error(`${image.path} missing resized blocker at (189,96)`);
+      }
     } else {
       compare(single, control, 0);
       let changed = 0;
@@ -1724,7 +1750,8 @@ function check(folder) {
   if (existsSync(join(folder, 'frame-0.png')) || existsSync(join(folder, 'version-0.png'))) studio(folder, load);
   if (existsSync(join(folder, 'forward.png'))) forward(folder, load);
   if (existsSync(join(folder, 'stream-initial.png'))) streaming(load);
-  if (existsSync(join(folder, 'temporal-native-start.png'))) temporal(load);
+  if (existsSync(join(folder, 'temporal-native-start.png')))
+    temporal(load, existsSync(join(folder, 'temporal-recover-start.png')));
   if (existsSync(join(folder, 'upscale-forward-off.png'))) upscaling(load);
   if (existsSync(join(folder, 'upscale-effects-forward-ambient-off.png'))) upscaleEffects(load);
   if (existsSync(join(folder, 'outline-1-off.png'))) outline(load);

@@ -10,6 +10,8 @@ This guide covers the existing reconstruction. For a separate mode and technique
 
 Medium and High already give you sun cascades, automatic exposure, subtle bloom and temporal antialiasing while walking. The player requests HDR output on a capable display and otherwise uses SDR.
 
+[Edge recovery](../examples/sponza-gi/README.md#check-moving-highlights) costs two native frames after cuts.
+
 ### Try it in a game
 
 Open the [starter yard](../examples/starter/README.md) and walk past the robot. Look at its outline when you turn and at the ground it uncovers. Repeat it at each setting in [raster.hpp](../examples/starter/template/raster.hpp). Change only the `TemporalScale` of the row and rebuild with `./dev check --all --json` in the game folder.

@@ -326,6 +326,29 @@ void checkHistory() {
               next.jitter.w == next.jitter.y - initial.jitter.y && next.jitter.z != 0,
           "UV jitter delta");
     check(b.prepare(input).view.reset, "Each view starts independently");
+    // Only the scheduled return from an unchanged output may retain the two native samples.
+    struct Recovery : FramePacket<0> {
+        glm::uvec2 resumeOutput{};
+    };
+    const auto transition = [&](glm::uvec2 resume, bool cut, bool lens) {
+        Renderer<0, Recovery> sampling(scene);
+        auto camera = view();
+        sampling.prepare(camera);
+        sampling.prepare(camera);
+        sampling.output().resumeOutput = resume;
+        camera.width = 536;
+        camera.height = 402;
+        camera.cut = cut;
+        if (lens)
+            camera.camera.nearClip *= 2;
+        return sampling.prepare(camera).view;
+    };
+    const auto recovered = transition({800, 600}, false, false);
+    check(!recovered.reset && recovered.sample == 3 && recovered.screen.x == 536 && recovered.screen.y == 402,
+          "The first reduced draw lost the output history");
+    check(transition({}, false, false).reset && transition({801, 600}, false, false).reset &&
+              transition({800, 600}, true, false).reset && transition({800, 600}, false, true).reset,
+          "Continuing an output masked a real resize, cut or lens change");
     auto stratified = input;
     stratified.sobol = true;
     check(a.prepare(stratified).view.reset, "Changing temporal sequence resets the view");

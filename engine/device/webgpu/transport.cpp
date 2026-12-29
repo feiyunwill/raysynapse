@@ -2890,7 +2890,7 @@ fn gone(p: vec3<f32>) -> f32 {
         if (packet.temporal.scale != TemporalScale::off) {
             const bool entering = packet.temporal.splitCoverage && packet.unchangedSurfaces;
             const float historyMode = packet.accumulate ? 28.f : entering ? 20.f : 12.f;
-            uniforms.finishBloom.w += images.temporal.supersampled ? historyMode : 4.f;
+            uniforms.finishBloom.w += images.temporal.supersampled ? historyMode : packet.recoverEdges ? 8.f : 4.f;
             if (packet.resetDetail)
                 uniforms.temporal.x = 0.f;
             uniforms.reserved[2].z = float(viewWidth);

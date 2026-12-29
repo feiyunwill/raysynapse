@@ -531,6 +531,11 @@ export interface Effects {
    * @defaultValue 'software'
    */
   probeTracing: ProbeTracing;
+  /**
+   * Experimental.
+   * @defaultValue false
+   */
+  recoverEdges: boolean;
 }
 
 /**
@@ -3863,6 +3868,7 @@ export const structs: readonly (readonly [name: keyof Structs, fields: readonly 
     ['lightPoints', 'enum', 'LightPoints'],
     ['diffuseSamples', 'u32'],
     ['probeTracing', 'enum', 'ProbeTracing'],
+    ['recoverEdges', 'bool'],
   ]],
   ['Outline', [
     ['line', 'vec4'],

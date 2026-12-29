@@ -61,6 +61,11 @@ function gradeRoute(dir, report, shot) {
     assert.equal(typeof f.recovering, 'boolean');
     assert(Number.isInteger(f.historyFrames) && f.historyFrames >= 0);
     if (f.cut || !tick || !report.taa) assert.equal(f.historyFrames, 0);
+    if (report.recoverEdges) {
+      const percent = f.historyFrames < 2 ? 100 : report.renderPercent;
+      assert.equal(f.sceneWidth, Math.ceil(report.width * percent / 100));
+      assert.equal(f.sceneHeight, Math.ceil(report.height * percent / 100));
+    }
     if (report.renderPercent !== undefined) assert.equal(f.sampling, shot.sampling, f.file + ' sampling changed');
     if (report.taa) assert(['stock', 'shared', 'supersampled'].includes(f.sampling));
     else assert.equal(f.sampling, 'single');
@@ -152,6 +157,8 @@ function check(args) {
     invoke([pack, dir, '--taa', '--render-percent', '68'], /--render-percent expects/);
     invoke([pack, dir, '--render-percent', '67'], /require --taa/);
     invoke([pack, dir, '--output-history'], /require --taa/);
+    if (report.recoverEdges)
+      invoke([pack, dir, '--taa', '--output-history', '--recover-edges'], /--recover-edges requires/);
     assert([50, 67, 100].includes(report.renderPercent));
     assert.equal(typeof report.outputHistory, 'boolean');
     assert(report.taa || (report.renderPercent === 100 && !report.outputHistory));
@@ -188,8 +195,13 @@ function check(args) {
   const images = captures.map((shot, i) => {
     assert.equal(shot.file, names[i]);
     if (report.renderPercent !== undefined) {
-      assert.equal(shot.sceneWidth, Math.ceil(width * report.renderPercent / 100));
-      assert.equal(shot.sceneHeight, Math.ceil(height * report.renderPercent / 100));
+      if (report.recoverEdges) {
+        assert(report.outputHistory && report.taa && report.renderPercent === 67);
+        assert(Number.isInteger(shot.historyFrames) && shot.historyFrames >= 0);
+      }
+      const percent = report.recoverEdges && shot.historyFrames < 2 ? 100 : report.renderPercent;
+      assert.equal(shot.sceneWidth, Math.ceil(width * percent / 100));
+      assert.equal(shot.sceneHeight, Math.ceil(height * percent / 100));
       if (report.outputHistory) assert.equal(shot.sampling, 'shared');
       if (report.renderPercent < 100) assert(['shared', 'supersampled'].includes(shot.sampling));
     }
