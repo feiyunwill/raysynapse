@@ -43,6 +43,8 @@ The output directory must be new. report.json records the actual technique per v
   --height H         Height in pixels (720)
   --warmup N         Draw 0..400 frames per mode before capture (32)
   --route            Also capture a fixed 30 Hz walk, sun switch, cut and turn (up to 1920x1080 pixels)
+  --recover-edges    Try native restart samples at 67% with --taa --output-history
+  --group-sun        Move fitted shadow maps in larger steps (experimental)
   --contact          Also capture probes plus traced ambient occlusion in contact.png
   --taa              Use temporal anti-aliasing for every mode (native by default)
   --render-percent N With --taa, render at 50, 67 or 100 percent per axis (100)
@@ -65,7 +67,7 @@ struct Options {
     bool taa = false, filterNormals = false, route = false, filmic = false;
     bool luminanceShoulder = false;
     unsigned renderPercent = 100;
-    bool outputHistory = false;
+    bool outputHistory = false, groupSun = false, recoverEdges = false;
     vec3 walk{0};
     bool contact = false, mips = false, lamps = false, dxr = false, debug = false, json = false;
 };
@@ -117,6 +119,10 @@ Options options(int argc, char** argv) {
             o.height = number(64u, 4096u);
         else if (flag == "--warmup")
             o.warmup = number(0u, 400u);
+        else if (flag == "--recover-edges")
+            o.recoverEdges = true;
+        else if (flag == "--group-sun")
+            o.groupSun = true;
         else if (flag == "--route")
             o.route = true;
         else if (flag == "--timings")
@@ -150,6 +156,8 @@ Options options(int argc, char** argv) {
         throw std::invalid_argument("--eye and --target must differ in X or Z");
     if (glm::length(o.sun) < .001f)
         throw std::invalid_argument("Provide a nonzero --sun direction");
+    if (o.recoverEdges && (!o.taa || !o.outputHistory || o.renderPercent != 67))
+        throw std::invalid_argument("--recover-edges requires --taa --render-percent 67 --output-history");
     if (!o.taa && (o.renderPercent != 100 || o.outputHistory))
         throw std::invalid_argument("Reduced resolution and --output-history require --taa");
     if (o.route) {
@@ -210,8 +218,9 @@ gpu::TemporalScale scale(const Options& o) {
 
 bool matches(const Options& o, const gpu::TemporalState& state) {
     using AA = gpu::TemporalTechnique;
-    const auto extent = [&](unsigned pixels) { return (pixels * o.renderPercent + 99) / 100; };
-    return (state.technique != AA::single) == o.taa && state.scale == scale(o) &&
+    const bool nativeStart = o.recoverEdges && state.historyFrames < 2;
+    const auto extent = [&](unsigned pixels) { return nativeStart ? pixels : (pixels * o.renderPercent + 99) / 100; };
+    return (state.technique != AA::single) == o.taa && state.scale == (nativeStart ? gpu::TemporalScale::native : scale(o)) &&
            (!o.outputHistory || state.technique == AA::shared) &&
            state.width == extent(o.width) && state.height == extent(o.height);
 }
@@ -260,7 +269,8 @@ void route(std::ostream& report, const fs::path& still, gpu::Pipeline& pipeline,
             const auto t = pipeline.benchmarkSample();
             if (tick)
                 times << ',';
-            times << "{\"light\":" << t.lightMs << ",\"total\":" << t.gpuMs << '}';
+            times << "{\"light\":" << t.lightMs << ",\"scene\":" << t.sceneMs
+                  << ",\"shade\":" << t.shadeMs << ",\"resolve\":" << t.resolveMs << ",\"total\":" << t.gpuMs << '}';
         }
 #endif
         if (!std::binary_search(ticks.begin(), ticks.end(), tick))
@@ -278,7 +288,10 @@ void route(std::ostream& report, const fs::path& still, gpu::Pipeline& pipeline,
         vectorJson(report, light.direction);
         report << ",\"energy\":" << light.radiance.x << ",\"cut\":" << view.cut
                << ",\"sampling\":" << std::quoted(sampling(state.technique))
-               << ",\"historyFrames\":" << state.historyFrames << ",\"recovering\":" << state.recovering << '}';
+               << ",\"historyFrames\":" << state.historyFrames << ",\"recovering\":" << state.recovering;
+        if (o.recoverEdges)
+            report << ",\"sceneWidth\":" << state.width << ",\"sceneHeight\":" << state.height;
+        report << '}';
     }
     report << ']';
 #ifdef ENGINE_STUDIO_BENCHMARK
@@ -330,6 +343,17 @@ void capture(std::ostream& report, const fs::path& output, const fs::path& shade
     quality.benchmark = o.timings != 0;
 #endif
     gpu::Pipeline pipeline(scene, config, quality);
+#ifdef SPONZA_SUN_FILTER_BUILD
+    report << ",\"sunFilterBuild\":true";
+#endif
+    if (o.recoverEdges)
+        report << ",\"recoverEdges\":true";
+    if (o.groupSun) {
+        auto shadows = render::shadows::Options::sun(quality.sunCascades, quality.sunDistance);
+        shadows.groupSunTexels = true;
+        pipeline.setShadowPages(shadows);
+        report << ",\"groupSun\":true";
+    }
     const render::Perspective camera{
         o.eye, glm::normalize(o.target - o.eye), glm::radians(o.fov), float(o.width) / float(o.height), .04f,
         150};
@@ -363,6 +387,7 @@ void capture(std::ostream& report, const fs::path& output, const fs::path& shade
         effects.bounceRadius = effects.reflections = 0;
         effects.samples = 1;
         effects.filterNormals = o.filterNormals;
+        effects.recoverEdges = o.recoverEdges;
         effects.probeTracing = o.dxr ? gpu::ProbeTracing::preferHardware : gpu::ProbeTracing::software;
         effects.ambientOcclusion = {.enabled = contact, .quality = gpu::OcclusionQuality::traced};
 
@@ -401,6 +426,8 @@ void capture(std::ostream& report, const fs::path& output, const fs::path& shade
                << "},\"occlusionTraced\":" << pipeline.occlusionTraced()
                << ",\"textureBytes\":" << pipeline.textureStats().gpuBytes
                << ",\"trackedBytes\":" << pipeline.memory().bytes;
+        if (o.recoverEdges)
+            report << ",\"historyFrames\":" << state.historyFrames;
 #ifdef ENGINE_STUDIO_BENCHMARK
         if (o.timings) {
             // The readback and the untimed draw above precede the measured range.
@@ -416,7 +443,7 @@ void capture(std::ostream& report, const fs::path& output, const fs::path& shade
                 if (i)
                     report << ',';
                 report << "{\"light\":" << t.lightMs << ",\"scene\":" << t.sceneMs
-                       << ",\"resolve\":" << t.resolveMs << ",\"total\":" << t.gpuMs << '}';
+                       << ",\"shade\":" << t.shadeMs << ",\"resolve\":" << t.resolveMs << ",\"total\":" << t.gpuMs << '}';
             }
             report << ']';
         }

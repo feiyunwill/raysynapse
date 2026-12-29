@@ -9,13 +9,23 @@ function distribution(samples, key) {
 }
 
 function range(samples) {
-  return { frames: samples.length, light: distribution(samples, 'light'), total: distribution(samples, 'total') };
+  const summary = { frames: samples.length, light: distribution(samples, 'light'), total: distribution(samples, 'total') };
+  // Older players only recorded light and total on the walk. Never fill gaps with zero.
+  for (const key of ['scene', 'shade', 'resolve']) {
+    if (!samples.some(sample => key in sample)) continue;
+    if (!samples.every(sample => Number.isFinite(sample[key]) && sample[key] >= 0))
+      throw new Error('Invalid or missing GPU timestamp for ' + key);
+    summary[key] = distribution(samples, key);
+  }
+  return summary;
 }
 
 // Use only after the checker has validated timestamps and frame counts.
 export function timingSummary({ serializedGpuMs, routeGpuMs }) {
   const result = { still: range(serializedGpuMs) };
   if (routeGpuMs?.length) {
+    result.fullWalk = range(routeGpuMs);
+    result.worstTick = routeGpuMs.findIndex(sample => sample.total === result.fullWalk.total.worst);
     result.firstDraw = routeGpuMs[0];
     result.remainingWalk = range(routeGpuMs.slice(1));
   }

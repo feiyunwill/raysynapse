@@ -41,6 +41,9 @@ test('a partially lit normal map keeps the full directional footprint and its sh
   const mesh = readFileSync(new URL('mesh.slang', folder), 'utf8');
   const footprint = mesh.slice(mesh.indexOf('float3 keyFootprint(')).split('return sum')[0];
   assert.match(footprint, /const int dim=5;/);
+  const option = mesh.slice(mesh.lastIndexOf('float3 keyFootprint(')).split('\n}')[0];
+  assert.match(option, /if\(all\(extent<=.68\)\)\s+return integrateSun<3>/);
+  assert.match(option, /return integrateSun<5>\(s,a,normal,tangent,st,du,dv,/);
   assert.match(footprint, /normalMap\.SampleGrad\(/);
   assert.match(footprint, /orm\.SampleGrad\(/);
 });

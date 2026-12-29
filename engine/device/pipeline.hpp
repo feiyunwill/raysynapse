@@ -597,6 +597,9 @@ struct Effects {
     // Experimental DXR 1.1 acceleration for DiffuseLight::probes. Other modes ignore this preference.
     // Unsupported devices and geometry keep software probes. Check Pipeline::diffuseLight after drawing.
     ProbeTracing probeTracing = ProbeTracing::software;
+    // Experimental. At 67% with output-size history, take two native samples after a cut and trust
+    // stable opaque steps between depths. Check temporalState() for the actual scene dimensions.
+    bool recoverEdges = false;
     bool operator==(const Effects&) const = default;
 
     [[nodiscard]] float motionStart(unsigned firstDynamic, std::size_t drawCount) const {
@@ -1196,6 +1199,8 @@ class Pipeline final {
                 queue.keep(viewBounds);
         }
         TemporalState temporal{};
+        bool recoverEdges = false;
+        glm::uvec2 resumeOutput{};
         upscaling::Choice upscale{};
         bool upscalePrepared = false;
         unsigned upscalePhaseCount = 0;
@@ -1593,6 +1598,7 @@ class Pipeline final {
         bool finer = false, steady = false, accumulated = false;
         unsigned age = 0; // Submitted since the last restart.
         bool stockMirror = false;
+        bool nativeStart = false;
         glm::uvec2 size{};
         std::uint64_t frames = 0, shot = 0;
         // The light list of the last draw. Views can take turns with setLights.
@@ -1865,6 +1871,20 @@ class Pipeline final {
                      history.effects.exposure.mode != effects.exposure.mode ||
                      selection.reconstructSpots != history.reconstruction ||
                      (!effects.continuousLighting && (lighting != compared || history.lightsChanged));
+        // Preserve the display grid across exactly one scheduled change of the scene grid.
+        // Cuts, real resizes, projection changes and history switches still invalidate it.
+        output.recoverEdges = effects.recoverEdges && scale == TemporalScale::percent67 && input.jitter &&
+                              activeViews.temporalHistory == TemporalHistory::output && !up && !stripWidths &&
+                              !solidWidths && activeRaster.sceneSamples == 1;
+        const bool startNative = output.recoverEdges && (input.cut || !history.frames || !history.age);
+        output.resumeOutput = {};
+        if (startNative) {
+            output.temporal.scale = TemporalScale::native;
+            output.temporal.width = input.width = w;
+            output.temporal.height = input.height = h;
+        } else if (output.recoverEdges && history.nativeStart && history.size == glm::uvec2(w, h)) {
+            output.resumeOutput = history.size;
+        }
         // After one complete unchanged frame a static view can integrate
         // actual raster observations. Keep the same full footprint through
         // the transition so the first still frame does not restart the cycle.
@@ -2035,6 +2055,7 @@ class Pipeline final {
                 history.age = packet.view.reset || activeTemporal.technique == TemporalTechnique::single
                                      ? 0u : std::min(history.age, UINT32_MAX - 1) + 1;
                 activeTemporal.historyFrames = history.age;
+                history.nativeStart = startNative;
                 history.finer = activeTemporal.technique == TemporalTechnique::supersampled;
                 history.steady = packet.unchangedSurfaces;
                 history.accumulated = activeTemporal.coverage != TemporalCoverage::none;

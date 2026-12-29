@@ -2838,7 +2838,7 @@ struct Pipeline::Impl {
         if (packet.temporal.scale != TemporalScale::off) {
             const bool entering = packet.temporal.splitCoverage && packet.unchangedSurfaces;
             const float historyMode = packet.accumulate ? 28.f : entering ? 20.f : 12.f;
-            frame.finishBloom.w += detailPair.enhanced ? historyMode : 4.f;
+            frame.finishBloom.w += detailPair.enhanced ? historyMode : packet.recoverEdges ? 8.f : 4.f;
             if (packet.resetDetail)
                 frame.temporal.x = 0.f;
             frame.reserved[2].z = float(viewWidth);

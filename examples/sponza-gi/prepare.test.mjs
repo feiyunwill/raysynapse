@@ -24,7 +24,29 @@ test('Sponza timings separate the first draw from the walk and the warmed still'
   assert.equal(result.remainingWalk.frames, 100);
   assert.deepEqual(result.remainingWalk.light, { mean: 50.5, median: 50.5, p95: 95, p99: 99, worst: 100 });
   assert.equal(result.remainingWalk.total.worst, 105);
+  assert.equal(result.fullWalk.frames, 101);
+  assert.equal(result.fullWalk.total.p95, 101);
+  assert.equal(result.worstTick, 0);
+  assert.equal(result.fullWalk.shade, undefined);
   assert.equal(routeGpuMs[1].light, 100);
+});
+
+test('Sponza walk retains nested shading times and the first worst tick', () => {
+  const shot = { light: 1, total: 3, scene: 1.8, shade: 1.6, resolve: 0.2 };
+  const report = {
+    serializedGpuMs: [shot],
+    routeGpuMs: [shot, { ...shot, total: 7 }, { ...shot, total: 7, shade: 1.7 }],
+  };
+  const result = timingSummary(report);
+  assert.equal(result.still.resolve.worst, 0.2);
+  assert.equal(result.fullWalk.shade.p95, 1.7);
+  assert.equal(result.fullWalk.scene.median, 1.8);
+  assert.equal(result.fullWalk.total.worst, 7);
+  assert.equal(result.worstTick, 1);
+  delete report.routeGpuMs[2].shade;
+  assert.throws(() => timingSummary(report), /shade/);
+  report.routeGpuMs[2].shade = -1;
+  assert.throws(() => timingSummary(report), /shade/);
 });
 
 test('Sponza preparation keeps shared coordinates, colour and data maps without the exterior samples', async t => {

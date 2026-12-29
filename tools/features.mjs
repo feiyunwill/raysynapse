@@ -78,6 +78,7 @@ const rows = [
   ['Filter surface normals and lights together','game-api','Experimental','Q.jointFiltering E.jointFiltering','Reserve the integrated shader. Requires filterNormals. Cost scales with shaded pixels.'],
   ['Limit temporal history memory','lighting-motion','Experimental','Q.temporalHistory','Use output for the smaller history, automatic for the finer one when it fits or surface to test stationary coverage. Check historyBytes.'],
   ['Reconstruct a temporal view','lighting-motion','Experimental','Q.temporalScale','Use one sample at native or 67%. Read temporalState for history size, radialCoverage and solidFallback. Direct3D 12 can defer target history until first use. At 50% narrow slats can disappear. Keep off for stock.'],
+  ['Recover lit edges','lighting-motion','Experimental','E.recoverEdges','At 67% with output-size history, budget two native frames after a cut. Check for persistent highlights.'],
   ['Compare history filters','lighting-motion','Experimental','E.guardHistory E.recenter','Key 4 changes two controls together. Extra history taps do not solve the thin-line gate.'],
   ['Inspect lighting','frame-stats','Experimental','Q.benchmark Q.layerInspection E.measurement E.channel E.exposedPeak','Diagnostics and readbacks affect timing. Disable for play.'],
   ['Tune sampling','game-api','Opt-in','E.samples E.filterNormals E.continuousLighting','Cost depends on shading, samples and the active path. Measure with the same view.'],

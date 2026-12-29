@@ -378,6 +378,14 @@ Reconstruction reconstruct(float2 outPixel,int2 home,float3 centre,float4 mv) {
     // A diffuse return can put a very bright emitter inside the box. A
     // small chroma error must not drag valid luminance towards that source.
     float3 corrected=frame.bounce.w<0. ? clamp(history,lower,upper) : middle+delta/limit;
+    // Shared history flags 8..11 opt into recovery. A stationary opaque step
+    // alternates between two surfaces as the jitter moves. A single sample
+    // of one must not clip away the other. Keep normal depth rejection,
+    // support, current-sample weighting and the view's memory cap.
+    bool fixedStep=frame.finishBloom.w>=8. && frame.finishBloom.w<12. && stair && !open &&
+        support>.999 && max(spread,length(travel*size))<.01 && backNow>1.05*front.w &&
+        abs(front.w-front.z)<.001*front.w && abs(backNow-backDepth)<.001*backNow;
+    if(fixedStep) corrected=history;
     float3 clipped=max(0.,fromYCoCg(corrected));
     // Reject a moving reveal or changing emissive signal more quickly than
     // subpixel jitter. Current samples closest to the output centre earn
@@ -385,7 +393,7 @@ Reconstruction reconstruct(float2 outPixel,int2 home,float3 centre,float4 mv) {
     float disagreement=abs(history.x-y)/max(.001,max(y,history.x));
     // Both sides of an outline disagree in every other frame. That is no reveal.
     float apart=contour || stair ? 0. : saturate(spread)*(1.-lockWeight);
-    float reactive=saturate(disagreement*max(1.-1./limit,apart));
+    float reactive=fixedStep ? 0. : saturate(disagreement*max(1.-1./limit,apart));
     float trust=frame.temporal.x*min(1.,2.*support)*(1.-reactive);
     // There a long memory blurs an outline more than it smooths it.
     if(frame.finishBloom.w<12. && contour) trust*=.6;

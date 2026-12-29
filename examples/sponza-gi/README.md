@@ -146,6 +146,34 @@ Use the same `opposite` run. Compare the stone near (578, 104) above the red dra
 
 Confirm `lightPoints.probes` is true for `probes.png` in `report.json`. If a shader is missing, rebuild the example and copy its complete `shaders` directory beside the new player. Keep `off.png` as the control.
 
+## Check moving highlights
+
+Keep the normal build above. Build the experimental sun filter in a new folder. Use the same camera and output settings for both players.
+
+```powershell
+cmake -S examples/sponza-gi -B "$d/filter" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSPONZA_TIMESTAMPS=ON -DRAYSYNAPSE_EXPERIMENTAL_SUN_FILTER=ON
+cmake --build "$d/filter" --target sponza-gi --parallel 2
+$filtered = "$d/filter/sponza-gi.exe"
+$walk = @("--eye",5.85,1.52,0.1,"--target",-6.75,2.98,0,"--sun",0.165,1,0.34,"--ambient",3.6,"--energy",42,"--width",960,"--height",540,"--warmup",32,"--contact","--texture-mips","--filter-normals","--taa","--render-percent",67,"--output-history","--dxr","--luminance-shoulder","--contrast",1.25,"--timings",3,"--route")
+& $player "$d/sponza.pack" "$d/standard" @walk
+& $filtered "$d/sponza.pack" "$d/small" @walk
+& $filtered "$d/sponza.pack" "$d/grouped" @walk --group-sun
+node examples/sponza-gi/check.mjs $filtered "$d/sponza.pack" "$d/grouped"
+```
+
+Check the actual adapter, `diffuseLight`, `occlusionTraced` and `sceneWidth` in each report. A software probe fallback is allowed. Compare matching backends. `sunFilterBuild` identifies the opt-in build, even on views that keep the ordinary filter. At 67% the smaller direct-light footprint can reveal more of a fold. Check for shimmer during travel and missing light at the ledge in `contact-193.png` and `contact-194.png`.
+
+Try edge recovery independently on the normal build. The first two samples after a cut cost more. The view then returns to 67%. The report records both dimensions for every saved frame.
+
+```powershell
+& $player "$d/sponza.pack" "$d/edges" @walk --recover-edges
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/edges"
+```
+
+Compare `contact-193.png`, `contact-194.png` and `contact-197.png` at the ledge above the arch. On the fixed 960 by 540 route the first two scene widths should be 960 and the third 644. Check the right tip after the cut at tick 225. Omit `--recover-edges` if you see highlights persist or need a constant render size. Combining the smaller sunlight filter with edge recovery improved curtain detail but increased small flashes in the stationary view. See the [experiment](../../docs/progress.md#keep-the-lit-ledge).
+
+Separately, `--group-sun` sets `groupSun` and tries [grouped shadow updates](../../docs/sun-shadows.md#group-fitted-updates). Look for moving shadow boundaries in the grouped run and compare `fullWalk.total.p95`. Return to the ordinary player without either option for the baseline. Use a fresh folder for each run.
+
 ## Replay a light change
 
 From the same directory as the still test, run
@@ -163,9 +191,9 @@ To check [contact on the first frame](../../docs/progress.md#keep-contact-on-the
 
 To check [recovery after a turn](../../docs/progress.md#refresh-the-view-ahead-after-a-sun-turn), compare `probes-257.png` just before it with `probes-265.png` and `probes-353.png`. Look at the colour in the upper arches and the shade between the drapes. In the single-sample view the arch should be close to the later frame by tick 265. With temporal antialiasing the image takes longer to settle. When comparing builds, use the same late frame for both and confirm the `off-` frames match.
 
-The route runs for 354 ticks at a fixed 30 Hz simulation step and saves 34 PNGs per mode. Stay within 2,073,600 pixels. For a short walk, move `--target` farther away. The checker compares matching poses and light settings. For example, `265vs353` measures the eighth frame after the turn against a later frame. These differences measure recovery. With `--timings` each entry of `routeGpuMs` gives serialized lighting and total GPU milliseconds for one tick before any screenshot readback. This excludes capture cost and does not measure live frame pacing.
+The route runs for 354 ticks at a fixed 30 Hz simulation step and saves 34 PNGs per mode. Stay within 2,073,600 pixels. For a short walk, move `--target` farther away. The checker compares matching poses and light settings. For example, `265vs353` measures the eighth frame after the turn against a later frame. These differences measure recovery. With `--timings` each entry of `routeGpuMs` gives serialized GPU milliseconds for one tick before any screenshot readback. Inspect `light`, `scene`, `shade`, `resolve` and `total`. The optional shadow pass (`shade`) is part of scene time and can read zero when those timestamps are inactive. Use the recorded total. Older reports omit some passes. This excludes capture cost and does not measure live frame pacing.
 
-With `--timings` the checker reports `gpuMs` by mode. Compare `gpuMs["probes.png"].firstDraw.light` across builds. The walk discards the field before tick zero. `remainingWalk` covers ticks 1–353 including cuts. `still` measures the fixed view after warmup. Each range gives frame count, mean, median, nearest-rank p95 and p99, and worst time. Without `--route` only `still` is available. Check `probes-000.png` and `contact-000.png` alongside the timings. Reusing an intersection should preserve both images. A [faster first draw](../../docs/progress.md#reuse-geometry-when-a-probe-step-rounds-away) can still exceed your frame budget. If the scene opens dark after updating the renderer, restage the player and its grid shaders from one build.
+With `--timings` the checker reports `gpuMs` by mode. Compare `gpuMs["probes.png"].firstDraw.light` across builds. The walk discards the field before tick zero. `fullWalk` covers all 354 ticks including the cold start. Use `worstTick` to find the first slowest frame in `routeGpuMs`. Compare `fullWalk.total.p95` with the frame budget. `remainingWalk` covers ticks 1–353 including cuts. `still` measures the fixed view after warmup. Each range gives frame count, mean, median, nearest-rank p95 and p99, and worst time. Without `--route` only `still` is available. Check `probes-000.png` and `contact-000.png` alongside the timings. Reusing an intersection should preserve both images. A [faster first draw](../../docs/progress.md#reuse-geometry-when-a-probe-step-rounds-away) can still exceed your frame budget. If the scene opens dark after updating the renderer, restage the player and its grid shaders from one build.
 
 ## Check a stationary camera
 

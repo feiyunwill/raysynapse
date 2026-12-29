@@ -187,7 +187,8 @@ class OcclusionPass {
         if (points) {
             for (std::size_t i = inlineRays ? 1 : 0; i < 2; ++i) {
                 list.SetPipelineState(atPoints[i].Get());
-                list.Dispatch((view.width + 31) / 32, (view.height + 31) / 32, 2);
+                // Trace both point layers. Native smoothPass gathers both in its first group.
+                list.Dispatch((view.width + 31) / 32, (view.height + 31) / 32, i == 0 ? 2 : 1);
                 uavBarrier(list, *view.raw.Get());
             }
         } else {

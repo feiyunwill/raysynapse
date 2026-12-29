@@ -1941,6 +1941,11 @@ export interface Effects {
      * @defaultValue 'software'
      */
     probeTracing: ProbeTracing;
+    /**
+     * Experimental.
+     * @defaultValue false
+     */
+    recoverEdges: boolean;
 }
 /**
  * How the draws look that name it in `DrawStyle.outline`. No light, exposure or bloom changes

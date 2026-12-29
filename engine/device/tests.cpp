@@ -2608,6 +2608,10 @@ void finish() {
 
     gpu::Effects normals = base;
     normals.finish.debug = gpu::Finish::shadedNormals;
+    auto recovery = base;
+    recovery.recoverEdges = true;
+    require(!base.recoverEdges && !base.sharesHistory(recovery) && !recovery.sharesHistory(base) &&
+                recovery.sharesHistory(recovery), "Changing edge recovery must restart history");
     const auto inspected = gpu::detail::constants(packet, light, normals, 512, UINT32_MAX);
     require(!base.sharesHistory(normals) && !normals.sharesHistory(base) && normals.sharesHistory(normals),
             "Switching in or out of normal inspection must invalidate colour history");

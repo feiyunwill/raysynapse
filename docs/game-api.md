@@ -223,6 +223,7 @@ This table covers photometric raster. Ray tracing and non-photometric paths are 
 | `Effects::measurement` | Use fixed exposure and SDR | `Effects::exposure`, `Effects::recenter` |
 | `Effects::channel` | Measurement channel | — |
 | `Effects::traceLocalShadows` | Automatic DXR or raster shadow pages on fallback | — |
+| `Effects::recoverEdges` | Try native samples after cuts with 67% output history | — |
 | `Effects::filterNormals` | Normal-footprint filtering | — |
 | `Effects::continuousLighting` | Keep history across smooth edits | — |
 | `Effects::seaLevel` | Requires `Quality::atmosphere`. Supply a baked atmosphere or leave seaLevel at zero | — |

@@ -1,6 +1,7 @@
 add_library(engine-device STATIC lighting.cpp indirect.cpp diffuse.cpp transport.cpp transcode.cpp)
 add_library(engine::device ALIAS engine-device)
 target_link_libraries(engine-device PUBLIC engine::render)
+option(RAYSYNAPSE_EXPERIMENTAL_SUN_FILTER "Test a smaller sunlight footprint on temporally reconstructed grid views" OFF)
 option(RAYSYNAPSE_EXPERIMENTAL_PANEL_GI "Test split light sampling for one rectangular emitter at traced light points" OFF)
 if(RAYSYNAPSE_EXPERIMENTAL_PANEL_GI)
     target_compile_definitions(engine-device PRIVATE RAYSYNAPSE_EXPERIMENTAL_PANEL_GI=1)

@@ -936,6 +936,68 @@ void fittedSnapping() {
     require(!f.set.stats().updates && f.set.stats().hits == again.pages, "A still camera redrew its cascades");
 }
 
+// Moving along a page axis can leave its covered slice inside the same group of
+// texels. The map then costs nothing. A change to a caster still has to draw.
+void fittedGroups() {
+    for (const unsigned size : {128u, 256u, 512u, 1024u}) {
+        Fitted f;
+        f.size = size;
+        require(!f.options.groupSunTexels && !Options::sun(1, 25).groupSunTexels, "Grouped cascades must be opt-in");
+        f.options.groupSunTexels = true;
+        f.options.cascades = 1;
+        f.options.sunDistance = 25;
+        f.camera.eye = {0, 1, 0};
+        f.camera.forward = {0, 0, -1};
+        f.sun = {0, 1, 0};
+        const auto slice = sunSlice(f.camera, f.camera.nearClip, f.options.sunDistance);
+        const float texel = 2 * slice.radius * 1.02f / float(size - 2 * GUARD);
+        const float stride = size == 1024 ? 17.f : size == 512 ? 9.f : 1.f;
+        f.build();
+        const auto origin = f.face(0);
+        // Cross a boundary in each direction and check both sides of the discontinuity.
+        for (const float dir : {-1.f, 1.f}) {
+            f.camera.eye.x = 0;
+            f.build();
+            for (float offset : {-.01f, .01f}) {
+                f.camera.eye.x = dir * texel * (.5f * stride + offset);
+                f.build();
+                const bool changed = offset > 0;
+                require(f.set.stats().updates == unsigned(changed) && (f.face(0) != origin) == changed,
+                        "A fitted shadow page moved at the wrong camera position");
+                for (auto corner : f.corners(f.camera.nearClip, f.options.sunDistance)) {
+                    const auto clip = f.face(0) * glm::vec4(corner, 1);
+                    require(std::abs(clip.x) <= 1 && std::abs(clip.y) <= 1 && clip.z >= 0 && clip.z <= 1,
+                            "A grouped shadow page missed a slice corner");
+                }
+            }
+        }
+        // Change just the option on a live set. A changed matrix needs a fresh depth even
+        // when there is no camera or caster motion. The wider maps keep their own origin.
+        f.options.sunReach = 100;
+        f.camera.eye.x = texel;
+        f.build();
+        const auto firstWide = f.face(1), lastWide = f.face(2);
+        auto single = f.options;
+        single.groupSunTexels = false;
+        require(single != f.options, "Shadow selection missed a change of sun snapping");
+        for (const bool grouped : {false, true, false, true}) {
+            f.options.groupSunTexels = grouped;
+            f.build();
+            const bool moves = size >= 512;
+            require(f.set.stats().updates == unsigned(moves) && (f.face(0) == origin) == (moves && grouped),
+                    "A sun page reused the wrong depth after a switch");
+            require(f.face(1) == firstWide && f.face(2) == lastWide, "Snapping changed a wide map");
+            f.build();
+            require(!f.set.stats().updates, "A still view redrew after changing sun snapping");
+        }
+        f.options.sunReach = 0;
+        f.build();
+        f.states[0].revision++;
+        f.build();
+        require(f.set.stats().updates == 1, "Grouped sun map ignored a caster revision");
+    }
+}
+
 void fittedReach() {
     // Sun low behind the camera: a tower behind it shadows the ground in view.
     Fitted f;
@@ -2123,6 +2185,7 @@ int main(int argc, char** argv) try {
     fittedSplits();
     fittedCoverage();
     fittedSnapping();
+    fittedGroups();
     fittedReach();
     fittedLand();
     fittedPieces();
