@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -746,6 +747,348 @@ void checkBaked() {
     rejects([&] { appendStatic(host, std::move(bad)); }, "More values than vertices");
 }
 
+void checkSharedMaterials() {
+    auto scene = studio();
+    scene.nodes.push_back({"cardA", -1, at(.5f, 3)});
+    scene.nodes.push_back({"cardB", -1, at(-.5f, 3)});
+    scene.updateWorld();
+    scene.materials.resize(3);
+    // Shared anisotropic + scattering material.
+    auto& wax = scene.materials[0];
+    wax.roughness = .3f;
+    wax.normal = 0;
+    wax.normalScale = .8f;
+    wax.cutoff = .5f;
+    wax.coat = .4f;
+    wax.lobes.anisotropy = .6f;
+    wax.lobes.anisotropyRotation = .7f;
+    wax.lobes.scatter = .5f;
+    wax.lobes.scatterDistance = {.01f, .005f, .002f};
+    // Shared hair material; hair clears coat in detail.z.
+    auto& hair = scene.materials[1];
+    hair.blend = false;
+    hair.coat = .9f;
+    hair.lobes.hair = .004f;
+    hair.lobes.hairRotation = .5f;
+    // Unused scattering material must never enter packet.scatter.
+    auto& unused = scene.materials[2];
+    unused.lobes.scatter = .8f;
+    unused.lobes.scatterDistance = {.05f, .04f, .03f};
+    scene.draws.clear();
+    scene.draws.push_back({1, 0, 0, 3, {-.5f, -.5f, 0}, {.5f, .5f, 0}});
+    scene.draws.push_back({2, 0, 0, 3, {-.5f, -.5f, 0}, {.5f, .5f, 0}});
+    scene.draws.push_back({3, 0, 0, 3, {-.5f, -.5f, 0}, {.5f, .5f, 0}});
+    scene.draws.push_back({4, 1, 0, 3, {-.5f, -.5f, 0}, {.5f, .5f, 0}});
+    scene.draws.push_back({5, 1, 0, 3, {-.5f, -.5f, 0}, {.5f, .5f, 0}});
+
+    struct Policy : ScenePolicy {
+        bool overrideDraw1 = true;
+        bool failDraw1 = false;
+        BakedLight draw0Baked{};
+        void configure(unsigned id, const Material&, DrawStyle& style) const {
+            if (id == 0)
+                style.baked = draw0Baked;
+            if (id == 1 && overrideDraw1) {
+                style.detail.x = 2.5f;
+                style.cutoffScale = .5f;
+            }
+            if (id == 1 && failDraw1)
+                style.layers = 1u << 16;
+        }
+    } policy;
+
+    const auto packedMatches = [](const glm::mat4& invT, const lobes::Packed& expected) {
+        glm::mat4 ref(1);
+        lobes::store(expected, ref);
+        return std::memcmp(&invT[3], &ref[3], sizeof(glm::vec4)) == 0 &&
+               std::memcmp(&invT[0][3], &ref[0][3], sizeof(float)) == 0 &&
+               std::memcmp(&invT[1][3], &ref[1][3], sizeof(float)) == 0 &&
+               std::memcmp(&invT[2][3], &ref[2][3], sizeof(float)) == 0;
+    };
+
+    Renderer<> renderer(scene);
+    auto input = view();
+    const auto& first = renderer.prepare(input, {}, policy);
+    const glm::vec4 waxDetail{.6f * std::cos(.7f), .6f * std::sin(.7f), .4f, 0.f};
+    const glm::vec4 hairDetail{.75f * std::cos(.5f), -.75f * std::sin(.5f), 0.f, 0.f};
+    check(first.scatter == std::vector<glm::vec3>{wax.lobes.scatterDistance},
+          "Deduplicate shared scattering profiles and ignore unused materials");
+    check(first.instances[0].detail == waxDetail && first.instances[2].detail == waxDetail &&
+              first.instances[1].detail.x == 2.5f && first.instances[1].detail.y == waxDetail.y,
+          "Per-draw detail overrides must not leak across shared materials");
+    check(first.instances[0].surface == glm::vec4(.3f, 0.f, .8f, .5f) &&
+              first.instances[1].surface == glm::vec4(.3f, 0.f, .8f, .25f) &&
+              first.instances[2].surface == glm::vec4(.3f, 0.f, .8f, .5f),
+          "Per-draw cutoff scaling preserves shared material surface factors");
+    const auto waxPacked = lobes::pack(wax.lobes, 0);
+    const auto hairPacked = lobes::pack(hair.lobes, 0);
+    check(packedMatches(first.instances[0].inverseTranspose, waxPacked) &&
+              packedMatches(first.instances[1].inverseTranspose, waxPacked) &&
+              packedMatches(first.instances[2].inverseTranspose, waxPacked),
+          "Shared lobed draws receive identical packed lobes");
+    check(first.instances[3].detail == hairDetail && first.instances[4].detail == hairDetail &&
+              packedMatches(first.instances[3].inverseTranspose, hairPacked) &&
+              packedMatches(first.instances[4].inverseTranspose, hairPacked),
+          "Shared hair draws clear coat and pack identical hair lobes");
+
+    // Live material mutations between frames must always be observed.
+    wax.lobes.anisotropyRotation = 1.1f;
+    wax.lobes.scatterDistance = {.02f, .01f, .004f};
+    wax.roughness = .2f;
+    wax.unlit = true;
+    const auto& edited = renderer.prepare(input, {}, policy);
+    const glm::vec4 editedDetail{.6f * std::cos(1.1f), .6f * std::sin(1.1f), .4f, 1.f};
+    check(edited.scatter == std::vector<glm::vec3>{wax.lobes.scatterDistance} &&
+              edited.instances[0].detail == editedDetail && edited.instances[2].detail == editedDetail &&
+              edited.instances[0].surface.x == .2f &&
+              packedMatches(edited.instances[2].inverseTranspose, lobes::pack(wax.lobes, 0)),
+          "Live edits to shared materials apply on the next frame");
+
+    // Failed frame mid-loop must not poison per-frame material preparation on retry.
+    policy.failDraw1 = true;
+    rejects([&] { (void)renderer.prepare(input, {}, policy); }, "Invalid layer accepted");
+    policy.failDraw1 = false;
+    wax.roughness = .65f;
+    check(renderer.prepare(input, {}, policy).instances[2].surface.x == .65f,
+          "Renderer recovers cleanly with fresh material state after a failed prepare");
+
+    // Transitioning a shared material off lobes restores stock normals and baked words.
+    wax.lobes = {};
+    wax.unlit = false;
+    policy.draw0Baked = bakeLight({.25f, .1f, .05f}, .5f, {1, .5f, .25f, 0});
+    const auto& stock = renderer.prepare(input, {}, policy);
+    check(stock.scatter.empty(), "Clearing scattering empties scatter profiles");
+    const auto readCol3 = [](const glm::mat4& m) { return glm::vec4(m[0][3], m[1][3], m[2][3], m[3][3]); };
+    check(readCol3(stock.instances[0].inverseTranspose) == glm::vec4(detail::packBaked(policy.draw0Baked), 1) &&
+              readCol3(stock.instances[2].inverseTranspose) == glm::vec4(detail::packBaked({}), 1) &&
+              glm::mat3(stock.instances[2].inverseTranspose) ==
+                  glm::mat3(glm::transpose(glm::inverse(scene.nodes[3].world))),
+          "Transitioning off lobes restores neutral and custom baked words plus normal matrix");
+
+    // Growing with a new material and toggling wireframe keeps gpuDriven and materialPrep in sync.
+    scene.nodes.push_back({"velvet", -1, at(0, 4)});
+    scene.updateWorld();
+    Material velvet;
+    velvet.lobes.sheenColour = {.5f, .2f, .1f};
+    scene.materials.push_back(velvet);
+    scene.draws.push_back({6, 3, 0, 3, {-.5f, -.5f, 0}, {.5f, .5f, 0}});
+    renderer.grow();
+    input.gpuDriven = true;
+    const auto& grown = renderer.prepare(input, {}, policy);
+    check(grown.gpuDriven && packedMatches(grown.instances[5].inverseTranspose, lobes::pack(velvet.lobes, 0)),
+          "Growth extends per-frame material preparation and preserves gpuDriven");
+    scene.materials[3].wireframe = true;
+    const auto& wire = renderer.prepare(input, {}, policy);
+    check(!wire.gpuDriven && wire.wireframe[3], "Wireframe disables gpuDriven in a single material pass");
+}
+
+void checkDrawExclusion() {
+    struct Frame : FramePacket<1> {
+        bool unchangedSurfaces = false;
+        std::array<std::uint8_t, 3> masks{};
+        std::array<std::uint8_t, 3> casters{};
+        std::array<unsigned, 3> choices{};
+        std::array<bool, 3> lastRestart{};
+        unsigned classifyCalls = 0, excludeCalls = 0, invalidateCalls = 0;
+        void resetCounts() {
+            classifyCalls = excludeCalls = invalidateCalls = 0;
+            lastRestart.fill(false);
+        }
+        void classify(unsigned id, bool enabled, const Material&, const DrawStyle& style, bool restart) {
+            ++classifyCalls;
+            lastRestart[id] = restart;
+            masks[id] = enabled ? 1 : 0;
+            casters[id] = enabled && style.castsShadow ? 1 : 0;
+            choices[id] = enabled ? id + 1 : 0;
+        }
+        void exclude(unsigned id) {
+            ++excludeCalls;
+            masks[id] = 0;
+            casters[id] = 0;
+            choices[id] = 0;
+        }
+        void invalidateMotion(unsigned) { ++invalidateCalls; }
+    };
+    struct Selective : ScenePolicy {
+        std::array<bool, 3> excluded{};
+        std::array<std::uint64_t, 3> historyStamps{};
+        std::array<glm::mat4, 3> worlds{at(0, 3), at(12, 3), at(0, 2)};
+        bool failDraw0 = false;
+        mutable unsigned excludeCalls = 0, worldCalls = 0, historyCalls = 0, configureCalls = 0;
+        void resetCounts() const { excludeCalls = worldCalls = historyCalls = configureCalls = 0; }
+        bool excludeDraw(unsigned id) const {
+            ++excludeCalls;
+            return excluded[id];
+        }
+        const glm::mat4& world(const Scene&, unsigned id) const {
+            ++worldCalls;
+            return worlds[id];
+        }
+        std::uint64_t history(const Scene&, unsigned id) const {
+            ++historyCalls;
+            return historyStamps[id];
+        }
+        void configure(unsigned id, const Material&, DrawStyle& style) const {
+            ++configureCalls;
+            if (id == 0 && failDraw0)
+                style.layers = 1u << 16;
+            if (id == 1)
+                style.parameters = {9, 8, 7, 6};
+        }
+    };
+
+    auto scene = studio();
+    // Give draw 2's material scattering so excluding it also skips scatter collection.
+    scene.materials[1].lobes.scatter = .5f;
+    scene.materials[1].lobes.scatterDistance = {.02f, .01f, .005f};
+    auto input = view();
+    auto light = input.camera;
+    light.eye.x = 12;
+    const std::array<ShadowView, 1> shadows{{{light.projection() * light.view(), true}}};
+
+    Renderer<1, Frame> renderer(scene);
+    Selective policy;
+    policy.historyStamps = {1, 7, 2};
+    const auto prepare = [&](auto&& activePolicy) -> const Frame& {
+        renderer.output().unchangedSurfaces = true;
+        renderer.output().resetCounts();
+        return renderer.prepare(input, shadows, activePolicy);
+    };
+
+    // Baseline: all draws included, offscreen caster enters shadow queue, stationary hold certifies.
+    policy.resetCounts();
+    const auto& first = prepare(policy);
+    check(policy.excludeCalls == 3 && policy.worldCalls == 3 && policy.historyCalls == 3 &&
+              policy.configureCalls == 3 && first.classifyCalls == 3 && first.excludeCalls == 0,
+          "Included draws invoke all policy hooks and classification");
+    check(first.opaque == std::vector<unsigned>{0} && first.transparent == std::vector<unsigned>{2} &&
+              first.shadows[0] == std::vector<unsigned>{1} && !first.scatter.empty(),
+          "Baseline includes camera queues, offscreen shadow caster and scatter profile");
+    check(first.masks == std::array<std::uint8_t, 3>{1, 1, 1} &&
+              first.casters == std::array<std::uint8_t, 3>{1, 1, 0} &&
+              first.choices == std::array<unsigned, 3>{1, 2, 3} && !first.unchangedSurfaces,
+          "Baseline populates per-draw packet state");
+    check(prepare(policy).unchangedSurfaces, "Steady unexcluded frame certifies stationary surfaces");
+
+    // Put draw 1 on a host shader so inverseTranspose[3] holds custom parameters before exclusion.
+    scene.materials[0].shader = 0;
+    const auto scale1 = glm::scale(at(12, 3), glm::vec3(2, 1, .5f));
+    policy.worlds[1] = scale1;
+    (void)prepare(policy);
+    check(renderer.output().instances[1].inverseTranspose[3] == glm::vec4(9, 8, 7, 6),
+          "Host shader overwrites inverseTranspose parameters before exclusion");
+
+    // Exclude draws 1 and 2 (1-object view): skip work, clear stale packet state, disable stationary reuse.
+    policy.excluded = {false, true, true};
+    scene.materials[0].shader = -1; // Switch off host shader while draw 1 is excluded.
+    policy.worlds[2] = at(.5f, 2);  // Move draw 2 while excluded.
+    renderer.restart(2);            // Restart on an excluded draw must carry over to re-entry.
+    policy.resetCounts();
+    const auto& isolated = prepare(policy);
+    check(policy.excludeCalls == 3 && policy.worldCalls == 1 && policy.historyCalls == 1 &&
+              policy.configureCalls == 1 && isolated.classifyCalls == 1 && isolated.excludeCalls == 2 &&
+              isolated.invalidateCalls == 0,
+          "Excluded draws skip world, history, configure, classification and reborn invalidation");
+    check(isolated.opaque == std::vector<unsigned>{0} && isolated.transparent.empty() &&
+              isolated.shadows[0].empty() && isolated.scatter.empty(),
+          "Excluded draws never enter any queue or scatter list");
+    check(isolated.masks == std::array<std::uint8_t, 3>{1, 0, 0} &&
+              isolated.casters == std::array<std::uint8_t, 3>{1, 0, 0} &&
+              isolated.choices == std::array<unsigned, 3>{1, 0, 0} && !isolated.unchangedSurfaces,
+          "Exclusion clears stale packet masks, casters and choices and disables stationary reuse");
+    check(!prepare(policy).unchangedSurfaces, "Stationary reuse stays disabled while draws remain excluded");
+
+    // Preserve gpuDriven and restarts for submitted draws while others are excluded.
+    input.gpuDriven = true;
+    policy.worlds[0] = at(.25f, 3);
+    renderer.restart(0);
+    policy.resetCounts();
+    const auto& indirect = prepare(policy);
+    check(indirect.gpuDriven && indirect.opaque == std::vector<unsigned>{0} && indirect.transparent.empty() &&
+              indirect.shadows[0].empty() && policy.worldCalls == 1 && indirect.invalidateCalls == 1 &&
+              indirect.instances[0].previous == policy.worlds[0],
+          "Exclusion preserves gpuDriven and restarts for submitted draws");
+    input.gpuDriven = false;
+
+    // Ordinary validation still runs for submitted draws.
+    policy.failDraw0 = true;
+    rejects([&] { (void)renderer.prepare(input, shadows, policy); }, "Submitted draw skipped validation");
+    policy.failDraw0 = false;
+    (void)prepare(policy); // Recover from failed frame (resets view).
+    (void)prepare(policy); // Advance past reset so re-entry tests non-reset view behavior.
+
+    // Re-enter draws 1 and 2: draw 1 keeps identical world matrix bytes after host-shader change,
+    // draw 2 moved while excluded. Both must rebuild transform/inverse and reset motion.
+    policy.excluded = {false, false, false};
+    policy.worlds[2] = at(1.25f, 2);
+    policy.resetCounts();
+    const auto& resumed = prepare(policy);
+    check(!resumed.view.reset && policy.worldCalls == 3 && resumed.classifyCalls == 3 && resumed.excludeCalls == 0 &&
+              !resumed.unchangedSurfaces,
+          "Re-entry resumes full preparation and invalidates stationary reuse");
+    check(resumed.lastRestart == std::array<bool, 3>{false, true, true} &&
+              resumed.instances[1].world == scale1 && resumed.instances[1].previous == scale1 &&
+              resumed.instances[2].world == at(1.25f, 2) && resumed.instances[2].previous == at(1.25f, 2),
+          "Re-entering draws reset motion history while continuously included draw keeps history");
+    check(glm::mat3(resumed.instances[1].inverseTranspose) == glm::mat3(glm::transpose(glm::inverse(scale1))) &&
+              resumed.instances[1].inverseTranspose[3] == glm::vec4(0, 0, 0, 1),
+          "Re-entry rebuilds normal matrix even when world transform bytes are unchanged");
+    check(resumed.shadows[0] == std::vector<unsigned>{1} && resumed.transparent == std::vector<unsigned>{2},
+          "Re-entered draws rejoin shadow and camera queues");
+
+    // Frame after re-entry: normal motion resumes and stationary hold can certify again.
+    policy.worlds[2] = at(2.f, 2);
+    const auto& moving = prepare(policy);
+    check(!moving.lastRestart[2] && moving.instances[2].world == at(2.f, 2) &&
+              moving.instances[2].previous == at(1.25f, 2),
+          "Motion resumes normally on the frame after re-entry");
+    check(prepare(policy).unchangedSurfaces, "Stationary reuse recovers once all draws are steady");
+
+    // Policy switch to a policy WITHOUT excludeDraw (disabled path) still resets previously excluded draw.
+    policy.excluded = {false, true, false};
+    (void)prepare(policy);
+    scene.nodes[2].world = at(12.25f, 3);
+    const auto& plainResumed = prepare(ScenePolicy{});
+    check(!plainResumed.view.reset && plainResumed.lastRestart[1] && !plainResumed.lastRestart[0] &&
+              !plainResumed.lastRestart[2] && !plainResumed.unchangedSurfaces &&
+              plainResumed.instances[1].world == at(12.25f, 3) &&
+              plainResumed.instances[1].previous == at(12.25f, 3) &&
+              plainResumed.shadows[0] == std::vector<unsigned>{1},
+          "Switching to a policy without excludeDraw resets re-entering motion and keeps offscreen casters");
+    scene.nodes[2].world = at(12.5f, 3);
+    const auto& plainNext = prepare(ScenePolicy{});
+    check(!plainNext.lastRestart[1] && plainNext.instances[1].previous == at(12.25f, 3) &&
+              plainNext.instances[1].world == at(12.5f, 3) && plainNext.shadows[0] == std::vector<unsigned>{1},
+          "Disabled path preserves ordinary motion and offscreen casters");
+
+    // Two independent views on one scene: main view keeps all draws and stationary reuse while
+    // an offscreen 1-object view excludes all other draws without affecting the main view.
+    auto shared = studio();
+    Renderer<1, Frame> mainView(shared), insetView(shared);
+    Selective insetPolicy;
+    insetPolicy.excluded = {false, true, true};
+    (void)mainView.prepare(input, shadows, ScenePolicy{});
+    (void)insetView.prepare(input, shadows, insetPolicy);
+    shared.nodes[2].world = at(12.1f, 3);
+    mainView.output().unchangedSurfaces = true;
+    insetView.output().unchangedSurfaces = true;
+    insetView.output().resetCounts();
+    insetPolicy.resetCounts();
+    const auto& mainFrame = mainView.prepare(input, shadows, ScenePolicy{});
+    const auto& insetFrame = insetView.prepare(input, shadows, insetPolicy);
+    check(mainFrame.opaque == std::vector<unsigned>{0} && mainFrame.transparent == std::vector<unsigned>{2} &&
+              mainFrame.shadows[0] == std::vector<unsigned>{1} &&
+              mainFrame.instances[1].previous == at(12, 3) && mainFrame.instances[1].world == at(12.1f, 3),
+          "Main view retains all draws, shadows and motion while another view excludes them");
+    check(insetPolicy.worldCalls == 1 && insetPolicy.configureCalls == 1 && insetFrame.classifyCalls == 1 &&
+              insetFrame.excludeCalls == 2 && insetFrame.opaque == std::vector<unsigned>{0} &&
+              insetFrame.transparent.empty() && insetFrame.shadows[0].empty() && !insetFrame.unchangedSurfaces,
+          "Offscreen 1-object view skips excluded draws independently of the main view");
+    mainView.output().unchangedSurfaces = true;
+    check(mainView.prepare(input, shadows, ScenePolicy{}).unchangedSurfaces,
+          "Main view stationary reuse stays unaffected by another view's exclusions");
+}
+
 void checkInputs() {
     auto scene = studio();
     scene.nodes[0].parent = 1;
@@ -775,6 +1118,8 @@ int main() try {
     checkBillboards();
     checkBend();
     checkBaked();
+    checkSharedMaterials();
+    checkDrawExclusion();
     checkInputs();
     return 0;
 } catch (const std::exception& e) {

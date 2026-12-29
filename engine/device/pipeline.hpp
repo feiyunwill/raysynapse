@@ -1302,6 +1302,20 @@ class Pipeline final {
             if (temporal.scale != TemporalScale::off && !view.reset)
                 instances[id].previous = glm::mat4(0);
         }
+        void exclude(unsigned id) {
+            unchangedSurfaces = false;
+            if (motion.moved(id)) {
+                const render::Material plain{};
+                const render::DrawStyle empty{};
+                (void)motion.update(id, plain, empty, true, instances[id]);
+            }
+            if (id < casters.size())
+                casters[id] = {};
+            if (id < choices.size())
+                choices[id] = {};
+            if (id < masks.size())
+                masks[id] = 0;
+        }
         void classify(unsigned id, bool visible, const render::Material& material, const render::DrawStyle& style,
                       bool restart) {
             // A moving surface stays bounded by its padding. prepareShadows stamps it with the time.
