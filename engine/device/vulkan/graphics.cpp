@@ -211,7 +211,13 @@ Program graphics(VkDevice d, const Graphics& g) {
         color.srcColorBlendFactor = color.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
     }
     std::array colors{color, color};
-    if (g.invalidateMotion) {
+    if (g.volumeMarch) {
+        // The first alpha is transmittance. Add the projected heat
+        // displacement of every layer in the second attachment.
+        colors[0].dstColorBlendFactor = colors[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        colors[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        colors[1].dstColorBlendFactor = colors[1].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    } else if (g.invalidateMotion) {
         auto& motion = colors[g.dual ? 1 : 0];
         motion.srcColorBlendFactor = motion.dstColorBlendFactor = motion.srcAlphaBlendFactor =
             VK_BLEND_FACTOR_ZERO;
@@ -287,17 +293,18 @@ Pass overlayPass(VkDevice d, VkFormat format, VkImageLayout layout) {
     return Pass::make(d, "Create Vulkan overlay pass", vkCreateRenderPass, &info);
 }
 Pass colorPass(VkDevice d, VkFormat depth, VkImageLayout finalLayout, VkFormat first, bool dual,
-               VkSampleCountFlagBits samples, bool split, bool invalidate, bool readDepth, bool loadDepth) {
+               VkSampleCountFlagBits samples, bool split, bool invalidate, bool readDepth, bool loadDepth,
+               Attachments options) {
     const uint32_t colorCount = dual ? 2 : 1;
     if (split && !dual)
         throw std::invalid_argument("Split blending requires two color attachments");
     if (invalidate && !split)
         throw std::invalid_argument("Motion replay requires split blending");
-    const VkAttachmentDescription attachments[] = {
+    VkAttachmentDescription attachments[] = {
         {0, first, samples, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE,
          VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_UNDEFINED,
          finalLayout},
-        {0, hdr, samples, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE,
+        {0, options.second, samples, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE,
          VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_UNDEFINED,
          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {0, depth, samples, loadDepth ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
@@ -306,6 +313,12 @@ Pass colorPass(VkDevice d, VkFormat depth, VkImageLayout finalLayout, VkFormat f
          loadDepth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
          readDepth ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                    : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL}};
+    if (options.resume) {
+        for (auto& attachment : attachments) {
+            attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            attachment.initialLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+    }
     const VkAttachmentReference color[] = {{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
                                            {1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}};
     const VkAttachmentReference z{colorCount, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
@@ -352,12 +365,13 @@ Pass colorPass(VkDevice d, VkFormat depth, VkImageLayout finalLayout, VkFormat f
     // A front capture, the depth pyramid and the camera can use the same
     // attachments within one submission. Order automatic layout transitions
     // after prior depth writes and compute reads, even when discarding contents.
-    const VkSubpassDependency reuse{VK_SUBPASS_EXTERNAL,
-                                    0,
-                                    stages | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                    stages,
-                                    writes | VK_ACCESS_SHADER_READ_BIT,
-                                    writes | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT};
+    const VkSubpassDependency reuse{
+        VK_SUBPASS_EXTERNAL,
+        0,
+        stages | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        stages,
+        writes | VK_ACCESS_SHADER_READ_BIT,
+        writes | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT};
     std::array dependencies{reuse, ready, load, ready, load, load, ready};
     dependencies[3].srcSubpass = 1;
     dependencies[4].dstSubpass = 2;
@@ -370,9 +384,9 @@ Pass colorPass(VkDevice d, VkFormat depth, VkImageLayout finalLayout, VkFormat f
     info.pAttachments = dual ? attachments : single.data();
     info.subpassCount = invalidate ? 3 : split ? 2 : 1;
     info.pSubpasses = subpasses.data();
-    const bool usesDepth = depth != VK_FORMAT_UNDEFINED;
-    info.dependencyCount = (invalidate ? 6u : split ? 3u : 1u) + unsigned(usesDepth);
-    info.pDependencies = dependencies.data() + (usesDepth ? 0 : 1);
+    const bool shared = depth != VK_FORMAT_UNDEFINED || options.resume || options.reused;
+    info.dependencyCount = (invalidate ? 6u : split ? 3u : 1u) + unsigned(shared);
+    info.pDependencies = dependencies.data() + (shared ? 0 : 1);
     return Pass::make(d, "Create Vulkan render pass", vkCreateRenderPass, &info);
 }
 Framebuffer framebuffer(VkDevice d, VkRenderPass pass, VkExtent2D extent,

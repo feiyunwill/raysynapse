@@ -3,6 +3,7 @@
 
 #include "geometry.hpp"
 #include "diffuse.hpp"
+#include "volumes.hpp"
 #include "../debug-draw.hpp"
 #include <functional>
 
@@ -32,6 +33,8 @@ class TransportPasses {
     [[nodiscard]] std::optional<ExposureReading> reading(unsigned view) const;
     [[nodiscard]] LightPointState points() const;
     [[nodiscard]] uint64_t pointBytes() const;
+    [[nodiscard]] unsigned volumeLayer() const noexcept;
+    [[nodiscard]] uint64_t volumeBytes() const noexcept;
     [[nodiscard]] bool contactShadows() const;
     [[nodiscard]] unsigned contactLamps() const;
     [[nodiscard]] Visibility* visibility() const;
@@ -43,7 +46,8 @@ class TransportPasses {
                 const detail::OutlineWork& outline = {}, const DiffuseWork& bounce = {},
                 const render::Perspective& eye = {}, bool captureFront = false,
                 std::span<const unsigned> panes = {}, hidden::Plan* plan = nullptr,
-                const detail::Mirror& mirror = {}, std::span<const unsigned> mirrorDraws = {});
+                const detail::Mirror& mirror = {}, std::span<const unsigned> mirrorDraws = {},
+                const VolumeWork& volumes = {});
     void present(const Hud&, glm::vec4 clear, const Geometry&);
     [[nodiscard]] const Image& display() const;
 

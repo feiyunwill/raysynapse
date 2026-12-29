@@ -3,6 +3,7 @@
 
 #include "../../render/memory.hpp"
 #include <cstdint>
+#include <stdexcept>
 #include <vector>
 #include <vulkan/vulkan.h>
 
@@ -10,6 +11,10 @@ namespace engine::gpu {
 struct Config;
 
 namespace vk {
+class OutOfMemory final : public std::runtime_error {
+  public:
+    using std::runtime_error::runtime_error;
+};
 [[noreturn]] void fail(VkResult result, const char* action, const char* adapter);
 inline void check(VkResult result, const char* action) {
     if (result != VK_SUCCESS)

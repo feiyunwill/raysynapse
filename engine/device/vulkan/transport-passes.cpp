@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "transport-passes.hpp"
 #include "debug-draw.hpp"
+#include "fog-pass.hpp"
 #include "hud.hpp"
 #include "occlusion.hpp"
 #include "light-points.hpp"
@@ -106,7 +107,7 @@ struct TransportPasses::State {
     Buffer constants, numbers, local, air;
     Image environment, atmosphere, emptyReflection, panorama;
     Sampler wrap, clamp;
-    Pass sunPass, scenePass, depthPass, afterDepth, outputPass, feedPass;
+    Pass sunPass, scenePass, depthPass, afterDepth, resumeScene, outputPass, feedPass;
     std::unique_ptr<Visibility> visibility;
     Pass windowOverlay, feedOverlay;
     std::unique_ptr<Contacts> contacts;
@@ -127,6 +128,8 @@ struct TransportPasses::State {
     std::unique_ptr<DebugPass> debug;
     std::unique_ptr<OutlinePass> outlines;
     std::unique_ptr<DiffusePass> diffuse;
+    std::unique_ptr<FogPass> fog;
+    std::unique_ptr<VolumePass> volumes;
     std::unique_ptr<ReflectionPass> reflections;
     ViewProfile profile;
     DetailPair fallbackLocks;
@@ -143,6 +146,7 @@ struct TransportPasses::State {
         View monitor;
         std::array<Image, 2> history;
         DetailPair locks;
+        std::unique_ptr<FogPass::Camera> medium;
         std::unique_ptr<ReflectionPass::Camera> reflection;
         std::array<Framebuffer, 2> frames;
         Framebuffer overlayFrame;
@@ -154,7 +158,7 @@ struct TransportPasses::State {
         Camera(State& state, RenderTarget desc, bool display, VkDeviceSize perField = 0,
                bool reserveMirror = false)
             : shape(desc), scene(state.context, {desc.width, desc.height}, state.scenePass, state.depthType,
-                                 state.samples, state.occlusion || state.depthPass),
+                                 state.samples, state.occlusion || state.depthPass || state.volumes),
               locks(state.context, perField) {
             auto& ctx = state.context;
             const auto device = ctx.device;
@@ -193,6 +197,8 @@ struct TransportPasses::State {
                     bindTexture(device, set, 5, state.atmosphere.view);
             }
             bindDetail(state);
+            if (state.fog)
+                medium = std::make_unique<FogPass::Camera>();
             if (state.profile.screenReflections)
                 reflection = makeReflection(state, display || reserveMirror);
         }
@@ -260,8 +266,11 @@ struct TransportPasses::State {
         profile = {quality.temporalScale, quality.temporalHistory, quality.screenReflections};
         const auto d = ctx.device;
         sunPass = colorPass(d, depthType, sampled, hdr, true);
-        scenePass = colorPass(d, depthType, sampled, hdr, true, samples, split, split && lit,
-                              quality.ambientOcclusion);
+        const bool readDepth = quality.ambientOcclusion || quality.volumes;
+        scenePass = colorPass(d, depthType, sampled, hdr, true, samples, split, split && lit, readDepth);
+        if (quality.volumes)
+            resumeScene = colorPass(d, depthType, sampled, hdr, true, samples, split, split && lit, readDepth,
+                                    false, {.resume = true});
         if (quality.occlusionCulling)
             visibility = std::make_unique<Visibility>(ctx, config, samples);
         if (quality.shadowPages && (quality.diffuseGrid || quality.ambientOcclusion) &&
@@ -272,8 +281,8 @@ struct TransportPasses::State {
         if (quality.contactShadows)
             contacts = std::make_unique<Contacts>(ctx, config, samples);
         if (contacts || points)
-            afterDepth = colorPass(d, depthType, sampled, hdr, true, samples, split, split && lit,
-                                   quality.ambientOcclusion, true);
+            afterDepth =
+                colorPass(d, depthType, sampled, hdr, true, samples, split, split && lit, readDepth, true);
         outputPass = colorPass(d, VK_FORMAT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, output, true,
                                VK_SAMPLE_COUNT_1_BIT, split);
         feedPass = colorPass(d, VK_FORMAT_UNDEFINED, sampled, output, true, VK_SAMPLE_COUNT_1_BIT, split);
@@ -384,6 +393,11 @@ struct TransportPasses::State {
         }
         if (quality.diffuseGrid)
             diffuse = std::make_unique<DiffusePass>(ctx, config, constants);
+        if (quality.volumes)
+            volumes = std::make_unique<VolumePass>(ctx, config, quality, pages, constants, sun->a);
+        if (quality.fogTile)
+            fog = std::make_unique<FogPass>(ctx, config, quality, scenePass, sceneLayout, constants, sun->a,
+                                            pages);
         if (quality.screenReflections)
             reflections =
                 std::make_unique<ReflectionPass>(ctx, config, quality, clamp, emptyReflection.view,
@@ -619,6 +633,8 @@ void TransportPasses::resize(VkExtent2D extent) {
     const RenderTarget shape{extent.width, extent.height};
     if (p.window && p.window->shape == shape)
         return;
+    if (p.fog)
+        p.fog->validate(extent);
     p.context.wait();
     auto next = std::make_unique<State::Camera>(p, shape, true);
     p.context.resize(extent.width, extent.height);
@@ -630,6 +646,9 @@ void TransportPasses::resize(VkExtent2D extent) {
 void TransportPasses::setTargets(std::span<const RenderTarget> targets, const Geometry& geometry) {
     auto& p = *state;
     detail::validateTargets(targets, geometry.maps.size(), maxExtent(p.context));
+    if (p.fog)
+        for (const auto& target : targets)
+            p.fog->validate({target.width, target.height});
     if (std::ranges::equal(targets, p.feeds.cameras, {}, {}, &State::Camera::shape))
         return;
     const auto budget = p.detailBudget(targets, p.profile);
@@ -832,14 +851,23 @@ Visibility* TransportPasses::visibility() const {
     return state->visibility.get();
 }
 
+unsigned TransportPasses::volumeLayer() const noexcept {
+    return state->volumes ? state->volumes->frame().layerScale : 1;
+}
+
+uint64_t TransportPasses::volumeBytes() const noexcept {
+    return state->volumes ? state->volumes->bytes() : 0;
+}
+
 void TransportPasses::render(const render::FramePacket<1>& packet, const detail::Constants& constants,
-                             const Lighting&, const Effects& effects, const Geometry& geometry,
+                             const Lighting& light, const Effects& effects, const Geometry& geometry,
                              const Hud* hud, std::span<const uint32_t> lightWords, unsigned view,
                              FrameStats::Totals* stats, bool effectCut, std::span<const uint32_t> shadowWords,
                              const detail::DebugWork& debug, const detail::OutlineWork& outline,
                              const DiffuseWork& bounce, const render::Perspective& eye, bool captureFront,
                              std::span<const unsigned> panes, hidden::Plan* plan,
-                             const detail::Mirror& mirror, std::span<const unsigned> mirrorDraws) {
+                             const detail::Mirror& mirror, std::span<const unsigned> mirrorDraws,
+                             const VolumeWork& volumes) {
     auto& p = *state;
     auto& camera = view ? *p.feeds.cameras.at(view - 1) : *p.window;
     const auto extent = camera.color.extent;
@@ -892,6 +920,13 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (contactBytes)
         p.contacts->bind(camera.scene.depth, *lights);
     const bool linear = p.mapping && p.mapping->prepare(view, effects, frame, camera.color, camera.history);
+    const bool fogged = p.fog && camera.medium->prepare(*p.fog, p.context, eye, viewport, light, effects,
+                                                        effectCut || !camera.valid, frame.reserved[1].x,
+                                                        *lights, p.sceneSet, p.air);
+    if (p.volumes)
+        p.volumes->prepare(volumes, frame, eye, light, effects, viewport, camera.scene.a, camera.scene.depth,
+                           *lights, fogged ? p.fog->volume() : p.air, fogged);
+    const bool smoke = p.volumes && p.volumes->frame().any();
     const bool reflecting =
         camera.reflection &&
         camera.reflection->prepare(*p.reflections, eye, effects, frame, effectCut || !camera.valid,
@@ -931,11 +966,22 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         p.timing.pass("Clear history");
         clearSampled(cmd, camera.history[1 - camera.write], 0);
     }
+    const bool advance = p.volumes && p.volumes->advancing();
+    const bool indirect = p.diffuse && bounce.offset && !bounce.reuse && bounce.cells;
     if (p.diffuse) {
-        if (bounce.offset && !bounce.reuse && bounce.cells)
+        if (indirect && !advance)
             p.timing.pass("Bounce light");
         else
             p.timing.pass("Light uploads");
+        p.diffuse->uploadLights(cmd);
+    }
+    if (advance) {
+        p.timing.pass("Fire and smoke");
+        p.volumes->step(cmd);
+    }
+    if (indirect) {
+        if (advance)
+            p.timing.pass("Bounce light");
         p.diffuse->encode(cmd, bounce);
     }
     if (geometry.deformation && geometry.deformation->active())
@@ -969,6 +1015,14 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sunLayout, 0, 1, &p.lightSet, 0, nullptr);
     draw(packet.shadows[0], p.sunLayout, p.light, nullptr);
     vkCmdEndRenderPass(cmd);
+    if (fogged) {
+        p.timing.pass("Fog");
+        camera.medium->encode(*p.fog, cmd);
+    }
+    if (smoke) {
+        p.timing.pass("Light on smoke");
+        p.volumes->shine(cmd);
+    }
 
     constexpr VkDeviceSize first = 0;
     vkCmdBindVertexBuffers(cmd, 1, 1, &p.numbers.buffer, &first);
@@ -1089,23 +1143,56 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const auto blended = [&](std::span<const unsigned> ids, const State::Sides& pair) {
         draw(ids, p.sceneLayout, pair, stats ? &stats->transparent : nullptr);
     };
-    if (!packet.transparent.empty())
+    if (inspect && !packet.transparent.empty())
         p.timing.pass("Transparent");
     if (inspect)
         blended(packet.transparent, p.layers.value());
     if (p.split)
         vkCmdNextSubpass(cmd, VK_SUBPASS_CONTENTS_INLINE);
-    if (inspect) {
+    if (fogged)
+        p.fog->background(cmd, p.reversed);
+    const auto transparent = [&](std::span<const unsigned> ids) {
+        if (ids.empty())
+            return;
+        p.timing.pass("Transparent");
+        if (!p.split && p.invalidated) {
+            detail::splitEmitters(ids, std::span(packet.instances), [&](auto part, bool emitter) {
+                blended(part, emitter ? *p.invalidated : p.blends);
+            });
+        } else {
+            blended(ids, p.blends);
+            if (p.alternate)
+                blended(ids, *p.alternate);
+        }
+    };
+    bool inside = true;
+    if (smoke) {
+        // Smoke must sample opaque depth. End the scene pass for each layer,
+        // then reload the scene only when another blended surface follows.
+        detail::interleave(
+            packet.transparent, p.volumes->frame(), 0,
+            [&](unsigned id) { return detail::drawDistance(*volumes.scene, packet.instances, eye, id); },
+            [&](auto ids) {
+                if (!inside) {
+                    beginPass(cmd, p.resumeScene, camera.scene.frame, viewport, {}, true);
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sceneLayout, 0, 1,
+                                            &p.sceneSet, 0, nullptr);
+                    inside = true;
+                }
+                transparent(ids);
+            },
+            [&](size_t from, size_t to) {
+                if (inside)
+                    vkCmdEndRenderPass(cmd);
+                inside = false;
+                p.timing.pass("Smoke over the scene");
+                p.volumes->draw(cmd, from, to);
+            });
+    } else if (inspect) {
         if (p.split && p.lit)
             vkCmdNextSubpass(cmd, VK_SUBPASS_CONTENTS_INLINE);
-    } else if (!p.split && p.invalidated) {
-        detail::splitEmitters(packet.transparent, std::span(packet.instances), [&](auto ids, bool emitter) {
-            blended(ids, emitter ? *p.invalidated : p.blends);
-        });
     } else {
-        blended(packet.transparent, p.blends);
-        if (p.alternate)
-            blended(packet.transparent, *p.alternate);
+        transparent(packet.transparent);
     }
     if (!inspect && p.split && p.lit) {
         // Devices without independentBlend replay only the motion invalidation.
@@ -1120,7 +1207,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                                           blended(ids, *p.invalidated);
                                   });
     }
-    vkCmdEndRenderPass(cmd);
+    if (inside)
+        vkCmdEndRenderPass(cmd);
 
     if (p.occlusion && camera.field.active() && !camera.field.current()) {
         p.timing.pass("Ambient occlusion");
@@ -1184,6 +1272,10 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         camera.field.submitted(viewport);
     if (camera.reflection)
         camera.reflection->submitted();
+    if (camera.medium)
+        camera.medium->submitted();
+    if (p.volumes)
+        p.volumes->submitted();
     p.lastPoints = points;
     p.lastPointBytes = pointBytes;
     p.lastDetail = camera.locks.bytes();

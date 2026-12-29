@@ -31,10 +31,6 @@ void checkVulkan(const render::Scene& scene, const Quality& q) {
         unavailable("custom surface shaders");
     if (q.lobes || q.scatterBlur)
         unavailable("Quality::lobes");
-    if (q.rayShadows)
-        unavailable("ray shadows");
-    if (q.fogTile || q.volumes)
-        unavailable("volumetric fog or volumes");
     if (q.indirectSurfaces)
         unavailable("indirect surfaces");
     if (q.upscale)
@@ -382,7 +378,10 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
                           vk::DiffuseWork{packet, impl_->quality.diffuseGrid ? diffuseEnd(diffuseMost)
                                                                              : render::lights::MAX_BYTES},
                           packet.camera, packet.captureFront(), packet.panes, &packet.hidden, packet.mirror,
-                          packet.mirrorDraws);
+                          packet.mirrorDraws, vk::VolumeWork{packet.volumes, packet.lamps, &impl_->scene});
+    if (packet.volumes && !packet.volumes->empty())
+        volumeLayer = impl_->passes->volumeLayer();
+    volumeStorage = impl_->passes->volumeBytes();
     g.skin.committed();
     activeDiffuse = !packet.diffuseOffset ? DiffuseTechnique::off
                     : packet.diffuseField ? DiffuseTechnique::probes

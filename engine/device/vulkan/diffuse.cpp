@@ -88,7 +88,7 @@ const Buffer& DiffusePass::prepare(Context& ctx, const DiffuseWork& work, std::s
     return *next;
 }
 
-void DiffusePass::encode(VkCommandBuffer cmd, const DiffuseWork& work) const {
+void DiffusePass::uploadLights(VkCommandBuffer cmd) const {
     if (live)
         barrier(cmd, shaders | transfer, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
                 shaders | transfer,
@@ -105,6 +105,9 @@ void DiffusePass::encode(VkCommandBuffer cmd, const DiffuseWork& work) const {
     }
     vkCmdCopyBuffer(cmd, upload.buffer, next->buffer, regions, copies.data());
     barrier(cmd, transfer, VK_ACCESS_TRANSFER_WRITE_BIT, shaders, shaderAccess);
+}
+
+void DiffusePass::encode(VkCommandBuffer cmd, const DiffuseWork& work) const {
     if (!work.offset || work.reuse || !work.cells)
         return;
     const auto run = [&](Kernel kernel) {

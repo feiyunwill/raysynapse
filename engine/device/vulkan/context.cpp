@@ -42,7 +42,10 @@ namespace engine::gpu::vk {
     case VK_ERROR_OUT_OF_HOST_MEMORY: reason = "out of host memory"; break;
     default: break;
     }
-    throw std::runtime_error(std::string(action) + " failed (VkResult " + std::to_string(result) + "): " + reason);
+    auto message = std::string(action) + " failed (VkResult " + std::to_string(result) + "): " + reason;
+    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY)
+        throw OutOfMemory(message);
+    throw std::runtime_error(message);
 }
 
 namespace {
@@ -209,6 +212,7 @@ void Context::createDevice(const Config& config) {
     vkGetPhysicalDeviceFeatures(physical, &supported);
     features.independentBlend = supported.independentBlend;
     features.sampleRateShading = supported.sampleRateShading;
+    features.shaderStorageImageExtendedFormats = supported.shaderStorageImageExtendedFormats;
     features.fragmentStoresAndAtomics = supported.fragmentStoresAndAtomics;
     features.drawIndirectFirstInstance = supported.drawIndirectFirstInstance;
     features.textureCompressionBC = supported.textureCompressionBC;

@@ -221,39 +221,44 @@ struct Image::Memory {
 
 Image::Image(Context& context, VkExtent2D dimensions, VkFormat fmt, VkImageUsageFlags usage,
              VkImageAspectFlags aspect, uint32_t mips, uint32_t layers, VkSampleCountFlagBits samples,
-             VkImageCreateFlags flags)
+             VkImageCreateFlags flags, uint32_t volumeDepth)
     : Image() {
-    create(context, dimensions, fmt, usage, mips, layers, samples, flags);
+    create(context, dimensions, fmt, usage, mips, layers, samples, flags, volumeDepth);
     VkMemoryRequirements requirements{};
     vkGetImageMemoryRequirements(device, image, &requirements);
     const MemoryTypes types(context);
     const auto type = types.select(requirements.memoryTypeBits, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    bind(std::make_shared<Memory>(types, context, type, requirements.size, image), 0, aspect, mips, layers);
+    bind(std::make_shared<Memory>(types, context, type, requirements.size, image), 0, aspect, mips, layers,
+         volumeDepth != 0);
 }
 
 void Image::create(Context& context, VkExtent2D dimensions, VkFormat fmt, VkImageUsageFlags usage,
-                   uint32_t mips, uint32_t layers, VkSampleCountFlagBits samples, VkImageCreateFlags flags) {
+                   uint32_t mips, uint32_t layers, VkSampleCountFlagBits samples, VkImageCreateFlags flags,
+                   uint32_t volumeDepth) {
     if (!dimensions.width || !dimensions.height || !layers || !usage || !mips ||
-        mips > uint32_t(std::bit_width((std::max)(dimensions.width, dimensions.height))) ||
+        mips > uint32_t(std::bit_width((std::max)({dimensions.width, dimensions.height, volumeDepth}))) ||
+        (volumeDepth && (layers != 1 || samples != VK_SAMPLE_COUNT_1_BIT)) ||
         (samples != VK_SAMPLE_COUNT_1_BIT && mips != 1))
         throw std::invalid_argument("Invalid Vulkan image extent, mip count, layer count or usage");
     VkImageFormatProperties limits{};
+    const auto imageType = volumeDepth ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
     const auto status = vkGetPhysicalDeviceImageFormatProperties(
-        context.physical, fmt, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, flags, &limits);
+        context.physical, fmt, imageType, VK_IMAGE_TILING_OPTIMAL, usage, flags, &limits);
     if (status == VK_ERROR_FORMAT_NOT_SUPPORTED)
         throw std::invalid_argument("Unsupported Vulkan image format and usage combination");
     check(status, "query Vulkan image limits");
     if (dimensions.width > limits.maxExtent.width || dimensions.height > limits.maxExtent.height ||
-        mips > limits.maxMipLevels || layers > limits.maxArrayLayers || !(limits.sampleCounts & samples))
+        volumeDepth > limits.maxExtent.depth || mips > limits.maxMipLevels ||
+        layers > limits.maxArrayLayers || !(limits.sampleCounts & samples))
         throw std::invalid_argument("Image exceeds Vulkan dimension, layer or sample limit");
     device = context.device;
     extent = dimensions;
     format = fmt;
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     info.flags = flags;
-    info.imageType = VK_IMAGE_TYPE_2D;
+    info.imageType = imageType;
     info.format = format;
-    info.extent = {extent.width, extent.height, 1};
+    info.extent = {extent.width, extent.height, volumeDepth ? volumeDepth : 1};
     info.mipLevels = mips;
     info.arrayLayers = layers;
     info.samples = samples;
@@ -266,12 +271,14 @@ void Image::create(Context& context, VkExtent2D dimensions, VkFormat fmt, VkImag
 }
 
 void Image::bind(std::shared_ptr<Memory> allocation, VkDeviceSize offset, VkImageAspectFlags aspect,
-                 uint32_t mips, uint32_t layers) {
+                 uint32_t mips, uint32_t layers, bool volume) {
     memory = std::move(allocation);
     check(vkBindImageMemory(device, image, memory->handle, offset), "bind Vulkan image memory");
     VkImageViewCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     info.image = image;
-    info.viewType = layers == 1 ? VK_IMAGE_VIEW_TYPE_2D : VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+    info.viewType = volume        ? VK_IMAGE_VIEW_TYPE_3D
+                    : layers == 1 ? VK_IMAGE_VIEW_TYPE_2D
+                                  : VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     info.format = format;
     info.subresourceRange = {aspect, 0, mips, 0, layers};
     VkImageView made{};

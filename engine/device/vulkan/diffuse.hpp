@@ -28,6 +28,8 @@ class DiffusePass {
     void retain(const DiffusePass& previous) noexcept { live = previous.live; }
     const Buffer& prepare(Context&, const DiffuseWork&, std::span<const uint32_t> words,
                           VkDeviceSize required, VkDescriptorSet scene);
+    // A volume can update a lamp after upload, before the probes sample it.
+    void uploadLights(VkCommandBuffer) const;
     void encode(VkCommandBuffer, const DiffuseWork&) const;
     void submitted() noexcept { live.swap(next); }
 

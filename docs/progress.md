@@ -68,6 +68,18 @@ Use `--only hidden`, `reflections`, `planar` or `light-points` for one camera ch
 
 The [Khronos synchronization examples](https://docs.vulkan.org/guide/latest/synchronization_examples.html) cover the resource hazards. The [presentation guidance](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html) explains why the signal semaphore follows the acquired image. The Windows build used [Vulkan Headers 1.4.328](https://github.com/KhronosGroup/Vulkan-Headers/releases/tag/v1.4.328), source archive SHA-256 `75fe4d82d41381229ea7dea2892e3344f500fd5de62e8994f79f4979f432a261`, and the system loader. See [notices](../NOTICES.md#optional-vulkan-source-build).
 
+The Linux software diagnostic in `linux-checks-4` tested 64 objects, rejected 32 and matched all 24 Windows D3D12 visibility frames exactly. It also collected GPU timestamps. Khronos validation 1.4.313 reported no errors. Both runs used llvmpipe with the cutout workaround.
+
+### Vulkan fog and fire
+
+29 December 2026 · P2.2, P3.5 · Experimental · Base `4a2a6cd0` · [Fog](../engine/device/vulkan/fog-tests.cpp) · [Volumes](../engine/device/vulkan/volume-tests.cpp)
+
+Build `engine-vulkan-fog`, `engine-vulkan-volumes` and `engine-vulkan-pages` on both devices. Repeat the command above with `--only fog`, `--only volumes` or `--only pages` and a fresh output directory instead of the window and timing options.
+
+On Windows RTX 4090, `fog-r4a` passed 28 pairs within 1/255 and the independent attenuation check for near and far surfaces. The cases include page shadows, a moving view, local density, a rejected edit and a resize. In `pages-r4a` an optional ray-shadow request reported the raster path. All 11 page images matched exactly. Required tracing remains unavailable.
+
+The first fire control in `volumes-r4a` produced blue gas on both devices. All 21 pairs matched exactly but the warm-pixel test rejected the first step. Feeding less fuel and more heat over a larger radius produced a visible front on the same tick. The original checks passed in `volumes-r4b`. All 21 pairs matched exactly at full and reduced cell budgets, including pause, invalid input, reset and foreground occlusion. The shader audit found three sample-rate modules and two RG32F storage modules among 161 files. Test pressure on memory, overlapping smoke, live lamps and different devices before relying on these effects.
+
 ## Check the support for a small skylight
 
 29 December 2026 · Rendering P4.1 · Base `8bf1b9c5` · [Previous test](#check-a-skylight-above-the-horizon) · [Repeat the aisle camera](../examples/sponza-gi/README.md#compare-hardware-and-software)

@@ -79,6 +79,7 @@ struct Graphics {
     bool preserveAlpha = false;
     bool markStencil = false;
     bool bakedLight = false;
+    bool volumeMarch = false;
     uint32_t cameraParts = 0; // Zero leaves the fragment shader's default mask unchanged.
 };
 Program graphics(VkDevice device, const Graphics& g);
@@ -93,9 +94,15 @@ VkFormat depthFormat(const Context&);
 // The optional second attachment stores motion, light flux or temporal history.
 // Without independentBlend, a second subpass blends into the first attachment alone.
 // An optional third subpass masks stale motion on blended emitters.
+struct Attachments {
+    VkFormat second = hdr;
+    bool resume = false; // Load after sampling an earlier pass on the same images.
+    bool reused = false; // Discard after sampling an earlier pass on the same images.
+};
 Pass colorPass(VkDevice device, VkFormat depth, VkImageLayout finalLayout, VkFormat first = output,
                bool dual = false, VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT, bool split = false,
-               bool invalidate = false, bool readDepth = false, bool loadDepth = false);
+               bool invalidate = false, bool readDepth = false, bool loadDepth = false,
+               Attachments attachments = {});
 Pass overlayPass(VkDevice, VkFormat, VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 Framebuffer framebuffer(VkDevice, VkRenderPass, VkExtent2D, std::span<const VkImageView>);
 void beginPass(VkCommandBuffer, VkRenderPass, VkFramebuffer, VkExtent2D, const glm::vec4& clear,

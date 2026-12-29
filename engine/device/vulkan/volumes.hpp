@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "graphics.hpp"
+#include "../transport.hpp"
+
+namespace engine::gpu::vk {
+class Pages;
+
+struct VolumeWork {
+    detail::VolumePlan* plan{};
+    std::span<const render::lights::Light> lamps;
+    const render::Scene* scene{};
+};
+
+// Each simulation occupies a stable slot. All cameras see the latest cells,
+// but compute their own light, depth layer and screen-space projection.
+class VolumePass {
+  public:
+    VolumePass(Context&, const Config&, const Quality&, const Pages*, const Buffer& frame,
+               const Image& normals);
+    ~VolumePass();
+    void prepare(const VolumeWork&, const detail::Constants&, const render::Perspective&, const Lighting&,
+                 const Effects&, VkExtent2D, const Image& color, const Image& depth, const Buffer& lights,
+                 const Buffer& air, bool fogged);
+    [[nodiscard]] bool advancing() const noexcept;
+    [[nodiscard]] const detail::VolumeFrame& frame() const noexcept;
+    [[nodiscard]] uint64_t bytes() const noexcept;
+    void step(VkCommandBuffer);
+    void shine(VkCommandBuffer) const;
+    void draw(VkCommandBuffer, size_t begin, size_t end);
+    void submitted() noexcept;
+
+  private:
+    struct State;
+    std::unique_ptr<State> state;
+};
+} // namespace engine::gpu::vk

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 // vulkan/context.cpp and the checks before shader creation.
 const baseline = new Set([0, 1, 50, 51]); // Matrix, Shader, ImageQuery, DerivativeControl
 const sampleRateShading = 35;
+const storageImageExtendedFormats = 49;
 const path = process.argv[2];
 
 function check(file) {
@@ -18,14 +19,17 @@ function check(file) {
   if (length < 5 || !Number.isInteger(length) || word(0) !== 0x07230203 ||
       word(1) < 0x10000 || word(1) > 0x10300 || !word(3) || word(4))
     throw new Error('Expected a SPIR-V module through 1.3 for Vulkan 1.1');
-  let shader = false, perSample = false, entry = false;
+  const pressure = file === 'volume-diverge.spv' || file === 'volume-pressure.spv';
+  let shader = false, perSample = false, extended = false, pressureImage = false, execution;
   for (let i = 5; i < length;) {
     const count = word(i) >>> 16, op = word(i) & 0xffff;
     if (!count || i + count > length) throw new Error(`Invalid instruction length at word ${i}`);
     if (op === 17) { // OpCapability
       if (count !== 2) throw new Error(`Invalid OpCapability at word ${i}`);
       const id = word(i + 1);
-      if (id === sampleRateShading && /-coverage-.*-ps\.spv$/.test(file)) perSample = true;
+      if (id === sampleRateShading && (/-coverage-.*-ps\.spv$/.test(file) || file === 'volume-join4.spv'))
+        perSample = true;
+      else if (id === storageImageExtendedFormats && pressure) extended = true;
       else if (!baseline.has(id)) throw new Error(`Unsupported OpCapability ${id} at word ${i}`);
       if (id === 1) shader = true;
     }
@@ -35,13 +39,25 @@ function check(file) {
       if (end < start || end >= (i + count) * 4) throw new Error(`Invalid declaration at word ${i}`);
       const name = module.toString('utf8', start, end);
       if (op === 10) throw new Error(`Unsupported SPIR-V extension ${name}`);
-      if (name !== 'main' || entry) throw new Error(`Expected one main entry point, found ${name}`);
-      entry = true;
+      if (name !== 'main' || execution !== undefined)
+        throw new Error(`Expected one main entry point, found ${name}`);
+      execution = word(i + 1);
+    }
+    if (op === 25 && pressure) { // OpTypeImage
+      if (count < 9) throw new Error(`Invalid OpTypeImage at word ${i}`);
+      if (word(i + 7) === 2) { // Storage image. The pressure solver writes one 3D RG32F image.
+        if (word(i + 3) !== 2 || word(i + 8) !== 6)
+          throw new Error(`Expected a 3D RG32F pressure image at word ${i}`);
+        pressureImage = true;
+      }
     }
     i += count;
   }
-  if (!shader || !entry) throw new Error('Missing Shader capability or main entry point');
-  return perSample;
+  if (!shader || execution === undefined) throw new Error('Missing Shader capability or main entry point');
+  if (perSample && execution !== 4) throw new Error('Expected per-sample shading in a fragment shader');
+  if (pressure && (!extended || !pressureImage || execution !== 5))
+    throw new Error('Expected a compute shader with StorageImageExtendedFormats for 3D RG32F pressure');
+  return {perSample, extended};
 }
 
 try {
@@ -49,15 +65,18 @@ try {
     throw new Error('Use node tests/vulkan-shaders.mjs <staged-shader-directory>');
   const files = readdirSync(path).filter(name => name.endsWith('.spv'));
   if (!files.length) throw new Error(`No .spv files in ${path}`);
-  let optional = 0;
+  let samples = 0, formats = 0;
   for (const file of files) {
     try {
-      if (check(file)) ++optional;
+      const {perSample, extended} = check(file);
+      if (perSample) ++samples;
+      if (extended) ++formats;
     } catch (error) {
       throw new Error(`${join(path, file)} ${error.message}`, { cause: error });
     }
   }
-  console.log(`Checked ${files.length} SPIR-V modules in ${path}, ${optional} requiring sampleRateShading.`);
+  console.log(`Checked ${files.length} SPIR-V modules in ${path}, ${samples} requiring sampleRateShading, ` +
+    `${formats} requiring shaderStorageImageExtendedFormats.`);
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

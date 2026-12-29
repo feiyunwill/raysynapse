@@ -145,6 +145,76 @@ function baked(load) {
     throw new Error(`${open.path} the live lamp did not reach both squares`);
 }
 
+function volumes(load) {
+  for (const profile of ['1-full', '4-full', '1-reduced']) {
+    const get = name => load(`volume-${profile}-${name}`);
+    const off = get('off'), first = get('first'), next = get('next');
+    compare(off, get('clear'), 0);
+    compare(first, get('reset'), 0);
+    compare(next, get('hold'), 0);
+    compare(next, get('rejected'), 0);
+    // The burner projects to x=173..211, y=150. A foreground screen
+    // spans x=197..217 and must occlude the right part of the flame.
+    for (const image of [off, first, next]) {
+      checkPixel(image, 205, 150, [0, 188, 188, 255], 'screen in front of burner');
+      checkPixel(image, 116, 150, [0, 0, 0, 255], 'black wall beyond the volume');
+    }
+    let lit = 0, changed = 0;
+    for (let y = 138; y < 162; ++y)
+      for (let x = 168; x < 195; ++x) {
+        const i = 4 * (y * off.width + x);
+        if (off.data[i] > 2) throw new Error(`${off.path} visible fire without a source`);
+        if (first.data[i] > 80 && first.data[i] > first.data[i + 2] + 25) ++lit;
+        if (Math.abs(next.data[i] - first.data[i]) > 4) ++changed;
+      }
+    if (lit < 70 || changed < 40)
+      throw new Error(`${first.path} only ${lit} warm pixels and ${changed} changed on the next step`);
+  }
+}
+
+function fog(load) {
+  // For a uniform medium the transmitted fraction is exp(-extinction * distance).
+  // Convert exposed radiance to the default SDR output of the resolve pass.
+  const code = light => {
+    const v = light / (1 + light);
+    return Math.round(255 * (v < .0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - .055));
+  };
+  function uniform(image, extinction, ambient) {
+    for (const [direction, depth] of [[-1, 3], [1, 1.5], [0, 6]]) {
+      const x = Math.floor(image.width / 2 + direction * .28 * image.height);
+      const y = direction ? Math.floor(image.height / 2) : 8;
+      const length = Math.hypot((x + .5 - image.width / 2) / image.height,
+        (y + .5 - image.height / 2) / image.height, 1) * depth;
+      const t = Math.exp(-extinction * length);
+      const red = direction ? t : 0, white = direction < 0 ? t : 0;
+      const blue = ambient ? 1 - t : 0;
+      checkPixel(image, x, y, [code(red), code(white + .25 * blue), code(white + blue), 255],
+        direction < 0 ? 'wall' : direction > 0 ? 'card' : 'background');
+    }
+  }
+  for (const samples of [1, 4]) {
+    const get = name => load(`fog-${samples}-${name}`);
+    const off = get('off'), ambient = get('ambient'), patch = get('patch');
+    uniform(off, 0, false);
+    uniform(get('thin'), .24, false);
+    uniform(get('dense'), .64, false);
+    uniform(ambient, .64, true);
+    uniform(load(`fog-${samples}-resized`, 307, 209), .64, true);
+    compare(off, get('clear'), 0);
+    compare(ambient, get('rejected'), 0);
+    compare(ambient, get('restored'), 0);
+    compare(patch, get('cut'), 0);
+    compare(patch, get('resumed'), 0);
+    for (const image of [patch, get('hold'), get('warm'), get('move')]) {
+      const x = image.path.endsWith('-move.png') ? 97 : 120;
+      const i = 4 * (128 * image.width + x);
+      if (off.data[i] - image.data[i] < 30)
+        throw new Error(`${image.path} local fog did not dim the wall at (${x},128)`);
+      checkPixel(image, 192, 128, [188, 188, 188, 255], 'wall outside the local fog');
+    }
+  }
+}
+
 function lightPoints(load) {
   // The card is 2.8 m from the eye. Check the lit receiver beside its inner
   // edge, excluding the silhouette. The old position must clear at once.
@@ -663,6 +733,8 @@ function check(folder) {
   if (existsSync(join(folder, 'baked-off.png'))) baked(load);
   if (existsSync(join(folder, 'diffuse-off.png'))) diffuse(load);
   if (existsSync(join(folder, 'points-1-off.png'))) lightPoints(load);
+  if (existsSync(join(folder, 'fog-1-off.png'))) fog(load);
+  if (existsSync(join(folder, 'volume-1-full-off.png'))) volumes(load);
   if (existsSync(join(folder, 'reflection-1-off.png'))) reflections(load);
   if (existsSync(join(folder, 'planar-1-off.png'))) planar(load);
   if (existsSync(join(folder, 'hidden-1-off-cold.png'))) hidden(load);

@@ -68,7 +68,8 @@ struct Image {
     Image() = default;
     Image(Context&, VkExtent2D, VkFormat, VkImageUsageFlags,
           VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT, uint32_t mips = 1, uint32_t layers = 1,
-          VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT, VkImageCreateFlags flags = 0);
+          VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT, VkImageCreateFlags flags = 0,
+          uint32_t volumeDepth = 0);
     ~Image();
     Image(Image&&) noexcept;
     Image& operator=(Image&&) noexcept;
@@ -80,9 +81,9 @@ struct Image {
     std::shared_ptr<Memory> memory;
     void swap(Image&) noexcept;
     void create(Context&, VkExtent2D, VkFormat, VkImageUsageFlags, uint32_t mips, uint32_t layers,
-                VkSampleCountFlagBits, VkImageCreateFlags);
+                VkSampleCountFlagBits, VkImageCreateFlags, uint32_t volumeDepth = 0);
     void bind(std::shared_ptr<Memory>, VkDeviceSize offset, VkImageAspectFlags aspect, uint32_t mips,
-              uint32_t layers);
+              uint32_t layers, bool volume = false);
 };
 
 [[nodiscard]] render::CompressionSupport support(const Context&);
