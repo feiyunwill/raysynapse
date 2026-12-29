@@ -2,6 +2,14 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Texture streaming and pipeline storage (29 December 2026)
+
+Stage now looks up a streamed image by slot. It reuses sorting storage and keeps the mip sizes for the active compression settings. It still checks demand, budgets, pending conversions and retry state. The slot table assumes the dense indices allocated by Stage. Removing the last image releases the table and scratch storage.
+
+In two synthetic MSVC Release CPU comparisons with opposite run orders, a turn with 512 images under a tight budget went from 176–191 µs to 16–19 µs. With 256 pending images, 10,000 turns went from 150,000 allocation calls to zero. A 16-image band conversion used 552 calls instead of 1,768. Content and priorities remained unchanged in 200 frames of paired playback. A separate 180-frame reference checked byte totals and state. Failed reads, checksum mismatches and injected allocation failures exercised cleanup and rollback. The numbers cover host scheduling and simulated reads only.
+
+Pipeline cache maintenance checks directory metadata before collecting eviction candidates. The cache keeps the existing entry and byte limits, oldest-first eviction and cleanup of stale temporary files. In a separate Windows test with 256 synthetic entries under budget, median maintenance time over 32 scans went from 8.95 ms to 0.18 ms. Directory performance depends on the filesystem and concurrent access. A full cache can require two passes. The D3D12 cache proof passed on the RTX 4090.
+
 ## Residency, caching and volume memory checkpoint (29 December 2026)
 
 The runtime tested here ends at `a0092549`. Recipe and staging checks include `65c7f0c4`. Later changes to shared pipeline storage and shaders need their own evidence.
