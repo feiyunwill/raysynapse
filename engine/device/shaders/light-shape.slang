@@ -22,6 +22,17 @@ float fieldSkyTransmission(float crossing,float narrow) {
     // Discount isolated taps near an edge. A broad sky has no single opening to test.
     return 1.-smoothstep(.25,.75,narrow)*saturate(crossing*crossing);
 }
+// A fold seen edge on can hide the receiver even when its tangent plane misses.
+// Trust a hit in the first quarter of the segment, fading to zero by halfway.
+// Exclude the receiver's own plane and hits that may have moved since capture.
+float fieldNearHit(float depth,float reach,float height,bool moving) {
+    float close=1.-smoothstep(.25*reach,.5*reach+.00001,depth);
+    return moving?0.:close*smoothstep(0.,.25*reach+.01,height);
+}
+float fieldThrough(float nearby,float agreement) {
+    // At an edge require more than three quarters of the bilinear footprint.
+    return 1.-smoothstep(.75,1.,nearby)*smoothstep(0.,1.,agreement);
+}
 // Fit one inverse range to the directional part of reflected light. Both
 // slopes use the same solid angles. Only the second weights each return by
 // spacing / hypot(spacing, distance). A nearby uniform glow has zero slope.
@@ -35,10 +46,21 @@ float fieldRangeWeight(float fit,float lamps) {
 }
 // Moving away from a finite patch reduces its solid angle. Never amplify
 // light or remove more than half on the evidence of a single direction.
-float fieldRangeGain(float3 toProbe,float3 slope,float mean,float fit) {
-    float away=max(0.,dot(slope,toProbe))/max(mean,1.e-6);
-    float ratio=rcp(1.+away*fit);
-    return max(.5,ratio*ratio);
+float fieldRangeGain(float3 toProbe,float3 slope,float mean,float fit,float concentration) {
+    float3 g=slope/max(mean,1.e-6);
+    float gg=dot(g,g),along=dot(toProbe,g);
+    // Squared travel across the axis. Lose confidence as the mean direction vanishes.
+    float side2=max(0.,dot(toProbe,toProbe)*gg-along*along)/max(.0625,gg);
+    float axis=max(0.,1.+fit*along);
+    // Match a uniform cone with the same second moment K = (c + c*c)/2.
+    // Its source disk has radius (distance / spacing) * tan(angle) in cells.
+    // Use at most one cell of its area. A broad floor is no point source.
+    float c=.5*(sqrt(1.+8.*saturate(concentration))-1.);
+    float k=fit*fit,cs=c*c;
+    float patch=saturate(k*cs/max(1.e-6,(1.-k)*(1.-cs)));
+    // Fade from a hemisphere to a 60 degree half-angle cone.
+    float ratio=axis*axis+side2*k*patch*smoothstep(0.,.375,concentration);
+    return rcp(clamp(ratio,1.,2.));
 }
 // How a light spreads over directions: the products of a direction with itself and with its next axis.
 struct FieldMoments {

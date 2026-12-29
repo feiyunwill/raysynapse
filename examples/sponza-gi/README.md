@@ -79,6 +79,10 @@ node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/arcade"
 
 Compare `off.png` and `probes.png` at the same exposure. Look for bounced light on the brick and stone beneath the ceiling. Small openings should still admit sky. The check confirms the run and its settings. It cannot tell whether a bright area comes from sky or a reflection. For that distinction see the [linear measurements](../../docs/progress.md#catch-a-ceiling-between-samples).
 
+### Check reflections at the curtain
+
+In the same `arcade/probes.png`, look at the stone arch immediately right of the hanging fabric, near pixel (560, 150) from the top left. The wall should stay in shade even where the nearby floor sees sunlight. Also inspect the folds at (269, 648). A bright patch on the fabric can reveal light coming from beyond the curtain. Keep the camera, frame count and filtering fixed for the [comparison](../../docs/progress.md#keep-reflections-behind-folds).
+
 ## Replay a light change
 
 From the same directory as the still test, run

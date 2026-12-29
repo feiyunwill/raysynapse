@@ -71,6 +71,49 @@ All 14 receiver counts match the earlier verdict on both backends. Main at `77e0
 
 All eight body misses match main at `9c4f4c49`. Pixels over three codes on Windows and WebGPU were 10/12 at rest, 8/7 sharp, 32/40 moving, 35/40 on CPU, 1/1 for star-CPU and 12/9 for lit-fine. Lit-star reached 0.22% against 0.16% for detail levels, both peaking at 5.8. Rising baked light had nine affected blocks against six for the sun. The limit allows two more.
 
+## Keep reflections behind folds
+
+29 December 2026 · P4.1 · [Side aisle replay](../examples/sponza-gi/README.md#check-reflections-at-the-curtain) · [Earlier sky test](#catch-a-ceiling-between-samples)
+
+At pixel (560, 150) a probe could see a sunlit floor. A ray from the stone arch to that probe met a curtain after 0.64 m of the 1.27 m journey. The renderer tests visibility from a point lifted towards the camera to avoid self-shadow. All four neighbouring rays from the probe hit fabric within 0.18 m, well short of that point. The largest weight went to a fold almost parallel to the test segment. Its plane let 98% of the light through.
+
+[Dynamic diffuse GI](https://jcgt.org/published/0008/02/01/) and [RTXGI](https://github.com/NVIDIAGameWorks/RTXGI-DDGI/blob/main/rtxgi-sdk/shaders/ddgi/Irradiance.hlsl) use distance moments for visibility. [Godot SDFGI](https://github.com/godotengine/godot/blob/master/servers/rendering/renderer_rd/shaders/environment/gi.glsl) samples a separate occlusion volume. We already read four distances. Count static hits in front of the receiver surface, with full depth weight through the first quarter of the segment and none from halfway. Above three quarters of the bilinear footprint, fade out the probe's contribution. Keep its interpolation weight. Dropping that weight let a farther probe light a dark fold at (269, 648), raising linear luminance from 0.0078 to 0.251 against a 0.0012 reference. Keeping it prevented that transfer.
+
+The first version then erased the upper curtain weave. At (139, 71), the lift changed the direction to the probe by about 62 degrees. The samples described a different fold. We now ease the extra occlusion by the cosine of that angle, with a smooth transition between perpendicular and aligned. At (269, 648) that gives 0.0020.
+
+A separate 306-point scan of the upper cloth, with 4,096 paths per point, found almost identical mean illumination inside the suspect patch and immediately above and below it. The ratio of outside to inside was 0.85 on main, 5.90 with the failed correction, 1.30 with the angle test and 1.00 in the geometric reference. Independent inspection confirmed that the weave returned. The inside is still much too bright at 0.044 against 0.0044. Keep these outliers separate from the preselected regions below.
+
+[GI-1.0 `2.1.3](https://gpuopen.com/download/GPUOpen2022_GI1_0.pdf#page=4) corrects parallax for individual samples. We have one [range estimate](#estimate-the-distance-to-reflected-light) per probe. Moving sideways should reduce the apparent area of a small patch. Applying that to a whole sunlit floor lost 0.0086 at a column across the aisle. We estimate the emitting radius in cells as distance times the tangent of the half angle of a uniform cone with the same second moment. Above a cell in radius the sideways term falls with inverse area. The column lost 0.0019. The original half-to-full gain limits still apply. Neither change adds rays, bindings or persistent storage. The next bounce still uses the original estimate.
+
+### Compare the receivers
+
+Against `0fa2a4ab`, repeat the [five camera measurements](#catch-a-ceiling-between-samples) and separately trace 16,211,968 paths over 100 more regions of the side aisle. Choose patches by geometry before running the trial. One anchor was already known. The table gives sums of absolute errors in linear incident luminance, with equal weight per patch, before temporal filtering and traced contact.
+
+| Regions | Before | After |
+| --- | ---: | ---: |
+| Five cameras, 143 | 2.18204 | 2.13409 |
+| Arch including anchor, 61 | 0.69306 | 0.53599 |
+| Neighbouring plaster, 20 | 0.15417 | 0.15876 |
+| Separate checks, 19 | 0.14806 | 0.14560 |
+
+Across the original 143 samples, reflected error fell 2.76%. The camera across the aisle slipped from 0.58381 to 0.58517. The anchor fell from 0.04675 to 0.00461 against 0.00483 ± 0.00012. A separate inspection of the largest changes found one fold at (271, 664) still at 0.080 against 0.0017. Those outliers were selected after rendering and are separate from the table.
+
+### Check the cost and motion
+
+Three alternating comparisons at 1920 × 1080 on the RTX 4090, Direct3D 12 software traversal, used the [reverse camera](../examples/sponza-gi/README.md#try-textured-bounce) with texture mips, filtered normals, temporal sampling, 96 warmup frames and 48 measured frames per run. These are serialized whole-frame GPU pass sums. The diffuse allocation stayed at 64,694,784 bytes. An earlier trial overlapped another workload and was excluded.
+
+| Mode | Mean ms before → after | Median ms | p95 ms | p99 ms | Worst ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Off | 3.908 → 3.946 | 3.958 → 3.980 | 4.513 → 4.555 | 4.673 → 4.838 | 4.682 → 5.054 |
+| Probes | 5.721 → 5.774 | 5.575 → 5.637 | 7.071 → 7.116 | 7.708 → 7.655 | 7.754 → 7.834 |
+| With traced contact | 7.826 → 7.975 | 7.624 → 7.793 | 9.011 → 9.160 | 9.579 → 9.779 | 9.847 → 9.860 |
+
+Both medians stayed within the 5% regression limit. Contact scene time rose 5.043 → 5.291 ms while the light pass fell 2.246 → 2.144 ms. The off control also shifted. Do not infer a speedup. The classic room passed 14 controls on each of Direct3D 12 and hardware Chromium WebGPU on the RTX 4090, including the closed sky and the switch to preferred traversal and back. Direct3D used DXR on request. The browser stayed on software traversal. Neither changed any display channel by more than two codes. The same limit held on a separate 63-frame native sequence moving the block and the lamp.
+
+The 34 saved walk frames with GI off were identical. Independent inspection of the first candidate found no broad new motion issue. On the final shader a single sunlit stitch at (780, 115) still differs by 131 red codes from the previous version at tick 226. A diagnostic preserved the displayed red while showing the new sample and history flags. The new red sample was 72 on both builds. A change to thin-detail detection kept the highlight at 215 instead of 84. Investigate that switch and the remaining light between tightly spaced folds before considering any default. This is a sampled walk, with no uninterrupted playback sign-off.
+
+A small learned correction to the angular distribution missed the dark-direction test. On separate probes in the side aisle, packing the full second moments reduced normalized reflected angular error from 3.842% to 1.140%. A linear fit with a bias term reached 0.974% and a small network reached 0.952%. Even that network increased responses in 636,298 of 2,318,343 fully dark direction tests. This was an isolated CPU study. Neither the new packing nor the model runs in the renderer.
+
 ## Catch a ceiling between samples
 
 29 December 2026 · P4.1 · [Replay under the arcade](../examples/sponza-gi/README.md#look-under-the-arcade) · [Earlier sky test](#check-the-sky-from-the-wall)

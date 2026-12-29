@@ -13,7 +13,7 @@ int main() {
         const char* name;
         float limit;
     } cases[lights] = {{"even light", .003f}, {"half a sky", .02f}, {"a tilted opening", .05f}, {"ground under a sky", .02f}, {"two openings", .25f}};
-    std::vector<Vector<float, 4>> results(2 * lights * normals + 7);
+    std::vector<Vector<float, 4>> results(2 * lights * normals + 12);
     GlobalParams_0 buffers{{results.data(), results.size()}};
     ComputeVaryingInput groups{{0, 0, 0}, {lights, normals, 1}};
     shapeSample(&groups, nullptr, &buffers);
@@ -55,6 +55,16 @@ int main() {
                 middle.y, middle.w);
     failures += !(spread.x == 0 && spread.y == .5f && spread.z == 0 && spread.w >= 1);
     failures += !(middle.x == 1 && middle.y == 0 && middle.z == 0 && middle.w == 0);
+    const auto &hit = results[2 * lights * normals + 7], &through = results[2 * lights * normals + 8];
+    const auto &side = results[2 * lights * normals + 9], &limits = results[2 * lights * normals + 10];
+    std::printf("light-shape: blocker %.3f partial %.3f, sideways %.3f extended %.3f\n", hit.x, through.y, side.x, side.w);
+    failures += !(hit.x == 1 && hit.y == 0 && hit.z == 0 && hit.w == 0);
+    failures += !(through.x == 1 && through.y == .5f && through.z == 0 && through.w == 1);
+    // A disk with a 60 degree half-angle at sqrt(3) cells has a radius of three cells.
+    failures += !(std::abs(side.x - .8f) < .001f && side.y == 1 && side.z == 1 && std::abs(side.w - 36.f / 37) < .001f);
+    failures += !(limits.x == 1 && limits.y == 1 && limits.z == .5f && limits.w == 1);
+    const auto &lift = results[2 * lights * normals + 11];
+    failures += !(lift.x == 1 && lift.y == 1 && lift.z == .5f && lift.w == 0);
     if (!failures) std::puts("light-shape: passed");
     return failures != 0;
 }
