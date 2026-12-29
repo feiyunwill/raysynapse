@@ -608,6 +608,7 @@ class RecipeHarness final : public host::Game {
     bool sharedDaylight = false;
     bool upscaleEnabledSeen = false, upscaleOffSeen = false, upscaleRecoverySeen = false;
     unsigned upscaleRedraws = 0;
+    bool upscalePending = false;
     std::string firstUpscaleWait;
     bool savedPng = false;
     bool didOneShot = false;
@@ -689,6 +690,8 @@ class RecipeHarness final : public host::Game {
             out.flag("upscaleOffSeen", upscaleOffSeen);
             out.flag("upscaleRecoverySeen", upscaleRecoverySeen);
             out.integer("upscaleRedraws", upscaleRedraws);
+            out.integer("upscaleTick", tick);
+            out.flag("upscalePending", upscalePending);
             out.text("firstUpscaleWait", firstUpscaleWait);
         }
         if (mode == "pickup") pickups.writeState(out);
@@ -706,6 +709,7 @@ class RecipeHarness final : public host::Game {
     }
 
     void update(const host::Input& input, float seconds) override {
+        if (upscalePending) return; // A web redraw services compilation without another menu action.
         lastInput = input;
         lastDt = seconds;
         time += seconds;
@@ -1036,6 +1040,13 @@ class RecipeHarness final : public host::Game {
                 observed.draw(*pipeline, view, light, effects, world->stage.policy(), cascades);
                 state = pipeline->upscaleState();
             }
+#else
+            // WebGPU needs the browser event loop between pending draws.
+            upscalePending = state.preparing || state.heldLastPicture;
+            if (upscalePending) {
+                if (!upscaleRedraws) firstUpscaleWait = state.detail;
+                ++upscaleRedraws;
+            }
 #endif
             const bool completed = !state.preparing && !state.heldLastPicture && state.width && state.height;
             if (completed && state.requested.mode == gpu::UpscaleMode::quality && state.active != gpu::UpscaleActive::off) {
@@ -1186,6 +1197,116 @@ test('upscaling recipe accepts a reported fallback and detects a missing off or 
   assert.throws(() => assertRecipeFrame({ ...state, rendering: { upscale: { ...state.rendering.upscale, width: 0 } } }, { id: 'upscaling' }, false), /dimensions/);
 });
 
+// Run in the browser. The script host waits for a new animation frame and
+// submitted work on each step. An Off picture can still be preparing Quality.
+async function stepUpscaling(frames, game = window.game, options = {}) {
+  const timeoutMs = options.timeoutMs ?? 60000;
+  const now = options.now ?? (() => performance.now());
+  const started = now();
+  const deadline = started + timeoutMs;
+  let draws = 0;
+  let lastState = null;
+  const timeoutError = (tick, phase) => Error(
+    'WebGPU upscaling did not settle within ' + timeoutMs + 'ms (elapsed '
+    + Math.round(now() - started) + 'ms, tick ' + tick + ', ' + phase + ', draws ' + draws + ') '
+    + JSON.stringify(lastState ? { game: lastState.game, upscale: lastState.rendering?.upscale } : {}),
+  );
+  const bounded = (work, tick, phase) => {
+    const remaining = deadline - now();
+    if (remaining <= 0) return Promise.reject(timeoutError(tick, phase));
+    let timer;
+    return Promise.race([
+      Promise.resolve().then(work),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(timeoutError(tick, phase)), remaining);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  };
+  for (let tick = 1; tick <= frames; ++tick) {
+    for (;;) {
+      if (await bounded(() => { ++draws; return game.step(1 / 60, 0, 0, 0, 0, true, false); }, tick, 'step') < 0)
+        throw Error(game.error || 'WebGPU draw failed');
+      const state = await bounded(() => game.snapshot(), tick, 'snapshot');
+      lastState = state;
+      if (state?.game?.upscaleTick !== tick)
+        throw Error('Unexpected upscaling tick ' + JSON.stringify(state?.game));
+      if (!state.game.upscalePending) break;
+      if (now() >= deadline) throw timeoutError(tick, 'pending');
+    }
+  }
+}
+
+test('browser preparation outlasts >1422 redraws under one shared 60s deadline and bounds failures', async () => {
+  // Eventually-ready after >1422 pending redraws and >10s simulated wall time.
+  let clock = 0, draws = 0, tick = 0;
+  const readyGame = {
+    step() { ++draws; clock += 7; return 0; },
+    snapshot() {
+      const pending = draws >= 2 && draws <= 1451;
+      return { game: { upscaleTick: pending ? tick + 1 : ++tick, upscalePending: pending } };
+    },
+  };
+  await stepUpscaling(60, readyGame, { now: () => clock });
+  assert.equal(draws, 1510);
+  assert.equal(tick, 60);
+  assert(clock > 10008 && clock < 60000);
+
+  // Genuine timeout after 60s simulated wall time with no attempt cap (>1422 redraws).
+  let stuckClock = 0, stuckDraws = 0;
+  await assert.rejects(
+    stepUpscaling(1, {
+      step() { ++stuckDraws; stuckClock += 7; return 0; },
+      snapshot: () => ({
+        game: { upscaleTick: 1, upscalePending: true },
+        rendering: { upscale: { reason: 'Still pending' } },
+      }),
+    }, { now: () => stuckClock }),
+    /did not settle within 60000ms.*Still pending/,
+  );
+  assert(stuckDraws > 1422);
+  assert(stuckClock >= 60000);
+
+  // One shared 60s budget across all scripted frames (not reset per tick).
+  let sharedClock = 0, sharedDraws = 0, sharedTick = 0;
+  await assert.rejects(
+    stepUpscaling(60, {
+      step() { ++sharedDraws; sharedClock += 500; return 0; },
+      snapshot() {
+        const pending = (sharedTick === 0 && sharedDraws <= 70) || sharedTick === 1;
+        return {
+          game: { upscaleTick: pending ? sharedTick + 1 : ++sharedTick, upscalePending: pending },
+          rendering: { upscale: { reason: 'Shared budget' } },
+        };
+      },
+    }, { now: () => sharedClock }),
+    /did not settle within 60000ms.*tick 2.*Shared budget/,
+  );
+  assert.equal(sharedTick, 1);
+  assert.equal(sharedClock, 60000);
+
+  // Tick mismatch, failed step (with and without game.error), and hung promises.
+  await assert.rejects(
+    stepUpscaling(1, { step: () => 0, snapshot: () => ({ game: { upscaleTick: 2, upscalePending: false } }) }, { now: () => 0 }),
+    /Unexpected upscaling tick/,
+  );
+  await assert.rejects(
+    stepUpscaling(1, { error: 'Device lost', step: () => -1, snapshot: () => assert.fail('unexpected snapshot') }, { now: () => 0 }),
+    /Device lost/,
+  );
+  await assert.rejects(
+    stepUpscaling(1, { step: () => -1, snapshot: () => assert.fail('unexpected snapshot') }, { now: () => 0 }),
+    /WebGPU draw failed/,
+  );
+  await assert.rejects(
+    stepUpscaling(1, { step: () => new Promise(() => {}), snapshot: () => ({ game: { upscaleTick: 1, upscalePending: false } }) }, { timeoutMs: 20 }),
+    /did not settle within 20ms.*tick 1, step/,
+  );
+  await assert.rejects(
+    stepUpscaling(1, { step: () => 0, snapshot: () => new Promise(() => {}) }, { timeoutMs: 20 }),
+    /did not settle within 20ms.*tick 1, snapshot/,
+  );
+});
+
 export async function playWebRecipes(project, allRecipes = loadRecipes()) {
   const { module, executable } = findBrowser(project, root);
   const server = await serveFolder(join(project, 'out/web/player'), 'recipes', 0);
@@ -1202,13 +1323,17 @@ export async function playWebRecipes(project, allRecipes = loadRecipes()) {
       page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
       page.on('pageerror', error => errors.push(error.message));
       const frames = recipe.id === 'loading-state' ? 240 : recipe.id === 'upscaling' ? 60 : 10;
-      const query = new URLSearchParams({ quality: 'high', smoke: String(frames), recipe: recipe.id });
+      const scripted = recipe.id === 'upscaling';
+      const query = new URLSearchParams({ quality: 'high', recipe: recipe.id, ...(scripted ? { script: '1' } : { smoke: String(frames) }) });
       await page.goto('http://127.0.0.1:' + server.address().port + '/recipes/?' + query);
-      await page.waitForFunction(() => ['failed', 'done'].includes(window.game?.state), null, { timeout: 60000 });
+      const ready = scripted ? 'script' : 'done';
+      await page.waitForFunction(wanted => ['failed', wanted].includes(window.game?.state), ready, { timeout: 60000 });
       const info = await page.evaluate(() => [window.game.state, window.game.error, window.game.adapter, window.game.support]);
-      assert.equal(info[0], 'done', recipe.id + ': ' + (info[1] || errors.join('\n')));
+      assert.equal(info[0], ready, recipe.id + ': ' + (info[1] || errors.join('\n')));
       assert.equal(detectSoftwareAdapter({ adapter: info[2], support: info[3] }), false, 'Hardware WebGPU is required for ' + recipe.id);
+      if (scripted) await page.evaluate(stepUpscaling, frames);
       const state = await page.evaluate(() => window.game.snapshot());
+      if (scripted) console.log('WebGPU upscaling', JSON.stringify({ game: state.game, upscale: state.rendering.upscale }));
       assert.equal(state.game.recipe, recipe.id);
       assertRecipeFrame(state, recipe, false);
       assert.deepEqual(errors, [], recipe.id);
