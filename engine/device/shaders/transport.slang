@@ -1149,6 +1149,11 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
         }
 #endif
     }
+#elif defined(DIFFUSE_GRID) && !defined(LOBES) && !defined(SCATTER) && !defined(SAMPLE_CUTOUTS) && !defined(ATMOSPHERE) && !defined(RAY) && !defined(WEB)
+    // The stock footprint uses explicit gradients and affects direct sunlight alone.
+    // Wait for the shadow test. Views that bypass it keep the full footprint.
+#define FILTER_VISIBLE_SUN
+    float sunShare=1.;
 #else
     // A broad specular lobe does not guarantee a smooth diffuse response
     // at the terminator. Integrate both over the same normal footprint.
@@ -1424,6 +1429,9 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
         if(any(local>0)) local*=pageVisibility(PAGE_POINT,i.position,plane,unit(d));
 #endif
         direct*=open;
+#ifdef FILTER_VISIBLE_SUN
+        sunShare=open;
+#endif
 #endif
 #ifdef PHOTOMETRIC
 #ifdef INDIRECT_SURFACES
@@ -1454,6 +1462,11 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
 #endif
 #endif
     }
+#ifdef FILTER_VISIBLE_SUN
+    [branch] if(sunShare!=0. && holds(PART_RARE) && frame.reserved[1].z>0 && a.surface.z>0 && any(frame.radiance.rgb>0))
+        direct=key*keyFootprint(s,a,i.normal,i.tangent,i.uv,du,dv,front,v,frame.direction.xyz)*sunShare;
+#undef FILTER_VISIBLE_SUN
+#endif
 #ifdef BAKED_LIGHT
     float3 bakedGlow=0;
     [branch] if(a.detail.w==0 && !meter) {

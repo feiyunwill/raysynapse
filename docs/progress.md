@@ -2,6 +2,28 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Skip the sun filter in full shadow
+
+29 December 2026 · P4.1 · Base `561de4be` · [Run the comparison](../examples/sponza-gi/README.md#compare-hardware-and-software) · [Earlier camera](#trace-the-selected-meshes)
+
+With normal filtering on, each cloth pixel spent up to 25 pairs of normal and roughness reads on direct sunlight even under an arcade. On the stock D3D12 grid camera use the final shadow result first. A fully shadowed sample needs none of those reads. Every nonzero share still gets the full integral and the same shadow factor. Keep the existing behaviour for joint filtering, custom materials, extra lobes, sample cutouts, atmosphere, ray cameras and WebGPU. No buffer, memory budget or preset changes.
+
+[Filament](https://github.com/google/filament/blob/main/shaders/src/surface_light_directional.fs) tests directional visibility before evaluating the material response. [Deferred shading in Tabula Rasa](https://developer.nvidia.com/gpugems/gpugems3/part-iii-rendering/chapter-19-deferred-shading-tabula-rasa) limits the pixels shaded for a light. Here the stock filter takes explicit texture gradients computed before the branch. A partly shadowed receiver is still lit. Skipping small nonzero values would change it.
+
+On an RTX 4090, driver 616.92, visual inspection starts at the right curtain edge, then the dark arcade at tick 192. Use `--dxr` with the guide's options and 160 measured draws. Repeat with `--route --debug --width 960 --height 540 --warmup 32 --timings 3` in a fresh directory. Across 105 route images from 354 ticks per mode, 126 channels differed by one RGB8 step, none by more. At 1080p one channel differed by one in each lit still. The ambient still matched exactly.
+
+| 1080p, 128 warmup, three runs each in ABBAAB order | Median ms before → after | p95 | p99 | Worst |
+|---|---|---|---|---|
+| Ambient | 4.021 → 2.422 | 4.761 → 2.804 | 5.065 → 3.033 | 5.154 → 3.318 |
+| Hardware probes | 3.821 → 3.098 | 4.606 → 3.641 | 4.869 → 4.081 | 5.153 → 4.422 |
+| Hardware probes and traced contact | 5.005 → 4.275 | 6.178 → 5.241 | 6.566 → 5.806 | 6.633 → 5.960 |
+
+These are pooled serialized GPU intervals. Contact run medians ranged from 4.966 to 5.024 before and 4.269 to 4.285 after. The camera, textures, normal filter and native TAA stayed fixed. The ambient control skips a depth prepass. Savings depend on shadow coverage. The earlier 2.91 ms hardware Lumen result used GPU busy time at the same view. The different timing boundaries preclude an engine speed ratio.
+
+An independent still review found no new visible defect at the curtains or shadow edge. The alcove remains very dark. All 40 samples of the moving light room at 704 × 400 matched byte for byte with 1× and 4× raster, automatic and per-pixel sampling, with and without contact. The room used the fallback sun map. Neither test qualifies uninterrupted motion or game pacing.
+
+Unrolling the eight-point interpolation saved 0.001 ms in one screening run. Discard it. A diagnostic that replaced contact tracing with a constant changed the picture and saved about 0.96 ms. That is the next interval to profile. Even deleting the entire early lighting interval of 0.153 ms cannot cover the remaining difference. A small offline learned contact interpolator beat a conventional filter on mean error but added nine reversals over four codes after the sun changed. Supplying extra samples to both estimators removed those reversals on the test and favoured the conventional one. These were reconstructed final images with full history information. No runtime inference or timing benefit has been demonstrated. Keep learned methods out of the default.
+
 ## What a player sees far from the origin
 
 29 December 2026 · Direct3D 12 and Chromium on an RTX 4090 · 1920 × 1080 · Pictures of 28 December on the renderer of `7a025297`
