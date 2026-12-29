@@ -13,7 +13,7 @@ int main() {
         const char* name;
         float limit;
     } cases[lights] = {{"even light", .003f}, {"half a sky", .02f}, {"a tilted opening", .05f}, {"ground under a sky", .02f}, {"two openings", .25f}};
-    std::vector<Vector<float, 4>> results(2 * lights * normals + 2);
+    std::vector<Vector<float, 4>> results(2 * lights * normals + 5);
     GlobalParams_0 buffers{{results.data(), results.size()}};
     ComputeVaryingInput groups{{0, 0, 0}, {lights, normals, 1}};
     shapeSample(&groups, nullptr, &buffers);
@@ -43,6 +43,13 @@ int main() {
                 ledge.x, ledge.y, ledge.z, ledge.w, edge.x, edge.y, edge.z, edge.w);
     failures += !(ledge.x == 1 && ledge.y == 0 && ledge.z == 0 && ledge.w == 0);
     failures += !(edge.x == 0 && std::abs(edge.y - .5f) < .001f && edge.z == .75f && edge.w == 1);
+    const auto &fit = results[2 * lights * normals + 2], &gain = results[2 * lights * normals + 3];
+    const auto &fade = results[2 * lights * normals + 4];
+    std::printf("light-shape: range %.3f distant %.3f, gain %.3f approaching %.3f, weak lamp %.3f\n", fit.x, fit.y,
+                gain.x, gain.y, fade.y);
+    failures += !(fit.x == .75f && fit.y == 0 && fit.z == 0 && fit.w == 0);
+    failures += !(std::abs(gain.x - .64f) < .001f && gain.y == 1 && gain.z == .5f && gain.w == 1);
+    failures += !(fade.x == 1 && fade.y == .5f && fade.z == 0 && fade.w == 0);
     if (!failures) std::puts("light-shape: passed");
     return failures != 0;
 }

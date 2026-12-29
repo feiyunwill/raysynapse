@@ -53,6 +53,17 @@ Repeat the aisle command with a fresh directory and `--texture-mips`. This opts 
 
 Repeat the reverse view with `--taa` and a fresh output directory. This uses the renderer's native-resolution jitter and history. Add `--filter-normals` to sample normal detail over the pixel footprint. Try both together by appending `--taa --filter-normals`. The same switches apply to every image in a run. Look at `sampling` for the active technique in each mode. The settled native view can report `supersampled`. The [still review](../../docs/progress.md#inspect-sponza-curtain-detail) keeps these results separate from the single-frame GI measurements.
 
+## Compare nearby reflections
+
+Use this view across the aisle to see reflected light on the stone and in the curtain folds. Run the same command with the previous player and a different output directory.
+
+```powershell
+& $player "$d/sponza.pack" "$d/across" --eye 3.3 1.9 -1.3 --target -4.2 2.4 2 --sun -0.09 1 0.27 --ambient 2.4 --energy 32 --width 1280 --height 720 --warmup 96 --texture-mips --filter-normals --contact --taa --timings 3
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/across"
+```
+
+Keep the exposure fixed. Check `off.png` for identical pixels, then inspect the shaded pillars and the statue through the rear arch in both GI modes. The [range test](../../docs/progress.md#estimate-the-distance-to-reflected-light) also measures the reverse view and reports where the estimate is too dark. To check the bulbs separately, add `--lamps` in a new directory. That run reports limited coverage.
+
 ## Check the shade under a ledge
 
 Repeat the reverse view with `--taa --filter-normals --timings 48` on a timestamp build. Keep the same warmup, exposure and texture settings. Compare `probes.png` and `contact.png` with the same modes on the earlier build. Inspect the stone below the upper arches, the upper right curtain and the partially lit floor. A ledge should darken the wall beneath it without dimming the entire arcade. Check `off.png` separately. See the [measurements and remaining leaks](../../docs/progress.md#check-the-sky-from-the-wall).

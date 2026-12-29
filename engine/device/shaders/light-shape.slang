@@ -17,6 +17,24 @@ float fieldSkyTransmission(float crossing,float narrow) {
     // Discount isolated taps near an edge. A broad sky has no single opening to test.
     return 1.-smoothstep(.25,.75,narrow)*saturate(crossing*crossing);
 }
+// Fit one inverse range to the directional part of reflected light. Both
+// slopes use the same solid angles. Only the second weights each return by
+// spacing / hypot(spacing, distance). A nearby uniform glow has zero slope.
+float fieldRangeFit(float3 slope,float3 nearSlope,float mean) {
+    return saturate(dot(slope,nearSlope)/max(dot(slope,slope),max(1.e-16,1.e-6*mean*mean)));
+}
+// A sampled emitter has its own direction. Fade out the single-lobe fit
+// before its contribution reaches a sixteenth of the total.
+float fieldRangeWeight(float fit,float lamps) {
+    return fit*(1.-smoothstep(0.,.0625,lamps));
+}
+// Moving away from a finite patch reduces its solid angle. Never amplify
+// light or remove more than half on the evidence of a single direction.
+float fieldRangeGain(float3 toProbe,float3 slope,float mean,float fit) {
+    float away=max(0.,dot(slope,toProbe))/max(mean,1.e-6);
+    float ratio=rcp(1.+away*fit);
+    return max(.5,ratio*ratio);
+}
 // How a light spreads over directions: the products of a direction with itself and with its next axis.
 struct FieldMoments {
     float3 squares,mixed;

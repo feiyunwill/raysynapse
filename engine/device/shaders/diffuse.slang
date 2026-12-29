@@ -359,6 +359,7 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     uint rounds=min(age+1u,8u);
     float4 sums[7]={float4(0.),float4(0.),float4(0.),float4(0.),float4(0.),float4(0.),float4(0.)};
     float share=0.;
+    float3 nearLight=0.;
     [loop] for(uint part=0u;part<8u;++part) {
         uint2 at=uint2((lane&3u)*4u,(lane>>2u)*2u)+turns[part];
         if(((age+level-part)&7u)>=rounds) continue;
@@ -367,12 +368,17 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
         float3 raw=float3(e,1.-abs(e.x)-abs(e.y)),way=octahedron((float2(at)+.5)/16.);
         if(raw.z<0.) raw.xy=(1.-abs(raw.yx))*select(raw.xy>=0.,float2(1.),float2(-1.));
         float w=pow(dot(raw,raw),-1.5);
-        float4 value=w*float4(fieldUnpack(diffuseData[slot+267u+k]),diffuseData[slot+10u+k]==fieldOpenSky?1.:0.);
+        uint plane=diffuseData[slot+10u+k];
+        float4 value=w*float4(fieldUnpack(diffuseData[slot+267u+k]),plane==fieldOpenSky?1.:0.);
         sums[0]+=value;
         sums[1]+=value*way.x;
         sums[2]+=value*way.y;
         sums[3]+=value*way.z;
         float bright=dot(value.rgb,fieldGrey);
+        // Soften the inverse range over one probe spacing. The sign bit excludes
+        // open sky and hits whose animated surface may have moved since the ray.
+        float depth=f16tof32(plane&0x7fffu);
+        if((plane&fieldAnimated)==0u) nearLight+=way*(bright*s*rsqrt(s*s+depth*depth));
         float3 squares=way*way,mixed=way*way.yzx;
         sums[4]+=float4(bright*squares,value.a*squares.x);
         sums[5]+=float4(bright*mixed,value.a*squares.y);
@@ -381,6 +387,7 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     }
     [unroll] for(uint m=0u;m<7u;++m) fieldSums[7u*lane+m]=sums[m];
     fieldShares[lane]=share;
+    fieldHits[lane].xyz=nearLight;
     GroupMemoryBarrierWithGroupSync();
     if(lane!=0u) return;
     float3 mean=0.,x=0.,y=0.,w=0.;
@@ -388,6 +395,7 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     FieldMoments shine,gap;
     shine.squares=shine.mixed=gap.squares=gap.mixed=0.;
     float whole=0.;
+    float3 nearSum=0.;
     uint backs=0u,nearest=0u,out=0u;
     float close=1.e5,exit=1.e5;
     [loop] for(uint i=0u;i<fieldRays;++i) {
@@ -398,6 +406,7 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
         mean+=a.rgb; x+=b.rgb; y+=c.rgb; w+=e.rgb;
         open+=float4(a.a,b.a,c.a,e.a);
         whole+=fieldShares[i];
+        nearSum+=fieldHits[i].xyz;
         backs+=fieldBacks[i];
         if(fieldBacks[i]!=0u) { if(fieldHits[i].w<exit) { exit=fieldHits[i].w; out=i; } }
         else if(fieldHits[i].w<close) { close=fieldHits[i].w; nearest=i; }
@@ -406,7 +415,9 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     mean*=whole; x*=whole; y*=whole; w*=whole; open*=whole;
     shine.squares*=whole; shine.mixed*=whole; gap.squares*=whole; gap.mixed*=whole;
     float3 narrow;
-    narrow.y=shine.narrow(dot(mean,fieldGrey),float3(dot(x,fieldGrey),dot(y,fieldGrey),dot(w,fieldGrey)));
+    float3 axis=float3(dot(x,fieldGrey),dot(y,fieldGrey),dot(w,fieldGrey));
+    float fit=fieldRangeFit(axis,nearSum*whole,dot(mean,fieldGrey));
+    narrow.y=shine.narrow(dot(mean,fieldGrey),axis);
     narrow.z=gap.narrow(open.x,open.yzw);
     float4 lamps=0.;
     float3 lamp=0.;
@@ -444,10 +455,15 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     diffuseData[slot+7u]=h2.y;
     diffuseData[slot+8u]=h3.x;
     diffuseData[slot+9u]=h3.y;
+    // A negative low half stores inverse range. The lamp's RGB in word
+    // 525 still supplies its mean. Keep both slopes and the snapshot intact.
+    float lampShare=lamps.x/max(total,1.e-9);
+    float rangeWeight=fieldRangeWeight(fit,lampShare);
+    if(rangeWeight>0.) h4.x=(h4.x&0xffff0000u)|0x8000u|f32tof16(rangeWeight);
     diffuseData[slot+523u]=h4.x;
     diffuseData[slot+524u]=h4.y;
     diffuseData[slot+525u]=fieldPack(lamp);
-    diffuseData[slot+526u]=fieldShapePack(narrow,lamps.x/max(total,1.e-9));
+    diffuseData[slot+526u]=fieldShapePack(narrow,lampShare);
     // Relocation above always reacts to the current rays. A new key or
     // step clears the sweep. Posed draws come last and have no mover box.
     uint info=diffuseData[base+23u],shapes=diffuseData[base];
