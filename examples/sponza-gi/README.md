@@ -64,6 +64,8 @@ In the second report look for `hardwareProbes` on both lit captures. `probes` me
 
 For a display comparison add `--filmic --contrast 1.25` to **both** commands with fresh directories. This changes every image, including the control. Try `1.08` for more readable dark folds. These switches expose the renderer's existing finish controls. Contrast is display-linear about 0.18 and accepts 0.5 to 2. The defaults remain `filmic` false and `contrast` 1 in the report. Keep both fixed when measuring a lighting change.
 
+With the current shaders, `--contact --dxr` also lets traced contact reuse the hierarchy on hardware updates. For a fallback check, copy the built player directory and omit `ambient-occlusion-point-query*.dxil` from the copy. Repeat the hardware command there using another fresh output directory. With active hardware probes, both reports should retain `hardwareProbes` and traced occlusion. The contact image can differ slightly. The [timing record](../../docs/progress.md#reuse-probe-geometry-for-contact) describes how to tell the two dispatches apart.
+
 ## Inspect the fabric
 
 Repeat the reverse view with `--taa` and a fresh output directory. This uses the renderer's native-resolution jitter and history. Add `--filter-normals` to sample normal detail over the pixel footprint. Try both together by appending `--taa --filter-normals`. The same switches apply to every image in a run. Look at `sampling` for the active technique in each mode. The settled native view can report `supersampled`. The [still review](../../docs/progress.md#inspect-sponza-curtain-detail) keeps these results separate from the single-frame GI measurements.

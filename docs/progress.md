@@ -26,6 +26,37 @@ The body checks passed on 277 browser and 262 native pictures. Six stricter pixe
 
 The old player used a refused depth buffer and lost the first frame. Removing the rule that a new model must fit as a whole first escaped detection. The same fault was already in the reference while the browser decided. Checking that reference against detail levels caught it in frame 11. Of the blocks, 3.53% differed by more than 16 codes against a limit of 0.1%. With the rule, none did.
 
+## Reuse probe geometry for contact
+
+29 December 2026 · P4.1 · [Previous measurements](#trace-the-selected-meshes) · [Run the comparison](../examples/sponza-gi/README.md#compare-hardware-and-software)
+
+On a hardware probe update, borrow the current hierarchy for traced contact at light points on the same command list. It shares the submission fence and adds no second geometry build. Resting fields and followers cannot promise that lifetime. Keep software there. Use a separate [root signature](https://learn.microsoft.com/en-us/windows/win32/direct3d12/root-signature-limits) at 59 or 61 DWORDs out of 64. The [DXR first-hit flag](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html) can return a farther blocker. Use it only for yes or no visibility. Surface and light attribution keep closest hits. Retry ambiguous hits in software. At a close surface check geometric winding before correcting a two-sided normal.
+
+Run the earlier [Sponza](../examples/sponza-gi/CREDITS.md) reverse aisle command on `25d36e1b` and this build. At 1× the first query trial reduced the hardware contact frame from 5.68 to 5.25 ms. Early termination and avoiding retries on valid front faces then reduced 5.29 to 5.02 in a separate three-pair test. Some other passes also moved. The second trial's p95 difference alone is inconclusive.
+
+For the combined comparison, use `--timings 160` on `cb571e2c` with software and on this build with `--dxr`. Same TAA view, default finish, 1080p, RTX 4090, driver 616.92. A B B A A B after 128 warmup frames per mode. Pooled serialized GPU milliseconds across 480 samples per mode follow. The first draw, uploads, CPU work, capture and presentation are outside this steady-view comparison.
+
+| Mode | Median | p95 | p99 | Worst |
+| --- | ---: | ---: | ---: | ---: |
+| Earlier software probes | 5.86 | 7.25 | 7.81 | 8.24 |
+| Hardware probes | 3.84 | 4.43 | 4.76 | 5.00 |
+| Earlier software with contact | 8.03 | 9.74 | 10.25 | 10.91 |
+| Hardware with contact | 5.05 | 5.98 | 6.40 | 6.62 |
+
+Ambient medians were 4.03 and 4.04. Contact run medians ranged from 8.01–8.04 and 5.03–5.05. Hardware probe plus contact tracked 1,231,683,584 bytes. A native 1080p hardware Lumen control remains faster at 2.91 ms on its own GPU busy counter. No speed ratio across engines. The [Epic profiling guide](https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-performance-guide-for-unreal-engine) describes overlap.
+
+A diagnostic build recorded the actual query dispatch. Its DXIL matched the integrated 1× shader and all 105 route images matched. With the optional shader missing, all three 1080p images matched the previous hardware-probe build with software contact. At 960 × 540 the 34 matched route samples per mode kept ambient and probe pixels unchanged. Contact differed by 0.0011 RGB8 codes on average. One pixel differed by more than 16 codes, a 42-code red difference at (895,349) on tick 49. Look for a slight persistent change on the left curtain after tick 258 too. Check 1× and 4× reset, near hits, mirror winding and invalid indices with the [contact controls](../tools/light-shape/contact.slang). Hardware remains opt-in.
+
+## Clear the shadow of a removed object
+
+29 December 2026 · P4.1 · [Probe motion](../engine/device/README.md#probe-updates) · [Previous failure](#trace-the-selected-meshes)
+
+A removed object no longer had a current transform to pair with its old one. Its cached intersections survived until the usual refresh. [DDGI](https://jcgt.org/published/0008/02/01/paper-lowres.pdf) separates distance and light. [Production DDGI §4.3](https://jcgt.org/published/0010/02/01/paper-lowres.pdf#page=10) and [RTXGI](https://github.com/NVIDIAGameWorks/RTXGI-DDGI/blob/main/rtxgi-sdk/shaders/ddgi/ProbeBlendingCS.hlsl#L463-L503) vary history weight. [Lumen](https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-global-illumination-and-reflections-in-unreal-engine) exposes update speed controls. Here a stale first intersection must be retraced. Feed the nearest changed bounds to the existing moving-object schedule. Skip capped selections, large respawns and simple changes of mesh level. No extra probe buffers.
+
+In the classic room use software probes per pixel at 320 × 180, 1×, no reset, hide the 2,208-triangle sphere at tick 4 and restore it at 68. Count pixels with mean RGB8 below 85 in x 131–151, y 150–153 inclusive. Compare `25d36e1b` and this build. On Chromium 160 WebGPU, RTX 4090, both had 68 dark pixels on the first hidden frame. The second went from 45 to zero. The first fully clear frame moved from 18 to 2 across all 84 ticks. The second restored frame went from 67 to 74, matching the original count. All 30 matched D3D12 software captures were within one code of WebGPU. On D3D12 all 15 frames of the hardware preference run matched forced software exactly, including fallback. The separate 144-frame WebGPU room suite matched the previous images exactly. The change costs extra intersection work near appearing objects. Busy spawn timing, dense selections and the first stale frame remain open.
+
+A separate directional sky test halved error at 103 occluded upper-arch sites against sampled path tracing. It added a brightness reversal during the sun switch even after correcting jitter. Keep that experiment out. Inspect traversal exhaustion and point history at ticks 192–194 before another trial.
+
 ## Trace the selected meshes
 
 29 December 2026 · P4.1 · [Replay](../examples/sponza-gi/README.md#compare-hardware-and-software) · [Earlier DXR](#trace-the-probe-field-with-dxr) · [Probe motion](#reuse-geometry-when-a-probe-step-rounds-away)

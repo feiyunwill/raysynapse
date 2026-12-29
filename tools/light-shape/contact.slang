@@ -5,6 +5,26 @@ RWStructuredBuffer<uint> lightSet : register(u0);
 #define HORIZON 1
 #define AT_POINTS 1
 #include "diffuse-grid.slang"
+#ifdef CONTACT_QUERY
+// Feed known driver results into the real validation/fallback code. No DXR required.
+#define DIFFUSE_QUERY 1
+#define FIELD_QUERY 1
+#define RayQuery FakeQuery
+static const uint diffuseScene=0u;
+static const uint fieldIndices[3]={0u,1u,2u};
+static const float4 fieldVertices[12]={
+    float4(-2.,-2.,1.,0.),float4(0.),float4(0.),float4(0.),
+    float4(2.,-2.,1.,0.),float4(0.),float4(0.),float4(0.),
+    float4(-2.,2.,1.,0.),float4(0.),float4(0.),float4(0.)};
+struct FakeQuery<let flags : uint> {
+    void TraceRayInline(uint scene,uint options,uint mask,RayDesc ray) { lightSet[388]=options; }
+    bool Proceed() { return false; }
+    uint CommittedStatus() { return lightSet[384u]; }
+    uint CommittedInstanceID() { return lightSet[385u]; }
+    float CommittedRayT() { return asfloat(lightSet[386u]); }
+    uint CommittedPrimitiveIndex() { return lightSet[387u]; }
+};
+#endif
 #include "diffuse-rays.slang"
 
 void put3(uint at,float3 value) {
@@ -59,6 +79,56 @@ void checkWalk() {
     tri(b+8u,1.);
     uint failures=0u;
     float3 from=float3(-.25,-.25,0.),d=float3(0.,0.,1.);
+#ifdef CONTACT_QUERY
+    lightSet[0]=4u;
+    lightSet[10]=1u;
+    uint at=gridShape(0u,2u);
+    lightSet[at+24u]=0u;
+    lightSet[at+25u]=1u;
+    lightSet[at+27u]=3u;
+    lightSet[at+44u]=asuint(.5); // Reject close back faces within 2m.
+    lightSet[384]=COMMITTED_TRIANGLE_HIT;
+    lightSet[385]=2u;
+    float3 n;
+    bool back;
+    // Check an unambiguous exact triangle in the query path by returning a
+    // distance unavailable to the software path. Test both near and far limits.
+    for(uint i=0u;i<3u;++i) {
+        float t=10.;
+        float result=i==0u?2.25:(i==1u?1.5:10.);
+        lightSet[386]=asuint(result);
+        float expected=i==0u?2.25:2.;
+        uint winner=fieldTrace(0u,from,d,t,n,back);
+        if(winner!=2u || t!=expected || !back || n.z!=1.) ++failures;
+        t=10.;
+        winner=firstSurface(0u,miss,from,d,t);
+        if(winner!=2u || t!=expected) ++failures;
+    }
+    lightSet[386]=asuint(2.25);
+    for(uint issue=0u;issue<4u;++issue) {
+        lightSet[385]=issue==0u?3u:2u;
+        lightSet[387]=issue==1u?2u:0u;
+        lightSet[at+27u]=issue==2u?2u:3u;
+        lightSet[at+26u]=issue==3u?2u:0u;
+        float t=10.;
+        uint winner=fieldTrace(0u,from,d,t,n,back);
+        if(winner!=2u || t!=(issue==3u?2.25:2.) || back!=(issue!=3u) || n.z!=(issue==3u?-1.:1.)) ++failures;
+    }
+    // The mirrored triangle faces the origin. Keep a close front hit even when
+    // the same distance requires a retry for an unmirrored back hit.
+    lightSet[at+26u]=1u;
+    lightSet[386]=asuint(1.5);
+    float t=10.;
+    if(fieldTrace(0u,from,d,t,n,back)!=2u || t!=1.5 || back || n.z!=-1.) ++failures;
+    // Visibility needs any blocker. Lamp attribution needs the nearest.
+    lightSet[386]=asuint(2.25);
+    if(reachesLight(0u,miss,from,d,10.) || (lightSet[388]&RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH)==0u) ++failures;
+    t=10.;
+    if(firstSurface(0u,miss,from,d,t)!=2u || t!=2.25 || lightSet[388]!=0u) ++failures;
+    lightSet[384]=COMMITTED_NOTHING;
+    t=10.;
+    if(fieldTrace(0u,from,d,t,n,back)!=miss || t!=10.) ++failures;
+#else
     // The top root and first leaf cost two visits. Early box hits keep the limit.
     float limit=10.;
     if(firstSurface(0u,miss,from,d,limit,true,2u)!=0u || limit!=10.) ++failures;
@@ -97,5 +167,6 @@ void checkWalk() {
     lightSet[4]=top+32u;
     limit=10.;
     if(firstSurface(0u,miss,from,d,limit,false,6u)!=2u || limit!=2.) ++failures;
+#endif
     lightSet[0]=failures;
 }

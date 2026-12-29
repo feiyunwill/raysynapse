@@ -2,9 +2,11 @@
 #pragma once
 #include "diffuse-mesh.hpp"
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -26,6 +28,56 @@ struct DiffuseReservation {
     void fitTrees(std::size_t words, unsigned draws) { trees = grow(trees, words, treeLimit(draws)); }
     void fitGrid(std::size_t words) { grid = grow(grid, words, gridLimit); }
     [[nodiscard]] unsigned bytes() const { return trees + grid; }
+};
+
+// An object leaving or entering the probe set can invalidate a stored hit
+// without moving. Compare complete, draw-ordered sets only. A capped set
+// can change merely because the camera scrolled past a selection boundary.
+struct ProbeChanges {
+    static constexpr unsigned limit = 4;
+    struct Box {
+        unsigned draw = UINT32_MAX;
+        bool blocks = false;
+        glm::vec3 lo{}, hi{};
+    };
+    std::array<Box, limit> boxes;
+    unsigned count = 0;
+
+    static bool local(glm::vec3 lo, glm::vec3 hi) {
+        const auto size = hi - lo;
+        const auto span = std::max({size.x, size.y, size.z});
+        return glm::all(glm::greaterThanEqual(size, glm::vec3(0))) && span >= .2f && span <= 4 * DIFFUSE_SPACING;
+    }
+
+    template<class Previous, class Current>
+    void select(glm::vec3 eye, unsigned capacity, unsigned before, Previous previous, unsigned now, Current current) {
+        count = 0;
+        if (!before || !now || before >= capacity || now >= capacity)
+            return;
+        std::array<float, limit> distances;
+        distances.fill(std::numeric_limits<float>::max());
+        unsigned i = 0, j = 0;
+        while (i < before || j < now) {
+            const auto a = i < before ? previous(i) : Box{};
+            const auto b = j < now ? current(j) : Box{};
+            i += a.draw <= b.draw;
+            j += b.draw <= a.draw;
+            if (a.draw == b.draw)
+                continue;
+            auto box = a.draw < b.draw ? a : b;
+            if (!box.blocks || !local(box.lo, box.hi))
+                continue;
+            auto distance = glm::distance(eye, glm::clamp(eye, box.lo, box.hi));
+            if (!(distance < distances.back()))
+                continue;
+            for (unsigned k = 0; k < limit; ++k)
+                if (distance < distances[k]) {
+                    std::swap(distances[k], distance);
+                    std::swap(boxes[k], box);
+                }
+            count = std::min(count + 1, limit);
+        }
+    }
 };
 
 // Every updated probe reads the same previous field. The copy holds its key,

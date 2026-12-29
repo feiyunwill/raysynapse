@@ -3037,6 +3037,12 @@ struct Pipeline::Impl {
                                    ? diffuse.prepare(context, shaderDirectory, airName, geometry, scene, skin.firstDraw(),
                                                      effects.diffuseLight, !packet.probeMasks.empty(), packet.probeRanges)
                                    : DiffuseTechnique::off;
+        bool queryContact = false;
+#ifndef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+        queryContact = technique == DiffuseTechnique::hardwareProbes && raysAtPoints;
+#endif
+        if (queryContact)
+            occlusion.prepareContact(context, shaderDirectory, airName);
         // The extra resolve constants and the borrowed frame inputs share
         // this slot's fence. Only the programmed paths need a second block.
         const auto post = [&] {
@@ -3872,7 +3878,8 @@ struct Pipeline::Impl {
             const TimedPass pass(list, "Ambient occlusion");
             occlusion.record(context, list, outputSlot, UINT(offscreen ? offscreen->cursor : cursor), depth,
                              *surface(*raster, MOTION, offscreen).Get(),
-                             lens, occlude, localData.Get(), cloudsOnBounce);
+                             lens, occlude, localData.Get(), cloudsOnBounce,
+                             queryContact ? diffuse.contactScene(geometry) : std::array<d3d12::GpuAddress, 3>{});
             list.SetDescriptorHeaps(1, heaps);
         };
         if (!shadeAtPoints && occlusion.ready() && occlusion.running() && occlusion.current()) {

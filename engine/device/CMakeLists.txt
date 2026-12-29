@@ -513,6 +513,11 @@ foreach(suffix IN ITEMS "" 4)
                   -DHORIZON=1 -DRELIGHT=1 ${flags})
     engine_shader(pointRays "${dir}" ambient-occlusion-point-rays${suffix} "${occlusion}" horizonPass compute
                   -DHORIZON=1 -DRELIGHT=1 -DAT_POINTS=1 ${flags})
+    if(NOT EMSCRIPTEN AND NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI)
+        engine_shader(pointQuery "${dir}" ambient-occlusion-point-query${suffix} "${occlusion}" horizonPass compute
+                      -DHORIZON=1 -DRELIGHT=1 -DAT_POINTS=1 -DCONTACT_QUERY=1 ${flags})
+        list(APPEND occlusions "${pointQuery}")
+    endif()
     unset(ENGINE_SHADER_IN_AIR)
     engine_shader(pointFilter "${dir}" ambient-occlusion-point-filter${suffix} "${occlusion}" filterPass compute
                   -DFILTER=1 -DAT_POINTS=1 ${flags})
