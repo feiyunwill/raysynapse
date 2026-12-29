@@ -2,6 +2,22 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Reuse depth tests across a pixel
+
+29 December 2026 · Rendering P1.4 and P4.1 · Base `9f25ee6a` · [Earlier timing](#compare-reconstruction-costs) · [Check a lossless change](../examples/sponza-gi/README.md#check-a-lossless-change)
+
+The four fine samples differ in filter weights but test against the same parent surface. Record all 25 depth decisions in a local mask. Each bilinear or cubic footprint still rejects its own incompatible taps. The earlier visibility tests, projection and jitter stay intact. Always fetching the tile saved less in the screening run. Leave WebGPU on direct reads.
+
+- Use the earlier equipment, 1080p settings and three interleaved runs of 160 frames after 128 warmup frames per mode. The 36 pre-timing images matched the pilots. At 67%, resolve fell from 0.507 to 0.429 ms and scene time held near 2.19 ms. Median total with contact fell from 2.860 to 2.781 ms. The runs ranged from 2.773 to 2.784. P95 fell from 3.484 to 3.325, p99 from 3.810 to 3.696, worst from 3.975 to 3.791. 113 of 480 frames exceeded 3 ms.
+- Native resolve fell from 0.520 to 0.442 ms. Median total with contact fell from 3.876 to 3.799 ms. The runs ranged from 3.791 to 3.808. P95 went from 4.774 to 4.646, p99 from 5.226 to 5.158 and worst from 5.766 to 5.334. Probes alone measured 2.849 median. Tracked bytes held at both scales.
+- The new checker found identical decoded pixels across 534 stills and route frames, including native and scaled 1080p walks. It rejected a repeated directory, mismatched history settings and a substituted contact image. A separate dense 91-frame series matched too. The room held all 40 native and 144 scaled WebGPU images on the RTX 4090, with one and four raster samples. Reset both controls at contact toggles so their jitter and history ages agree.
+
+**Walk with screenshots.** Three walks per version, 354 ticks each, gave native medians of 3.971 and 3.878 ms. At 67% they gave 2.869 and 2.930. One new run reached 3.167 on its own. Clock samples during that run ranged from 495 to 2775 MHz. The samples cannot establish the cause. Exclude an earlier pair overlapping another player.
+
+**Walk without intermediate readbacks.** Repeat the 67% test with only the final route capture at tick 353. Check it and the opening still against the complete walk in every mode. Alternate three runs each. The two medians were 2.878 and 2.797 ms, with p95 of 3.802 and 3.699. During camera travel on ticks 33–128 the median dropped from 3.345 to 3.250. The candidate exceeded 3 ms on 393 of 1062 frames. The first draw reached 11.562. The warm worst was 4.426. Retain the motion budget as an open issue.
+
+**Separate research result.** A standalone D3D12 pass used the earlier compact view, learned proposal, measured motion and depth support. Reusing luminance only where the surface and texture support it reduced stopped Sponza reversals above four codes from 303 to 155 per frame. The raw network had 620. Moving error against native decreased from 3.930 to 3.533 and room error from 0.6325 to 0.6300. A matched conventional filter still had fewer stopped reversals and some neural flashes grew brighter. Across 177 Sponza and 67 room frames the GPU and CPU agreed within one code. The median 0.124 ms dispatch at 960 × 540 excludes rendering, inference and transfers. Keep it private. Measure a combined implementation against the same conventional filter and reject worse peak flashes.
+
 ## Keep the ceiling shadow steady
 
 29 December 2026 · Rendering P4.1 · Base `579801f1` · [Previous measurements](#check-the-support-for-a-small-skylight) · [Walk](../examples/sponza-gi/README.md#replay-a-light-change)

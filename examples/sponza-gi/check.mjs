@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { PNG } from 'pngjs';
 import { timingSummary } from './timing.mjs';
 
-const usage = 'node examples/sponza-gi/check.mjs PLAYER INPUT.pack CAPTURE_DIR';
+const usage = 'node examples/sponza-gi/check.mjs PLAYER INPUT.pack CAPTURE_DIR [--identical BASELINE_DIR]';
 
 function compare(a, b, name) {
   let changedPixels = 0, overEightPixels = 0, absolute = 0, peak = 0;
@@ -61,6 +61,7 @@ function gradeRoute(dir, report, shot) {
     assert.equal(typeof f.recovering, 'boolean');
     assert(Number.isInteger(f.historyFrames) && f.historyFrames >= 0);
     if (f.cut || !tick || !report.taa) assert.equal(f.historyFrames, 0);
+    if (report.renderPercent !== undefined) assert.equal(f.sampling, shot.sampling, f.file + ' sampling changed');
     if (report.taa) assert(['stock', 'shared', 'supersampled'].includes(f.sampling));
     else assert.equal(f.sampling, 'single');
     const fraction = tick >= 225 ? 1 : Math.max(0, Math.min(1, (tick - 32) / 32, (128 - tick) / 32));
@@ -95,10 +96,34 @@ function gradeRoute(dir, report, shot) {
   return differences;
 }
 
+// Compare the same camera, effective history and lighting modes. Timing and
+// allocation counters can change when optimising a pass. Check every saved
+// frame, including the first after a cut, even if the still already matches.
+function identical(dir, report, baseline) {
+  const other = realpathSync(baseline);
+  assert.notEqual(other, dir, 'Use a separate capture for --identical');
+  const previous = JSON.parse(readFileSync(join(other, 'report.json'), 'utf8'));
+  const settings = ({ captures, ...run }) => ({
+    ...run,
+    captures: captures.map(({ serializedGpuMs, routeGpuMs, diffuseBytes, textureBytes, trackedBytes, ...shot }) => shot),
+  });
+  assert.deepEqual(settings(report), settings(previous), 'Mismatched controls or sampling in ' + other);
+  let count = 0;
+  for (const shot of report.captures) {
+    for (const { file } of [shot, ...(shot.route ?? [])]) {
+      const current = pixels(dir, file, report);
+      const reference = pixels(other, file, report);
+      assert(current.equals(reference), file + ' differs from ' + other);
+      ++count;
+    }
+  }
+  return count;
+}
+
 function check(args) {
   if (args.length === 1 && args[0] === '--help') return console.log(usage);
-  assert.equal(args.length, 3, usage);
-  const [player, pack, dir] = args.map(path => realpathSync(path));
+  assert(args.length === 3 || (args.length === 5 && args[3] === '--identical'), usage);
+  const [player, pack, dir] = args.slice(0, 3).map(path => realpathSync(path));
   const file = join(dir, 'report.json');
   const report = JSON.parse(readFileSync(file, 'utf8'));
   assert.match(readFileSync(join(dir, 'CREDITS.md'), 'utf8'), /Sponza Addon Package Crew/);
@@ -199,6 +224,7 @@ function check(args) {
     result.route = Object.fromEntries(captures.map(shot => [shot.file, gradeRoute(dir, report, shot)]));
   if (report.timings)
     result.gpuMs = Object.fromEntries(captures.map(shot => [shot.file, timingSummary(shot)]));
+  if (args.length === 5) result.identicalImages = identical(dir, report, args[4]);
   console.log(JSON.stringify(result, null, 2));
 }
 
