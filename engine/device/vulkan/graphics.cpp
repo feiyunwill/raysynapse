@@ -143,11 +143,12 @@ Program graphics(VkDevice d, const Graphics& g) {
          : g.emitter   ? &emitter
                        : nullptr}};
     using render::BakedLight;
+    using render::ThinFeature;
     using render::Vertex;
-    const VkVertexInputBindingDescription binding[] = {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX},
-                                                       {1, sizeof(uint32_t), VK_VERTEX_INPUT_RATE_INSTANCE},
-                                                       {2, sizeof(BakedLight), VK_VERTEX_INPUT_RATE_VERTEX}};
-    const VkVertexInputAttributeDescription attributes[] = {
+    VkVertexInputBindingDescription binding[4] = {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX},
+                                                  {1, sizeof(uint32_t), VK_VERTEX_INPUT_RATE_INSTANCE},
+                                                  {2, sizeof(BakedLight), VK_VERTEX_INPUT_RATE_VERTEX}};
+    VkVertexInputAttributeDescription attributes[11] = {
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, position)},
         {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)},
         {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)},
@@ -164,6 +165,19 @@ Program graphics(VkDevice d, const Graphics& g) {
         vertices.pVertexBindingDescriptions = binding;
         vertices.vertexAttributeDescriptionCount = g.bakedLight ? 9 : g.numbered ? 6 : 5;
         vertices.pVertexAttributeDescriptions = attributes;
+        if (g.thin) {
+            // In SPIR-V the width axes follow the object number, ahead
+            // of any baked light. Keep the existing buffer slots stable.
+            if (g.bakedLight)
+                for (uint32_t i = 6; i < 9; ++i)
+                    attributes[i].location += 2;
+            const auto slot = vertices.vertexBindingDescriptionCount++;
+            binding[slot] = {slot, sizeof(ThinFeature), VK_VERTEX_INPUT_RATE_VERTEX};
+            attributes[vertices.vertexAttributeDescriptionCount++] = {6, slot, VK_FORMAT_R32G32B32A32_SFLOAT,
+                                                                      offsetof(ThinFeature, across)};
+            attributes[vertices.vertexAttributeDescriptionCount++] = {7, slot, VK_FORMAT_R32G32B32A32_SFLOAT,
+                                                                      offsetof(ThinFeature, secondary)};
+        }
     }
     VkPipelineInputAssemblyStateCreateInfo assembly{
         VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
@@ -211,7 +225,16 @@ Program graphics(VkDevice d, const Graphics& g) {
         color.srcColorBlendFactor = color.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
     }
     std::array colors{color, color};
-    if (g.volumeMarch) {
+    if (g.thin) {
+        // The silhouette blends radiance but owns depth and motion.
+        // The second single-sample coverage band accumulates in motion W.
+        colors[0].blendEnable = VK_TRUE;
+        if (g.splitCoverage) {
+            colors[1].blendEnable = VK_TRUE;
+            colors[1].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            colors[1].dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+        }
+    } else if (g.volumeMarch) {
         // The first alpha is transmittance. Add the projected heat
         // displacement of every layer in the second attachment.
         colors[0].dstColorBlendFactor = colors[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;

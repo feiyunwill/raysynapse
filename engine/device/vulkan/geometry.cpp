@@ -11,7 +11,7 @@ constexpr auto vertexUsage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | editableUsage;
 constexpr auto indexUsage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT | editableUsage;
 } // namespace
 Geometry::Geometry(Context& context, render::Scene& scene, const Geometry* previous)
-    : skin(previous ? previous->skin : detail::SkinUpload(scene)), draws(scene.draws) {
+    : skin(previous ? previous->skin : detail::SkinUpload(scene)), draws(scene.draws), source(scene) {
     vertexBytes = scene.vertices.size() * sizeof(render::Vertex);
     indexBytes = scene.indices.size() * sizeof(uint32_t);
     if (previous) {
@@ -19,6 +19,7 @@ Geometry::Geometry(Context& context, render::Scene& scene, const Geometry* previ
             draws.size() < previous->draws.size() || scene.materials.size() < previous->maps.size())
             throw std::invalid_argument("A scene can only grow under its device");
         skin.rebind();
+        pictures = previous->pictures;
     }
     if (draws.size() > context.properties.limits.maxStorageBufferRange / sizeof(render::Instance) ||
         scene.materials.size() > UINT32_MAX / 3 || scene.indices.size() > UINT32_MAX ||

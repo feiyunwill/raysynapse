@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "graphics.hpp"
+#include "pictures.hpp"
 #include "deform.hpp"
 #include "../transport.hpp"
 #include "../map-set.hpp"
@@ -12,6 +13,8 @@ struct Geometry {
     std::vector<render::Draw> draws;
     std::vector<render::MaterialMaps> maps;
     std::vector<uint8_t> twoSided;
+    const render::Scene& source; // Pipeline material routing can change between draws.
+    std::shared_ptr<Pictures> pictures;
     Buffer vertices, indices, instances, baked;
     size_t vertexBytes{}, indexBytes{}, bakedBytes{};
     TextureSet textures;

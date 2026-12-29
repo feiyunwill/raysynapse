@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "geometry.hpp"
+#include "material.hpp"
+
+namespace engine::gpu::vk {
+// Split only camera indices. Keep the original material table, object
+// numbers, posed vertices, shadow casters and reflection captures.
+struct ThinGeometry {
+    const render::Scene& scene;
+    detail::ThinDraws draws;
+    bool enabled{};
+    Buffer widths, indices;
+
+    ThinGeometry(Context&, const render::Scene&, const Quality&);
+
+    template <class Emit>
+    void draw(VkCommandBuffer cmd, const Geometry& geometry, bool features, Emit emit) const {
+        if (indices.buffer)
+            vkCmdBindIndexBuffer(cmd, indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        if (features) {
+            constexpr VkDeviceSize first = 0;
+            vkCmdBindVertexBuffers(cmd, geometry.baked.buffer ? 3 : 2, 1, &widths.buffer, &first);
+        }
+        emit(std::span(features ? draws.features : draws.remainders),
+             std::span(features ? draws.foreground : draws.background));
+        if (indices.buffer)
+            vkCmdBindIndexBuffer(cmd, geometry.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+    }
+};
+
+struct ThinPass {
+    Pass linearPass;
+    MaterialPass sides;
+    Program display, linear;
+
+    void prepare(VkDevice, const std::filesystem::path&, const Quality&, Graphics scene,
+                 VkPipelineLayout resolve, VkRenderPass overlay, bool reconstructs);
+    void composite(VkCommandBuffer, VkPipelineLayout resolve, VkDescriptorSet source, bool mapped) const;
+};
+} // namespace engine::gpu::vk

@@ -20,7 +20,7 @@ if(ENGINE_EXPERIMENTAL_VULKAN)
         vulkan/transport.cpp vulkan/transport-passes.cpp vulkan/pages.cpp vulkan/output.cpp vulkan/focus.cpp
         vulkan/deform.cpp vulkan/occlusion.cpp vulkan/debug-draw.cpp vulkan/outline.cpp vulkan/diffuse.cpp
         vulkan/pass-timing.cpp vulkan/reflection.cpp vulkan/visibility.cpp vulkan/light-points.cpp
-        vulkan/fog-pass.cpp vulkan/volumes.cpp)
+        vulkan/fog-pass.cpp vulkan/volumes.cpp vulkan/thin.cpp vulkan/pictures.cpp vulkan/material.cpp)
     target_compile_definitions(engine-device PUBLIC ENGINE_EXPERIMENTAL_VULKAN=1)
     target_link_libraries(engine-device PUBLIC Vulkan::Vulkan)
     if(MSVC)
@@ -858,6 +858,9 @@ if(BUILD_TESTING AND (WIN32 OR ENGINE_EXPERIMENTAL_VULKAN))
     engine_stage_fog(engine-vulkan-fog)
     _engine_compare_pipeline(volumes volume)
     engine_stage_volumes(engine-vulkan-volumes)
+    _engine_compare_pipeline(thin thin)
+    _engine_compare_pipeline(material material)
+    engine_stage_material(engine-vulkan-material NAME painted SOURCE vulkan/painted.slang)
     _engine_compare_pipeline(temporal temporal)
     engine_stage_hud(engine-vulkan-temporal)
     if(WIN32 AND ENGINE_EXPERIMENTAL_VULKAN)

@@ -9,12 +9,14 @@
 
 namespace engine::gpu::vk {
 class Pages;
+struct ThinGeometry;
 class Visibility;
 // One light map for the current submission. Each camera keeps a separate
 // pair of histories. Wait, then upload the instances before calling render.
 class TransportPasses {
   public:
-    TransportPasses(Context&, const Config&, const Quality&, const Geometry&, Pages* pages = nullptr);
+    TransportPasses(Context&, const Config&, const Quality&, const Geometry&, ThinGeometry&,
+                    Pages* pages = nullptr);
     ~TransportPasses();
 
     void resize(VkExtent2D);

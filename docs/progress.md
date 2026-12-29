@@ -80,6 +80,14 @@ On Windows RTX 4090, `fog-r4a` passed 28 pairs within 1/255 and the independent 
 
 The first fire control in `volumes-r4a` produced blue gas on both devices. All 21 pairs matched exactly but the warm-pixel test rejected the first step. Feeding less fuel and more heat over a larger radius produced a visible front on the same tick. The original checks passed in `volumes-r4b`. All 21 pairs matched exactly at full and reduced cell budgets, including pause, invalid input, reset and foreground occlusion. The shader audit found three sample-rate modules and two RG32F storage modules among 161 files. Test pressure on memory, overlapping smoke, live lamps and different devices before relying on these effects.
 
+### Vulkan thin features and painted materials
+
+29 December 2026 · P1.4, P3.5 · Experimental · Base `0cd2454a` · [Thin features](../engine/device/vulkan/thin-tests.cpp) · [Painted materials](../engine/device/vulkan/material-tests.cpp)
+
+Build `engine-vulkan-thin` and `engine-vulkan-material` on both devices. Repeat the small command with `--only thin` and `--only material`. On the Windows RTX 4090, all 16 pairs in `thin-r5c` matched exactly across direct and 67% scaled views, a shared mesh, motion, occlusion and an invalid stream change. The first 24 pairs of `material-r5b` matched exactly with their original checks. A concurrent test extension requested frames the binaries had not yet written. Rebuild both players after changing the test.
+
+The live material test revealed two differences in `material-r5c`. D3D12 kept its previous winding rule when the caller changed only `doubleSided`. Its reversed face stayed invisible in 49,152 pixels of each affected frame. Vulkan reads the current material, including changes to its shader. Refreshing the D3D12 snapshot with `Pipeline::edit({})` restored the intended picture. All 36 pairs then matched exactly in `material-r5d`. The control deliberately refreshes D3D12 alone on those two changes. It exercises no change to the default device. Check other hosts for live material switches, particularly cached shadow casters and per-sample coverage.
+
 ## Check the support for a small skylight
 
 29 December 2026 · Rendering P4.1 · Base `8bf1b9c5` · [Previous test](#check-a-skylight-above-the-horizon) · [Repeat the aisle camera](../examples/sponza-gi/README.md#compare-hardware-and-software)

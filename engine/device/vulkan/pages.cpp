@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "pages.hpp"
+#include "material.hpp"
 #include "../../render/encode.hpp"
 
 namespace engine::gpu::vk {
@@ -85,7 +86,7 @@ struct Pages::State {
     Layout layout;
     Pool pool;
     Pass clear, load;
-    std::array<Program, 2> programs;
+    MaterialPass programs;
     struct Layer {
         View view;
         Framebuffer target;
@@ -150,17 +151,17 @@ struct Pages::State {
         vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
         bindBuffer(device, set, 1, storage, geometry.instances);
         bindSampler(device, set, 2, wrap);
-        layout = pipelineLayout(device, {bindings, geometry.materials});
+        layout = materialLayout(device, bindings, geometry);
         const auto vs = shader(device, config.shaderDirectory / "page-vs.spv");
         const auto ps = shader(device, config.shaderDirectory / "page-ps.spv");
-        for (unsigned i = 0; i < 2; ++i)
-            programs[i] = graphics(device, {.pass = clear,
-                                            .layout = layout,
-                                            .vs = vs,
-                                            .ps = ps,
-                                            .twoSided = i != 0,
-                                            .compare = VK_COMPARE_OP_GREATER,
-                                            .depthOnly = true});
+        programs.build(device,
+                       {.pass = clear,
+                        .layout = layout,
+                        .vs = vs,
+                        .ps = ps,
+                        .compare = VK_COMPARE_OP_GREATER,
+                        .depthOnly = true},
+                       quality, config.shaderDirectory, "page", "page-ps");
         const auto cmd = ctx.begin();
         change(cmd, active, 0, count, VK_IMAGE_LAYOUT_UNDEFINED, read);
         if (still.image)
@@ -235,8 +236,7 @@ void Pages::encode(VkCommandBuffer cmd, const render::FramePacket<1>&, const det
             render::encodeInstances(
                 ranges, ids, geometry.runs,
                 [&](unsigned, unsigned material) {
-                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                      p.programs[geometry.twoSided.at(material)]);
+                    p.programs.bind(cmd, p.layout, geometry, material);
                     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, 1, 1,
                                             &materials.at(material), 0, nullptr);
                 },

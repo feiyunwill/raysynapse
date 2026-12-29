@@ -17,8 +17,12 @@ class OutputPass {
     [[nodiscard]] VkRenderPass hudPass() const;
     bool prepare(unsigned slot, const Effects&, detail::Constants&, const Image& color,
                  const std::array<Image, 2>& history);
+    // Prepare the optional linear foreground target before recording. It
+    // is composited after resolve and before the meter and lens effects.
+    [[nodiscard]] VkFramebuffer foreground(unsigned slot, VkRenderPass);
+    void resolve(VkCommandBuffer, unsigned slot, unsigned write, VkDescriptorSet source);
     // Leaves the final display pass open for the caller's HUD.
-    void encode(VkCommandBuffer, unsigned slot, unsigned write, VkDescriptorSet source);
+    void finish(VkCommandBuffer, unsigned slot, unsigned write);
     void submitted(unsigned slot);
 
   private:

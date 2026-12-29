@@ -186,6 +186,8 @@ inline std::vector<uint8_t> seeingShaders(const std::filesystem::path& directory
 inline std::vector<uint8_t> lobedShaders(const std::filesystem::path& directory, const Quality& quality) {
 #ifdef __EMSCRIPTEN__
     const char* const program = "-lobes-scene-ps.wgsl";
+#elif defined(ENGINE_EXPERIMENTAL_VULKAN)
+    const char* const program = "-lobes-scene-ps.spv";
 #else
     const char* const program = "-lobes-scene-ps.dxil";
 #endif
@@ -200,6 +202,8 @@ inline std::vector<uint8_t> lobedShaders(const std::filesystem::path& directory,
 inline bool movesVertices(const std::filesystem::path& directory, const std::string& name) {
 #ifdef __EMSCRIPTEN__
     return std::filesystem::exists(directory / (materialVertexProgram(name, "scene") + ".wgsl"));
+#elif defined(ENGINE_EXPERIMENTAL_VULKAN)
+    return std::filesystem::exists(directory / (materialVertexProgram(name, "scene") + ".spv"));
 #else
     return std::filesystem::exists(directory / (materialVertexProgram(name, "scene") + ".dxil"));
 #endif
@@ -209,6 +213,9 @@ inline bool movesClusters(const std::filesystem::path& directory, const std::str
 #ifdef __EMSCRIPTEN__
     return std::filesystem::exists(directory / ((baked ? "baked-" : "") + materialVertexProgram(name, "cluster-scene") + ".wgsl")) &&
            std::filesystem::exists(directory / (materialVertexProgram(name, "cluster-page") + ".wgsl"));
+#elif defined(ENGINE_EXPERIMENTAL_VULKAN)
+    return std::filesystem::exists(directory / ((baked ? "baked-" : "") + materialVertexProgram(name, "cluster-scene") + ".spv")) &&
+           std::filesystem::exists(directory / (materialVertexProgram(name, "cluster-page") + ".spv"));
 #else
     return std::filesystem::exists(directory / ((baked ? "baked-" : "") + materialVertexProgram(name, "cluster-scene") + ".dxil")) &&
            std::filesystem::exists(directory / ((baked ? "baked-" : "") + materialVertexProgram(name, "cluster-layer") + ".dxil")) &&

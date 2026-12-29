@@ -109,7 +109,7 @@ struct OutputPass::State {
     struct Camera {
         Image scene;
         std::array<Framebuffer, 2> histories;
-        Framebuffer output;
+        Framebuffer output, foreground;
         Buffer uniforms, bins, gain;
         std::unique_ptr<Bloom> glow;
         std::unique_ptr<Focus::Camera> blur;
@@ -292,7 +292,15 @@ bool OutputPass::prepare(unsigned slot, const Effects& effects, detail::Constant
     return true;
 }
 
-void OutputPass::encode(VkCommandBuffer cmd, unsigned slot, unsigned write, VkDescriptorSet source) {
+VkFramebuffer OutputPass::foreground(unsigned slot, VkRenderPass pass) {
+    auto& camera = *state->views.at(slot);
+    if (!camera.foreground)
+        camera.foreground =
+            framebuffer(state->context.device, pass, camera.scene.extent, std::array{camera.scene.view});
+    return camera.foreground;
+}
+
+void OutputPass::resolve(VkCommandBuffer cmd, unsigned slot, unsigned write, VkDescriptorSet source) {
     auto& p = *state;
     const auto& camera = *p.views.at(slot);
     const auto extent = camera.scene.extent;
@@ -303,6 +311,12 @@ void OutputPass::encode(VkCommandBuffer cmd, unsigned slot, unsigned write, VkDe
                             nullptr);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
+}
+
+void OutputPass::finish(VkCommandBuffer cmd, unsigned slot, unsigned write) {
+    auto& p = *state;
+    const auto& camera = *p.views.at(slot);
+    const auto extent = camera.scene.extent;
     if (p.blurred)
         camera.blur->encode(cmd, write);
     if (p.automatic) {

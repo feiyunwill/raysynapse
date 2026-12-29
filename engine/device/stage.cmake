@@ -673,6 +673,11 @@ function(engine_stage_material target)
                 "$<TARGET_FILE_DIR:${target}>/shaders/${stem}-solid.txt" VERBATIM)
         endif()
     endif()
+    if(ENGINE_EXPERIMENTAL_VULKAN AND NOT behind)
+        engine_shader(depth "${dir}" ${stem}-cut-depth-ps "${shaders}/transport.slang" psCutDepth fragment
+                      ${options} ${pages} -DCUT_DEPTH=1)
+        list(APPEND cut "${depth}")
+    endif()
     # What the shader reads of Quality::hostPictures, so that the Pipeline can name a missing one.
     _engine_shader_pictures(pictures "${arg_SOURCE}")
     if(pictures AND arg_LOBES)
@@ -792,7 +797,14 @@ function(engine_material_vertex list target dir stem source include vertex)
         if(defines)
             message(WARNING "${source} defines materialVertex. Add VERTEX to engine_stage_material to run it")
         endif()
-        if(NOT EMSCRIPTEN AND NOT ENGINE_EXPERIMENTAL_VULKAN)
+        if(ENGINE_EXPERIMENTAL_VULKAN)
+            add_custom_target(${target}-${stem}-no-vertex ALL COMMAND "${CMAKE_COMMAND}" -E rm -f
+                "$<TARGET_FILE_DIR:${target}>/shaders/${stem}-scene-vs.spv"
+                "$<TARGET_FILE_DIR:${target}>/shaders/${stem}-light-vs.spv"
+                "$<TARGET_FILE_DIR:${target}>/shaders/${stem}-page-vs.spv"
+                "$<TARGET_FILE_DIR:${target}>/shaders/${stem}-cluster-scene-vs.spv"
+                "$<TARGET_FILE_DIR:${target}>/shaders/${stem}-cluster-page-vs.spv" VERBATIM)
+        elseif(NOT EMSCRIPTEN)
             add_custom_target(${target}-${stem}-no-vertex ALL COMMAND "${CMAKE_COMMAND}" -E rm -f
                 "$<TARGET_FILE_DIR:${target}>/shaders/${stem}-scene-vs.dxil"
                 "$<TARGET_FILE_DIR:${target}>/shaders/${stem}-light-vs.dxil"

@@ -145,6 +145,89 @@ function baked(load) {
     throw new Error(`${open.path} the live lamp did not reach both squares`);
 }
 
+// Convert exposed radiance to the default SDR output of the resolve pass.
+function sdr(light) {
+  const v = light / (1 + light);
+  return Math.round(255 * (v < .0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - .055));
+}
+
+function paintedMaterial(load) {
+  const rgb = (r, g, b) => [sdr(r / 255), sdr(g / 255), sdr(b / 255), 255];
+  for (const samples of [1, 4]) {
+    const get = name => load(`material-${samples}-${name}`);
+    const empty = get('empty'), colour = get('colour'), mask = get('mask'), corner = get('corner');
+    compare(corner, get('rejected'), 0);
+    compare(corner, get('painted'), 0);
+    compare(corner, get('grown'), 0);
+    compare(corner, get('restored'), 0);
+    compare(corner, get('two-sided'), 0);
+    const wall = get('wall');
+    compare(wall, get('culled'), 0);
+    compare(wall, get('one-sided'), 0);
+    checkPixel(get('stock'), 160, 104, rgb(255, 255, 255), 'live switch to stock material');
+    const cells = [[160, 104, 255, 64, 0, 0], [224, 104, 64, 191.5, 16, 255],
+      [160, 152, 16, 20, 255, 64], [224, 152, 0, 191.5, 64, 192]];
+    const swapped = get('swapped');
+    for (const [x, y, red, green, blue, r8] of cells) {
+      checkPixel(empty, x, y, rgb(0, 0, 0), 'zero initialization');
+      checkPixel(colour, x, y, rgb(red, green, .5 * blue), 'RGBA8 upload');
+      checkPixel(mask, x, y, rgb(red, green, .5 * (blue + r8)), 'R8 upload');
+      checkPixel(swapped, x, y, rgb(.5 * (blue + r8), green, red), 'host colour hook');
+    }
+    checkPixel(mask, 96, 200, rgb(0, 0, 0), 'untouched corner');
+    checkPixel(corner, 96, 200, rgb(128, 0, 16), 'last write in a texel');
+    // At this pixel the bilinear filter is 31.5 / 64 of the way from
+    // cell (1,1) to (2,1) and 47.5 / 48 from the empty row above.
+    const mix = (a, b) => (a + (b - a) * 31.5 / 64) * 47.5 / 48;
+    checkPixel(get('filtered'), 191, 103, rgb(mix(255, 64), mix(64, 191.5), mix(0, 135.5)), 'filtered pictures');
+    checkPixel(get('blend'), 160, 104, rgb(255, 32, 0), 'stock film over a painted card');
+    const solid = get('solid'), holes = get('holes');
+    checkPixel(holes, 224, 104, rgb(64, 191.5, 135.5), 'kept cell');
+    // The light falls left. A hole in the unpainted first column opens
+    // the card in the camera and its cast shadow on the strip to its left.
+    for (const x of [51, 96]) {
+      const i = 4 * (120 * solid.width + x);
+      if (holes.data[i] - solid.data[i] < 40)
+        throw new Error(`${holes.path} missing camera or shadow hole at (${x},120)`);
+    }
+  }
+}
+
+function thinGeometry(load) {
+  // Integrate red radiance after undoing the sRGB and tone curves. Native
+  // and split bands can distribute the same light over different pixels.
+  function energy(image, x, y, expected, rows = 1) {
+    let total = 0;
+    for (let v = y; v < y + rows; ++v)
+      for (let u = x - 2; u < x + 2; ++u) {
+        const code = image.data[4 * (v * image.width + u)] / 255;
+        const mapped = code <= .04045 ? code / 12.92 : Math.pow((code + .055) / 1.055, 2.4);
+        total += mapped / (1 - mapped);
+      }
+    if (Math.abs(total - expected) > .015)
+      throw new Error(`${image.path} expected red energy ${expected} near (${x},${y}), got ${total}`);
+  }
+  for (const samples of [1, 4]) {
+    const get = name => load(`thin-${samples}-${name}`);
+    const marked = get('marked'), first = get('first');
+    compare(marked, get('recovered'), 0);
+    compare(first, get('reset'), 0);
+    energy(get('ordinary'), 80, 84, 0);
+    for (const image of [marked, first, get('hold'), get('move'), get('continuous')]) {
+      const dx = image.path.endsWith('-move.png') ? 16 : 0;
+      if (dx) energy(image, 80, 84, 0);
+      for (const shift of [dx, 160]) {
+        energy(image, 80 + shift, 84, .1875);
+        energy(image, 114 + shift, 84, .375);
+        energy(image, 150 + shift, 66, .25 * .375, 4);
+        checkPixel(image, 97 + shift, 44, [188, 0, 0, 255], 'ordinary cap in mixed draw');
+      }
+      checkPixel(image, 80 + dx, 128, [0, 188, 188, 255], 'foreground screen');
+      energy(image, 240, 128, .1875);
+    }
+  }
+}
+
 function volumes(load) {
   for (const profile of ['1-full', '4-full', '1-reduced']) {
     const get = name => load(`volume-${profile}-${name}`);
@@ -174,11 +257,6 @@ function volumes(load) {
 
 function fog(load) {
   // For a uniform medium the transmitted fraction is exp(-extinction * distance).
-  // Convert exposed radiance to the default SDR output of the resolve pass.
-  const code = light => {
-    const v = light / (1 + light);
-    return Math.round(255 * (v < .0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - .055));
-  };
   function uniform(image, extinction, ambient) {
     for (const [direction, depth] of [[-1, 3], [1, 1.5], [0, 6]]) {
       const x = Math.floor(image.width / 2 + direction * .28 * image.height);
@@ -188,7 +266,7 @@ function fog(load) {
       const t = Math.exp(-extinction * length);
       const red = direction ? t : 0, white = direction < 0 ? t : 0;
       const blue = ambient ? 1 - t : 0;
-      checkPixel(image, x, y, [code(red), code(white + .25 * blue), code(white + blue), 255],
+      checkPixel(image, x, y, [sdr(red), sdr(white + .25 * blue), sdr(white + blue), 255],
         direction < 0 ? 'wall' : direction > 0 ? 'card' : 'background');
     }
   }
@@ -735,6 +813,8 @@ function check(folder) {
   if (existsSync(join(folder, 'points-1-off.png'))) lightPoints(load);
   if (existsSync(join(folder, 'fog-1-off.png'))) fog(load);
   if (existsSync(join(folder, 'volume-1-full-off.png'))) volumes(load);
+  if (existsSync(join(folder, 'thin-1-ordinary.png'))) thinGeometry(load);
+  if (existsSync(join(folder, 'material-1-empty.png'))) paintedMaterial(load);
   if (existsSync(join(folder, 'reflection-1-off.png'))) reflections(load);
   if (existsSync(join(folder, 'planar-1-off.png'))) planar(load);
   if (existsSync(join(folder, 'hidden-1-off-cold.png'))) hidden(load);

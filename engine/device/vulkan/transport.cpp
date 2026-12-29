@@ -3,6 +3,7 @@
 #include "capture.hpp"
 #include "pages.hpp"
 #include "visibility.hpp"
+#include "thin.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
 #include "../../materials/environment.hpp"
@@ -27,8 +28,8 @@ void checkVulkan(const render::Scene& scene, const Quality& q) {
         unavailable("Quality::openSky");
     if (q.weather)
         unavailable("Quality::weather");
-    if (!q.shaders.empty() || !q.hostPictures.empty())
-        unavailable("custom surface shaders");
+    if (std::ranges::find(q.shaders, terrainLayersShader) != q.shaders.end())
+        unavailable("terrain layers");
     if (q.lobes || q.scatterBlur)
         unavailable("Quality::lobes");
     if (q.indirectSurfaces)
@@ -37,14 +38,12 @@ void checkVulkan(const render::Scene& scene, const Quality& q) {
         unavailable("vendor upscaling");
     if (q.resolve || q.field.enabled())
         unavailable("custom resolve or fields");
-    if (!scene.thin.empty())
-        unavailable("thin features");
 #ifndef ENGINE_MATERIAL_MAPS
     if (q.materialMaps)
         throw std::invalid_argument("Build with ENGINE_MATERIAL_MAPS to enable map replacement");
 #endif
     render::checkPoser(scene, q.skinning);
-    detail::checkShaders(scene, 0);
+    detail::checkShaders(scene, q.shaders.size());
     detail::checkBaked(scene, q.bakedLight);
 }
 
@@ -62,6 +61,7 @@ struct Pipeline::Impl {
     render::Scene& scene;
     Config config;
     Quality quality;
+    vk::ThinGeometry thin;
     std::string cullingFallback;
     // The host may release its environment at constructor return. Keep the two
     // atlases available to build another raster profile or a replacement scene.
@@ -78,7 +78,7 @@ struct Pipeline::Impl {
     DeviceLimits limits;
 
     Impl(render::Scene& source, const Config& cfg, const Quality& options)
-        : context(cfg), scene(source), config(cfg), quality(options) {
+        : context(cfg), scene(source), config(cfg), quality(options), thin(context, scene, quality) {
         config.vulkanSurface = nullptr;
         if (const auto* reason = detail::cullingObstacle(quality, scene, config.shaderDirectory))
             cullingFallback = reason;
@@ -100,13 +100,16 @@ struct Pipeline::Impl {
         limits = {max.maxMemoryAllocationSize, context.properties.limits.maxStorageBufferRange,
                   context.properties.limits.maxImageDimension2D};
         geometry = std::make_unique<vk::Geometry>(context, scene, config, quality.bakedLight);
+        if (!quality.hostPictures.empty())
+            geometry->pictures = std::make_shared<vk::Pictures>(context, quality.hostPictures);
         if (quality.skinning || quality.computeBend)
             geometry->deformation =
                 std::make_unique<vk::Deform>(context, config, quality, scene, geometry->skin);
         modes = hudModes(geometry->textures);
         if (quality.shadowPages)
             pages = std::make_unique<vk::Pages>(context, config, quality, *geometry);
-        passes = std::make_unique<vk::TransportPasses>(context, config, quality, *geometry, pages.get());
+        passes =
+            std::make_unique<vk::TransportPasses>(context, config, quality, *geometry, thin, pages.get());
     }
 
     ~Impl() {
@@ -128,6 +131,10 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
       impl_([&] {
           detail::resolveShadowFallback(quality, false);
           checkVulkan(scene, quality);
+          detail::checkPicturesRead(config.shaderDirectory, quality);
+          (void)detail::movingShaders(config.shaderDirectory, quality);
+          if (!detail::seeingShaders(config.shaderDirectory, quality).empty())
+              unavailable("material shaders that sample behind the surface");
           return std::make_unique<Impl>(scene, config, quality);
       }()),
       renderer(scene), width(config.width), height(config.height),
@@ -146,6 +153,9 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
         if (quality.environment)
             distantLight = detail::environmentLobes(*quality.environment);
     }
+    solidWidths = impl_->thin.draws.solidFallback;
+    radialWidths = impl_->thin.draws.radialCoverage;
+    stripWidths = impl_->thin.enabled;
     initShadows(scene, quality);
     // Profile replacements outlive the caller's span.
     impl_->quality.reflectionPlanes = planes;
@@ -232,7 +242,7 @@ bool Pipeline::switchRaster() {
     q.alternateRaster = activeRaster;
     impl_->context.wait();
     auto next = std::make_unique<vk::TransportPasses>(impl_->context, impl_->config, q, *impl_->geometry,
-                                                      impl_->pages.get());
+                                                      impl_->thin, impl_->pages.get());
     next->configureViews(activeViews);
     if (!targets.empty())
         next->setTargets(targets, *impl_->geometry);
@@ -464,7 +474,7 @@ bool Pipeline::resizePages(unsigned count, unsigned size, bool optional) {
     try {
         auto pool = std::make_unique<vk::Pages>(impl_->context, impl_->config, q, *impl_->geometry);
         auto next = std::make_unique<vk::TransportPasses>(impl_->context, impl_->config, q, *impl_->geometry,
-                                                          pool.get());
+                                                          impl_->thin, pool.get());
         next->configureViews(activeViews);
         if (!targets.empty())
             next->setTargets(targets, *impl_->geometry);
@@ -492,8 +502,10 @@ std::uint64_t Pipeline::paintTerrain(unsigned, uint32_t, uint32_t, uint32_t, uin
                                      std::span<const uint8_t>) {
     unavailable("terrain layers");
 }
-void Pipeline::paintPicture(unsigned, const PictureRect&, std::span<const uint8_t>, unsigned) {
-    unavailable("host pictures");
+void Pipeline::paintPicture(unsigned id, const PictureRect& r, std::span<const uint8_t> pixels,
+                            unsigned stride) {
+    impl_->require();
+    impl_->geometry->pictures->paint(id, r, pixels, stride);
 }
 upscaling::Choice Pipeline::prepareUpscale(unsigned, upscaling::PlanInput, UpscaleState&) {
     unavailable("upscaling");
