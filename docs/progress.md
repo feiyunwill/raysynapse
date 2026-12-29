@@ -387,6 +387,16 @@ The three separate ray profiles passed all 99 pairs. Studio passed 114 D3D12 and
 
 **Decision.** Keep Vulkan experimental. Both backends finished a matched 421-frame application replay. Independent review found no new visible regression. The largest change from the previous Vulkan replay was 1/255. Scene submission was much faster, but capture-free frame times still trailed D3D12 and peak working set exceeded the application limit before the first frame. A separate trial staging large initial geometry uploads in 16 MiB blocks still exceeded that limit and was discarded. Measure CPU waits for each view and trace resident allocations during startup before changing buffering.
 
+## Check the moving ledge and the shaded gallery
+
+29 December 2026 · Rendering P1.4 and P4.1 · [Previous walk](#measure-the-walk-without-intermediate-copies) · [Run the control](../examples/sponza-gi/README.md#time-the-walk-without-intermediate-image-copies)
+
+**No player change.** A local replay of the Intel Sponza walk used hardware probes, traced contact and the earlier two-frame restart experiment. The short replay matched all 36 overlapping 960 × 540 control images byte for byte. Keep the trials below outside the player.
+
+**Separate samples from motion.** Across columns 507–561 above the arch, the longest connected line above 120 display luma codes at ticks 116–118 measured 8, 3 and 3 pixels at half resolution. Native retained all 55. Storing one foreground colour, both depths and the edge orientation recovered 44 pixels at tick 117. Reprojecting the previous jittered sample footprint recovered all 55, but introduced 91 pixel reversals over 16 codes on 22 triples where the original and native each reversed by at most four. At (557,163), the trial went 106, 184, 120 while native dimmed from 176 to 167 to 103. After a missed observation, test fresh samples on the affected edges before extending history again. Compare [coverage detection](https://dev.epicgames.com/documentation/en-us/unreal-engine/thin-geometry-detection-with-temporal-super-resolution) and [adaptive sampling](https://research.nvidia.com/sites/default/files/pubs/2018-08_Adaptive-Temporal-Antialiasing/adaptive-temporal-antialiasing-preprint.pdf).
+
+**Keep both sides of the opening.** Limiting the receiver offset to half the distance to the probe reduced estimated luminance error at 103 blocked sites by 6.7% at tick 192, and at 108 open sites by 6.0%. The comparison inverts the display curve against a diffuse reference. It includes reconstruction error. The upper stonework around (600,24) brightened by another eight codes and five new severe reversals appeared. Restricting the change to small openings or preserving the normal offset lost the open-site benefit. Inspect individual probe visibility and reflected daylight before another change.
+
 ## Measure the walk without intermediate copies
 
 29 December 2026 · Rendering P1.4 and P4.1 · Base `a78845f4` · [Run the walk](../examples/sponza-gi/README.md#time-the-walk-without-intermediate-image-copies) · [Earlier edge recovery](#keep-the-lit-ledge)
