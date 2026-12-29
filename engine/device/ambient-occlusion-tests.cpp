@@ -221,6 +221,23 @@ void history() {
     expect(step.apply && step.history && step.frame == track.frames, "rays blend and move their noise");
     expect(occlusionConstant(step, rays, 64, 32) == glm::vec4(5, 0, 64, 32), "constant of traced light");
     expect(supportedOcclusion(rays, true).quality == OcclusionQuality::traced, "probes allow rays");
+    OcclusionTrack cold;
+    for (bool cut : {false, true}) {
+        auto first = occlusionStep(cold, rays, 64, 32, cut, true, at, true, true);
+        expect(first.run && first.current && !first.apply && !first.history && first.cameraField() == first.write &&
+                   first.write != first.read, "a cold point trace reads its own result without history");
+        expect(occlusionConstant(first, rays, 64, 32) == glm::vec4(4.f + 2.f / 3.f, 1, 64, 32),
+               "the first point trace keeps a probe contribution and uses its camera header");
+        occlusionRecorded(cold, rays, 64, 32, first);
+        auto warm = occlusionStep(cold, rays, 64, 32, false, false, at, true, true);
+        expect(warm.apply && warm.history && !warm.current && warm.cameraField() == first.write &&
+                   warm.frame == first.frame + 1, "the next draw reads the same field and advances once");
+        expect(occlusionConstant(warm, rays, 64, 32) == glm::vec4(5, 0, 64, 32), "full strength after the first draw");
+    }
+    expect(!occlusionStep(cold, rays, 64, 32, true, true, at, true).current, "per-pixel cuts wait for depth");
+    expect(!occlusionStep(cold, on, 64, 32, true, true, at, true, true).current, "no early trace for horizons");
+    expect(!occlusionStep(cold, {}, 64, 32, true, true, at, true, true).current, "no early field when disabled");
+    expect(occlusionStep(cold, rays, 80, 40, false, false, at, true, true).current, "resize starts a new point field");
     const auto fallback = supportedOcclusion(rays, false);
     expect(fallback.quality == OcclusionQuality::high, "without probes the screen answers");
     expect(!occlusionStep(track, fallback, 64, 32, false, false, at, true).apply, "a changed technique starts again");

@@ -113,6 +113,8 @@ Each mode starts cold after the still. The camera walks forward and back over tw
 
 In the second run, compare `contact-194.png` and `contact-197.png` with `contact-224.png`. Inspect the 8 × 8 pixels starting at (520, 64) from the top left. The arch should brighten as the sun returns, without briefly getting darker than the surrounding stone. Compare the same frames for probes and off. This checks [how quickly light returns](../../docs/progress.md#renew-a-reflection-after-sunrise). A held frame cannot tell you if the final brightness is right.
 
+To check [contact on the first frame](../../docs/progress.md#keep-contact-on-the-first-frame), look at the stone under the arch at (326, 111) and the orange drape at (282, 52). Compare `contact-192.png`, `contact-193.png` and `contact-194.png` against the matching `probes-` images. At tick 193 the traced image should still have contact shade. Repeat on the camera cut at 225. Check `occlusionTraced` and both `lightPoints` flags in `report.json`. A smaller view can switch to tracing every pixel, which waits one frame after a cut.
+
 The route runs for 354 ticks at a fixed 30 Hz simulation step and saves 34 PNGs per mode. Stay within 2,073,600 pixels. For a short walk, move `--target` farther away. The checker compares matching poses and light settings. For example, `265vs353` measures the eighth frame after the turn against a later frame. These differences measure recovery. With `--timings` each entry of `routeGpuMs` gives serialized lighting and total GPU milliseconds for one tick before any screenshot readback. This excludes capture cost and does not measure live frame pacing.
 
 ## Check a stationary camera
