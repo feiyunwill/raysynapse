@@ -2,6 +2,24 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Residency, caching and volume memory checkpoint (29 December 2026)
+
+The runtime tested here ends at `a0092549`. Recipe and staging checks include `65c7f0c4`. Later changes to shared pipeline storage and shaders need their own evidence.
+
+- `f9334ce2` reuses material decisions within a frame and records hitch diagnostics. A view can opt into [excluding draws](culling.md). A host can opt into [full precision baked storage](baked-light.md) after scene assembly. Keep using the accessors for subsequent edits.
+- `2caac3db` keeps upload buffers mapped under the original per-slot fences. The transmission copy starts at 1×1 and can drain the queue on first use. D3D12 stores gas solids in RG16F when the adapter supports the required operations, with RGBA16F as the fallback. `a0092549` stages transmission growth before display resize, keeps software constant-buffer padding during growth and lets gas buffer allocation refusals take the existing pressure path.
+- `83b52fe9` stages the extra atmosphere resolves only for consumers. A release build of District for WebGPU now ships 10,367,106 bytes of player data, below the existing 10 MiB check. `89981b53` offers [stable shader inputs](build.md) for native Ninja consumers. Two tests cover source relocation and invalidation. The option defaults off.
+
+**Device checks.** Windows x64, MSVC, RTX 4090, D3D12 debug layer and GPU validation. The burner fixture with one solid and 128 sparks matched all 21 control frames at RGB precision. Logical volume bytes fell from 2,554,112 to 2,490,112 at 20×40×20 cells with one and four samples, and from 646,912 to 633,088 at 12×24×12. Allocation granularity can mask the reduction on small grids. The cache proof passed. Native checks passed 92 of 93 together. The remaining allocation comparison passed at 64×64×64 after the smaller control rounded both formats to the same 64 KiB. All seven affected checks passed after the pressure fixes.
+
+**Recovery.** Two healthy recreations and five application-local device removals on the shared, fixed-rest path reproduced the edited, moved and historical image controls. Closed checkpoints in the removal run went from 250 to 275 process handles across 13 samples. Leak-free shutdown remains open.
+
+**Streaming.** On the same adapter the 640×360 debug stress workload passed 3,600.03 seconds, 102,628 cycles, 5,849,797 frames and 13,516 watchdog samples. The means of the first and last fifths after warm-up differed by +0.24 MiB private commit, +0.22 MiB working set and -1 process handle. Live graphics bytes at comparable checkpoints stayed at 25,296,896. Peak requested graphics storage reached 33,685,504 bytes, with up to 8,388,864 bytes retiring. No resource allocations failed. This exercises repeated resource replacement on a running device. It does not settle the shutdown handle increase above.
+
+**Hardware recipes.** All 66 passed on Windows and all 66 on Chromium hardware WebGPU. The Windows music test can reach its last unpaced frame while the mix still has the next track queued. It waits for decoding and the real tune handoff with a five-second deadline, without advancing simulation time. Three launches then passed before the full suite. On Chromium, 600 redraws could finish in 4.3 seconds while a pipeline was still compiling. `44aa48cf` gives the scripted ticks a single 60-second deadline and records the last state on failure. The passing run used 1,278 redraws. Both suites retain the original state assertions.
+
+**Open image gate.** In the 1672×941, four-sample camera fixture, Chromium's instrumented and clean default renders differed by one code in one channel at pixel (687, 518) in two frames. Two independent uninstrumented runs also differed by one code. On D3D12, the initial clean and timed renders agreed. A repeat with the viewer look differed in one channel at (649, 523). The exact preflight stopped the three-trial performance comparison. No cross-backend performance or deterministic replay claim follows from the capture runs.
+
 ## Keep the working set within the page budget
 
 29 December 2026 · Windows x64, MSVC 14.51, C++23, /O2 · Control `f9334ce2`
