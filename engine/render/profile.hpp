@@ -230,6 +230,7 @@ enum class ProfileTrack {
 namespace detail {
 // Zones by the path that leads to them, with the time of one frame and of all.
 struct ProfileTree {
+    static constexpr auto NONE = ~std::size_t(0);
     struct Zone {
         ProfileSpan span;
         std::uint64_t frame = 0;
@@ -237,7 +238,7 @@ struct ProfileTree {
     struct Node {
         std::string_view name;
         ZoneKind kind = ZoneKind::work;
-        std::vector<std::size_t> children;
+        std::size_t firstChild = NONE, lastChild = NONE, nextSibling = NONE;
         double all = 0, now = 0, worst = 0, inside = 0, calls = 0; // Milliseconds. `now` is of one frame.
         std::uint64_t frame = 0;
         void add(double ms, std::uint64_t in) {
@@ -247,14 +248,24 @@ struct ProfileTree {
     };
     std::vector<Node> nodes = std::vector<Node>(1);
 
+    void clear() {
+        nodes.clear();
+        nodes.emplace_back();
+    }
     std::size_t child(std::size_t parent, std::string_view name, ZoneKind kind) {
-        for (const auto id : nodes[parent].children)
+        for (auto id = nodes[parent].firstChild; id != NONE; id = nodes[id].nextSibling)
             if (nodes[id].name == name)
                 return id;
-        nodes[parent].children.push_back(nodes.size());
+        const auto id = nodes.size();
         auto& made = nodes.emplace_back();
         made.name = name, made.kind = kind;
-        return nodes.size() - 1;
+        auto& holder = nodes[parent];
+        if (holder.lastChild == NONE)
+            holder.firstChild = id;
+        else
+            nodes[holder.lastChild].nextSibling = id;
+        holder.lastChild = id;
+        return id;
     }
     // The zones of one thread over any number of frames, in the order they ended. That order and the depth
     // give the tree exactly: a coarse clock gives several zones the same start, and a zone of a worker may
@@ -277,15 +288,19 @@ struct ProfileTree {
             for (auto i = first; i != NONE; i = links[i].next)
                 nodes[root].add(milliseconds(zones[i].span), zones[i].frame); // The sum of what a thread did.
     }
+    template <class F> void eachRow(std::size_t frames, F&& take) const {
+        if (frames)
+            visit(0, 0, double(frames), take);
+    }
     std::vector<ProfileRow> rows(std::size_t frames) const {
         std::vector<ProfileRow> result;
-        if (frames)
-            write(0, 0, double(frames), result);
+        if (frames && nodes.size() > 1)
+            result.reserve(nodes.size() - 1);
+        eachRow(frames, [&](const ProfileRow& row) { result.push_back(row); });
         return result;
     }
 
   private:
-    static constexpr auto NONE = ~std::size_t(0);
     struct Link {
         std::size_t first, next; // The first zone inside, and the next one beside.
     };
@@ -303,12 +318,12 @@ struct ProfileTree {
             place(zones, links[at].first, id);
         }
     }
-    void write(std::size_t id, unsigned depth, double frames, std::vector<ProfileRow>& out) const {
-        for (const auto next : nodes[id].children) {
+    template <class F> void visit(std::size_t id, unsigned depth, double frames, F&& take) const {
+        for (auto next = nodes[id].firstChild; next != NONE; next = nodes[next].nextSibling) {
             const auto& node = nodes[next];
-            out.push_back({node.name, depth, node.kind, node.all / frames,
-                           (std::max)(0., node.all - node.inside) / frames, node.worst, node.calls / frames});
-            write(next, depth + 1, frames, out);
+            take(ProfileRow{node.name, depth, node.kind, node.all / frames,
+                            (std::max)(0., node.all - node.inside) / frames, node.worst, node.calls / frames});
+            visit(next, depth + 1, frames, take);
         }
     }
 };
@@ -354,6 +369,15 @@ class Profiler {
         hitches_.clear();
         lastHitch = -1e30;
         holdAt = 0;
+        if (judgeCache.size() != hitchWindow + 1)
+            judgeCache.resize(hitchWindow + 1);
+        for (auto& slot : judgeCache) {
+            slot.number = 0;
+            slot.times.clear();
+        }
+        judgeTree.clear();
+        judgeSpans.clear();
+        judgeCandidates.clear();
         static std::atomic<std::uint64_t> recordings{0};
         session = ++recordings << 40;
         own = &detail::profileThread();
@@ -681,6 +705,7 @@ class Profiler {
     }
 
   private:
+    static constexpr std::size_t hitchWindow = 61;
     struct Record {
         std::uint64_t number = 0;
         std::int64_t begin = 0, end = 0, cpu = 0, gpu = 0, gpuEnd = 0;
@@ -688,6 +713,11 @@ class Profiler {
         bool hitch = false, skipped = false;
     };
     using Timed = detail::ProfileTree::Zone;
+    using ZoneTime = std::pair<std::string_view, double>;
+    struct FrameOwn {
+        std::uint64_t number = 0, firstSpan = 0;
+        std::vector<ZoneTime> times;
+    };
     struct Count {
         const char* name = "";
         double value = 0;
@@ -732,10 +762,37 @@ class Profiler {
         judge();
         frames[std::size_t(frameEnd++ % frames.size())] = current;
     }
+    const std::vector<ZoneTime>& ownTimes(const Record& record) {
+        const auto oldest = spanEnd > spans.size() ? spanEnd - spans.size() : 0;
+        const auto from = (std::min)((std::max)(record.firstSpan, oldest), record.lastSpan);
+        auto& slot = judgeCache[std::size_t(record.number % judgeCache.size())];
+        if (slot.number == record.number && slot.firstSpan == from)
+            return slot.times;
+        slot.number = record.number;
+        slot.firstSpan = from;
+        slot.times.clear();
+        if (from >= record.lastSpan)
+            return slot.times;
+        judgeSpans.clear();
+        for (auto index = from; index < record.lastSpan; ++index)
+            if (const auto& span = spans[std::size_t(index % spans.size())]; span.track == own->track)
+                judgeSpans.push_back({span, record.number});
+        if (judgeSpans.empty())
+            return slot.times;
+        judgeTree.clear();
+        judgeTree.add(judgeSpans);
+        judgeTree.eachRow(1, [&](const ProfileRow& row) {
+            if (row.kind == ZoneKind::work) {
+                const auto same = std::ranges::find(slot.times, row.name, &ZoneTime::first);
+                (same == slot.times.end() ? slot.times.emplace_back(row.name, 0.) : *same).second += row.own;
+            }
+        });
+        return slot.times;
+    }
     void judge() {
         if (current.skipped)
             return;
-        std::array<double, 61> before{};
+        std::array<double, hitchWindow> before{};
         std::size_t size = 0;
         each(before.size(), [&](const Record& record) { before[size++] = double(record.end - record.begin) / 1e6; });
         const auto ms = double(current.end - current.begin) / 1e6, when = double(current.end) / 1e6;
@@ -751,33 +808,29 @@ class Profiler {
             hitches_.erase(hitches_.begin());
         auto& hitch = hitches_.emplace_back(ProfileHitch{current.number, ms, usual, {}});
         // The own time of every zone in this frame, next to its average in those before.
-        using Times = std::vector<std::pair<std::string_view, double>>;
-        const auto of = [&](const Record& record, Times& times) {
-            std::vector<Timed> found;
-            spansOf(record, [&](const ProfileSpan& span) {
-                if (span.track == own->track)
-                    found.push_back({span, record.number});
+        const auto threshold = .1 * (ms - usual);
+        judgeCandidates.clear();
+        for (const auto& [name, time] : ownTimes(current))
+            if (time > threshold)
+                judgeCandidates.push_back({name, time, 0.});
+        if (!judgeCandidates.empty()) {
+            each(before.size(), [&](const Record& record) {
+                for (const auto& [name, time] : ownTimes(record))
+                    for (auto& candidate : judgeCandidates)
+                        if (candidate.name == name) {
+                            candidate.usual += time;
+                            break;
+                        }
             });
-            detail::ProfileTree tree;
-            tree.add(found);
-            for (const auto& row : tree.rows(1))
-                if (row.kind == ZoneKind::work) {
-                    const auto same = std::ranges::find(times, row.name, &std::pair<std::string_view, double>::first);
-                    (same == times.end() ? times.emplace_back(row.name, 0) : *same).second += row.own;
-                }
-        };
-        Times now, earlier;
-        of(current, now);
-        each(before.size(), [&](const Record& record) { of(record, earlier); });
-        for (const auto& [name, time] : now) {
-            const auto same = std::ranges::find(earlier, name, &std::pair<std::string_view, double>::first);
-            const auto normal = same == earlier.end() ? 0 : same->second / double(size);
-            if (time - normal > .1 * (ms - usual))
-                hitch.causes.push_back({name, time, normal});
+            for (const auto& candidate : judgeCandidates) {
+                const auto normal = candidate.usual / double(size);
+                if (candidate.ms - normal > threshold)
+                    hitch.causes.push_back({candidate.name, candidate.ms, normal});
+            }
+            std::ranges::sort(hitch.causes, [](const auto& a, const auto& b) { return a.ms - a.usual > b.ms - b.usual; });
+            if (hitch.causes.size() > 4)
+                hitch.causes.resize(4);
         }
-        std::ranges::sort(hitch.causes, [](const auto& a, const auto& b) { return a.ms - a.usual > b.ms - b.usual; });
-        if (hitch.causes.size() > 4)
-            hitch.causes.resize(4);
         if (settings_.holdOnHitch && !holdAt)
             holdAt = frameEnd + 11;
     }
@@ -840,6 +893,10 @@ class Profiler {
     std::uint64_t spanEnd = 0, passEnd = 0, frameEnd = 0, countEnd = 0, holdAt = 0, lost_ = 0, session = 0;
     Record current;
     std::vector<ProfileHitch> hitches_;
+    std::vector<FrameOwn> judgeCache;
+    detail::ProfileTree judgeTree;
+    std::vector<Timed> judgeSpans;
+    std::vector<ProfileHitch::Cause> judgeCandidates;
     using Track = std::pair<std::uint16_t, std::string>;
     std::deque<Track> tracks; // A deque, because rows point to the names.
     double lastHitch = -1e30;

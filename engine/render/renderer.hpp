@@ -126,6 +126,16 @@ struct DrawStyle {
 // reused for a new one, also across policy sources sharing a renderer.
 // Policies without it skip the per-draw comparison. Every renderer still
 // stores 8 bytes per draw for these values.
+// A policy may also define
+//   bool excludeDraw(unsigned id) const;
+// Return true only for draws that never contribute to any pass in this view
+// (including shadows, reflections, indirect light, outlines and secondary
+// views). Excluded draws skip material preparation, world, history, configure,
+// matrix inversion, classification and queue submission, clear stale per-draw
+// packet state and disable stationary surface reuse. When an excluded draw
+// re-enters it rebuilds its transform and normal matrix, resets motion history
+// and runs ordinary validation and classification. Policies without it
+// preserve existing behavior with no per-draw check.
 struct ScenePolicy {
     void begin(const FrameView&, const Frustum&) const {}
     const glm::mat4& world(const Scene& scene, unsigned id) const {
@@ -309,15 +319,29 @@ class Renderer {
     std::vector<bool> visible;
     std::vector<std::uint64_t> stamps; // Last policy history value per draw.
     // Low two bits describe the normal matrix (1: custom parameters,
-    // 2: lobes). The other bits retain visibility and shadow participation
+    // 2: lobes). Bits 2..4 retain visibility and shadow participation
     // for packets that need to detect a change at a stationary camera.
+    // The high bit (excludedBit) marks a draw excluded on the previous frame.
+    static constexpr std::uint8_t excludedBit = 0x80;
     std::vector<std::uint8_t> hosted;
     std::vector<glm::uvec2> chosen; // First index and count of the triangles last drawn, zero for the draw's own.
+    // Per-frame cache of material-only values, keyed by `materialStamp` so live
+    // material edits are always observed on the next prepare().
+    struct MaterialPrep {
+        std::uint32_t stamp = 0;
+        std::uint32_t packedStamp = 0;
+        glm::vec4 detail{};
+        glm::vec4 surface{};
+        lobes::Packed packed{};
+        bool lobed = false;
+    };
+    std::vector<MaterialPrep> materialPrep;
     std::vector<unsigned> reborn;      // Appended or reused draws that start without motion.
     Packet packet{};
     ViewInput previous{};
     detail::ViewPace pace{};
     CutPolicy cuts;
+    std::uint32_t materialStamp = 0;
     bool fresh = true;
 
     template <size_t... I> auto targets(std::index_sequence<I...>) {
@@ -328,7 +352,8 @@ class Renderer {
   public:
     explicit Renderer(const Scene& source, size_t extraInstances = 0, CutPolicy policy = {})
         : scene(source), depths(source.draws.size()), visible(source.nodes.size()),
-          stamps(source.draws.size()), hosted(source.draws.size()), chosen(source.draws.size()), cuts(policy) {
+          stamps(source.draws.size()), hosted(source.draws.size()), chosen(source.draws.size()),
+          materialPrep(source.materials.size()), cuts(policy) {
         const auto count = scene.draws.size();
         if (count > UINT32_MAX || extraInstances > UINT32_MAX - count)
             throw std::invalid_argument("Too many render instances");
@@ -358,6 +383,7 @@ class Renderer {
         stamps.resize(count);
         hosted.resize(count);
         chosen.resize(count);
+        materialPrep.resize(scene.materials.size());
         packet.wireframe.resize(scene.materials.size());
         packet.instances.resize(count);
         packet.opaque.reserve(count);
@@ -436,12 +462,14 @@ class Renderer {
             packet.refreshShadows[i] = shadows[i].refresh;
             packet.shadowVP[i] = shadows[i].viewProjection;
         }
+        bool anyWireframe = false;
         for (size_t i = 0; i < scene.materials.size(); ++i) {
             scene.materials[i].checkDisplacement();
-            packet.wireframe[i] = scene.materials[i].wireframe;
+            const bool wire = scene.materials[i].wireframe;
+            packet.wireframe[i] = wire;
+            anyWireframe = anyWireframe || wire;
         }
-        packet.gpuDriven =
-            input.gpuDriven && std::ranges::none_of(packet.wireframe, [](bool w) { return w; });
+        packet.gpuDriven = input.gpuDriven && !anyWireframe;
         scene.updateVisibility(visible);
         const Frustum view(packet.view.viewProjection);
         policy.begin(packet.view, view);
@@ -452,12 +480,52 @@ class Renderer {
             packet.retainBounds(queue, ordered);
         packet.ranges.clear();
         packet.scatter.clear();
+        if (++materialStamp == 0) {
+            for (auto& entry : materialPrep) {
+                entry.stamp = 0;
+                entry.packedStamp = 0;
+            }
+            materialStamp = 1;
+        }
+        const glm::vec3 neutralBaked = detail::packBaked({}, {});
         for (unsigned id = 0; id < scene.draws.size(); ++id) {
+            if constexpr (requires {
+                              { policy.excludeDraw(id) } -> std::convertible_to<bool>;
+                          }) {
+                if (policy.excludeDraw(id)) {
+                    hosted[id] = excludedBit;
+                    stamps[id] = 0;
+                    chosen[id] = {0, 0};
+                    if constexpr (requires { packet.unchangedSurfaces; })
+                        packet.unchangedSurfaces = false;
+                    if constexpr (requires { packet.exclude(id); })
+                        packet.exclude(id);
+                    continue;
+                }
+            }
+            const bool wasExcluded = (hosted[id] & excludedBit) != 0;
             const auto& d = scene.draws[id];
             const auto& m = scene.materials[d.material];
+            auto& prep = materialPrep[d.material];
+            if (prep.stamp != materialStamp) {
+                prep.stamp = materialStamp;
+                prep.lobed = m.shader < 0 && m.lobes.active();
+                prep.detail = {0.f, 0.f, m.lobes.hair > 0 ? 0.f : std::max(0.f, m.coat), m.unlit ? 1.f : 0.f};
+                if (m.lobes.anisotropy > 0) { // glTF direction times strength, read like the brush.
+                    prep.detail.x = m.lobes.anisotropy * std::cos(m.lobes.anisotropyRotation);
+                    prep.detail.y = m.lobes.anisotropy * std::sin(m.lobes.anisotropyRotation);
+                }
+                if (m.lobes.hair > 0) {
+                    // The way across strands that run along v. Their map turns it in the shader. Without
+                    // Quality::lobes it is the brush of a highlight that runs round the head.
+                    prep.detail.x = .75f * std::cos(m.lobes.hairRotation);
+                    prep.detail.y = -.75f * std::sin(m.lobes.hairRotation);
+                }
+                prep.surface = m.surfaceFactors();
+            }
             const auto& world = policy.world(scene, id);
             auto& inst = packet.instances[id];
-            bool restart = packet.view.reset;
+            bool restart = packet.view.reset || wasExcluded;
             if constexpr (requires {
                               { policy.history(scene, id) } -> std::convertible_to<std::uint64_t>;
                           }) {
@@ -472,37 +540,26 @@ class Renderer {
             if constexpr (requires { packet.unchangedSurfaces; }) {
                 // Check before a camera phase reset copies the new transform
                 // into both slots. A reset on its own says nothing about motion.
-                if (packet.unchangedSurfaces && inst.world != world)
+                if (packet.unchangedSurfaces && (wasExcluded || inst.world != world))
                     packet.unchangedSurfaces = false;
             }
             inst.previous = restart ? world : inst.world;
-            // Static draws keep their normal matrix. The first frame, a cut or
-            // any bit change (including a signed zero) rebuilds the transform.
-            const bool lobed = m.shader < 0 && m.lobes.active();
+            // Static draws keep their normal matrix. The first frame, a cut,
+            // re-entry from exclusion or any bit change (including a signed zero)
+            // rebuilds the transform.
+            const bool lobed = prep.lobed;
             const glm::vec3 lastBaked(inst.inverseTranspose[0][3], inst.inverseTranspose[1][3],
                                       inst.inverseTranspose[2][3]);
-            if (packet.view.reset || ((hosted[id] & 3) == 1 && m.shader < 0) || ((hosted[id] & 3) == 2 && !lobed) ||
-                std::memcmp(&inst.world, &world, sizeof(world)) != 0) {
+            if (packet.view.reset || wasExcluded || ((hosted[id] & 3) == 1 && m.shader < 0) ||
+                ((hosted[id] & 3) == 2 && !lobed) || std::memcmp(&inst.world, &world, sizeof(world)) != 0) {
                 inst.world = world;
                 inst.inverseTranspose = glm::transpose(glm::inverse(world));
             }
-            DrawStyle style{m.base, m.emissive};
-            style.detail.z = m.lobes.hair > 0 ? 0.f : std::max(0.f, m.coat); // Hair has no coat.
+            DrawStyle style{m.base, m.emissive, prep.detail};
             // With Quality::lobes a transmissive lobed surface casts no shadow when 1 - transmission
             // x (1 - metallic) is below 0.5 and a full one otherwise; without it a full one. See
             // lobes::shadowStrength.
             style.castsShadow = !m.blend;
-            style.detail.w = m.unlit ? 1.f : 0.f;
-            if (m.lobes.anisotropy > 0) // glTF direction times strength, read like the brush.
-                style.detail = {m.lobes.anisotropy * std::cos(m.lobes.anisotropyRotation),
-                                m.lobes.anisotropy * std::sin(m.lobes.anisotropyRotation), style.detail.z,
-                                style.detail.w};
-            if (m.lobes.hair > 0) {
-                // The way across strands that run along v. Their map turns it in the shader. Without
-                // Quality::lobes it is the brush of a highlight that runs round the head.
-                style.detail.x = .75f * std::cos(m.lobes.hairRotation);
-                style.detail.y = -.75f * std::sin(m.lobes.hairRotation);
-            }
             style.blend = m.blend;
             style.parameters = m.parameters;
             style.padding = displacementPadding(m, world);
@@ -530,7 +587,10 @@ class Renderer {
                     packet.unchangedSurfaces = false;
             }
             chosen[id] = {style.firstIndex, style.indexCount};
-            const auto baked = detail::packBaked(style.baked, style.bakedLean);
+            const glm::vec3 baked = lobed ? glm::vec3(0)
+                                    : (style.baked == BakedLight{} && style.bakedLean == BakedLean{})
+                                        ? neutralBaked
+                                        : detail::packBaked(style.baked, style.bakedLean);
             const bool enabled = visible[d.node] && style.visible;
             if (style.layers > lights::LAYERS)
                 throw std::invalid_argument("DrawStyle::layers of " + m.name + " names a light layer above 16");
@@ -538,7 +598,7 @@ class Renderer {
                 throw std::invalid_argument("DrawStyle::outline of " + m.name + " must be 0 to 7");
             const auto emission = glm::vec4(style.emissive, detail::packLayers(style.layers, style.reflects, style.cutaway,
                                                                                   id >= scene.deform.firstDraw, style.weathers));
-            auto surface = m.surfaceFactors();
+            auto surface = prep.surface;
             surface.w *= style.cutoffScale;
             // Below zero no sample is cut. It tells the reflection passes that the surface blends.
             if (style.blend && surface.w <= 0)
@@ -558,10 +618,15 @@ class Renderer {
             inst.detail = style.detail;
             // Normals are directions, so the stock programs never read this column.
             hosted[id] = state | (m.shader >= 0 ? 1 : lobed ? 2 : 0);
-            if (m.shader >= 0)
+            if (m.shader >= 0) {
                 inst.inverseTranspose[3] = style.parameters;
-            else if (lobed)
-                lobes::store(lobes::pack(m.lobes, lobes::scatterProfile(packet.scatter, m.lobes)), inst.inverseTranspose);
+            } else if (lobed) {
+                if (prep.packedStamp != materialStamp) {
+                    prep.packed = lobes::pack(m.lobes, lobes::scatterProfile(packet.scatter, m.lobes));
+                    prep.packedStamp = materialStamp;
+                }
+                lobes::store(prep.packed, inst.inverseTranspose);
+            }
             if (!lobed) {
                 // The three words lobes use otherwise. The corner tells the stock programs which.
                 for (int i = 0; i < 3; ++i)
@@ -583,6 +648,8 @@ class Renderer {
         }
         queue.finish(!ordered);
         for (const auto id : reborn) {
+            if (hosted[id] & excludedBit)
+                continue;
             packet.instances[id].previous = packet.instances[id].world;
             if constexpr (requires { packet.invalidateMotion(id); })
                 packet.invalidateMotion(id);

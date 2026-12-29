@@ -91,6 +91,85 @@ int main(int argc, char** argv) {
     }
     cache.select({});
     require(!cache.issue() && cache.ready() == 0 && cache.bytes() == 0);
+    // Regression: many-demand selection, priority changes, eviction, retry, and stale-ticket safety.
+    {
+        Residency planner(4, 2, 100);
+        std::vector<Demand> wave1{{50, 120, 0.0}, {20, 40, 2.0}, {30, 40, 2.0}, {10, 35, 5.0},
+                                  {10, 35, 1.0},  {40, 20, 3.0}, {60, 10, 4.0}, {70, 5, 5.0}};
+        for (uint64_t k = 0; k < 12; ++k)
+            wave1.push_back({100 + k, 10, 10.0 + double(k)});
+        planner.select(wave1);
+        require(planner.desired() == 4 && planner.bytes() == 100);
+        auto t1 = planner.issue(), t2 = planner.issue();
+        require(t1 && t1->id == 10 && t1->slot == 0 && t2 && t2->id == 20 && t2->slot == 1 && !planner.issue());
+        require(planner.complete(*t1) && planner.resident(10) == 0 && planner.ready() == 1);
+        require(planner.fail(*t2) && planner.failed() == 1);
+        auto t3 = planner.issue();
+        require(t3 && t3->id == 40 && t3->slot == 2 && planner.pending() == 1);
+        std::vector<Demand> badSorted;
+        for (uint64_t id = 1; id <= 20; ++id)
+            badSorted.push_back({id, id == 10 ? 36u : 10u, double(id)});
+        rejects([&] { planner.select(badSorted); });
+        // Non-adjacent conflicting duplicates, oversized resident size change, duplicate changed resident size,
+        // and large zero-size demand must preserve residency state cleanly.
+        rejects([&] {
+            planner.select(std::array{Demand{999, 10, 1.0}, Demand{10, 35, 1.0}, Demand{999, 12, 0.5}});
+        });
+        rejects([&] { planner.select(std::array{Demand{10, 200, 0.0}}); });
+        rejects([&] { planner.select(std::array{Demand{10, 36, 2.0}, Demand{10, 36, 1.0}}); });
+        std::vector<Demand> largeZero;
+        largeZero.reserve(256);
+        for (uint64_t id = 1; id <= 255; ++id)
+            largeZero.push_back({id, id == 10 ? 35u : 10u, double(id)});
+        largeZero.push_back({256, 0, 256.0});
+        rejects([&] { planner.select(largeZero); });
+        require(planner.ready() == 1 && planner.failed() == 1 && planner.pending() == 1 && planner.bytes() == 100 &&
+                planner.resident(10) == 0 && planner.current(*t3));
+        std::vector<Demand> wave2{{10, 35, 4.0}, {70, 5, 0.5}, {80, 30, 1.0}, {90, 20, 2.0}};
+        for (uint64_t k = 0; k < 16; ++k)
+            wave2.push_back({101 + k, 10, 10.0 + double(k)});
+        planner.select(wave2);
+        require(planner.desired() == 4 && planner.bytes() == 90 && planner.ready() == 1 && planner.failed() == 0 &&
+                planner.pending() == 1 && planner.resident(10) == 0 && !planner.current(*t3));
+        auto t4 = planner.issue();
+        require(t4 && t4->id == 70 && t4->slot == 3 && !planner.issue());
+        require(!planner.complete(*t3) && planner.pending() == 1 && planner.ready() == 1);
+        auto t5 = planner.issue();
+        require(t5 && t5->id == 80 && t5->slot == 1 && planner.fail(*t5) && planner.failed() == 1);
+        require(planner.complete(*t4) && planner.resident(70) == 3 && planner.ready() == 2);
+        auto t6 = planner.issue();
+        require(t6 && t6->id == 90 && t6->slot == 2 && !planner.issue());
+        planner.retry();
+        require(planner.failed() == 0);
+        auto t7 = planner.issue();
+        require(t7 && t7->id == 80 && t7->slot == 1);
+        require(planner.complete(*t6) && planner.complete(*t7) && planner.ready() == 4 && planner.pending() == 0);
+    }
+    // Mixed deficit pre-insert + evicted-node recycling, full-cache recycle, and shrink.
+    {
+        Residency cache2(4, 2, 100);
+        cache2.select(std::array{Demand{10, 20, 1.0}, Demand{20, 20, 2.0}});
+        auto a = cache2.issue(), b = cache2.issue();
+        require(a && a->id == 10 && a->slot == 0 && b && b->id == 20 && b->slot == 1);
+        require(cache2.complete(*a) && cache2.fail(*b));
+        cache2.select(std::array{Demand{30, 20, 0.5}, Demand{40, 20, 1.0}, Demand{50, 20, 1.5}, Demand{10, 20, 2.0}});
+        require(cache2.desired() == 4 && cache2.bytes() == 80 && cache2.ready() == 1 && cache2.failed() == 0 &&
+                cache2.resident(10) == 0);
+        auto c = cache2.issue(), d = cache2.issue();
+        require(c && c->id == 30 && c->slot == 1 && d && d->id == 40 && d->slot == 2);
+        require(cache2.complete(*c) && cache2.complete(*d) && cache2.ready() == 3);
+        auto e = cache2.issue();
+        require(e && e->id == 50 && e->slot == 3 && cache2.complete(*e) && cache2.ready() == 4);
+        cache2.select(std::array{Demand{60, 25, 1.0}, Demand{70, 25, 2.0}, Demand{80, 25, 3.0}, Demand{90, 25, 4.0}});
+        require(cache2.desired() == 4 && cache2.bytes() == 100 && cache2.ready() == 0 && !cache2.resident(10));
+        while (auto t = cache2.issue())
+            require(cache2.complete(*t));
+        require(cache2.ready() == 4 && cache2.resident(60) == 0 && cache2.resident(90) == 3);
+        cache2.select(std::array{Demand{90, 25, 2.0}, Demand{95, 15, 1.0}});
+        require(cache2.desired() == 2 && cache2.bytes() == 40 && cache2.ready() == 1 && cache2.resident(90) == 3);
+        auto f = cache2.issue();
+        require(f && f->id == 95 && f->slot == 0 && cache2.complete(*f) && cache2.ready() == 2);
+    }
     try {
         experiment(output);
     } catch (const std::exception& error) {

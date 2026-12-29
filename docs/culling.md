@@ -8,6 +8,19 @@ A town or a building holds far more than a player sees at once. The renderer lea
 
 `engine_stage_photometric` already stages the shaders. A player without it calls `engine_stage_occlusion_culling`.
 
+### Isolate a preview or a map
+
+When a view owns a known subset of the scene, its drawing policy can skip other draws before preparing their materials and transforms.
+
+```cpp
+struct Preview : engine::render::ScenePolicy {
+    unsigned plate = 0;
+    bool excludeDraw(unsigned id) const { return id != plate; }
+};
+```
+
+Only exclude a draw if **no pass in that view needs it**. Keep an offscreen object that can cast a shadow, appear in a reflection or affect indirect light. Ordinary camera movement should use the built-in culling. Excluded draws skip the policy's other callbacks and lose their motion history. On return the first frame uses the current transform for both poses. The renderer still walks the draw IDs and disables stationary surface reuse for this view.
+
 ### See what it leaves out
 
 ```cpp

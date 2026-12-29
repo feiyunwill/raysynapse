@@ -142,6 +142,114 @@ void hitches() {
     require(profiler.hitches().empty() && profiler.summary().worst < 17, "a pause is no hitch");
 }
 
+void recurringHitches() {
+    detail::ProfileTree tree;
+    const auto span = [](const char* name, double from, double to, std::uint16_t depth) {
+        return detail::ProfileTree::Zone{
+            {name, std::int64_t(from * 1e6), std::int64_t(to * 1e6), 1, depth, ZoneKind::work}, 1};
+    };
+    const std::vector first{span("b", 1, 2, 1), span("a", 0, 3, 0), span("d", 3, 4, 0), span("c", 5, 6, 1),
+                            span("a", 4, 7, 0)};
+    tree.add(first);
+    const auto r1 = tree.rows(1);
+    require(r1.size() == 4 && r1[0].name == "a" && r1[1].name == "b" && r1[2].name == "c" && r1[3].name == "d" &&
+                near(r1[0].ms, 6) && near(r1[0].own, 4) && near(r1[0].calls, 2),
+            "revisited parent keeps child order");
+    tree.clear();
+    const std::vector second{span("only", 0, 5, 0)};
+    tree.add(second);
+    const auto r2 = tree.rows(1);
+    require(r2.size() == 1 && r2[0].name == "only" && near(r2[0].own, 5), "cleared tree leaves nothing behind");
+
+    Profiler profiler;
+    profiler.start();
+    Clock clock{profiler};
+    const auto usual = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            clock.frame(16);
+            clock.zone("leaf", 1, 2, 1);
+            clock.zone("a", 1, 3);
+            clock.zone("leaf", 4, 5, 1);
+            clock.zone("b", 4, 6);
+            clock.zone("wait", 6, 8, 0, ZoneKind::wait);
+        }
+    };
+    usual(30);
+    clock.frame(80); // Frame 31: "leaf" spikes across two branches.
+    clock.zone("leaf", 1, 21, 1);
+    clock.zone("a", 1, 22);
+    clock.zone("leaf", 25, 45, 1);
+    clock.zone("b", 25, 46);
+    usual(15);
+    clock.frame(80); // Frame 47: "a" spikes with overlapping cached window.
+    clock.zone("leaf", 1, 2, 1);
+    clock.zone("a", 1, 33);
+    clock.zone("leaf", 34, 35, 1);
+    clock.zone("b", 34, 36);
+    usual(15);
+    clock.frame(100); // Frame 63: skipped.
+    profiler.skip();
+    clock.frame(80); // Frame 64: wait-only hitch, no work cause.
+    clock.zone("wait", 0, 75, 0, ZoneKind::wait);
+    usual(15);
+    clock.frame(80); // Frame 80: wraps cache slots, includes frames 31, 47, 64 (and skips 63).
+    clock.zone("leaf", 1, 21, 1);
+    clock.zone("a", 1, 22);
+    clock.zone("leaf", 25, 45, 1);
+    clock.zone("b", 25, 46);
+    clock.frame(16);
+
+    const auto found = profiler.hitches();
+    require(found.size() == 4, "all four recurring hitches");
+    require(found[0].frame == 31 && found[0].causes.size() == 1 && found[0].causes[0].name == "leaf" &&
+                near(found[0].causes[0].ms, 40) && near(found[0].causes[0].usual, 2),
+            "hitch 1 combines branches");
+    require(found[1].frame == 47 && found[1].causes.size() == 1 && found[1].causes[0].name == "a" &&
+                near(found[1].causes[0].ms, 31) && near(found[1].causes[0].usual, 1),
+            "hitch 2 reuses cached frames");
+    require(found[2].frame == 64 && found[2].causes.empty(), "wait-only hitch has no cause");
+    require(found[3].frame == 80 && found[3].causes.size() == 1 && found[3].causes[0].name == "leaf" &&
+                near(found[3].causes[0].ms, 40) && near(found[3].causes[0].usual, 156. / 60),
+            "hitch 4 wraps cache and excludes skipped frame");
+    profiler.stop();
+
+    // Partial and full span eviction across recurring hitches, plus start() invalidation.
+    Profiler small({.spans = 256, .frames = 32});
+    small.start();
+    Clock sclock{small};
+    const auto padded = [&](int count, double workMs) {
+        for (int i = 0; i < count; ++i) {
+            sclock.frame(16);
+            sclock.zone("work", 1, 1 + workMs);
+            for (int pad = 0; pad < 15; ++pad)
+                sclock.zone("pad", 4 + pad * .1, 4.05 + pad * .1);
+        }
+    };
+    padded(15, 2);
+    sclock.frame(80); // Frame 16: all 15 earlier frames intact in the 256-span buffer.
+    sclock.zone("work", 1, 61);
+    padded(15, 2);
+    sclock.frame(80); // Frame 32: frames 1..14 evicted, frame 15 partially evicted past "work".
+    sclock.zone("work", 1, 61);
+    sclock.frame(16);
+    const auto evicted = small.hitches();
+    require(evicted.size() == 2 && evicted[0].causes.size() == 1 && near(evicted[0].causes[0].usual, 2),
+            "first hitch sees intact spans");
+    require(evicted[1].causes.size() == 1 && evicted[1].causes[0].name == "work" &&
+                near(evicted[1].causes[0].usual, 90. / 31),
+            "second hitch reflects evicted spans");
+
+    small.stop();
+    small.start();
+    padded(15, .5);
+    sclock.frame(80);
+    sclock.zone("work", 1, 61);
+    sclock.frame(16);
+    require(small.hitches().size() == 1 && small.hitches()[0].causes.size() == 1 &&
+                near(small.hitches()[0].causes[0].usual, .5),
+            "restart clears cached hitch baselines");
+}
+
 void memory() {
     Profiler profiler({.spans = 256, .frames = 8});
     profiler.start();
@@ -278,6 +386,7 @@ int main() {
         numbers();
         limits();
         hitches();
+        recurringHitches();
         memory();
         threads();
         files();
