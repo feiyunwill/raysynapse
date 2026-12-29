@@ -1,6 +1,7 @@
 #pragma once
 #include "../render/scene.hpp"
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <map>
 #include <span>
@@ -17,8 +18,9 @@ class BakedDraws {
   public:
     // The device has read the scene.
     void begin(const render::Scene& from) {
+        const auto count = from.bakedCount();
         scene = &from;
-        size = from.baked.size();
+        size = count;
         meshes.clear();
         draws.clear();
     }
@@ -35,7 +37,8 @@ class BakedDraws {
     }
     // The scene changed under the device.
     void edited(const render::SceneEdit& change) {
-        const auto old = std::exchange(size, scene->baked.size());
+        const auto next = scene->bakedCount();
+        const auto old = std::exchange(size, next);
         for (const auto& r : change.draws)
             for (std::size_t id = r.first; id < std::min(draws.size(), std::size_t(r.first) + r.count); ++id)
                 draws[id] = UNKNOWN;
@@ -83,7 +86,7 @@ class BakedDraws {
             return false;
         const auto& indices = scene->indices;
         // The caller has let go of what the device read. The triangles are right in every case.
-        if (scene->baked.size() < size || draw.firstIndex > indices.size() || draw.indexCount > indices.size() - draw.firstIndex)
+        if (scene->bakedCount() < size || draw.firstIndex > indices.size() || draw.indexCount > indices.size() - draw.firstIndex)
             return true;
         const auto [at, fresh] = meshes.try_emplace({draw.firstIndex, draw.indexCount});
         auto& mesh = at->second;
@@ -93,7 +96,20 @@ class BakedDraws {
         }
         if (mesh.state == UNKNOWN) {
             const auto end = std::min(size, std::size_t(mesh.high) + 1), first = std::min(end, std::size_t(mesh.low));
-            const bool plain = std::ranges::all_of(std::span(scene->baked).subspan(first, end - first), [](const auto& entry) { return entry == render::BakedLight{}; });
+            bool plain = true;
+            if (!scene->packedBaked.empty()) {
+                std::array<render::BakedLight, render::detail::packedBakedChunk> scratch;
+                for (std::size_t pos = first; pos < end && plain;) {
+                    const std::size_t chunk = std::min(end - pos, scratch.size());
+                    const auto slice = std::span(scratch).first(chunk);
+                    scene->packedBaked.read(pos, slice);
+                    plain = std::ranges::all_of(slice, [](const auto& entry) { return entry == render::BakedLight{}; });
+                    pos += chunk;
+                }
+            } else {
+                plain = std::ranges::all_of(std::span(scene->baked).subspan(first, end - first),
+                                            [](const auto& entry) { return entry == render::BakedLight{}; });
+            }
             mesh.state = plain ? NEUTRAL : VALUES;
         }
         return mesh.state == VALUES;

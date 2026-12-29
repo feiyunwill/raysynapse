@@ -1,6 +1,7 @@
 #pragma once
 
 #include "baked.hpp"
+#include "baked-storage.hpp"
 #include "clusters.hpp"
 #include "material.hpp"
 #include "texture-format.hpp"
@@ -178,6 +179,56 @@ struct Scene {
     std::vector<std::uint32_t> levelIndices;
     // Optional clusters of static draws, for Quality::virtualGeometry. The importer makes them.
     render::clusters::Set clusters;
+    // Opt-in lossless paged CPU storage for baked light, mutually exclusive with `baked`.
+    // Compact explicitly with compactBaked() and expand with expandBaked() before resizing or appending.
+    BakedStorage packedBaked;
+
+    [[nodiscard]] std::size_t bakedCount() const {
+        if (!baked.empty() && !packedBaked.empty())
+            throw std::invalid_argument("Scene cannot populate both baked and packedBaked");
+        return !packedBaked.empty() ? packedBaked.size() : baked.size();
+    }
+    [[nodiscard]] BakedLight bakedAt(std::size_t index) const {
+        const std::size_t count = bakedCount();
+        if (index >= count)
+            throw std::out_of_range("Scene baked light index out of range");
+        return !packedBaked.empty() ? packedBaked.at(index) : baked[index];
+    }
+    void setBaked(std::size_t index, const BakedLight& value) {
+        const std::size_t count = bakedCount();
+        if (index >= count)
+            throw std::out_of_range("Scene baked light index out of range");
+        if (!packedBaked.empty())
+            packedBaked.set(index, value);
+        else
+            baked[index] = value;
+    }
+    bool compactBaked() {
+        if (!baked.empty() && !packedBaked.empty())
+            throw std::invalid_argument("Scene cannot populate both baked and packedBaked");
+        if (!packedBaked.empty()) {
+            std::vector<BakedLight>().swap(baked);
+            return true;
+        }
+        if (baked.empty())
+            return false;
+        BakedStorage candidate = BakedStorage::pack(baked);
+        if (candidate.storageBytes() >= baked.size() * sizeof(BakedLight))
+            return false;
+        packedBaked = std::move(candidate);
+        std::vector<BakedLight>().swap(baked);
+        return true;
+    }
+    void expandBaked() {
+        if (!baked.empty() && !packedBaked.empty())
+            throw std::invalid_argument("Scene cannot populate both baked and packedBaked");
+        if (packedBaked.empty())
+            return;
+        std::vector<BakedLight> expanded(packedBaked.size());
+        packedBaked.read(0, expanded);
+        baked.swap(expanded);
+        packedBaked.clear();
+    }
 
     void updateWorld() {
         for (auto& n : nodes)
@@ -193,10 +244,16 @@ struct Scene {
 };
 
 namespace detail {
-// Scene::baked for a range of vertices, neutral past its end.
+// Scene baked light for a range of vertices, neutral past its end.
 inline void bakedRange(const Scene& scene, std::size_t first, std::span<BakedLight> out) {
-    const auto known = first < scene.baked.size() ? std::min(out.size(), scene.baked.size() - first) : 0;
-    std::ranges::copy(std::span(scene.baked).subspan(known ? first : 0, known), out.begin());
+    const std::size_t total = scene.bakedCount();
+    const std::size_t known = first < total ? std::min(out.size(), total - first) : 0;
+    if (known) {
+        if (!scene.packedBaked.empty())
+            scene.packedBaked.read(first, out.first(known));
+        else
+            std::ranges::copy(std::span(scene.baked).subspan(first, known), out.begin());
+    }
     std::ranges::fill(out.subspan(known), BakedLight{});
 }
 inline std::vector<BakedLight> bakedRange(const Scene& scene, std::size_t first, std::size_t count) {
@@ -205,20 +262,38 @@ inline std::vector<BakedLight> bakedRange(const Scene& scene, std::size_t first,
     return out;
 }
 
-// For synchronous copy APIs. Send the original span directly and repeat a
-// bounded block for a missing suffix. No per-vertex temporary or heap work.
+// For synchronous copy APIs. Send the original span directly for unpacked storage,
+// unpack packed storage through a bounded stack scratch in a separate helper, and
+// repeat a bounded block for a missing suffix. No per-vertex temporary or heap work.
 inline constexpr std::array<BakedLight, 4096> neutralBaked{};
+inline constexpr std::size_t packedBakedChunk = 1024;
+template <class Send>
+inline void writePackedBaked(const BakedStorage& packed, std::size_t first, std::size_t count, Send&& send) {
+    std::array<BakedLight, packedBakedChunk> scratch;
+    while (count) {
+        const std::size_t n = std::min(count, scratch.size());
+        const auto slice = std::span(scratch).first(n);
+        packed.read(first, slice);
+        send(first, std::span<const BakedLight>(slice));
+        first += n;
+        count -= n;
+    }
+}
 template <class Send>
 inline void writeBaked(const Scene& scene, std::size_t first, std::size_t count, Send&& send) {
-    if (first < scene.baked.size() && count) {
-        const auto n = std::min(count, scene.baked.size() - first);
-        send(first, std::span(scene.baked).subspan(first, n));
+    const std::size_t total = scene.bakedCount();
+    if (first < total && count) {
+        const std::size_t n = std::min(count, total - first);
+        if (!scene.packedBaked.empty())
+            writePackedBaked(scene.packedBaked, first, n, send);
+        else
+            send(first, std::span(scene.baked).subspan(first, n));
         first += n;
         count -= n;
     }
     if (count) {
         while (count) {
-            const auto n = std::min(count, neutralBaked.size());
+            const std::size_t n = std::min(count, neutralBaked.size());
             send(first, std::span(neutralBaked).first(n));
             first += n;
             count -= n;

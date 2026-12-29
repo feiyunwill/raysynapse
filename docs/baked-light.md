@@ -87,7 +87,24 @@ Compute the value from `i.position` to let the light spread along a street. Scal
 
 Rewrite `Scene::baked` for the vertices you list in `render::SceneEdit::vertices`, then call `Pipeline::edit`. Appended models bring their own values through `render::appendStatic`.
 
+### Keep the CPU copy compact
+
+After you finish adding geometry, call `scene.compactBaked()`. It returns true when the scene uses packed rows. It leaves the original vector in place if packing would not save space. Stop using old pointers and spans after a successful conversion. For example, a viewer can keep a large static floor compact and still change a row under a door.
+
+```cpp
+scene.compactBaked();
+if (vertex < scene.bakedCount()) {
+    auto light = scene.bakedAt(vertex);
+    light.lamps[0] = 0;
+    scene.setBaked(vertex, light);
+}
+```
+
+Send the same vertex edit to the pipeline as for a change to the vector. The accessors work in either layout. Call `scene.expandBaked()` before resizing, appending static geometry or using `scene.baked` directly again. Keep the scene for device recreation. Do not populate both stores.
+
 ## Cost
+
+Packed storage keeps one value for each uniform block of up to 4,096 vertices. Other blocks use eight bytes per row with all lamps open and twelve otherwise, plus the page table. An edit can expand one block. `scene.packedBaked.storageBytes()` reports the packed allocation sizes. Conversion temporarily holds both copies. Uploads read the same values through bounded scratch storage.
 
 On the CPU, `appendStatic` leaves a missing tail implicit. It fills a gap only when another mesh brings baked values. WebGPU uploads existing values directly and repeats a 48 KiB neutral block for gaps. The upload no longer builds a second full CPU array.
 
@@ -104,6 +121,8 @@ The stream takes 12 bytes per vertex. On Direct3D 12 a mesh collection with at l
 - **It works the same on Windows and in the browser.** There is no fallback to choose. Without the setting, the same scene draws with the full sky and unshadowed lamps, so check `Quality::bakedLight` before you judge a picture.
 
 ## When it fails
+
+An out-of-range row throws before a write. If allocation fails during conversion or a row change, the previous data remains available. Keep drawing that version and retry when there is space.
 
 - **`Scene::baked needs Quality::bakedLight`.** The scene has values and the pipeline would ignore them. Turn the setting on or clear the array.
 - **`Missing shader baked-...`.** Call `engine_stage_baked_light(game)` last, then rebuild and relink the player.
