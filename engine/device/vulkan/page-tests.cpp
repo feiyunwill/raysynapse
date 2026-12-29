@@ -137,8 +137,12 @@ void check(const gpu::Config& config, const fs::path& output, gpu::PageFilter fi
     scene.draws.push_back({3, 1, 0, 6, {-1, -1, 0}, {1, 1, 0}});
     scene.updateWorld();
     const auto grown = pipeline.edit({});
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
     if (!grown.grew)
         throw std::runtime_error("Appended caster did not grow instance storage");
+#else
+    (void)grown;
+#endif
     pipeline.draw(view, light, effects, casters);
     const auto afterGrow = pipeline.shadowStats();
     if (!afterGrow.updates || afterGrow.draws < 3 || afterGrow.fallbacks)

@@ -320,7 +320,11 @@ A large animated scene exposed repeated reads from host memory and duplicate all
 
 **Checkpoint.** On top of `80ad9180`, eight CPU tests passed. Linux software Vulkan passed 164 captures with validation enabled, including the shadow page growth case. On a Windows RTX 4090, all 246 targeted image pairs passed the existing limits across streaming, state, baked lighting, deformation, hidden geometry, temporal filtering, materials and ray shadows.
 
-**Decision.** Keep Vulkan experimental. Both backends finished a matched 421-frame application replay. The cost of submitting scene edits dropped substantially. The capture-free Vulkan median still trailed D3D12 and the startup working set exceeded the application limit. Check the remaining draw time and allocation peak separately, then repeat the comparison with the same camera and settings. The full image review remains open.
+**Integrated comparison.** The runtime in `239adacb` ran the [full comparison](#vulkan-native-integration-checks) with `--keep-going`. The first run failed two checks. The new page test expected D3D12 to report growth of a Vulkan instance buffer. Only Vulkan needs that assertion. Both still have to draw the added caster without fallback. Rebuilding both tests and rerunning `--only pages` passed all 14 pairs exactly. This brings the combined result to 44 of 45 checks. The remaining `--only upscale-air` discrepancy is unchanged at four pixels out of 3,537,408, with a peak of 3/255 against the 2/255 limit.
+
+The three separate ray profiles passed all 99 pairs. Studio passed 114 D3D12 and 64 hardware Chromium WebGPU pairs. The window, timing, particle and wide and narrow FSR controls passed. A consumer built against the relocated Release SDK drew the first triangle on the RTX 4090.
+
+**Decision.** Keep Vulkan experimental. Both backends finished a matched 421-frame application replay. Independent review found no new visible regression. The largest change from the previous Vulkan replay was 1/255. Scene submission was much faster, but capture-free frame times still trailed D3D12 and peak working set exceeded the application limit before the first frame. A separate trial staging large initial geometry uploads in 16 MiB blocks still exceeded that limit and was discarded. Measure CPU waits for each view and trace resident allocations during startup before changing buffering.
 
 ## Measure the walk without intermediate copies
 
