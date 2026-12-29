@@ -107,6 +107,22 @@ The [browser probe](../examples/skin-probe/README.md) used Chromium WebGPU on a 
 
 **Handle growth remains open.** Across 27 shutdowns the process handle count rose from 250 to 302. A separate minimal Windows program reproduced two additional handles per iteration by creating and releasing a D3D12 device and one direct queue on the same adapter. Device creation alone held steady. With and without validation, the extra handles referred to the same named section and mutex. The application cannot safely close handles owned by other components. Repeat this control on other systems before assigning the cause or claiming leak-free recovery.
 
+### One hour of streaming
+
+29 December 2026 · RTX 4090, D3D12 Release with the debug layer · [Run the recovery workload](../engine/device/d3d12/README.md#request-a-controlled-loss)
+
+The standalone streaming workload ran for 3,600.016 seconds on one device. All 83,299 cycles finished, covering 4,748,044 frames and 15 image checks. Each cycle exercised 18,579,456 bytes of mesh data and 8,389,120 bytes of edits. There were no reported graphics allocation failures. The watchdog took 13,449 process samples. Every one of the 1,391 recorded returns had exactly 22 live allocations using 25,296,896 bytes. Graphics allocations peaked at 33,685,504 bytes.
+
+| Counter | First steady period | Last steady period | Peak |
+|---|---:|---:|---:|
+| Private commit, MiB | 422.4 | 425.1 | 430.8 |
+| Working set, MiB | 143.9 | 137.0 | 176.6 |
+| Process handles | 390.6 | 389.4 | 398 |
+
+The periods average the first and last fifth of samples after discarding the initial tenth. Peaks use the Windows high water marks for memory and observed samples for handles. Private commit rose 2.7 MiB between periods. Live graphics totals showed no growth. A longer run would help distinguish cache changes and allocator retention from a slow process leak.
+
+Median, p95 and p99 asynchronous load waits were 0.711, 0.926 and 1.083 ms. The same percentiles for a complete 57-frame cycle were 42.52, 50.56 and 73.27 ms. In the slowest cycle (70,994), 1,905 ms elapsed. The watchdog also had a 2.13 s sampling gap at that time. The longest CPU submission there took 1.14 ms, the longest edit 3.31 ms and the load wait 0.67 ms. The remaining time is unattributed. Across the run no measured submission exceeded 12.80 ms. These measurements cover a small streaming scene on a shared machine. They do not establish gameplay pacing, GPU execution time or the handle cost of repeatedly creating queues.
+
 ## Share rigid meshes and skin data
 
 28 December 2026 · [Meshes](meshes.md#repeat-an-imported-assembly) · [Skinning](skinning.md#share-weights) · [Animation](skin-ranges.md)
