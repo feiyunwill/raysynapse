@@ -20,10 +20,12 @@ import {
   compareRgbaPictures,
   compareTemporalRgba,
   decodePng,
+  decodeReference64,
   encodePng,
   evaluateDlssPcResults,
   extractTimings,
   formatReportTxt,
+  formatSequenceLines,
   makeComparisonSheet,
   parseDlssPcArgs,
   prepareTempRuntime,
@@ -233,7 +235,7 @@ try {
 
   const invokeRun = async ({
     scene, labelPrefix, provider, modes, width, height, frames, otherFrames = 0,
-    captures, motion = 'moving', cutFrame = 0, resizeMid = null, reversedDepth = false,
+    captures, referenceFrames = [], motion = 'moving', cutFrame = 0, resizeMid = null, reversedDepth = false,
     hdrOff = false, checkAutomatic = false, checkOneSample = false, memorySoak = false,
     control = null, runtimeDir = null, allowLargeDxgi = false, runTag,
   }) => {
@@ -254,6 +256,7 @@ try {
       '--timeout', String(Math.min(180, Math.max(30, Math.floor(remainingMs() / 1000)))),
     ];
     if (otherFrames) args.push('--other-frames', String(otherFrames));
+    if (referenceFrames.length) args.push('--reference64', referenceFrames.join(','));
     if (cutFrame) args.push('--cut-frame', String(cutFrame));
     if (resizeMid) args.push('--resize-mid', resizeMid);
     if (reversedDepth) args.push('--reversed-depth');
@@ -304,7 +307,7 @@ try {
       }
       return { ...summary, frames: frameRows, timings, pictures: copiedPictures };
     });
-    return { ...runJson, entries };
+    return { ...runJson, entries, runOut };
   };
 
   // Helper to read decoded PNGs with cache.
@@ -364,7 +367,12 @@ try {
       hdrOff: Boolean(spec.hdrOff),
     };
 
-    const nativeRun = await invokeRun({ ...common, provider: 'native', checkOneSample: Boolean(spec.checkOneSample) });
+    const lastFrame = mode => otherFrames && mode !== 'quality' && spec.scene !== 'starter' ? otherFrames : frames;
+    const referenceFrames = [...new Set(sceneModes.flatMap(mode => [lastFrame(mode) - 1, lastFrame(mode)]))];
+    const nativeRun = await invokeRun({
+      ...common, provider: 'native', frames: Math.max(frames, ...referenceFrames),
+      checkOneSample: Boolean(spec.checkOneSample), referenceFrames,
+    });
     const fsrRun = await invokeRun({ ...common, provider: 'fsr' });
     const dlssRun = await invokeRun({ ...common, provider: 'dlss', checkAutomatic: Boolean(spec.checkAutomatic) });
 
@@ -384,26 +392,37 @@ try {
     });
 
     pictureMetrics[spec.id] = {};
+    const fixed = new Map();
+    const reference64 = frame => {
+      if (!fixed.has(frame)) {
+        const bytes = readFileSync(join(nativeRun.runOut, `reference64-${frame}.rgba16`));
+        fixed.set(frame, decodeReference64(bytes, options.width, options.height));
+      }
+      return fixed.get(frame);
+    };
     for (const mode of sceneModes) {
-      const fCurr = (otherFrames && mode !== 'quality' && spec.scene !== 'starter') ? otherFrames : frames;
+      const fCurr = lastFrame(mode);
       const fPrev = Math.max(1, fCurr - 1);
       const refCurr = loadPng(frameFile(spec.id, 'native-4x', fCurr));
       const fsrCurr = loadPng(frameFile(spec.id, `fsr-${mode}`, fCurr));
       const dlssCurr = loadPng(frameFile(spec.id, `dlss-${mode}`, fCurr));
       if (refCurr && fsrCurr && dlssCurr) {
-        const dlssCmp = compareRgbaPictures(dlssCurr, refCurr);
-        const fsrCmp = compareRgbaPictures(fsrCurr, refCurr);
         const refPrev = loadPng(frameFile(spec.id, 'native-4x', fPrev));
         const fsrPrev = loadPng(frameFile(spec.id, `fsr-${mode}`, fPrev));
         const dlssPrev = loadPng(frameFile(spec.id, `dlss-${mode}`, fPrev));
-        if (fPrev !== fCurr && refPrev && fsrPrev && dlssPrev) {
-          dlssCmp.temporalRmsCode = compareTemporalRgba(dlssPrev, dlssCurr, refPrev, refCurr);
-          fsrCmp.temporalRmsCode = compareTemporalRgba(fsrPrev, fsrCurr, refPrev, refCurr);
-        }
+        const measure = (prev, curr, before, now) => {
+          const metric = compareRgbaPictures(curr, now);
+          if (prev && before && fPrev !== fCurr)
+            metric.temporalRmsCode = compareTemporalRgba(prev, curr, before, now);
+          return metric;
+        };
+        const meanPrev = reference64(fPrev), meanCurr = reference64(fCurr);
         pictureMetrics[spec.id][mode] = {
           frame: fCurr,
-          dlssVsNative4x: dlssCmp,
-          fsrVsNative4x: fsrCmp,
+          dlssVsNative4x: measure(dlssPrev, dlssCurr, refPrev, refCurr),
+          fsrVsNative4x: measure(fsrPrev, fsrCurr, refPrev, refCurr),
+          dlssVsFixed64: measure(dlssPrev, dlssCurr, meanPrev, meanCurr),
+          fsrVsFixed64: measure(fsrPrev, fsrCurr, meanPrev, meanCurr),
           dlssVsFsr: compareRgbaPictures(dlssCurr, fsrCurr),
         };
         if ((mode === 'quality' || (spec.id === 'starter-moving' && mode === 'performance')) && sheetRows.length < 10) {
@@ -561,6 +580,7 @@ try {
   const elapsedSeconds = Number(((performance.now() - postBuildBegan) / 1000).toFixed(2));
   const reportText = formatReportTxt({ verdict, elapsedSeconds, sheetFile });
   writeFileSync(join(outDir, 'report.txt'), reportText);
+  writeFileSync(join(outDir, 'sequences.txt'), formatSequenceLines(verdict).join('\n') + '\n');
   writeFileSync(join(outDir, 'times.json'), JSON.stringify(verdict.times, null, 2) + '\n');
   writeFileSync(join(outDir, 'memory.json'), JSON.stringify(verdict.memory, null, 2) + '\n');
   writeFileSync(join(outDir, 'metrics.json'), JSON.stringify(pictureMetrics, null, 2) + '\n');
@@ -583,6 +603,7 @@ try {
     elapsedSeconds,
     comparisonSheet: sheetFile,
     controls: verdict.controlResults,
+    referencePolicy: verdict.referencePolicy,
     sequenceChecks: verdict.sequenceChecks,
     sdk: {
       offlineInterfacesUsed: Boolean(discovered.interfaceDir),

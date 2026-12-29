@@ -96,9 +96,14 @@ class WindowCapture final : public engine::gpu::LastPass {
         }
     }
 
-    // Waits for the submitted copy, writes a lossless PNG, releases readback
-    // storage immediately, and returns tight RGBA8 pixels for host checks.
     std::vector<std::uint8_t> save(const std::filesystem::path& path) {
+        auto rgba = readPixels();
+        writePng(path, layout.Footprint.Width, layout.Footprint.Height, rgba);
+        return rgba;
+    }
+
+    // Wait for the submitted copy and release the readback buffer immediately.
+    std::vector<std::uint8_t> readPixels() {
         struct Reset {
             WindowCapture& self;
             ~Reset() {
@@ -170,7 +175,6 @@ class WindowCapture final : public engine::gpu::LastPass {
                 std::memcpy(dst, row, static_cast<std::size_t>(w) * 4);
             }
         }
-        writePng(path, w, h, rgba);
         return rgba;
     }
 

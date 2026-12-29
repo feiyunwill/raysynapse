@@ -199,7 +199,7 @@ The GeForce RTX 4090 run used driver 616.92, Streamline 2.14.16.0 and DLSS 310.9
 
 At 1080p only still Quality and moving Ultra Performance met all three image limits. Ten of twelve comparisons missed at least one. Moving Quality on frame 40 had RMS error 1.284 against 0.928 for FSR, worst 1% error 11.631 against 8.911 and temporal error 1.451 against 1.056. Wrong jitter, motion scale and depth direction all failed the image check. The unmodified inputs also failed, so these controls cannot establish the cause.
 
-All 500 consecutive DLSS frames used 180,158,464 tracked bytes. The debug layer reported no messages. All 14 processes using DLSS timed out at shutdown. Missing and rejected runtime files both selected built-in FSR with the expected reason.
+All 500 consecutive DLSS frames used 180,158,464 tracked bytes. The debug layer reported no messages. All 14 processes using DLSS in the [restricted test shell](#shutdown-and-retained-memory) timed out at shutdown. Missing and rejected runtime files both selected built-in FSR with the expected reason.
 
 Median GPU frame times include the full frame with the debug layer enabled. The upscalers used Quality. The 1440p FSR run began just after a busy GPU handoff, so treat that comparison as provisional.
 
@@ -212,9 +212,13 @@ Median GPU frame times include the full frame with the debug layer enabled. The 
 
 The same card drew frames 11–12 and 39–40 at 1080p. Of all 16 sign combinations for the two jitter and two motion components, the original signs gave the lowest combined error. Delaying motion or depth, or marking motion as jittered, made the results worse. Disabling the bias mask or mip bias gave identical pictures. Automatic exposure improved Quality RMS from 1.284 to 1.265 on frame 40. Keeping the caller's exposure with preset F gave 0.998.
 
-The current native frame matched better than either neighbor. Sampling native at quarter-pixel steps in both axes gave the best match for K at x = −0.25 and for F at zero. Filtering the reference also softens edges, so this does not establish a uniform camera shift. F gave the lowest combined error from Native through Performance. Ultra Performance kept L. The pinned interface marks F deprecated. Recheck the selection when changing runtime.
+On starter frame 12 the R8 bias mask was empty. Setting the material shader’s mip bias from −1.585 to zero left every byte of the DLSS input colour unchanged. A second test added moving glass and a sphere with a different colour at each mip level. The mask then had 71,044 nonzero pixels. Removing `kBufferTypeBiasCurrentColorHint` reduced the resource count at `slEvaluateFeature` from six to five. The output stayed identical, so this test establishes delivery of the hint only. Zeroing mip bias changed 40,322 bytes of input colour and changed the output. Mip bias affects texture sampling before DLSS runs.
 
-The extra reference averages 64 jittered native 4× pictures in display values at a fixed time with temporal feedback disabled. Both DLSS presets beat FSR against that reference on frames 12 and 40. The existing native 4× test still decides acceptance. The moving Quality result on frame 40 still misses it.
+The current native frame matched better than either neighbor. Sampling native at quarter-pixel steps in both axes gave the best match for K at x = −0.25 and for F at zero. Filtering the reference also softens edges, so this does not establish a uniform camera shift. The initial comparison favored F from Native through Performance and L for Ultra Performance. The pinned interface deprecates F. DLSS Super Resolution and DLAA now use NVIDIA’s defaults in every mode.
+
+After the first run failed, we added a second reference because four samples can misjudge the position of a moving edge. It averages 64 jittered native 4× pictures in display values at a fixed time with temporal feedback disabled. Both DLSS presets beat FSR on overall RMS against that reference on frames 12 and 40. Each reference has the same three comparisons against FSR. Native 4× still decides acceptance. Moving Quality on frame 40 still misses it.
+
+A third full run used NVIDIA’s default presets from an ordinary desktop process at 1920 × 1080. DLSS met the native 4× comparison in 2 of 12 sequences: the still scene and moving Ultra Performance. It met the fixed-time comparison in 9 of 12. DLAA missed on the worst 1% of pixels, and the target feed and particles missed on the change between frames. The debug layer reported no messages and every DLSS process closed. Median GPU frame time was 1.062 ms for native 4×, 0.651 ms for FSR Quality and 0.865 ms for DLSS Quality at 1440p. At 4K it was 2.493, 1.270 and 1.636 ms. Off again kept 7,471,104 bytes more than native against the 1 MiB allowance. The overall result remains a failure.
 
 | Reference and frame | FSR Quality RMS | DLSS K RMS | DLSS F RMS |
 |---|---:|---:|---:|
@@ -225,7 +229,7 @@ The extra reference averages 64 jittered native 4× pictures in display values a
 
 ### Shutdown and retained memory
 
-A standalone D3D12 application without the renderer submitted one DLSS evaluation, waited for the GPU fence and freed its viewport. It called `slShutdown` on the initialization thread and remained blocked at the two-second limit and the 52-second process deadline. A sample from the renderer showed a wait in NVIDIA telemetry 19.8.1.0 via NGX. The renderer also timed out after the final fence completed, all viewports were released and the live window responded on its own thread. The two-second exit requirement remains open.
+In a process with a restricted Windows token, `slShutdown` can wait indefinitely in `UninitializeTelemetry` while NVIDIA telemetry 19.8.1.0 retries a named pipe after access is denied. Under the same user’s ordinary desktop token, the same standalone D3D12 program, driver and runtime closed cleanly in 20 of 20 runs with `slShutdown` taking 31–47 ms. The renderer’s own check host then closed cleanly in 20 of 20 fresh processes. Each took 166–276 ms from the close request to process exit.
 
 With preset F, Off used 258,605,056 bytes against 249,036,800 native. The signed runtime retained exactly the difference through its allocation callbacks. One upload buffer used 9,437,184 bytes. A 1,024-byte upload buffer and a 1,024-byte default-heap buffer with unordered access each occupied 65,536 bytes. The runtime released all three inside `slShutdown` before the stall. The application cannot reclaim them on a view edit.
 

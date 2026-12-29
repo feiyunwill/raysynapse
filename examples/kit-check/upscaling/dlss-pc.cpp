@@ -58,6 +58,7 @@ namespace fs = std::filesystem;
 using Microsoft::WRL::ComPtr;
 
 constexpr std::uint64_t memoryLimit = 1024ull * 1024ull * 1024ull;
+constexpr unsigned referenceSamples = 64;
 
 void require(bool ok, const std::string& message) {
     if (!ok)
@@ -505,6 +506,7 @@ struct Options {
     unsigned frames = 40;
     unsigned otherFrames = 0;
     std::vector<unsigned> captures{8, 39, 40};
+    std::vector<unsigned> referenceFrames;
     std::string motion = "moving";
     unsigned cutFrame = 0;
     fs::path runtimeDir;
@@ -557,10 +559,11 @@ Options parseArgs(int argc, wchar_t** argv) {
         } else if (arg == "--frames") o.frames = static_cast<unsigned>(std::stoul(next("--frames")));
         else if (arg == "--other-frames") o.otherFrames = static_cast<unsigned>(std::stoul(next("--other-frames")));
         else if (arg == "--cut-frame") o.cutFrame = static_cast<unsigned>(std::stoul(next("--cut-frame")));
-        else if (arg == "--captures") {
-            o.captures.clear();
-            for (const auto& item : splitCsv(next("--captures")))
-                o.captures.push_back(static_cast<unsigned>(std::stoul(item)));
+        else if (arg == "--captures" || arg == "--reference64") {
+            auto& frames = arg == "--captures" ? o.captures : o.referenceFrames;
+            frames.clear();
+            for (const auto& item : splitCsv(next(arg.c_str())))
+                frames.push_back(static_cast<unsigned>(std::stoul(item)));
         } else if (arg == "--runtime") {
             require(i + 1 < argc, "Missing value for --runtime");
             o.runtimeDir = fs::absolute(argv[++i]);
@@ -575,6 +578,9 @@ Options parseArgs(int argc, wchar_t** argv) {
     require(o.motion == "moving" || o.motion == "still" || o.motion == "cut", "Invalid --motion");
     require(o.width >= 64 && o.width <= 3840 && o.height >= 64 && o.height <= 2160, "Invalid output size");
     require(o.frames >= 1 && o.frames <= 1000, "Invalid --frames (must be 1..1000)");
+    for (unsigned frame : o.referenceFrames)
+        require(o.provider == "native" && frame >= 1 && frame <= o.frames,
+                "--reference64 requires native frame numbers within the sequence");
     if (o.resizeMidWidth || o.resizeMidHeight) {
         require(o.resizeMidWidth >= 64 && o.resizeMidWidth <= 3840 &&
                 o.resizeMidHeight >= 64 && o.resizeMidHeight <= 2160 &&
@@ -611,7 +617,7 @@ struct DrawnFrame {
 DrawnFrame drawOne(gpu::Pipeline& pipeline, host::World& world, const EffectScene* effect,
                    const Options& opt, unsigned frameNumber, unsigned width, unsigned height,
                    bool cut, std::uint32_t shot, upscale_host::WindowCapture& capture,
-                   bool armCapture, bool synchronize, bool trackTarget) {
+                   bool armCapture, bool synchronize, bool trackTarget, bool fixedTime = false) {
     float turn = .55f;
     float timeSeconds = static_cast<float>(frameNumber) / 60.f;
     if (effect != nullptr) {
@@ -643,9 +649,19 @@ DrawnFrame drawOne(gpu::Pipeline& pipeline, host::World& world, const EffectScen
     effects.extent = 12.f;
     effects.environmentScale = .6f;
     effects.packedMotion = true;
+    if (fixedTime) {
+        // The HUD scene also draws its target inside the frame callback.
+        view.period = referenceSamples;
+        effects.feedback = 0;
+    }
     if (effect && effect->frame) {
         EffectFrame now{frameNumber, view, light, effects, pipeline, world};
         effect->frame(now);
+    }
+    if (fixedTime) {
+        // Only the first sample starts a new shot, even on a scripted cut.
+        view.cut = cut;
+        effects.exposure.seconds = 0;
     }
     effects.lastPass = &capture;
     if (armCapture)
@@ -670,6 +686,33 @@ DrawnFrame drawOne(gpu::Pipeline& pipeline, host::World& world, const EffectScen
     out.compilations = DeviceObserve::programs.load() - progBefore;
     out.rootSignatures = DeviceObserve::roots.load() - rootBefore;
     return out;
+}
+
+// Run after profiling. Hold the scene and camera at the requested time while
+// the native rasterizer advances through one full jitter period.
+void saveReference(gpu::Pipeline& pipeline, host::World& world, const EffectScene* effect,
+                   upscale_host::WindowCapture& capture, const Options& opt, unsigned frame) {
+    const unsigned cutAt = opt.cutFrame ? opt.cutFrame : (std::max)(2u, opt.frames / 2u);
+    const unsigned shot = opt.motion == "cut" && frame >= cutAt ? 2u : 1u;
+    std::vector<std::uint16_t> sums(static_cast<std::size_t>(opt.width) * opt.height * 4);
+    pipeline.reset();
+    for (unsigned sample = 0; sample < referenceSamples; ++sample) {
+        const auto drawn = drawOne(pipeline, world, effect, opt, frame, opt.width, opt.height,
+                                   sample == 0, shot, capture, true, true, opt.scene == "hud-feed", true);
+        require(drawn.draws.views == 1 && !drawn.state.preparing && !drawn.state.heldLastPicture &&
+                    drawn.state.active == gpu::UpscaleActive::off && pipeline.rasterProfile().sceneSamples == 4 &&
+                    (!drawn.hasTargetState || (!drawn.targetState.preparing && !drawn.targetState.heldLastPicture)),
+                "Expected a new native 4x picture for every reference sample");
+        const auto pixels = capture.readPixels();
+        require(pixels.size() == sums.size(), "Unexpected reference size");
+        upscale_host::requireNonBlankPicture(pixels, "fixed-time reference");
+        for (std::size_t i = 0; i < pixels.size(); ++i)
+            sums[i] += pixels[i];
+    }
+    // Keep exact display-code sums. Rounding the mean to PNG bytes changes small errors.
+    static_assert(std::endian::native == std::endian::little);
+    writeFile(opt.outDir / ("reference64-" + std::to_string(frame) + ".rgba16"),
+              {reinterpret_cast<const char*>(sums.data()), sums.size() * sizeof(sums[0])});
 }
 
 std::string runMode(gpu::Pipeline& pipeline, host::World& world, const EffectScene* effect,
@@ -982,6 +1025,9 @@ int wmain(int argc, wchar_t** argv) try {
             runSummaries.push_back(runMode(pipeline, world, effect, window, capture, opt, label, opt.frames,
                                            opt.captures, false, gpu::UpscaleActive::off, false,
                                            validationMessages, validationMutex, validationCount));
+            if (!oneSampleStock)
+                for (unsigned frame : opt.referenceFrames)
+                    saveReference(pipeline, world, effect, capture, opt, frame);
         } else {
             const gpu::UpscaleActive expected = tech == gpu::UpscaleTechnique::dlss
                 ? gpu::UpscaleActive::dlss : gpu::UpscaleActive::fsr31;

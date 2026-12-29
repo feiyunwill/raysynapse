@@ -24,11 +24,13 @@ import {
   compareSequenceQuality,
   compareTemporalRgba,
   decodePng,
+  decodeReference64,
   discoverNvidiaSdk,
   encodePng,
   evaluateDlssPcResults,
   extractTimings,
   formatReportTxt,
+  formatSequenceLines,
   makeComparisonSheet,
   makeSideBySide,
   parseDlssPcArgs,
@@ -485,6 +487,8 @@ function buildSyntheticPassingInput() {
         frame: spec.frames,
         dlssVsNative4x: { rmsCode: 1.8, worst1PctRmsCode: 5.2, temporalRmsCode: 0.9 },
         fsrVsNative4x: { rmsCode: 2.6, worst1PctRmsCode: 7.4, temporalRmsCode: 1.5 },
+        dlssVsFixed64: { rmsCode: 1.1, worst1PctRmsCode: 4, temporalRmsCode: 0.8 },
+        fsrVsFixed64: { rmsCode: 1.2, worst1PctRmsCode: 5, temporalRmsCode: 1 },
       };
     }
   }
@@ -551,6 +555,44 @@ function buildSyntheticPassingInput() {
   };
 }
 
+test('fixed-time reference keeps fractional display values for both spatial and temporal error', () => {
+  const bytes = Buffer.alloc(8);
+  for (let i = 0; i < 3; ++i) bytes.writeUInt16LE(65, i * 2);
+  bytes.writeUInt16LE(255 * 64, 6);
+  const mean = decodeReference64(bytes, 1, 1);
+  const one = { width: 1, height: 1, data: Buffer.from([1, 1, 1, 255]) };
+  assert.equal(mean.data[0], 1 + 1 / 64);
+  assert.equal(compareRgbaPictures(one, mean).rmsCode, 0.016);
+  assert.equal(compareTemporalRgba(one, one, one, mean), 0.016);
+  assert.throws(() => decodeReference64(bytes, 2, 1), /reference size/);
+  bytes.writeUInt16LE(255 * 64 + 1);
+  assert.throws(() => decodeReference64(bytes, 1, 1), /reference sum/);
+});
+
+test('both references cover every sequence and only native 4x decides image quality', () => {
+  const input = buildSyntheticPassingInput();
+  const metrics = input.pictureMetrics.particles.quality;
+  metrics.dlssVsFixed64.temporalRmsCode = 2;
+  const result = evaluateDlssPcResults(input);
+  assert.equal(result.ok, true, result.summaryLine);
+  const text = formatReportTxt({ verdict: result });
+  assert.match(text, /first run failed 10 of 12/);
+  assert.match(text, /particles\/quality .*native 4x PASS .*fixed 64 FAIL/);
+  const rows = formatSequenceLines(result).slice(2);
+  assert.equal(rows.length, PROOF_SCENES.flatMap(s => s.modes).length);
+  for (const row of rows) assert.match(row, /native 4x PASS .*fixed 64 (PASS|FAIL)/);
+  metrics.dlssVsFixed64.temporalRmsCode = 1;
+  metrics.dlssVsNative4x.rmsCode = 3;
+  const miss = evaluateDlssPcResults(input);
+  assert.equal(miss.ok, false);
+  assert.match(formatReportTxt({ verdict: miss }), /particles\/quality .*native 4x FAIL .*fixed 64 PASS/);
+  const many = { ...miss, sequenceChecks: Array(100).fill(miss.sequenceChecks[0]) };
+  assert.equal(formatSequenceLines(many).length, 102);
+  const short = formatReportTxt({ verdict: many });
+  assert.match(short, /sequences.txt for all 100/);
+  assert.ok(short.trimEnd().split('\n').length <= MAX_REPORT_LINES);
+});
+
 test('evaluateDlssPcResults gates image quality, GPU timings, hud-feed target, controls, fallbacks, 500-frame soak, 1440p/4K, and report.txt <= 60 lines', () => {
   const clean = evaluateDlssPcResults(buildSyntheticPassingInput());
   assert.equal(clean.ok, true, clean.summaryLine);
@@ -576,6 +618,7 @@ test('evaluateDlssPcResults gates image quality, GPU timings, hud-feed target, c
     ['missing negative control', x => { x.controls[0].dlssVsNative4x = null; }, /control wrong-jitter-sign: missing image comparison/],
     ['incomplete control', x => { delete x.controls[0].dlssVsNative4x.temporalRmsCode; }, /control wrong-jitter-sign: missing image comparison/],
     ['missing temporal reference', x => { delete x.pictureMetrics.particles.quality.fsrVsNative4x.temporalRmsCode; }, /particles\/quality: missing image comparison/],
+    ['missing fixed reference', x => { delete x.pictureMetrics.particles.quality.fsrVsFixed64; }, /particles\/quality fixed 64: missing image comparison/],
     ['debug message', x => { x.scenes[0].runs[2].debugMessages = 2; }, /D3D12 debug layer/],
     ['DLSS worse RMS than FSR', x => { x.pictureMetrics['starter-moving'].quality.dlssVsNative4x.rmsCode = 4.9; }, /starter-moving\/quality: DLSS rms 4\.9 > FSR 2\.6/],
     ['DLSS worse edge-1% than FSR', x => { x.pictureMetrics['blended-glass'].quality.dlssVsNative4x.worst1PctRmsCode = 9.9; }, /blended-glass\/quality: DLSS edge-1%/],
@@ -637,6 +680,9 @@ test('dlss-pc.cpp, window-capture.hpp, upscale-fallbacks.hpp and effects-blend.h
   assert.match(dlssCpp, /class ControlHook[\s\S]*wrongJitterSign[\s\S]*wrongMotionScale[\s\S]*wrongDepthDirection/);
   assert.match(dlssCpp, /pipeline\.upscaleState\(0\)/);
   assert.match(dlssCpp, /profiler\.json\(\)/);
+  assert.match(dlssCpp, /referenceSamples = 64;[\s\S]*view\.period = referenceSamples;[\s\S]*effects\.feedback = 0;/);
+  const sr = readFileSync(join(root, 'engine/device/d3d12/upscale/upscale.cpp'), 'utf8');
+  assert.doesNotMatch(sr, /sl::DLSSPreset::/);
   assert.match(dlssCpp, /dlss-back/);
   assert.match(dlssCpp, /\.reversedDepth = opt\.reversedDepth/);
   assert.match(dlssCmake, /engine_stage_upscaling\(game\)/);

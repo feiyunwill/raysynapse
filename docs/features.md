@@ -25,7 +25,7 @@ F5 restores Auto on Windows. Use the quality menu in the browser. All three use 
 | Technique | Windows D3D12 | Browser WebGPU | What draws elsewhere |
 |---|---|---|---|
 | Built-in FSR 3.1.6 | Yes, except the [listed combinations](upscaling.md#limits) | Yes, except the same combinations; narrow storage when enabled, wide otherwise | Existing temporal reconstruction, then history-free enlargement or the last completed picture |
-| DLSS | Experimental with a game-supplied signed runtime, up to four views. [Image quality and shutdown failed](engineering/upscaling.md#windows-dlss) | Unavailable | AMD runtime if available, then built-in FSR, existing temporal reconstruction or history-free enlargement |
+| DLSS | Experimental with a game-supplied signed runtime, up to four views. [Image quality missed the native comparison](engineering/upscaling.md#windows-dlss) | Unavailable | AMD runtime if available, then built-in FSR, existing temporal reconstruction or history-free enlargement |
 | AMD runtime FSR 3.1 | Experimental; optional game-supplied signed runtime; exact queried provider; **not drawn or measured on a graphics card yet** | Unavailable | Built-in FSR, existing temporal reconstruction or history-free enlargement |
 | AMD runtime FSR 4 | Experimental; optional queried provider; **not tried on a card that runs it** | Unavailable | Built-in FSR, existing temporal reconstruction or history-free enlargement |
 | Existing temporal reconstruction | Yes | Yes | Spatial enlargement where compatible, or the last completed picture |

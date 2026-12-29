@@ -719,13 +719,25 @@ export function extractTimings(traceJson, framesJson, profileJson = null, provid
   };
 }
 
+// The host adds 64 RGBA8 pictures in little-endian uint16 channels.
+export function decodeReference64(bytes, width, height) {
+  assert.equal(bytes.length, width * height * 8, 'wrong fixed-time reference size');
+  const data = new Float32Array(width * height * 4);
+  for (let i = 0; i < data.length; ++i) {
+    const sum = bytes.readUInt16LE(i * 2);
+    if (sum > 64 * 255) throw Error('invalid fixed-time reference sum');
+    data[i] = sum / 64;
+  }
+  return { width, height, data };
+}
+
 export function compareRgbaPictures(candidate, reference) {
   assert.equal(candidate.width, reference.width, 'comparison picture widths must match');
   assert.equal(candidate.height, reference.height, 'comparison picture heights must match');
   assert.equal(candidate.data.length, reference.data.length, 'comparison picture sizes must match');
   const pixels = candidate.width * candidate.height;
   let sumSq = 0, sumAbs = 0, maxDiff = 0;
-  // Histogram of squared RGB error per pixel (max = 3 * 255^2 = 195075) for exact O(N) worst-1% RMS.
+  // Keep fractional errors when comparing with the fixed-time mean.
   const pixelErrors = new Float32Array(pixels);
   for (let p = 0, i = 0; p < pixels; ++p, i += 4) {
     const dr = Math.abs(candidate.data[i] - reference.data[i]);
@@ -1157,26 +1169,26 @@ export function evaluateDlssPcResults({
       }
     }
 
-    // Enforce image-quality gate: DLSS must be at least as close to native as built-in FSR.
-    if (!scene.fallback) {
-      for (const mode of sceneModes) {
-        const m = pictureMetrics[scene.name]?.[mode];
-        const label = `${scene.name}/${mode}`;
-        const cmp = completePair(m?.dlssVsNative4x, m?.fsrVsNative4x)
-          ? compareSequenceQuality(m.dlssVsNative4x, m.fsrVsNative4x, label)
+    // Both measurements are required. Only native 4x decides image quality.
+    for (const mode of sceneModes) {
+      const m = pictureMetrics[scene.name]?.[mode];
+      const sequence = `${scene.name}/${mode}`;
+      const check = (dlss, fsr, label) => {
+        const measured = completePair(dlss, fsr);
+        const result = measured ? compareSequenceQuality(dlss, fsr, label)
           : { ok: false, failures: [`${label}: missing image comparison metric`] };
-        sequenceChecks.push({
-          sequence: `${scene.name}/${mode}`,
-          ok: cmp.ok,
-          dlssRms: m?.dlssVsNative4x?.rmsCode ?? null,
-          fsrRms: m?.fsrVsNative4x?.rmsCode ?? null,
-          dlssEdge: m?.dlssVsNative4x?.worst1PctRmsCode ?? null,
-          fsrEdge: m?.fsrVsNative4x?.worst1PctRmsCode ?? null,
-          dlssTemporal: m?.dlssVsNative4x?.temporalRmsCode ?? null,
-          fsrTemporal: m?.fsrVsNative4x?.temporalRmsCode ?? null,
-        });
-        if (!cmp.ok) reasons.push(...cmp.failures);
-      }
+        return {
+          ...result, measured,
+          dlssRms: dlss?.rmsCode ?? null, fsrRms: fsr?.rmsCode ?? null,
+          dlssEdge: dlss?.worst1PctRmsCode ?? null, fsrEdge: fsr?.worst1PctRmsCode ?? null,
+          dlssTemporal: dlss?.temporalRmsCode ?? null, fsrTemporal: fsr?.temporalRmsCode ?? null,
+        };
+      };
+      const native = check(m?.dlssVsNative4x, m?.fsrVsNative4x, sequence);
+      const fixed64 = check(m?.dlssVsFixed64, m?.fsrVsFixed64, `${sequence} fixed 64`);
+      sequenceChecks.push({ sequence, frame: m?.frame, fallback: scene.fallback, ...native, fixed64 });
+      if (!scene.fallback || !native.measured) reasons.push(...native.failures);
+      if (!fixed64.measured) reasons.push(...fixed64.failures);
     }
 
     // Check automatic, Off, and recovery back to DLSS.
@@ -1336,12 +1348,26 @@ export function evaluateDlssPcResults({
     peakBytes,
     peakUsed: hasUsed ? peakUsed : null,
     memoryDelta500Bytes,
+    referencePolicy: 'Native 4x decides. The first run failed 10 of 12 comparisons (moving Quality frame 40 RMS 1.284 vs FSR 0.928). ' +
+      'After that failure we added a fixed-time mean of 64 jittered native pictures because four samples can misjudge subpixel edges.',
     sequenceChecks,
     controlResults,
     times,
     memory,
     provenance: { adapter, driverVersion, streamlineVersion, dlssVersion },
   };
+}
+
+export function formatSequenceLines(verdict) {
+  const score = row => row.measured
+    ? `${row.ok ? 'PASS' : 'FAIL'} ${row.dlssRms}/${row.fsrRms} ${row.dlssEdge}/${row.fsrEdge} ${row.dlssTemporal}/${row.fsrTemporal}`
+    : 'MISSING';
+  return [
+    verdict.referencePolicy,
+    'DLSS/FSR errors in order of RMS, worst 1%, temporal. Each must be <= FSR. Fallback rows are informational.',
+    ...verdict.sequenceChecks.map(row =>
+      `${row.sequence} f${row.frame ?? '?'}${row.fallback ? ` (fallback ${row.fallback})` : ''} | native 4x ${score(row)} | fixed 64 ${score(row.fixed64)}`),
+  ];
 }
 
 // Formats report.txt strictly <= 60 lines: PASS or FAIL on line 1, then key numbers.
@@ -1371,18 +1397,12 @@ export function formatReportTxt({ verdict, elapsedSeconds = null, sheetFile = 'c
   }
 
   if (verdict.sequenceChecks?.length) {
-    lines.push('Sequence image error vs native 4x (DLSS <= FSR):');
-    const failing = verdict.sequenceChecks.filter(s => !s.ok);
-    const passing = verdict.sequenceChecks.filter(s => s.ok);
+    const sequences = formatSequenceLines(verdict);
     const reservedTail = (verdict.ok ? 0 : Math.min(8, verdict.reasons.length) + 1) + 2;
     const room = Math.max(1, MAX_REPORT_LINES - lines.length - reservedTail);
-    const shown = [...failing, ...passing].slice(0, room);
-    for (const s of shown) {
-      lines.push(`  ${s.sequence}: ${s.ok ? 'OK' : 'WORSE'} rms(dlss=${fmt(s.dlssRms)},fsr=${fmt(s.fsrRms)}) edge(${fmt(s.dlssEdge)}/${fmt(s.fsrEdge)}) temp(${fmt(s.dlssTemporal)}/${fmt(s.fsrTemporal)})`);
-    }
-    if (verdict.sequenceChecks.length > shown.length) {
-      lines.push(`  ... +${verdict.sequenceChecks.length - shown.length} more passing sequence(s) in metrics.json`);
-    }
+    lines.push(...sequences.slice(0, room));
+    if (sequences.length > room)
+      lines.push(`  See sequences.txt for all ${verdict.sequenceChecks.length} comparisons.`);
   }
 
   if (!verdict.ok && verdict.reasons.length) {
@@ -1391,7 +1411,7 @@ export function formatReportTxt({ verdict, elapsedSeconds = null, sheetFile = 'c
     for (const r of verdict.reasons.slice(0, remaining)) lines.push(`  - ${r}`);
   }
 
-  lines.push(`Files: ${sheetFile}, report.json, times.json, memory.json, metrics.json`);
+  lines.push(`Files: ${sheetFile}, sequences.txt, report.json, times.json, memory.json, metrics.json`);
   const clamped = lines.slice(0, MAX_REPORT_LINES);
   return clamped.join('\n') + '\n';
 }

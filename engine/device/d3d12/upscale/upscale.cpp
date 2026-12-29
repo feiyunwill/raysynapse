@@ -81,16 +81,7 @@ bool makeOptions(sl::DLSSOptions& options, UINT width, UINT height, Quality qual
     options.outputHeight = height;
     options.colorBuffersHDR = sl::eTrue;
     options.useAutoExposure = normalized ? sl::eFalse : sl::eTrue;
-    if (normalized) {
-        // The moving-camera comparison favored F through Performance and L
-        // at the lowest input resolution. F is deprecated in Streamline 2.14.
-        // Recheck the presets when changing the pinned interface or runtime.
-        options.dlaaPreset = sl::DLSSPreset::ePresetF;
-        options.qualityPreset = sl::DLSSPreset::ePresetF;
-        options.balancedPreset = sl::DLSSPreset::ePresetF;
-        options.performancePreset = sl::DLSSPreset::ePresetF;
-        options.ultraPerformancePreset = sl::DLSSPreset::ePresetL;
-    }
+    // Let the DLSS runtime choose the preset for each mode.
     return true;
 }
 
