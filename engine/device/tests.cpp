@@ -425,6 +425,33 @@ void mirroredViews() {
     require(trace.mirror.w == 0, "Zero strength disables a previously requested mirror");
 }
 
+void probeHitPrefix() {
+    using namespace probeMath;
+    constexpr unsigned centre = 512u | (512u << 10) | (512u << 20);
+    constexpr unsigned layout = 1u << 31;
+    const auto pose = layout | fieldPartialSweep | centre;
+    require(!fieldReplayPhase(0, layout | centre, 31), "An older snapshot contains a shape, not a phase count");
+    require(fieldReplayPhase(8, layout | centre, 0), "A mature sweep can reuse all directions");
+    for (unsigned reset = 1; reset <= 8; ++reset) {
+        unsigned previous = 0, prefix = ~0u;
+        for (unsigned attempt = 0; attempt < 5; ++attempt) {
+            const unsigned length = attempt < 4 ? reset : 8;
+            for (unsigned age = 0; age < length; ++age) {
+                prefix = fieldHitPrefix(previous, prefix, pose, age);
+                require(fieldReplayPhase(age, pose, prefix) == (attempt && age < reset),
+                        "Only previously completed directions can reuse a hit across a rounded step");
+                previous = pose;
+            }
+        }
+        for (const auto shift : {1u, 1u << 10, 1u << 20}) {
+            const auto next = pose + shift;
+            const auto fresh = fieldHitPrefix(pose, prefix, next, 0);
+            require(fresh == 1 && !fieldReplayPhase(0, next, fresh), "A real step discards every previous hit");
+        }
+        require(fieldHitPrefix(layout | centre, ~0u, pose, 0) == 1, "Do not interpret the mature shape as a prefix");
+    }
+}
+
 void probeSolidity() {
     using probeMath::fieldSolidState;
     constexpr unsigned ready = 1u << 30, solid = 1u << 31;
@@ -3587,6 +3614,7 @@ int main() try {
     bends();
     mirroredViews();
     probeFieldCuts();
+    probeHitPrefix();
     probeSolidity();
     probeColumns();
     probeTurnMover();

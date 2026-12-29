@@ -92,6 +92,26 @@ All 14 receiver counts match the earlier verdict on both backends. Main at `77e0
 
 All eight body misses match main at `9c4f4c49`. Pixels over three codes on Windows and WebGPU were 10/12 at rest, 8/7 sharp, 32/40 moving, 35/40 on CPU, 1/1 for star-CPU and 12/9 for lit-fine. Lit-star reached 0.22% against 0.16% for detail levels, both peaking at 5.8. Rising baked light had nine affected blocks against six for the sun. The limit allows two more.
 
+## Reuse geometry when a probe step rounds away
+
+29 December 2026 · P4.1 · [Replay](../examples/sponza-gi/README.md#replay-a-light-change) · [Earlier startup](#reuse-first-hits-while-starting-probes) · [Light changes](#refresh-the-view-ahead-after-a-sun-turn)
+
+A probe near a wall can request a move smaller than its stored position allows. The next update starts at the same place and repeats the same rays. In the [Sponza](../examples/sponza-gi/CREDITS.md) reverse aisle, one probe reset at passes 9, 17 and 25 after moving once. The stored position stayed fixed. Across two views and the classic room, seven readbacks per field showed at least 208 such resets.
+
+[Production DDGI](https://jcgt.org/published/0010/02/01/paper-lowres.pdf#page=18) separates placement from lighting. [Godot](https://github.com/godotengine/godot/blob/4.5-stable/servers/rendering/renderer_rd/shaders/environment/sdfgi_integrate.glsl#L178-L187) staggers directions by history position. We tried advancing the lighting age on a rounded step. It moved other probes later. Even keeping all final positions fixed changed the next directions at 632 of 24,576 sites. At tick 194 a patch by a curtain went nearly black. Keep both trials out.
+
+Only reuse an intersection when its direction has already run at the identical stored position in the same software solve. During the first eight phases a neighbour cannot yet read the shape. Use that space in the snapshot to count completed directions. One thread updates both the position and count. The first pass, a real move and the transition to a mature shape invalidate the count. Keep the same age, solid votes, retry rules, ray order and 32 lighting evaluations. No new dispatch or allocation.
+
+Skipping neighbour reads before maturity saved less than a millisecond in the first screen. Skipping early angular sums as well still missed the 5% target. An offline neural fit could not replace a sweep. After 24 passes the conventional startup in the room still differed by 2.08% in age-weighted RGB from the full solve. An unchanged sweep at a single site cannot justify stopping either. Some neighbours continued to change its light later.
+
+Compare `03e1e58f` on a GeForce RTX 4090, driver 616.92. All 4,317,184 field words matched at passes 8, 12, 16, 20, 24, 28 and 32 in all three views on D3D12. All 105 walk and still captures matched, including off, traced contact and the sun changes. Another angle and the limited lamp case matched. The room kept 40 native and 144 hardware Chromium WebGPU images unchanged.
+
+Three paired RTX 4090 runs, 96 warmup frames per mode, 96 steady samples and 12 forced field starts per run. At 960 × 540 the median first lighting pass fell from 75.98 to 71.01 ms with probes, from 75.72 to 71.25 ms with traced contact. Steady total medians went from 4.08 to 4.07 ms and 5.29 to 5.26 ms. The two steady p95 totals went from 5.40 to 5.33 ms and 6.66 to 6.67 ms.
+
+With the order reversed at 1920 × 1080 the first lighting pass fell from 74.88 to 70.15 ms and from 75.90 to 69.95 ms. The steady probes p95 rose 5.74%, beyond the 5% limit. A second set in the other order with 192 samples per run went from 7.27 to 7.18 ms. Across both orders with contact, 72 starts per build gave 75.25 to 70.05 ms for lighting. Across 864 steady samples per build the median total went from 8.04 to 8.07 ms and p95 from 9.36 to 9.52 ms.
+
+These serialized GPU intervals exclude the process launch, readback, CPU work and presentation. Keep field creation behind loading. A visible cold start still exceeds 16.67 ms. Check live scene transitions, lower-end devices and an independent physical reference before broader qualification.
+
 ## Refresh the view ahead after a sun turn
 
 29 December 2026 · P4.1 · [Replay](../examples/sponza-gi/README.md#replay-a-light-change) · [Previous schedule](#refresh-probes-after-a-sun-turn) · [Snapshot](#give-every-probe-the-same-previous-light)

@@ -160,6 +160,7 @@ float3 meshIrradiance(uint base,uint self,float3 p,float3 n,uint emitter,uint co
 }
 
 #ifdef DIFFUSE_FIELD
+#include "field-solid.slang"
 // A workgroup barrier in captureField cannot order reads of neighbours.
 // Freeze the selected slots at the start of each pass, even during warmup.
 [numthreads(64,1,1)]
@@ -170,9 +171,23 @@ void snapshotField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     if(fieldReuseHits(base)) {
         // Leave the 256 plane words available for hit records. Ignore any
         // earlier key on the first pass, even after an interrupted refill.
-        if(lane<10u) diffuseData[dst+lane]=diffuseData[diffuseData[base+23u]+32u]==0u?0u:diffuseData[src+lane];
-        if(lane==10u) diffuseData[dst+266u]=diffuseData[src+266u]|fieldHitLayout;
-        if(lane==11u) diffuseData[dst+267u]=diffuseData[src+526u];
+        bool first=diffuseData[diffuseData[base+23u]+32u]==0u;
+        if(lane<10u) diffuseData[dst+lane]=first?0u:diffuseData[src+lane];
+        if(lane==10u) {
+            // A step can reset the directions yet round back to the same
+            // origin. Keep the geometry of the completed phases there.
+            uint age=first?0u:(diffuseData[src+1u]&65535u);
+            uint centre=512u|(512u<<10u)|(512u<<20u);
+            uint pose=fieldHitLayout|(first?centre:diffuseData[src+266u]);
+            uint shape=first?0u:diffuseData[src+526u];
+            if(age<8u) {
+                pose|=fieldPartialSweep;
+                uint previous=first?0u:diffuseData[dst+266u];
+                shape=fieldHitPrefix(previous,first?0u:diffuseData[dst+267u],pose,age);
+            }
+            diffuseData[dst+266u]=pose;
+            diffuseData[dst+267u]=shape;
+        }
     } else {
         [unroll] for(uint j=0u;j<256u;j+=64u)
             diffuseData[dst+j+lane]=diffuseData[src+j+lane];
@@ -180,7 +195,6 @@ void snapshotField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     }
 }
 
-#include "field-solid.slang"
 // One point on an emitter's broad face. Returns its mean light over the probe's sphere. Most lamps
 // are small and far away. Where one cannot add as much as faint, in any colour, nobody could see
 // its shadow either and no ray looks for one.
@@ -333,9 +347,10 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
 #ifndef FIELD_QUERY
     uint offset=1u;
     bool repeated=false;
-    if(reuse && age>=8u) {
+    if(reuse && fieldReplayPhase(age,diffuseData[snapshot+266u],diffuseData[snapshot+267u])) {
         uint record=diffuseData[snapshot+10u+ray];
         repeated=fieldRepeat(base,record,p,d,distance,n,back,id);
+        if(repeated) offset=fieldHitWord(record); // An incomplete sweep writes the record back below.
         sunlit=fieldHitSun(record);
     }
     if(!repeated) id=fieldTrace(base,p,d,distance,n,back,offset);
