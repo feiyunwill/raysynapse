@@ -2,7 +2,7 @@
 // node --test tools/shader-includes.test.mjs. No GPU or SDK is needed.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -48,6 +48,80 @@ endforeach()
       build();
       assert.equal(time('included'), changed);
       assert.equal(time('constant'), constant);
+    }
+  } finally {
+    rmSync(root, {recursive: true, force: true});
+  }
+});
+
+test('native Ninja pin upgrade reuses unchanged stock shaders', {skip: !available}, () => {
+  const root = mkdtempSync(join(tmpdir(), 'shader pin '));
+  const exec = (...args) => spawnSync('cmake', args, {cwd: root, encoding: 'utf8'});
+  const run = (...args) => {
+    const r = exec(...args);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  };
+  const seed = dir => {
+    for (const sub of ['device/shaders', 'materials', 'render']) mkdirSync(join(dir, 'engine', sub), {recursive: true});
+    copyFileSync(compiler, join(dir, 'engine/device/compile.cmake'));
+    const s = join(dir, 'engine/device/shaders');
+    writeFileSync(join(s, 'constant.slang'), 'float4 fragmentMain():SV_Target0{return float4(1,0,0,1);}\n');
+    writeFileSync(join(s, 'included.slang'), '#include "values.slang"\n#ifndef SCALE\n#define SCALE 1.0\n#endif\nfloat4 fragmentMain():SV_Target0{return float4(r*SCALE,0,0,1);}\n');
+    writeFileSync(join(s, 'values.slang'), '#include "red.slang"\n');
+    writeFileSync(join(s, 'red.slang'), 'static const float r = .5;\n');
+  };
+  try {
+    const v1 = join(root, 'pin v1'), v2 = join(root, 'pin v2');
+    seed(v1);
+    seed(v2);
+    writeFileSync(join(root, 'CMakeLists.txt'), `cmake_minimum_required(VERSION 3.28)
+project(PinUpgrade NONE)
+set(ENGINE_ROOT "" CACHE PATH "")
+set(SHADER_FLAG "-DSCALE=1.0" CACHE STRING "")
+include("\${ENGINE_ROOT}/engine/device/compile.cmake")
+engine_shader(cOut "\${CMAKE_CURRENT_BINARY_DIR}/shaders" constant "\${ENGINE_ROOT}/engine/device/shaders/constant.slang" fragmentMain fragment)
+engine_shader(iOut "\${CMAKE_CURRENT_BINARY_DIR}/shaders" included "\${ENGINE_ROOT}/engine/device/shaders/included.slang" fragmentMain fragment "\${SHADER_FLAG}")
+add_custom_target(shaders ALL DEPENDS "\${cOut}" "\${iOut}")
+`);
+    for (const format of ['spv', 'dxil']) {
+      const file = name => join(root, format, 'shaders', name + '.' + format);
+      const time = name => statSync(file(name), {bigint: true}).mtimeNs;
+      const cfg = (ver, flag = '-DSCALE=1.0') => ['-S', '.', '-B', format, '-G', 'Ninja',
+        '-DENGINE_EXPERIMENTAL_VULKAN=' + (format === 'spv' ? 'ON' : 'OFF'),
+        '-DENGINE_STABLE_SHADER_INPUTS=ON',
+        '-DENGINE_ROOT=' + ver.replaceAll('\\', '/'), '-DSHADER_FLAG=' + flag];
+      const build = () => run('--build', format, '-j', '2');
+      const red = join(v2, 'engine/device/shaders/red.slang');
+      writeFileSync(red, 'static const float r = .5;\n');
+      run(...cfg(v1));
+      build();
+      const c0 = time('constant'), cb0 = readFileSync(file('constant')), i0 = time('included'), b0 = readFileSync(file('included'));
+      run(...cfg(v2));
+      build();
+      assert.equal(time('constant'), c0);
+      assert.equal(time('included'), i0);
+      writeFileSync(red, 'static const float r = .25;\n');
+      build();
+      const b1 = readFileSync(file('included'));
+      assert.notDeepEqual(b1, b0);
+      assert.equal(time('constant'), c0);
+      rmSync(red);
+      let fail = exec(...cfg(v2));
+      if (fail.status === 0) fail = exec('--build', format, '-j', '2');
+      assert.notEqual(fail.status, 0);
+      assert.match(fail.stdout + fail.stderr, /red\.slang/);
+      writeFileSync(red, 'static const float r = .75;\n');
+      run(...cfg(v2));
+      build();
+      const b2 = readFileSync(file('included'));
+      assert.notDeepEqual(b2, b1);
+      assert.deepEqual(readFileSync(file('constant')), cb0);
+      const c2 = time('constant'), i2 = time('included');
+      run(...cfg(v2, '-DSCALE=2.0'));
+      build();
+      assert.notDeepEqual(readFileSync(file('included')), b2);
+      assert.notEqual(time('included'), i2);
+      assert.equal(time('constant'), c2);
     }
   } finally {
     rmSync(root, {recursive: true, force: true});
