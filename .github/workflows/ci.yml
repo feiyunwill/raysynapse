@@ -63,9 +63,9 @@ jobs:
           '@ | Set-Content out/upscale-ci-source/CMakeLists.txt
           cmake -S out/upscale-ci-source -B out/upscale-ci -DBUILD_TESTING=ON -DENGINE_BUILD_DEVICE=OFF -DENGINE_ENABLE_STREAMLINE=ON -DENGINE_ENABLE_FSR_SIGNED=ON -DENGINE_BUILD_UPSCALE_PROOF=OFF -DKIT_CHECK_UPSCALING_ADAPTERS=ON -DKIT_CHECK_UPSCALING_REFERENCE=OFF
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build out/upscale-ci --config Release --parallel 2 --target engine-upscale upscaling-adapters engine-upscale-tests engine-upscale-vendor-tests
+          cmake --build out/upscale-ci --config Release --parallel 2 --target engine-upscale upscaling-adapters engine-upscale-tests engine-upscale-vendor-tests engine-upscale-selection-tests engine-upscale-runtime-tests
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ctest --test-dir out/upscale-ci -C Release -R '^engine-upscale-(tests|vendor-tests)$' --parallel 2 --timeout 20 --output-on-failure --no-tests=error
+          ctest --test-dir out/upscale-ci -C Release -R '^engine-upscale-(tests|vendor-tests|selection-tests|runtime-tests)$' --parallel 2 --timeout 20 --output-on-failure --no-tests=error
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       # vcpkg builds every module twice on Windows. The compiler warns of more in a debug build, and a warning is an error here.
@@ -343,8 +343,9 @@ jobs:
           ls out/first-words/player/shaders/*.dxil > /dev/null
           out/first-words/player/first-words.exe --help
 
-      # Surface shaders that look behind their surface or keep glass, cloth and lacquer, drawn with the processor too.
-      - name: Compare surface shaders with Direct3D 12
+      # Surface shaders that look behind their surface or keep glass, cloth and lacquer, plus
+      # the whole renderer built with both native upscaler adapters and software-card fallbacks.
+      - name: Compare surface shaders and upscaler fallbacks with Direct3D 12
         if: matrix.player == 'windows'
         shell: bash
         run: |
@@ -352,10 +353,14 @@ jobs:
             import { spawnSync } from "node:child_process";
             import { activate } from "./tools/toolchain.mjs";
             const env = await activate(process.env);
-            for (const step of [["-S", "examples/kit-check", "-B", "out/kit-check", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"], ["--build", "out/kit-check", "--target", "kit-check-host-shaders"]])
-              if (spawnSync("cmake", step, { env, stdio: "inherit" }).status !== 0) process.exit(1);
+            for (const step of [
+              ["-S", "examples/kit-check", "-B", "out/kit-check", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DENGINE_ENABLE_STREAMLINE=ON", "-DENGINE_ENABLE_FSR_SIGNED=ON", "-DENGINE_UPSCALE_TESTING=ON"],
+              ["--build", "out/kit-check", "--target", "kit-check-host-shaders", "kit-check-upscale-fallbacks", "kit-check-dlss-pc"],
+            ]) if (spawnSync("cmake", step, { env, stdio: "inherit" }).status !== 0) process.exit(1);
+            if (spawnSync(process.execPath, ["--test", "tools/upscaling-vendors-transport.test.mjs"], { env: { ...env, RAYSYNAPSE_REQUIRE_SLANG: "1" }, stdio: "inherit" }).status !== 0) process.exit(1);
           '
           node examples/kit-check/host-shaders.mjs out/kit-check/host-shaders-player/kit-check-host-shaders.exe out/drawn/host-shaders
+          out/kit-check/upscale-fallbacks-player/kit-check-upscale-fallbacks.exe out/drawn/upscale-fallbacks --software --debug
 
       # The machine has no graphics card, so Windows draws with the processor. Slow, and the same Direct3D 12 code.
       - name: Draw with Direct3D 12, and lose the graphics device

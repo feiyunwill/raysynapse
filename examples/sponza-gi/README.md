@@ -1,0 +1,128 @@
+# Sponza GI benchmark
+
+Run [indirect light](../../docs/indirect-light.md) on Intel's 2022 Sponza atrium with the Curtains add-on. Use the [light room](../light-room/README.md) for a controlled panel light. Here sunlight falls across several storeys, drapes face both ways and most of the ground floor is in shadow.
+
+## Obtain the two inputs
+
+Read the [credits and terms](CREDITS.md). The repository and renderer releases contain no Intel assets. Get the **Base Scene** and **Curtains** archives from [Intel GPU Research Samples](https://www.intel.com/content/www/us/en/developer/topic-technology/graphics-research/samples.html). Check their SHA-256 digests against [assets.json](assets.json) before extracting. Preserve each `credits_license.txt`.
+
+Use Node 24, pnpm and the [starter prerequisites](../starter/README.md#what-you-need) in a source checkout. Unzip under `out/sponza` so each layer keeps its own `textures` folder. Allow about 10 GB for the archives, glTF inputs, intermediates, build and pack, more if extracting every source format. Run these commands from the repository root in PowerShell.
+
+```powershell
+pnpm install --frozen-lockfile
+$d = "out/sponza"
+node examples/sponza-gi/prepare.mjs "$d/main_sponza/NewSponza_Main_glTF_003.gltf" "$d/pkg_a_curtains/NewSponza_Curtains_glTF.gltf" "$d/sponza.glb"
+node --max-old-space-size=4608 engine/animation/model.mjs "$d/sponza.glb" "$d/sponza.pack" --no-virtual-geometry
+```
+
+The converter joins both layers at the original scale, removes the external swatch strip, camera and disabled lights, and limits PNGs to 1024 pixels on the longest side. It filters colour in linear light and data maps as data. Use `--max-size 512` for a smaller trial with a new filename. Preserve ordinary detail levels for the GI tree budget. The default pack contains 420 draws, 5,744,328 triangles, 1,398 simpler versions, 32 materials and 80 textures.
+
+## Capture and check
+
+Use Windows, a D3D12 GPU and a developer shell with Ninja and Slang on the path. On other platforms build without the timestamp option for CPU inspection only. This is a batch test with a fixed camera and no jitter by default.
+
+```powershell
+cmake -S examples/sponza-gi -B "$d/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSPONZA_TIMESTAMPS=ON
+cmake --build "$d/build" --target sponza-gi --parallel 2
+$player = "$d/build/sponza-gi.exe"
+& $player --inspect "$d/sponza.pack"
+& $player "$d/sponza.pack" "$d/day" --contact --timings 2
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/day"
+node --test examples/sponza-gi/prepare.test.mjs
+```
+
+The first pair uses the pose of Intel's PhysCamera001, with a directional light and fixed exposure. `off.png` has ordinary ambient fill. `probes.png` uses probes to estimate sky visibility and bounce. `contact.png` adds traced ambient occlusion. Keep the generated `CREDITS.md` with any pictures. The checker verifies the adapter, techniques, pack statistics, invalid inputs and non-identical pixels. It reports reduced coverage. A difference alone says nothing about accuracy.
+
+Use a fresh output directory per run. For a view down the aisle with light on the right-hand curtains, run
+
+```powershell
+& $player "$d/sponza.pack" "$d/aisle" --eye -8.7 1.65 0 --target 4.5 2.45 0 --sun -0.31 1 -0.23 --ambient 1.2 --energy 21 --warmup 64 --width 1600 --height 900 --contact --timings 12
+```
+
+Read `report.json`. Check the actual adapter, `diffuseLight` and `diffuseLimited` after each mode. Try `--dxr` to prefer hardware tracing. Unsupported hardware falls back to software probes. The daylight control turns off the 22 emissive bulb draws. `--lamps` keeps them and should report reduced coverage because only four mesh lights get explicit sampling. Serialized GPU samples omit capture, startup and CPU work. Use them for diagnostics only. Omit `--timings` with a normal build.
+
+## Try textured bounce
+
+Repeat the aisle command with a fresh directory and `--texture-mips`. This opts into [texture colour at indirect hits](../../engine/device/README.md#texture-colour-at-indirect-hits). It retains four encoded bytes per complete map in deferred packs. The player records `textureMips` in the report. Compare the shaded columns, the red folds on the left and the doorway at the back. Both runs should give the same `off.png`. For a closer look from the opposite end, try
+
+```powershell
+& $player "$d/sponza.pack" "$d/reverse" --eye 5.85 1.52 0.1 --target -6.75 2.98 0 --sun 0.165 1 0.34 --ambient 3.6 --energy 42 --width 1920 --height 1080 --warmup 96 --contact --texture-mips
+```
+
+## Inspect the fabric
+
+Repeat the reverse view with `--taa` and a fresh output directory. This uses the renderer's native-resolution jitter and history. Add `--filter-normals` to sample normal detail over the pixel footprint. Try both together by appending `--taa --filter-normals`. The same switches apply to every image in a run. Look at `sampling` for the active technique in each mode. The settled native view can report `supersampled`. The [still review](../../docs/progress.md#inspect-sponza-curtain-detail) keeps these results separate from the single-frame GI measurements.
+
+## Compare nearby reflections
+
+Use this view across the aisle to see reflected light on the stone and in the curtain folds. Run the same command with the previous player and a different output directory.
+
+```powershell
+& $player "$d/sponza.pack" "$d/across" --eye 3.3 1.9 -1.3 --target -4.2 2.4 2 --sun -0.09 1 0.27 --ambient 2.4 --energy 32 --width 1280 --height 720 --warmup 96 --texture-mips --filter-normals --contact --taa --timings 3
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/across"
+```
+
+Keep the exposure fixed. Check `off.png` for identical pixels, then inspect the shaded pillars and the statue through the rear arch in both GI modes. The [range test](../../docs/progress.md#estimate-the-distance-to-reflected-light) also measures the reverse view and reports where the estimate is too dark. To check the bulbs separately, add `--lamps` in a new directory. That run reports limited coverage.
+
+## Check the shade under a ledge
+
+Repeat the reverse view with `--taa --filter-normals --timings 48` on a timestamp build. Keep the same warmup, exposure and texture settings. Compare `probes.png` and `contact.png` with the same modes on the earlier build. Inspect the stone below the upper arches, the upper right curtain and the partially lit floor. A ledge should darken the wall beneath it without dimming the entire arcade. Check `off.png` separately. See the [measurements and remaining leaks](../../docs/progress.md#check-the-sky-from-the-wall).
+
+## Look under the arcade
+
+With the same pack and player, point the camera along the side aisle.
+
+```powershell
+& $player "$d/sponza.pack" "$d/arcade" --eye -1.85 1.68 4.4 --target 6.9 3.9 3.75 --sun 0.37 1 -0.15 --ambient 2.7 --energy 36 --width 1280 --height 720 --fov 58.512001 --warmup 96 --texture-mips --filter-normals
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/arcade"
+```
+
+Compare `off.png` and `probes.png` at the same exposure. Look for bounced light on the brick and stone beneath the ceiling. Small openings should still admit sky. The check confirms the run and its settings. It cannot tell whether a bright area comes from sky or a reflection. For that distinction see the [linear measurements](../../docs/progress.md#catch-a-ceiling-between-samples).
+
+### Check reflections at the curtain
+
+In the same `arcade/probes.png`, look at the stone arch immediately right of the hanging fabric, near pixel (560, 150) from the top left. The wall should stay in shade even where the nearby floor sees sunlight. Also inspect the folds at (269, 648). A bright patch on the fabric can reveal light coming from beyond the curtain. Keep the camera, frame count and filtering fixed for the [comparison](../../docs/progress.md#keep-reflections-behind-folds).
+
+### Look across the folds
+
+Inspect the red fabric in the upper left of `arcade/probes.png`. Compare its dark recesses with the folds on the other side of the aisle. Those reflect sunlight from the floor. Keep the same settings for each off and on pair.
+
+```powershell
+& $player "$d/sponza.pack" "$d/opposite" --eye 6.85 1.6 -4.1 --target -0.6 2.05 0.4 --sun -0.12 1 0.20 --ambient 2.1 --energy 29 --width 1280 --height 720 --fov 58.512001 --warmup 96 --texture-mips --filter-normals --contact
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/opposite"
+```
+
+Open `opposite/probes.png` and `opposite/contact.png`. Inspect the creases in the center and the stone above them. Check for [lost detail, light leaks and dark seams](../../docs/progress.md#light-both-sides-of-a-sheet). Use a fresh directory for each run.
+
+### Check the vault
+
+Use the same `opposite` run. Compare the stone near (578, 104) above the red drape and (368, 8) at the top of the frame. The ceiling blocks the sky, but reflected light should still reveal the stone. The wall at (908, 14) still gets excess light from the floor. See [measurements and remaining defects](../../docs/progress.md#check-a-skylight-from-the-surface).
+
+Confirm `lightPoints.probes` is true for `probes.png` in `report.json`. If a shader is missing, rebuild the example and copy its complete `shaders` directory beside the new player. Keep `off.png` as the control.
+
+## Replay a light change
+
+From the same directory as the still test, run
+
+```powershell
+& $player "$d/sponza.pack" "$d/walk" --eye 5.85 1.52 0.1 --target -6.75 2.98 0 --sun 0.165 1 0.34 --ambient 3.6 --energy 42 --width 960 --height 540 --warmup 32 --texture-mips --timings 3 --route
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/walk"
+```
+
+Each mode starts cold after the still. The camera walks forward and back over two probe cells. The sun goes out on tick 161 and returns on 193. The camera cuts on 225. The sun turns at constant power on 258. Near vertical it turns sideways. Elsewhere it swaps sides at the same elevation. Keep the default single sample to isolate GI. Repeat with `--taa --filter-normals --contact` in a fresh directory to check history and contact shadows.
+
+In the second run, compare `contact-194.png` and `contact-197.png` with `contact-224.png`. Inspect the 8 × 8 pixels starting at (520, 64) from the top left. The arch should brighten as the sun returns, without briefly getting darker than the surrounding stone. Compare the same frames for probes and off. This checks [how quickly light returns](../../docs/progress.md#renew-a-reflection-after-sunrise). A held frame cannot tell you if the final brightness is right.
+
+To check [contact on the first frame](../../docs/progress.md#keep-contact-on-the-first-frame), look at the stone under the arch at (326, 111) and the orange drape at (282, 52). Compare `contact-192.png`, `contact-193.png` and `contact-194.png` against the matching `probes-` images. At tick 193 the traced image should still have contact shade. Repeat on the camera cut at 225. Check `occlusionTraced` and both `lightPoints` flags in `report.json`. A smaller view can switch to tracing every pixel, which waits one frame after a cut.
+
+To check [recovery after a turn](../../docs/progress.md#refresh-the-view-ahead-after-a-sun-turn), compare `probes-257.png` just before it with `probes-265.png` and `probes-353.png`. Look at the colour in the upper arches and the shade between the drapes. In the single-sample view the arch should be close to the later frame by tick 265. With temporal antialiasing the image takes longer to settle. When comparing builds, use the same late frame for both and confirm the `off-` frames match.
+
+The route runs for 354 ticks at a fixed 30 Hz simulation step and saves 34 PNGs per mode. Stay within 2,073,600 pixels. For a short walk, move `--target` farther away. The checker compares matching poses and light settings. For example, `265vs353` measures the eighth frame after the turn against a later frame. These differences measure recovery. With `--timings` each entry of `routeGpuMs` gives serialized lighting and total GPU milliseconds for one tick before any screenshot readback. This excludes capture cost and does not measure live frame pacing.
+
+With `--timings` the checker reports `gpuMs` by mode. Compare `gpuMs["probes.png"].firstDraw.light` across builds. The walk discards the field before tick zero. `remainingWalk` covers ticks 1–353 including cuts. `still` measures the fixed view after warmup. Each range gives frame count, mean, median, nearest-rank p95 and p99, and worst time. Without `--route` only `still` is available. Check `probes-000.png` and `contact-000.png` alongside the timings. Reusing an intersection should preserve both images. A [faster first draw](../../docs/progress.md#reuse-geometry-when-a-probe-step-rounds-away) can still exceed your frame budget. If the scene opens dark after updating the renderer, restage the player and its grid shaders from one build.
+
+## Check a stationary camera
+
+Repeat the route command with `--width 640 --height 360 --warmup 39` in place of its dimensions and warmup. Keep temporal sampling off. Under `route`, read `coldVsStill` for `probes.png`. This compares the initial route image with the still after 39 warmup draws at the same camera. `overEightPixels` counts pixels where at least one channel changed by more than eight RGB8 levels. Inspect the left edge of the curtain and the right folds. Compare `0vs32` too. A single phase can miss the flicker. See the [stationary test](../../docs/progress.md#keep-stationary-probes-stable) for measured values.
+
+If import fails, check the two paths and extract the original glTF, BIN and PNG files again. If capture fails, keep the executable beside its staged shaders and credit file. Run `--help` for camera and lighting controls. Compare exposure, framing, settings and input hashes before comparing [results](../../docs/progress.md#measure-daylight-in-sponza).

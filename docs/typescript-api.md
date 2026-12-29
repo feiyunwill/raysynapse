@@ -1452,6 +1452,8 @@ export type OcclusionQuality = 'low' | 'medium' | 'high' | 'traced';
 export type PageFilter = 'soft' | 'compact' | 'hard';
 /** What a camera shows instead of the finished picture, to find out why it looks as it does. */
 export type PictureLayer = 'finished' | 'brightness' | 'motion' | 'depth' | 'history' | 'headroom' | 'normals' | 'textureDetail' | 'overdraw' | 'baseColor' | 'roughness' | 'metalness' | 'occlusion' | 'emission' | 'triangles' | 'facing' | 'objects' | 'textureSpace' | 'sunMaps' | 'clusters' | 'light' | 'faults';
+/** The probe field and its update schedule are shared. */
+export type ProbeTracing = 'software' | 'preferHardware';
 /** Steps along each ray and binary refinements of its first crossing. */
 export type ReflectionQuality = 'low' | 'medium' | 'high';
 /** One request. */
@@ -1464,6 +1466,8 @@ export type Sampling = 'single' | 'temporal' | 'progressive';
  * finer clouds and light, for a fast graphics card
  */
 export type SkyTier = 'off' | 'low' | 'medium' | 'high';
+/** Why fitted cascades are drawing instead of a resident sun grid. */
+export type SunFallback = 'none' | 'disabled' | 'capacity' | 'movingSun' | 'warming' | 'movingCasters' | 'precision' | 'unsupported' | 'memory';
 /** When a view settles, record which coverage observations feed the finer history. */
 export type TemporalCoverage = 'none' | 'estimated' | 'samples';
 export type TemporalHistory = 'automatic' | 'output' | 'surface';
@@ -1695,13 +1699,24 @@ export interface Quality {
      */
     sunReach: number;
     /**
+     * Cache fitted sun shadows on a fixed grid when the reserved pages suffice.
+     * @defaultValue true
+     */
+    sunCache: boolean;
+    /**
+     * Optional depth budget for fitted sun tiles, in MiB. Zero keeps the caller's pool.
+     * @defaultValue 0
+     */
+    sunPoolMiB: number;
+    /**
      * Stage engine_stage_diffuse_grid after camera and material programs.
      * @defaultValue false
      */
     diffuseGrid: boolean;
     /**
-     * The most draws that live light sees at once, 1 to 2048. Above 512 the light also takes room for
-     * more triangles, 12 MiB for each 512 draws.
+     * The most draws that live light sees at once, 1 to 2048. Mesh storage grows as needed up to 12
+     * MiB per group of 512 draws. A browser whose buffers are too small for the full tier stays at
+     * 128.
      * @defaultValue 128
      */
     diffuseDraws: number;
@@ -1728,6 +1743,11 @@ export interface Quality {
      * @defaultValue 'automatic'
      */
     reflectionTechnique: ReflectionTechnique;
+    /**
+     * Experimental.
+     * @defaultValue false
+     */
+    diffuseTextureMips: boolean;
 }
 export interface Effects {
     /**
@@ -1916,6 +1936,11 @@ export interface Effects {
      * @defaultValue 8
      */
     diffuseSamples: number;
+    /**
+     * Experimental DXR 1.1 acceleration for `DiffuseLight.probes`.
+     * @defaultValue 'software'
+     */
+    probeTracing: ProbeTracing;
 }
 /**
  * How the draws look that name it in `DrawStyle.outline`. No light, exposure or bloom changes
@@ -4317,6 +4342,23 @@ export interface ShadowStats {
     /** @defaultValue 0 */
     readonly bytes: number;
     /**
+     * Fitted cascades are available to the receiver.
+     * @defaultValue false
+     */
+    readonly sunCascades: boolean;
+    /**
+     * The receiver reads world-fixed sun tiles in this frame.
+     * @defaultValue false
+     */
+    readonly sunTiles: boolean;
+    /**
+     * Tile weight while returning from the fitted cascades.
+     * @defaultValue 0
+     */
+    readonly sunBlend: number;
+    /** @defaultValue 'none' */
+    readonly sunFallback: SunFallback;
+    /**
      * Casters left out of redrawn sun cascades because no reader could see their shadow.
      * @defaultValue 0
      */
@@ -4802,6 +4844,11 @@ export interface LightPointState {
     readonly probes: boolean;
     /** @defaultValue false */
     readonly occlusion: boolean;
+    /**
+     * The traced pass sampled the rectangular emitter separately from the other bounce light.
+     * @defaultValue false
+     */
+    readonly panel: boolean;
 }
 /** What the window actually presents. */
 export interface OutputState {

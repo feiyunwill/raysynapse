@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <optional>
 #include <string_view>
 
 namespace engine::assets {
@@ -135,11 +136,18 @@ class PackImage final : public TextureSource {
             throw std::runtime_error("Missing or changed texture pack: " + path.string());
     }
   public:
+    std::optional<std::array<std::uint8_t, 4>> texel;
+
     PackImage(const Reader& reader, std::size_t bytes)
         : path(std::filesystem::absolute(reader.path())), modified(std::filesystem::last_write_time(path)),
           length(reader.position() + reader.left()), offset(reader.position()), count(bytes) {}
 
     std::size_t size() const noexcept override { return count; }
+    std::span<const std::uint8_t> lastTexel() const noexcept override {
+        if (texel)
+            return *texel;
+        return {};
+    }
     void read(std::span<std::uint8_t> destination) const override {
         check();
         Reader input(path);
@@ -152,7 +160,7 @@ class PackImage final : public TextureSource {
 };
 #endif
 
-Texture readTexture(Reader& file, [[maybe_unused]] std::size_t defer) {
+Texture readTexture(Reader& file, [[maybe_unused]] std::size_t defer, [[maybe_unused]] bool keepLastTexel) {
     Texture t;
     t.name = file.name();
     t.width = file.count(16384);
@@ -160,7 +168,7 @@ Texture readTexture(Reader& file, [[maybe_unused]] std::size_t defer) {
     t.format = file.scalar<Format>();
     if (!isKnownFormat(t.format))
         throw std::runtime_error("Unsupported texture format " + formatName(t.format) + " in " + t.name);
-    const auto full = std::bit_width(std::max(t.width, t.height));
+    const uint32_t full = std::bit_width(std::max(t.width, t.height));
     t.levels = file.count(full);
     const bool block = isBlockFormat(t.format);
     if (block && (t.width % 4 != 0 || t.height % 4 != 0))
@@ -170,8 +178,15 @@ Texture readTexture(Reader& file, [[maybe_unused]] std::size_t defer) {
 #ifndef __EMSCRIPTEN__
     if (defer && bytes >= defer && !file.path().empty()) {
         file.requireBytes(bytes);
-        t.source = std::make_shared<PackImage>(file, static_cast<std::size_t>(bytes));
-        file.skip(static_cast<std::size_t>(bytes));
+        auto source = std::make_shared<PackImage>(file, static_cast<std::size_t>(bytes));
+        if (keepLastTexel && t.levels == full && (t.format == Format::srgb8 || t.format == Format::rgba8)) {
+            auto& texel = source->texel.emplace();
+            file.skip(source->size() - texel.size());
+            file.read(texel.data(), texel.size());
+        } else {
+            file.skip(source->size());
+        }
+        t.source = std::move(source);
         return t;
     }
 #endif
@@ -620,7 +635,7 @@ static Scene readSceneImpl(Reader& file, ReadOptions options) {
         require(i < vertices, "Vertex index outside scene mesh");
     scene.textures.reserve(textures);
     for (uint32_t i = 0; i < textures; ++i)
-        scene.textures.push_back(readTexture(file, options.pages ? 0 : options.deferTextureBytes));
+        scene.textures.push_back(readTexture(file, options.pages ? 0 : options.deferTextureBytes, options.keepLastTexel));
     if (version >= 2)
         info.skippedOptionalExtensions =
             readExtensions(file, options.sourceName, version, rebuild, scene, textures, options);

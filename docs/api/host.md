@@ -35,6 +35,7 @@ Note: Internal serialization helpers (`Description`, `PackStamp`, `serializeStat
 - `inline constexpr Level raster::levels[]{ {512, 0, false, 0, 128}, {1024, .15f, true, 3, 1024, 40, 0, .01f, false, {}, Scale::native, History::output, true, 320}, {2048, .15f, true, 4, 1024, 80, 0, .01f, true, {}, Scale::native, History::automatic, true, 320, true}}` — Low, medium and high. The last values are contact shadows, the metres that sun shadows reach, and shadows from rays.
 - `inline const Level& raster::level()`
 - `inline bool raster::cascades()`
+- `inline unsigned raster::sunPoolMiB()`
 - `inline unsigned raster::sunMap()` — The one sun map serves the levels without cascades.
 - `inline engine::gpu::Quality raster::quality(const engine::materials::Environment& sky)` — For a game that uses only the chosen level, including the recipe examples.
 - `inline bool raster::wantsLobes(const engine::render::Scene& scene)` — Also draws glass, cloth, brushed metal, car paint, skin, eyes and hair when a material in the scene is one of them. switchQuality draws them as plain surfaces. A pipeline with lobes keeps a scene copy of about 10.7 bytes a pixel per view.

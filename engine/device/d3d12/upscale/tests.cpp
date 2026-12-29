@@ -90,6 +90,33 @@ void motion() {
     require(glm::distance(values.forward, lens.forward) < .00001f &&
                 std::abs(values.projection[1][1] - projection[1][1]) < .0001f,
             "Camera axes");
+    // Reversed depth (1 near, 0 far) with a rounded balanced render extent whose pixel ratio differs from lens.aspect.
+    auto reverseMatrix = [&](glm::mat4 m) {
+        const auto nearZ = double(lens.nearClip), farZ = double(lens.farClip);
+        const auto scale = nearZ / (farZ - nearZ);
+        for (int i = 0; i < 4; ++i)
+            m[i].z = float(((i == 3 ? farZ : 0.) - m[i].w) * scale);
+        return m;
+    };
+    const auto reversedCurrent = reverseMatrix(current);
+    const auto reversedPrior = reverseMatrix(prior);
+    auto reversedFrame = frame;
+    reversedFrame.screen = {1114.f, 626.f, 1.f / 1114.f, 1.f / 626.f};
+    reversedFrame.viewProjection = detail::stable(reversedCurrent, -now);
+    reversedFrame.previousVP = detail::stable(reversedPrior, -now + glm::vec2(frame.jitter.z, frame.jitter.w));
+    const auto reversedCamera = Camera::from(reversedFrame, lens.nearClip, lens.farClip);
+    detail::Matrices reversedValues{};
+    require(detail::cameraMatrices(reversedValues, reversedCamera, 1114, 626), "Valid reversed-depth camera");
+    const auto reversedClip = reversedCurrent * point;
+    const auto reversedPrevClip = reversedPrior * point;
+    require(glm::distance(reversedValues.relative * reversedClip, reversedPrevClip) < .001f &&
+                glm::distance(reversedValues.inverseRelative * reversedPrevClip, reversedClip) < .001f,
+            "Reversed-depth clip transforms failed reprojection");
+    const auto viewPoint = reversedValues.inverseProjection * reversedClip;
+    require(glm::distance(reversedValues.projection * viewPoint, reversedClip) < .001f,
+            "Reversed-depth projection inverse mismatch");
+    require(std::abs(reversedValues.projection[1][1] / reversedValues.projection[0][0] - lens.aspect) < .0001f,
+            "Camera aspect recovery mismatch");
     require(!detail::cameraMatrices(values, camera, 860, 540), "Stale render dimensions");
     camera.nearClip = camera.farClip;
     require(!detail::cameraMatrices(values, camera, 960, 540), "Invalid clipping planes");

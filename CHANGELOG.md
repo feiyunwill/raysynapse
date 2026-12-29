@@ -2,18 +2,49 @@
 
 Notable changes to the RaySynapse developer preview are recorded here.
 
-## [Unreleased](https://github.com/georgevibing/raysynapse/compare/v0.1.0-alpha.12...HEAD)
+## [Unreleased](https://github.com/georgevibing/raysynapse/compare/v0.1.0-alpha.13...HEAD)
 
 ### Added
 
-- `PictureLayer::clusters` shows each cluster of [virtual geometry](docs/virtual-geometry.md) in its own colour and draws from triangles or detail levels in grey, on Windows and in the browser. See [picture layers](docs/picture-layers.md).
+- Optional experimental Windows [DLSS and AMD runtime upscaling](docs/upscaling.md#package-a-finished-windows-game) behind `ENGINE_ENABLE_STREAMLINE` and `ENGINE_ENABLE_FSR_SIGNED`, using game-supplied signed files in `Config::vendorUpscaling` with automatic fallback to built-in FSR and earlier reconstruction. `./dev package --windows --upscale-runtime` checks complete NVIDIA and AMD sets, records their signed versions and hashes automatically, and keeps the previous package if any check fails. DLSS met the [image quality check](docs/engineering/upscaling.md#windows-dlss) in 2 of 12 sequences on a GeForce RTX 4090. It remains off by default. The integrated AMD runtime still needs hardware testing.
+
+### Changed
+
+- [Animated models](docs/virtual-geometry.md#animated-models) draw from virtual geometry in a browser too, where that is faster than their simpler versions. Import a model with `--no-virtual-geometry` to keep a web game's download small.
+
+### Fixed
+
+- A browser without memory for [virtual geometry](docs/virtual-geometry.md#when-it-fails) or [occlusion culling](docs/culling.md#when-it-fails) draws the picture without them, and `reason` says so. The frame used to be lost, and nothing said why.
+
+## [0.1.0-alpha.13](https://github.com/georgevibing/raysynapse/releases/tag/v0.1.0-alpha.13) · 2026-12-29
+
+### Added
+
+- High on Windows can [reuse sun shadows](docs/sun-shadows.md#reuse-shadows-while-the-camera-moves) for a still sun while the camera moves. With 192 MiB available, Direct3D 12 keeps the shadows in tiles. Fitted cascades draw for a moving sun, on smaller budgets, on Medium and Low, and in the browser. `Quality::sunCache = false` forces cascades and `Pipeline::shadowStats()` reports which path drew and why.
 - Experimental [upscaling](docs/upscaling.md) with FSR 3.1.6 built in, on Windows and in the browser. The renderer draws a smaller scene and rebuilds it at the screen's size, with a mode and a technique to offer in a menu, in C++ and TypeScript. It is off by default, and a combination that FSR cannot draw keeps the earlier reconstruction and says why.
+- `PictureLayer::clusters` shows each cluster of [virtual geometry](docs/virtual-geometry.md) in its own colour and draws from triangles or detail levels in grey, on Windows and in the browser. See [picture layers](docs/picture-layers.md).
+- Experimental [hardware ray tracing for bounce-light probes](docs/indirect-light.md#try-hardware-tracing-for-probes) (`Effects::probeTracing = ProbeTracing::preferHardware`) on Windows with DXR 1.1. Software probes stay the default and draw everywhere else, and `Pipeline::diffuseLight()` reports `hardwareProbes` or `probes`.
+- Experimental [texture colour for indirect light](docs/indirect-light.md#limits) (`Quality::diffuseTextureMips`), off by default, so secondary probe hits use the average albedo and metallic map of each draw instead of its material factors alone.
+- Experimental [separate visibility for one rectangular light](docs/ambient-occlusion.md#try-one-rectangular-light) under `-DRAYSYNAPSE_EXPERIMENTAL_PANEL_GI=ON`, off by default.
+- [Leave large textures in the pack](docs/loading.md#leave-large-textures-in-the-pack) (`ReadOptions::deferTextureBytes`) on fixed scenes to keep CPU memory smaller between uploads, and let fixed [GPU skinning](docs/skinning.md#share-the-scenes-rest-pose) setups borrow the scene's rest vertices with `Skinning::Rest::scene`.
+
+### Changed
+
+- [Bounce light](docs/indirect-light.md#cost) grows its grid and triangle storage on demand instead of reserving the full allowance up front, and [traced contact shadows](docs/ambient-occlusion.md#cost) size their scratch buffer for the active ray path. On Direct3D 12, neighbouring light points share decoded surfaces within each group.
+- After an abrupt change in sun direction, [probe bounce light](docs/indirect-light.md#turn-it-on) refreshes two levels per draw for 16 draws so shaded interiors catch up sooner. Rapid long camera cuts refill nearby probes first.
+- **Restage diffuse grid shaders when upgrading.** Probe bounce light now uses `diffuse-snapshot` (and `diffuse-field-trace` on Windows for optional hardware probe rays). `engine_stage_diffuse_grid` builds and copies both; games that stage grid shaders by hand must include them.
+- `animation::Player::bindPose` skips CPU skinning buffers for palette-only playback, and Direct3D 12 bounds large scene and initial skinning staging uploads instead of staging a whole buffer at once.
+- `./dev package` streams desktop and web game archives in bounded blocks and writes [ZIP64](examples/starter/README.md#share-it) when a game exceeds classic ZIP limits, instead of holding the whole archive in memory.
 
 ### Fixed
 
 - On Windows a game goes on when the [graphics card has no memory](docs/graphics-failures.md#go-on-after-a-frame-without-memory) for one frame. That frame still throws, and the error now names what was missing. Before, a refusal for a new body, a painted picture, a fire, fog, clouds or rain meant that no later frame could draw.
+- In a browser, [contact shadows](docs/contact-shadows.md) with `Quality::reversedDepth` darkened every lit surface against the sun and dropped lamp contact shadows. The browser pass now plans its view after reversing depth, as Direct3D 12 already did.
+- [Probe bounce light](docs/indirect-light.md#light-a-level-with-probes) no longer lets sky light leak into closed rooms, no longer carries light across long camera cuts into a dark room, repeats identically from run to run on Windows and in the browser by freezing the previous light field during updates, and no longer flickers stationary probes across ray phases.
+- Turning [probe bounce light](docs/ambient-occlusion.md#contact-shadows-for-probes) off in a view with traced contact shadows now falls back to high screen-space contact instead of leaving tracing stuck.
 - On Windows the clouds of an [open sky](docs/open-sky.md) could look slightly different from one start of a game to the next. Now they look the same at every start.
 - With [virtual geometry](docs/virtual-geometry.md) at very fine detail, `stage.detail(0.1)` or less, models of a large crowd could be missing for a moment or turn into large shards. Now each of them is always there, at first with less detail.
+- On Windows with `--software` and four scene samples, temporal resolve no longer hangs or draws broken pixels.
 
 ## [0.1.0-alpha.12](https://github.com/georgevibing/raysynapse/releases/tag/v0.1.0-alpha.12) · 2026-12-27
 
@@ -39,7 +70,6 @@ Notable changes to the RaySynapse developer preview are recorded here.
 - [Virtual geometry](docs/virtual-geometry.md) draws in a game with [baked light](docs/baked-light.md). It was off for the whole game before. Characters and copies that take one baked value for the draw come from its pieces, and so does every model without baked light of its own. A model with values for its vertices keeps its detail levels, and `virtualGeometry().reason` counts them.
 - On Windows a game without [ray-traced shadows](docs/ray-traced-shadows.md#cost) no longer pays for them. In alpha 11 its scene pass takes 2 to 5% longer than it has to. A game that reserves them and copies its shader files by itself now also needs those that start with `rays-` and `bare-rays-`, which `engine_stage_ray_shadows` builds. Without them the pipeline refuses and names the missing file.
 - [Virtual geometry](docs/virtual-geometry.md) takes up to 0.13 ms less of the graphics card in a browser, most where little stands behind something else. The picture stays the same.
-- [Animated models](docs/virtual-geometry.md#animated-models) draw from virtual geometry in a browser too, where that is faster than their simpler versions. Import a model with `--no-virtual-geometry` to keep a web game's download small.
 
 ### Fixed
 
@@ -53,7 +83,6 @@ Notable changes to the RaySynapse developer preview are recorded here.
 - With four samples, sun shadows left dark specks at the edges of triangles on hills and other curved ground. Nearly all of them are gone.
 - A build on Windows failed with "The system cannot execute the specified program" when a game had several hundred shader programs, as one with many materials under a sky has. They are now copied a hundred at a time.
 - With very fine detail, `stage.detail(0.02)` in our tests and not 0.25, a part of a shadow from [virtual geometry](docs/virtual-geometry.md) could be missing for a few frames. The shadow is now coarser for that time. If a part is missing all the same, `virtualGeometry().full` stays true until that shadow is whole or gone.
-- A browser without memory for [virtual geometry](docs/virtual-geometry.md#when-it-fails) or [occlusion culling](docs/culling.md#when-it-fails) draws the picture without them, and `reason` says so. The frame used to be lost, and nothing said why.
 - In a browser the shadows of dense models from [virtual geometry](docs/virtual-geometry.md) were too coarse in the first frame that drew them. They now begin with the detail of every other frame.
 - Shape keys now count as motion for [bodies posed on the graphics card](docs/stage.md#pose-crowds-on-the-gpu). The renderer used to see only the joints move. In our test scene the picture that is smoothed over frames comes a little closer to the one without smoothing.
 - [Sun shadows](docs/sun-shadows.md) begin at the foot of a thing again on one very wide model without virtual geometry and detail levels, and with no triangle longer than 6 km. On land 400 km wide the shadow of a post began 70 cm behind it, and sun came through the roof of a closed room. Any other wide land needs models up to 6 km wide, which also helps on older versions. Tens of kilometres from the origin, bare ground no longer gets stripes in the light of the sun or of a lamp. In return shadows start later there, by up to 10 cm at 100 km.

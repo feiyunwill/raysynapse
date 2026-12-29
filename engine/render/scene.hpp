@@ -64,6 +64,9 @@ struct TextureSource {
     virtual ~TextureSource() = default;
     [[nodiscard]] virtual std::size_t size() const noexcept = 0;
     virtual void read(std::span<std::uint8_t> destination) const = 0;
+    // Optional resident 1x1 mip of a full rgba8 or srgb8 chain. Four encoded bytes, valid for
+    // the lifetime of the source. Return an empty span when unavailable. Never load on demand.
+    [[nodiscard]] virtual std::span<const std::uint8_t> lastTexel() const noexcept { return {}; }
 };
 struct Texture {
     std::string name;

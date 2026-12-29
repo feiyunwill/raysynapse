@@ -8,10 +8,10 @@ const [destination, ...extra] = process.argv.slice(2);
 if (!destination || extra.length)
   throw Error('Use node examples/light-room/create.mjs <empty directory outside the checkout>');
 const { folder } = createProject(destination);
-// Stage the extra programs after the starter has registered all its materials.
+// The starter already defers the grid until all materials and occlusion variants are registered.
 const build = join(folder, 'CMakeLists.txt');
 writeFileSync(build, readFileSync(build, 'utf8').replace(/^(engine_stage_material\(game [^)]*)\)/gm, '$1 OCCLUSION)') +
-  '\nengine_stage_ambient_occlusion(game)\nengine_stage_diffuse_grid(game)\n');
+  '\nengine_stage_ambient_occlusion(game)\n');
 const settings = join(folder, 'game.json');
 const game = JSON.parse(readFileSync(settings, 'utf8'));
 game.level = 'room.glb';
@@ -20,6 +20,6 @@ game.player.size = 1;
 game.text = [];
 writeFileSync(settings, JSON.stringify(game, null, 2) + '\n');
 copyFileSync(join(import.meta.dirname, game.level), join(folder, 'levels', game.level));
-for (const file of ['main.cpp', 'shots.json'])
+for (const file of ['main.cpp', 'shots.json', 'probes.json'])
   copyFileSync(join(import.meta.dirname, file), join(folder, file));
 console.log('Created the light room in', folder);

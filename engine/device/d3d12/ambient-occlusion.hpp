@@ -1,7 +1,7 @@
 #pragma once
-// Ambient occlusion of the D3D12 Pipeline, with Quality::ambientOcclusion only. After
-// the camera pass, two compute passes read its depth and motion and write the view's
-// occlusion field. The next frame's camera pass reads that field. Root signature,
+// Ambient occlusion of the D3D12 Pipeline, with Quality::ambientOcclusion only.
+// Normally the camera reads the preceding field. A cold point trace can write a new
+// field from prepass depth in time for the same camera pass. Root signature,
 // descriptors and buffers are this pass's own. See docs/ambient-occlusion.md.
 
 #include "../ambient-occlusion.hpp"
@@ -57,9 +57,9 @@ class OcclusionPass {
 
     // Replacing buffers drains the GPU. Only scratch can grow at the same size, preserving both fields.
     glm::vec4 prepare(Context& context, UINT slot, UINT width, UINT height, const AmbientOcclusion& settings,
-                      bool cut, bool reset, const detail::OcclusionCamera& camera, bool accumulate, bool raysAtPoints) {
+                      bool cut, bool reset, const detail::OcclusionCamera& camera, bool accumulate, bool raysAtPoints, bool earlyPoints) {
         auto& view = views.at(slot);
-        step = detail::occlusionStep(view.track, settings, width, height, cut, reset, camera, accumulate);
+        step = detail::occlusionStep(view.track, settings, width, height, cut, reset, camera, accumulate, earlyPoints);
         if (!step.run) {
             view.track.valid = false; // The motion of a later frame does not lead back to this field.
             return glm::vec4(0);
@@ -84,22 +84,23 @@ class OcclusionPass {
             view.width = width;
             view.height = height;
             view.track = {};
-            step = detail::occlusionStep(view.track, settings, width, height, cut, reset, camera, accumulate);
+            step = detail::occlusionStep(view.track, settings, width, height, cut, reset, camera, accumulate, earlyPoints);
         }
         return detail::occlusionConstant(step, settings, width, height);
     }
     // The field the camera pass reads, valid after prepare returned a nonzero strength.
     [[nodiscard]] D3D12_GPU_VIRTUAL_ADDRESS field(UINT slot) const {
         const auto& view = views.at(slot);
-        return view.fields[step.read]->GetGPUVirtualAddress();
+        return view.fields[step.cameraField()]->GetGPUVirtualAddress();
     }
+    [[nodiscard]] bool current() const { return step.current; }
     [[nodiscard]] bool running() const { return step.run; }
     [[nodiscard]] bool history() const { return step.history; }
     [[nodiscard]] unsigned frame() const { return step.frame; }
     [[nodiscard]] bool reprojecting() const { return step.reproject; }
 
-    // After the camera pass, with its depth in DEPTH_WRITE and motion readable by pixel
-    // shaders. Leaves both as it found them. Rebinds nothing of the caller's. A frame that names light
+    // Depth is in DEPTH_WRITE. Motion is a render target for a cold point trace and
+    // pixel-readable otherwise. Restores both states. Rebinds nothing of the caller's. A frame that names light
     // points traces from them. `clouds`: what they leave of the sun, or zeros, for programs with a prefix. Else 0.
     void record(Context& context, List& list, UINT slot, UINT flight, ID3D12Resource& depth, ID3D12Resource& motion,
                 const detail::OcclusionFrame& frame, const AmbientOcclusion& settings, ID3D12Resource* trees, GpuAddress clouds) {
@@ -119,7 +120,10 @@ class OcclusionPass {
         constexpr auto pixel = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         constexpr auto both = pixel | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         transition(list, depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        transition(list, motion, pixel, both);
+        // The early pass has no motion history. The render target is still
+        // bound for the upcoming camera pass, so restore it before drawing.
+        const auto motionState = step.current ? D3D12_RESOURCE_STATE_RENDER_TARGET : pixel;
+        transition(list, motion, motionState, both);
         const bool rays = settings.quality == OcclusionQuality::traced;
         if (rays)
             transition(list, *trees, pixel, both);
@@ -150,8 +154,11 @@ class OcclusionPass {
         }
         list.SetPipelineState(points ? atPoints[2].Get() : filter.Get());
         list.Dispatch(groupsX, groupsY, 1);
-        uavBarrier(list, *view.fields[step.write].Get());
-        transition(list, motion, both, pixel);
+        if (step.current)
+            transition(list, *view.fields[step.write].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, pixel);
+        else
+            uavBarrier(list, *view.fields[step.write].Get());
+        transition(list, motion, both, motionState);
         if (rays)
             transition(list, *trees, both, pixel);
         transition(list, depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);

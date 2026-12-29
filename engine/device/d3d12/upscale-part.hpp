@@ -3,11 +3,12 @@
 #include "upscaling.hpp"
 #include "../upscaling/cloud-inputs.hpp"
 #include <array>
+#include "upscale/vendor.hpp"
 
 namespace engine::gpu::d3d12 {
 
 // Optional per-view bridge. No factory is installed in a game which does not
-// stage upscaling. Preparation runs between frames, before Slot::begin.
+// prepare upscaling. Preparation runs between frames, before Slot::begin.
 class UpscalePart {
   public:
     using Extent = upscaling::Extent;
@@ -17,6 +18,7 @@ class UpscalePart {
     struct Status {
         enum class State { empty, preparing, ready, failed } state = State::empty;
         bool spatialReady = false;
+        UpscaleActive provider = UpscaleActive::off;
         Extent render{}, output{};
         UpscaleReason reason = UpscaleReason::none;
         std::string detail;
@@ -25,8 +27,6 @@ class UpscalePart {
     virtual ~UpscalePart() = default;
     virtual void prepareSpatial(const Inputs&) = 0;
     virtual void prepare(Extent, Extent, std::uint64_t budgetBytes, bool compositeSnapshot = false) = 0;
-    virtual Status status() = 0;
-    virtual std::uint64_t bytes() const noexcept = 0;
     // Clear once before the scene, then keep the RG8 mask in RENDER_TARGET
     // until encode(). Only blended camera pipelines attach its view.
     virtual void beginMasks(List&) = 0;
@@ -47,6 +47,20 @@ class UpscalePart {
     // Call the comparison only when this view's preceding reflection is valid.
     virtual void reflectionMask(List&, GpuAddress frame) = 0;
     virtual void reflectionSnapshot(List&, GpuAddress frame) = 0;
+    virtual void prepareVendor(upscale::vendor::Adapter&, const upscale::vendor::Settings&, std::uint64_t, bool = false) {}
+    virtual const upscale::vendor::Selection* vendorSelection() const noexcept { return nullptr; }
+    virtual bool vendorActive() const noexcept { return false; }
+    struct VendorProgress {
+        bool transferSubmitted = false, sceneClosed = false, vendorSubmitted = false;
+    };
+    // Once evaluation succeeds, submit scene input, then the isolated provider list. Reset the
+    // original list (never its allocator) for the caller's display commands.
+    // False leaves display untouched; all submitted fences remain in Context.
+    virtual bool evaluateVendor(List&, ID3D12CommandAllocator&, upscale::vendor::Frame, GpuAddress, UINT,
+                                VendorProgress* = nullptr, List* = nullptr) { return false; }
+    virtual Status status() = 0;
+    virtual std::uint64_t bytes() const noexcept = 0;
+    virtual std::uint64_t vendorBytes() const noexcept { return 0; }
     // Scene color/motion enter and leave PIXEL_SHADER_RESOURCE; depth enters
     // and leaves DEPTH_WRITE. Target is already RENDER_TARGET. All heaps/root
     // bindings are private; the caller rebinds its own before subsequent draws.

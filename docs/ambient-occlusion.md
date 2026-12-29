@@ -43,6 +43,12 @@ Set these fields in `fx.ambientOcclusion`. Start with `medium` for a walking cha
 
 It needs `Quality::diffuseGrid` and active probes. Keep `fx.ambientOcclusion` enabled and set `fx.indirect = 0` or `fx.diffuseLight = engine::gpu::DiffuseLight::off` to fall back to `high` in the same view. Restore `DiffuseLight::probes` and a positive indirect strength to trace again. Read `Pipeline::occlusionTraced()` after each draw to see which one ran. `radius` has no effect on rays. In the [light room](../examples/light-room/README.md) press **6** three times and look under the sphere.
 
+### Try one rectangular light
+
+Rebuild player and shaders with `-DRAYSYNAPSE_EXPERIMENTAL_PANEL_GI=ON`. Use traced contact, probes and automatic light points. After drawing, `pipeline.lightPoints().panel` reports separate visibility and bounce sampling. Watch the [moving block](../examples/kit-check/indirect-images.hpp) and the wall as tracing switches back to points.
+
+Use one flat, one-sided emissive rectangle of two triangles, complete geometry, no local or point lights and over 230,400 pixels. Otherwise ordinary lighting applies. A fixed camera without jitter can also track a translating solid box.
+
 ### What it darkens
 
 Ambient light, the environment, clear coat, [room probes](local-probes.md) and indirect light can all receive shade. A [screen reflection](reflections.md#ambient-occlusion) keeps the lighting at the reflected surface. Only the environment fallback receives contact shade at the mirror.
@@ -53,13 +59,17 @@ To combine reflections with occlusion in the [starter](../examples/starter/templ
 
 The renderer draws the depth of the view first. It looks for nearby objects at a few **light points** of the picture and spreads the shade over every pixel. The shade belongs to the frame on screen, so nothing trails and a cut shows it at once. `pipeline.lightPoints().occlusion` tells whether the last view did so.
 
+On Direct3D 12, [neighbouring points share their samples](progress.md#share-light-points-within-a-group) when smoothing the result. WebGPU reads them directly. Neither path changes how many rays you request.
+
 Some views look at every pixel instead and use the depth of the frame before. They draw the same shade [one frame late](#limits). `traced` starts its rays at light points too, but it keeps a history and is one frame late as well. Set `fx.lightPoints = engine::gpu::LightPoints::everyPixel;` to compare. The [engineering record](engineering/how-it-works.md#ambient-occlusion-on-visible-surfaces) explains both.
 
 ## Cost
 
-At light points a view draws its depth first, runs three small compute steps and uses about 6.5 bytes per scene pixel. On a MacBook Air at Medium that costs [about a third of the time](progress.md#shade-corners-at-a-few-points-without-a-trail) of a look at every pixel, which makes two passes and uses about 12 bytes. A game that shows a [view of the second kind](#limits) pays the full price there, so plan for it. The first draw allocates the buffers. Higher quality takes more samples. A smaller scene saves both work and memory. On a MacBook Air at 1920 × 1080 `traced` adds [3 ms to probes in a room and 4.5 ms on a street](progress.md#trace-contact-from-light-points). District does not hold 60 frames a second with it.
+Panel sampling shares the traced buffers. Partial shadows can use a second ray. Fully open or blocked pixels store finer bounce light instead. Check the [newly exposed floor](progress.md#keep-the-moving-shadow-attached-to-the-floor) for flashes and dark streaks. Rebuild and restage all shaders together.
 
-With `traced` the two history fields and scratch use about 9.5 bytes per pixel when rays start at light points in a fresh view. At 1920 × 1080 that saves 5.18 MB compared with tracing at every pixel. The light points themselves are shared with probes and counted separately. Check `pipeline.occlusionTraced()` and `pipeline.lightPoints().occlusion` after drawing.
+Light points need depth, three compute steps and about 6.5 bytes per scene pixel. At Medium on a MacBook Air they took [a third of the time](progress.md#shade-corners-at-a-few-points-without-a-trail) of [per-pixel shading](#limits), which needs two passes and about 12 bytes per pixel. The first draw allocates buffers. Lower resolution saves time and memory. Higher quality adds samples. On a MacBook Air at 1920 × 1080 `traced` adds [3 ms to probes in a room and 4.5 ms on a street](progress.md#trace-contact-from-light-points). District does not hold 60 frames a second with it.
+
+A fresh `traced` view at light points needs about 9.5 bytes per pixel for history and scratch, saving 5.18 MB at 1920 × 1080 over per-pixel tracing. Count shared probe points separately. Check `pipeline.occlusionTraced()` and `pipeline.lightPoints().occlusion` after drawing.
 
 A switch to rays at every pixel grows the scratch buffer to about 12 bytes per pixel including history. Direct3D 12 can wait for the GPU at that switch or on resize. WebGPU rebuilds the two compute bind groups. The larger scratch stays until the view releases its buffers or changes internal size. If a view will use both paths, warm it at the intended size with `fx.lightPoints = engine::gpu::LightPoints::everyPixel;` and then with `engine::gpu::LightPoints::automatic` before play.
 
@@ -67,9 +77,13 @@ Disabling the effect skips its passes and keeps existing buffers. If your game c
 
 ## Limits
 
+Panel sampling is experimental. Moving shadows can lag and dark surfaces can look mottled. Rebuild with `-DRAYSYNAPSE_EXPERIMENTAL_PANEL_GI=OFF` to restore defaults.
+
 An object outside the screen or hidden behind the nearest surface cannot cast this shade. Animated characters cast no `traced` shadow. Give them [body shade](body-shade.md).
 
-**These views look at every pixel:** `traced` in a view of up to 640 × 360 pixels, layer inspection, a view that has shown [layered terrain](terrain.md#layers) or a surface shader that cuts its own holes, and on Direct3D 12 a pipeline without [sun cascades](sun-shadows.md) or with widened thin parts. Once a pipeline has shown such a surface, it looks at every pixel until you make it again. Their shade, and `traced` in any view, arrives one frame late and can trail behind a fast, close object. A newly revealed surface gets full indirect light until it was seen once. A first frame, a new size, changed settings, a camera jump or `view.cut = true` clears the shade for a frame.
+**These views look at every pixel:** `traced` in a view of up to 640 × 360 pixels, layer inspection, a view that has shown [layered terrain](terrain.md#layers) or a surface shader that cuts its own holes, and on Direct3D 12 a pipeline without [sun cascades](sun-shadows.md) or with widened thin parts. Once a pipeline has shown such a surface, it looks at every pixel until you make it again. With history, traced shade arrives one frame late and can trail behind a fast object. A newly revealed surface can get full indirect light for a frame.
+
+**On a cut**, resize or first draw, [traced light points](progress.md#keep-contact-on-the-first-frame) use current depth at two thirds strength before returning to full strength. Fine shade can look coarse and a sudden increase in sunlight can take longer to reach a dark fold. Per-pixel tracing and views with a mirror still skip contact for one frame when the field resets.
 
 Photometric raster supports one or four scene samples, single or temporal sampling, perspective and orthographic cameras, render targets, sun cascades, [fog](fog.md), vertex motion and skinning. The atmosphere can use occlusion on its own. [Skin](skin.md), [hair](hair.md), [eyes](eyes.md), [car paint](surfaces.md#car-paint-and-lacquer) and cloth receive it like any other surface. [Glass](surfaces.md) receives none. The shade at its pixels belongs to what is behind it. [Layered terrain](terrain.md#layers) contributes depth but receives no contact shade. Use a stock surface where it matters. HDR output and room probes with occlusion remain unverified.
 

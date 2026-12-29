@@ -29,6 +29,7 @@ inline bool validFrame(const Frame& f, Size render, Size output) {
            i.color && i.depth && i.motion && i.exposure && i.output &&
            i.output != i.color && i.output != i.depth && i.output != i.motion &&
            i.output != i.exposure && i.output != i.reactive && i.output != i.composition &&
+           i.output != i.biasHint &&
            std::isfinite(f.preExposure) && f.preExposure > 0 &&
            std::isfinite(f.milliseconds) && f.milliseconds >= 0 &&
            std::isfinite(f.nearClip) && f.nearClip > 0 &&

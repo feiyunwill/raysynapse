@@ -2,14 +2,14 @@
 // CPU/compiler only. No browser, GPU, network or downloaded compiler.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { plainLoops, withoutIndents } from '../engine/device/plain-loops.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const compiler = process.env.SLANGC ?? join(root, 'out/tools/slang-2026.24/bin', process.platform === 'win32' ? 'slangc.exe' : 'slangc');
-const base = 'a98f8249'; // The last version without the option. An absent one must equal it.
+const base = 'e0e60887'; // The last version without the option. An absent one must equal it.
 const folder = join(root, 'out/upscaling-camera-contracts');
 const skip = !existsSync(compiler) ? 'Set SLANGC to the local compiler; nothing is downloaded'
   : !existsSync(join(root, '.git')) ? 'The pinned base source is available only in a checkout' : false;
@@ -29,6 +29,7 @@ function bindings(code) {
 
 test('absent camera WGSL equals the base; optional cameras apply bias with the same bindings', { skip, timeout: 290000 }, () => {
   const started = Date.now(), pinned = join(folder, 'base');
+  rmSync(pinned, { recursive: true, force: true });
   mkdirSync(folder, { recursive: true });
   // Compile the actual base includes, not a reconstruction that removes the
   // new #ifdef. Copies and compiled outputs stay under out/.

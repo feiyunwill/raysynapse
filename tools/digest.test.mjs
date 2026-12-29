@@ -105,6 +105,8 @@ test('API digest is up to date and within every line budget', () => {
   }
   assert(res.stats.totalLines <= BUDGETS.totalMaxLines, `total ${res.stats.totalLines} > ${BUDGETS.totalMaxLines}`);
   // Merged programme features must be present in the generated digest.
+  const diffuseMd = res.files.get('diffuse-light.md');
+  assert(diffuseMd.includes('ProbeTracing') && diffuseMd.includes('hardwareProbes'), 'document probe request and active traversal');
   const pipelineMd = res.files.get('pipeline.md');
   assert(pipelineMd.includes('setSunCascades'), 'pipeline.md must cover sun cascades');
   assert(pipelineMd.includes('ExposureMode'), 'pipeline.md must cover automatic exposure');

@@ -79,3 +79,15 @@ test('the starter replay takes each technique at every camera at full resolution
     for (const mode of ['off', 'shared', 'auto', 'enhanced'])
       assert.ok(script.shotNames.includes(`${name}-${mode}`));
 });
+
+test('the probe replay toggles twice on the same view at the same quality', () => {
+  const script = compileScript(loadScript(join(here, 'probes.json')).data);
+  assert.deepEqual([script.width, script.height, script.fps, script.quality], [640, 360, 60, 'high']);
+  assert.deepEqual(script.shotNames, ['prefer', 'software']);
+  const toggle = compileScript([{ press: ['shift', 'digit6'] }]).frames[0].edges;
+  assert.equal(script.frames.length, 120);
+  for (const [i, frame] of script.frames.entries()) {
+    assert.equal(frame.edges, i % 60 === 0 ? toggle : 0);
+    assert.deepEqual(frame.shots, i % 60 === 59 ? [script.shotNames[Math.floor(i / 60)]] : []);
+  }
+});

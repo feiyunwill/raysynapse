@@ -4,9 +4,9 @@ The feature guides say what you get, how to turn it on, what it costs and where 
 
 ## Upscaling
 
-Guide: [Upscaling](../upscaling.md). Reach and outstanding measurements are in [the technical record](upscaling.md).
+Guide: [Upscaling](../upscaling.md). Reach, Windows runtime files and outstanding measurements are in [the technical record](upscaling.md).
 
-`Quality::upscale` is an optional copied request. Absence leaves the existing path untouched. Presence prepares a view state and support table, including an Off request for later menu edits. Selection consults queried capabilities, dimensions and allocation results. Automatic chooses built-in FSR where it is supported, then existing temporal reconstruction and spatial enlargement. A named technique starts at its place in that order. Both backends run the same Slang programs.
+`Quality::upscale` is an optional copied request. Absence leaves the existing path untouched. Presence prepares a view state and support table, including an Off request for later menu edits. Selection consults queried capabilities, dimensions and allocation results. Automatic tries DLSS, AMD's runtime, built-in FSR, existing temporal reconstruction and spatial enlargement in order. A named technique starts at its place in that order; explicit FSR and Temporal requests never evaluate a vendor program. Both backends run the same Slang programs for built-in FSR; neither DLSS nor AMD's runtime has been drawn or measured on a graphics card yet.
 
 Built-in FSR ports AMD's 3.1.6 algorithm to Slang. It uses jittered scene colour, depth, geometric motion and history to reconstruct linear HDR before the display finish and HUD. Its active path replaces the stock colour history instead of adding another temporal resolve. Per-view state keeps exposure, reset, extents and completed-frame metadata together. A failed replacement retains the last completed image and reports the current refusal separately. Target replacement invalidates the removed generation.
 
@@ -17,6 +17,14 @@ Four-sample preparation retains a legal alternate profile without overwriting a 
 ## Sun shadows
 
 Guide: [Sun shadows over a whole level](../sun-shadows.md). See also the [technical notes](measurements.md#sun-shadows-95).
+
+**What stays fixed on High.** A tile is one depth layer. Its address contains the view, the level and two signed grid coordinates in the plane perpendicular to the sun. Camera motion changes the list of addresses. It leaves the sampling grid in place. The five near levels start at 1/256 m per texel in the large pool and double in pitch. Two wide levels use one and two metres. Each 512² layer has a four-texel guard on each edge. The shader chooses the level from the projected pixel size, blends at the boundary and tries a coarser tile when needed. It follows the receiver plane under the filter.
+
+The CPU projects the corners of each depth slice into the grid. It reserves the roots of lamps and cascades before spending the rest on detail. A tile keeps its depth range until a caster outgrows it. Edits invalidate the affected cells. The renderer tracks moving casters and the arrival of finer geometry. Both use the same update list as other shadow pages.
+
+**When the cache can take over.** The first four frames after a cold start or large cut use fitted maps. During filling, each reused cascade frees work for one new tile, up to three in a frame. Large central regions come first. Once the grid is ready the receiver blends to it over eight frames. A change of sun direction returns to cascades through three more quiet frames. More than two moving draws per cascade keeps them for twelve quiet frames. A view also keeps them when coordinate error reaches half a fine texel.
+
+**What happens on a small card.** The game supplies an ordinary pool and an optional depth budget. The renderer checks local headroom with the ordinary pool still live. The replacement needs 192 MiB, twice that with a separate still layer. Direct3D 12 creates every required depth array before draining the queue and changing the views. On refusal the old dimensions still work. WebGPU has no local budget reading and keeps the ordinary pool. Read [the two camera paths and remaining limits](../progress.md#sun-tiles-on-high).
 
 **Where the cascades end.** The first cascade ends near `near × (D / near)^(1/N)` blended with `D / N`. With N = 3, D = 80, near = 0.1 and the default split it covers the first 7 m, so the ground around the player gets the finest texels. A texel of cascade *i* is about `2 × radius / pageSize` metres, where the radius bounds that slice of the view. Doubling `pageSize` halves it. Halving D shrinks the far cascades most.
 

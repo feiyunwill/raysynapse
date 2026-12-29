@@ -17,6 +17,7 @@ enum class Status {
     busy,
     initializationFailed,
     initialized,
+    driverUnsupported,
     deviceUnsupported,
     deviceReady,
     proxyFailed,
@@ -105,9 +106,11 @@ struct Support {
 };
 
 // New SR contract: current-to-previous top-left UV without jitter, exposed linear
-// Rec.709 color, a 1x1 exposure texture containing exactly 1 and preExposure=gain.
+// Rec.709 color, a 1x1 exposure texture containing 1, preExposure=gain and
+// exposureScale=gain (so DLSS preserves exposed color while rescaling history).
 // Camera matrices keep Camera's jitter convention. Depth may occupy a rectangle
-// in a larger one-sample attachment; motion may be RG16F or RGBA16F and padded.
+// in a larger one-sample attachment; motion may be RG16F or RGBA16F and padded;
+// biasHint is an optional render-sized R8_UNORM current-color bias mask.
 // All resources are borrowed through Present and GPU completion, including after
 // a failure. The separate output is caller-owned scratch: publish only submitted
 // success, and keep the last completed output until replacement is complete.
@@ -120,6 +123,7 @@ struct NormalizedImages {
     // Optional native pixel sample displacement, already converted once from
     // the common adapter's double UV. Empty preserves Camera's legacy path.
     std::optional<std::array<float, 2>> pixelSampleJitter = {};
+    ID3D12Resource* biasHint = nullptr;
 };
 
 class Session final {

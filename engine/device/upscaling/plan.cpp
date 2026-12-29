@@ -312,11 +312,13 @@ Choice choose(const PlanInput& in, const UpscaleSupport& support) {
         auto reason = in.refused[i] == UpscaleReason::none ? unavailable(a, mode) : in.refused[i];
         Extent render{a.modes[mode].width, a.modes[mode].height};
         auto bytes = a.modes[mode].estimatedBytes;
+        const bool providerPending = i == 1 && a.provider == UpscaleActive::off &&
+                                     a.reason == UpscaleReason::providerSelected;
         if (reason == UpscaleReason::none) {
             if (!render.width || !render.height || render.width > in.output.width || render.height > in.output.height)
                 reason = UpscaleReason::viewSizeUnsupported;
             else if ((i == 0 && a.provider != UpscaleActive::dlss) ||
-                     (i == 1 && a.provider != UpscaleActive::fsr4 && a.provider != UpscaleActive::fsr31Runtime) ||
+                     (i == 1 && !providerPending && a.provider != UpscaleActive::fsr4 && a.provider != UpscaleActive::fsr31Runtime) ||
                      (i == 2 && a.provider != UpscaleActive::fsr31))
                 reason = UpscaleReason::providerUnknown;
         }
@@ -331,11 +333,14 @@ Choice choose(const PlanInput& in, const UpscaleSupport& support) {
             reason = UpscaleReason::memoryBudget;
         if (reason != UpscaleReason::none) {
             if (wish.technique != UpscaleTechnique::automatic ||
-                (reason != UpscaleReason::backendUnavailable && reason != UpscaleReason::notBuilt))
+                (reason != UpscaleReason::backendUnavailable && reason != UpscaleReason::notBuilt &&
+                 !(i < 2 && reason == UpscaleReason::notPrepared)))
                 reject(c, techniques[i], reason);
             continue;
         }
         c.active = a.provider;
+        c.providerPending = providerPending;
+        c.draw = !providerPending;
         c.render = render;
         c.history = c.jitter = true;
         c.formatTier = i == 2 ? in.tier : UpscaleFormatTier::none;

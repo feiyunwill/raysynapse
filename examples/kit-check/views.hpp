@@ -171,6 +171,7 @@ struct Session {
             q.outputPass = q.bloomPyramid = q.screenReflections = q.diffuseGrid = true;
             q.temporalScale = gpu::TemporalScale::native;
             q.shadowPages = q.sunCascades = 4, q.pageSize = 1024, q.sunDistance = 40;
+            q.sunPoolMiB = render::shadows::SUN_POOL_MIB;
         }
         return q;
     }

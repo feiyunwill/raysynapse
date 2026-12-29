@@ -67,6 +67,7 @@ struct MotionScene {
         q.sunCascades = 4;
         q.pageSize = 1024;
         q.sunDistance = 80;
+        q.sunPoolMiB = render::shadows::SUN_POOL_MIB;
         return q;
     }
     [[nodiscard]] static gpu::Effects effects() {

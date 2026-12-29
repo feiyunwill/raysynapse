@@ -1,6 +1,8 @@
 #include "transport.hpp"
 #include "raster-options.hpp"
 #include "diffuse-cache.hpp"
+#include "diffuse-material.hpp"
+#include "panel.hpp"
 #include "lobe-packing.hpp"
 #include "scatter.hpp"
 #include "../materials/sky.hpp"
@@ -20,6 +22,10 @@
 namespace {
 // Exercise the shader's scalar functions here. The hardware checks cover the
 // vector operations, texture sampling, history buffers and display encoding.
+namespace probeMath {
+using uint = std::uint32_t;
+#include "shaders/field-solid.slang"
+} // namespace probeMath
 namespace finishMath {
 using std::abs;
 using std::clamp;
@@ -419,6 +425,353 @@ void mirroredViews() {
     require(trace.mirror.w == 0, "Zero strength disables a previously requested mirror");
 }
 
+void probeHitPrefix() {
+    using namespace probeMath;
+    constexpr unsigned centre = 512u | (512u << 10) | (512u << 20);
+    constexpr unsigned layout = 1u << 31;
+    const auto pose = layout | fieldPartialSweep | centre;
+    require(!fieldReplayPhase(0, layout | centre, 31), "An older snapshot contains a shape, not a phase count");
+    require(fieldReplayPhase(8, layout | centre, 0), "A mature sweep can reuse all directions");
+    for (unsigned reset = 1; reset <= 8; ++reset) {
+        unsigned previous = 0, prefix = ~0u;
+        for (unsigned attempt = 0; attempt < 5; ++attempt) {
+            const unsigned length = attempt < 4 ? reset : 8;
+            for (unsigned age = 0; age < length; ++age) {
+                prefix = fieldHitPrefix(previous, prefix, pose, age);
+                require(fieldReplayPhase(age, pose, prefix) == (attempt && age < reset),
+                        "Only previously completed directions can reuse a hit across a rounded step");
+                previous = pose;
+            }
+        }
+        for (const auto shift : {1u, 1u << 10, 1u << 20}) {
+            const auto next = pose + shift;
+            const auto fresh = fieldHitPrefix(pose, prefix, next, 0);
+            require(fresh == 1 && !fieldReplayPhase(0, next, fresh), "A real step discards every previous hit");
+        }
+        require(fieldHitPrefix(layout | centre, ~0u, pose, 0) == 1, "Do not interpret the mature shape as a prefix");
+    }
+}
+
+void probeSolidity() {
+    using probeMath::fieldSolidState;
+    constexpr unsigned ready = 1u << 30, solid = 1u << 31;
+    // Two observed fixed sites. Alternate phases alone can reject either.
+    constexpr unsigned turns[][8]{{5, 5, 7, 8, 6, 5, 9, 3}, {7, 10, 9, 7, 10, 7, 5, 8}};
+    for (const auto& counts : turns)
+        for (unsigned phase = 0; phase < 8; ++phase) {
+            unsigned state = 0;
+            for (unsigned i = 0; i < 32; ++i) {
+                state = fieldSolidState(state | 0x7ffffu, counts[(phase + i) % 8], true);
+                require(!(state & 0x7ffffu), "The sweep cannot overwrite age or relocation");
+                if (i >= 7)
+                    require((state & (ready | solid)) == ready, "A stationary probe keeps its full-sphere decision");
+            }
+        }
+    for (unsigned last = 0; last < 16; ++last) {
+        unsigned state = ready | solid;
+        for (unsigned i = 0; i < 7; ++i) {
+            state = fieldSolidState(state, 8, true);
+            require((state & (ready | solid)) == (ready | solid), "A partial sweep cannot reopen a solid");
+        }
+        state = fieldSolidState(state, last, true);
+        require(state == (ready | (last > 8 ? solid : 0)), "Strictly more than one quarter blocks the site");
+    }
+    for (unsigned backs = 0; backs <= 32; ++backs) {
+        auto stale = fieldSolidState(ready, 10, true);
+        require(fieldSolidState(stale, backs, false) == (backs > 8 ? solid : 0),
+                "A mover invalidates the partial sweep immediately");
+        if (backs >= 16)
+            require(fieldSolidState(stale, backs, true) == solid, "Strong evidence of enclosure blocks immediately");
+    }
+}
+
+void probeColumns() {
+    using namespace engine::gpu::detail;
+    const glm::vec3 eye{-11.5f, 1.5f, 21.f};
+    require(!ProbeColumns::begin(eye, {0, 1, 0}).packed, "A vertical view keeps whole levels");
+    for (const int axis : {0, 2}) {
+        for (const float sign : {-1.f, 1.f}) {
+            glm::vec3 forward(0);
+            forward[axis] = sign;
+            for (unsigned flip = 1; flip <= 8; ++flip) {
+                ProbeLight light;
+                light.turn = 16;
+                light.columns = ProbeColumns::begin(eye, forward);
+                unsigned visits[4][16]{};
+                for (unsigned draw = 0; draw < 16; ++draw) {
+                    auto schedule = probeSchedule(draw, 0, false, false, 0, light.turn);
+                    const bool moved = axis == 2 && draw == flip;
+                    const auto facing = axis == 0 && draw == flip ? -forward : forward;
+                    const auto flags = light.columns.select(light.turn, facing, moved, schedule.level);
+                    advanceProbeLight(light, schedule, false);
+                    if (draw >= 2 * flip) {
+                        require(!flags && (schedule.level == 0 || schedule.level == 2), "Resume whole pairs after motion");
+                        for (unsigned level : {schedule.level, schedule.level + 1})
+                            for (auto& visitsHere : visits[level])
+                                ++visitsHere;
+                        continue;
+                    }
+                    require(((flags >> 12) & 3) == (axis == 0 ? 1u : 2u), "Freeze the split axis across a reversal");
+                    const bool rear = draw >= flip;
+                    for (unsigned level = 0; level < 4; ++level) {
+                        const unsigned first = (flags >> (16 + 4 * level)) & 15;
+                        const float q = eye[axis] / (DIFFUSE_SPACING * float(1u << level)) - (axis == 0 ? .37f : .43f);
+                        const unsigned centre = unsigned(int(std::floor(q + .5f)));
+                        for (unsigned i = 0; i < 8; ++i) {
+                            const unsigned column = (first + i) & 15;
+                            ++visits[level][column];
+                            const unsigned ahead = sign > 0 ? column - centre : centre - column;
+                            require(((ahead & 15) >= 8) == rear, "Select the same eight wrapped columns at every level");
+                        }
+                    }
+                }
+                for (const auto& level : visits)
+                    for (const unsigned count : level)
+                        require(count == 8, "Each column must receive a complete sweep, even across a rapid double turn");
+                require(light.retainMovers(16), "A mover can still be waiting on the first ordinary draw");
+                advanceProbeLight(light, probeSchedule(16, 0, false, false, 0), false);
+                require(!light.retainMovers(24), "Resume normal mover expiry after the sweep");
+            }
+        }
+    }
+}
+
+// A blocker first moves on draw 9, just after the front sweep. If a
+// second turn starts on draw 24, level 3 next sees it on draw 26.
+// Neither a bucket rollover nor the age cutoff may erase it before then.
+void probeTurnMover() {
+    using namespace engine::gpu::detail;
+    ProbeLight light;
+    light.turn = 16;
+    light.columns = ProbeColumns::begin(glm::vec3(0), {1, 0, 0});
+    unsigned age = 0, rotations = 0;
+    for (unsigned draw = 0; draw < 26; ++draw) {
+        if (draw > 8 && !light.retainMovers(draw)) {
+            ++age;
+            rotations += draw % 8 == 0;
+        }
+        if (draw == 23)
+            light.turn = 16; // The retained mover keeps this turn on whole levels.
+        const auto schedule = probeSchedule(draw, 0, false, false, 0, light.turn);
+        if (draw >= 16) {
+            require(!light.turn || !light.columns.packed, "A new turn has no stale column flags");
+            require((schedule.level + schedule.levels > 3) == (draw == 25), "The distant probe waits for its next visit");
+        }
+        advanceProbeLight(light, schedule, false);
+    }
+    require(age <= 16 && rotations < 2, "Keep the mover in the transmitted bounds until the distant update");
+}
+
+void probeSunTurn() {
+    using namespace engine::gpu::detail;
+    static_assert(probeSnapshotBytes(4096) == 4390912);
+    const glm::vec3 up(0, 1, 0), side(0, 0, 1);
+    ProbeLight light;
+    light.observe(up, 40, 44, true, false);
+    light.observe(up * 5.f, 40, 44, false, false);
+    light.observe({.1f, 1, 0}, 40, 44, false, false);
+    require(!light.turn && !light.haste, "Magnitude and gradual motion leave the stagger alone");
+    auto next = light;
+    next.observe(side, 40, 44, false, false);
+    require(next.turn == 16 && !next.haste && !light.turn, "An equal-power turn belongs to the submitted draw");
+    unsigned visits[4]{};
+    for (unsigned i = 0; i < 16; ++i) {
+        const auto work = probeSchedule(i, 0, false, false, 0, next.turn);
+        require(work.levels == 2 && work.passes == 1 && (work.level == 0 || work.level == 2),
+                "A turn reserves exactly two levels of snapshot space");
+        ++visits[work.level];
+        ++visits[work.level + 1];
+        if (i == 7)
+            require(visits[0] == 6 && visits[2] == 2, "Both pairs respond early");
+        advanceProbeLight(next, work, false);
+        if (i < 15)
+            next.observe(i % 2 ? side : up, 40, 44, false, false);
+    }
+    require(!next.turn && visits[0] == 8 && visits[1] == 8 && visits[2] == 8 && visits[3] == 8,
+            "Repeated turns cannot starve the far probes");
+    next.observe(up, 0, 4, false, false);
+    require(next.haste == 24 && !next.turn, "Power jumps retain the full-field schedule");
+    next.observe(side, 1, 40, true, false);
+    next.observe(up, 1, 40, false, false);
+    require(!next.haste && !next.turn, "A dim source cannot trigger the burst");
+    next.observe(side, 1, 40, false, true);
+    require(next.haste == 24 && !next.pendingSun, "Late clouds alone do not reset reflection confidence");
+    ProbeLight dim;
+    dim.observe(up, 0, 4, true, false);
+    auto rising = dim;
+    rising.observe(up, 40, 44, false, false);
+    require(!dim.pendingSun && rising.pendingSun == 8, "An unsubmitted power step cannot change the active view");
+    auto restart = rising;
+    advanceProbeLight(restart, probeSchedule(0, 0, true, true, 0), true);
+    require(!restart.pendingSun, "Replacement discards the old directions");
+    advanceProbeLight(rising, probeSchedule(1, 0, false, true, 9), false);
+    require(rising.pendingSun == 8, "Four passes on the nearest level cannot clear a stale far direction");
+    for (unsigned i = 0; i < 10; ++i) {
+        rising.observe(up, 40, 44, false, false);
+        advanceProbeLight(rising, probeSchedule(i, 0, false, true, 0), false);
+        require(rising.pendingSun == (i < 8 ? 7 - i : 0), "One fresh angular phase per full update");
+    }
+    rising.observe(up, 100, 104, false, false);
+    advanceProbeLight(rising, {.passes = 2, .levels = 4}, false);
+    require(rising.pendingSun == 6, "A new solar step counts full passes from the start");
+    rising.observe(up, 0, 4, false, false);
+    require(!rising.pendingSun, "A power drop cancels the previous rise");
+    rising.observe(up, 0, 44, false, false);
+    require(rising.haste && !rising.pendingSun, "Ambient power alone does not arm a solar step");
+    light.observe(side, 40, 44, false, false);
+    const auto refill = probeSchedule(2, 0, false, false, 5, light.turn);
+    advanceProbeLight(light, refill, false);
+    require(refill.levels == 4 && light.turn == 16, "Refills take priority over a pending turn");
+    advanceProbeLight(light, probeSchedule(3, 0, true, false, 0, light.turn), true);
+    require(!light.turn, "A replacement discards old directional work");
+}
+
+void probeFieldCuts() {
+    using engine::gpu::detail::disjointProbeFields;
+    using engine::gpu::detail::probeSchedule;
+    using engine::gpu::detail::probeSnapshotBytes;
+    static_assert(probeSnapshotBytes(0) == 0);
+    static_assert(probeSnapshotBytes(2048) == 2195456);
+    static_assert(probeSnapshotBytes(4 * 2048) == 8781824);
+    const glm::vec3 eye(0);
+    require(!disjointProbeFields(eye, {95.9f, -47.9f, 95.9f}, 4), "Overlapping probe volumes keep their history");
+    require(disjointProbeFields(eye, {96, 0, 0}, 4) && disjointProbeFields(eye, {0, -48, 0}, 4) &&
+                disjointProbeFields(eye, {0, 0, -96}, 4),
+            "A cut across any coarsest extent replaces the probes");
+    for (float distance : {768.f, 1536.f, 3072.f, 6144.f}) {
+        const glm::vec3 from(-distance / 2, 1, 0), to(distance / 2, 1, 0);
+        require(disjointProbeFields(from, to, 4) && disjointProbeFields(to, from, 4),
+                "A ten-bit probe key wrap cannot preserve light in either direction");
+    }
+    // The shader consumes a probe after eight complete updates at one position.
+    // Start the cut at every phase of the ordinary stagger, including a light change.
+    constexpr unsigned levels[]{0, 1, 0, 2, 0, 1, 0, 3};
+    for (unsigned phase = 0; phase < 8; ++phase) {
+        unsigned visits[4]{}, refill = 0;
+        for (unsigned draw = 1; draw <= 10; ++draw) {
+            const auto update = phase + draw - 1;
+            const auto work = probeSchedule(update, 0, draw == 1, phase == 7, refill);
+            require(work.passes * work.levels == 4 && work.level == 0,
+                    "Refill spends at most one full field of work per draw");
+            if (draw == 1)
+                require(work.levels == 4, "Every replacement overwrites every slot before another generation can reuse it");
+            for (unsigned k = 0; k < work.levels; ++k)
+                visits[k] += work.passes;
+            require((visits[0] >= 8) == (draw >= 3), "Stationary near probes finish their first sweep on draw three");
+            if (draw == 2 || draw == 8) {
+                const auto cut = probeSchedule(update, 0, true, false, refill);
+                require(cut.levels == 4 && cut.passes == 1 && cut.refill == 9, "A new cut restarts the bounded refill");
+            }
+            refill = work.refill;
+        }
+        require(!refill && visits[0] == 16 && visits[1] == 8 && visits[2] == 8 && visits[3] == 8,
+                "Finish the distant levels too, then stop accelerating");
+        const auto resumed = probeSchedule(phase + 10, 0, false, false, refill);
+        require(resumed.levels == 1 && resumed.level == levels[(phase + 10) % 8] && resumed.passes == 1,
+                "A completed refill rejoins the existing stagger");
+    }
+    for (unsigned passes : {10u, 32u}) {
+        const auto settle = probeSchedule(0, passes, true, false, 9);
+        require(settle.levels == 4 && settle.passes == passes && !settle.refill, "A full settle supersedes pending work");
+        require(settle.reuseHits(true, true, 0) == (passes == 32), "Only the full initial solve can reuse ray hits");
+        require(!settle.reuseHits(false, true, 0) && !settle.reuseHits(true, false, 0) && !settle.reuseHits(true, true, 1),
+                "Never reuse hits after a jump, with hardware queries or when a mover can refresh a mature plane");
+    }
+    const auto lighting = probeSchedule(3, 0, false, true, 0);
+    require(lighting.levels == 4 && lighting.passes == 1 && !lighting.refill, "A light change still visits all four levels");
+
+    engine::gpu::detail::ProbeView submitted;
+    require(submitted.select(UINT32_MAX, 100, eye, false, true), "The window owns a fresh field");
+    submitted.refill = 9;
+    const glm::vec3 far(768, 0, 0);
+    auto skipped = submitted;
+    require(skipped.select(UINT32_MAX, 100, {90, 0, 0}, true, false), "Prepare a move inside the previous field");
+    skipped.refill = probeSchedule(1, 0, false, false, skipped.refill).refill;
+    const glm::vec3 later(180, 0, 0);
+    require(!disjointProbeFields(skipped.eye, later, 4) && disjointProbeFields(submitted.eye, later, 4) &&
+                submitted.refill == 9 && skipped.refill == 8,
+            "A skipped draw cannot move the submitted origin or consume a refill turn");
+    require(!submitted.select(1, 400, far, true, false) && submitted.eye == eye && !submitted.idle,
+            "A larger target beside an active window must read the window's probes");
+    require(submitted.select(1, 400, far, false, false), "A larger target takes over without a window");
+    for (unsigned i = 0; i < 8; ++i)
+        require(!submitted.select(2, 200, eye, false, false) && submitted.eye == far,
+                "A smaller target preserves the leading origin while it waits");
+    require(submitted.select(2, 200, eye, false, false) && submitted.eye == eye && !submitted.idle,
+            "A smaller target can take over after eight missed lead draws");
+}
+
+void diffuseTextureMips() {
+    using namespace engine;
+    using glm::vec3;
+    using render::Format;
+    render::Scene scene;
+    render::Material material;
+    material.albedo = 0;
+    material.orm = 1;
+    scene.textures.push_back({"paint", 2, 1, 2, Format::srgb8, {0, 0, 0, 255, 255, 255, 255, 255, 188, 0, 255, 255}});
+    scene.textures.push_back({"surface", 1, 1, 1, Format::rgba8, {255, 255, 0, 255}});
+    const auto value = [&](float metal, bool enabled = true, bool unlit = false) {
+        return gpu::detail::diffuseReflectance(scene, material, vec3(1, .2f, .5f), metal, unlit, enabled);
+    };
+    const vec3 paint(.5028865f, 0.f, .5f);
+    require(value(1, false) == vec3(0), "Disabled hits keep the metallic factor");
+    require(glm::length(value(1) - paint) < 1.e-5f, "Read the sRGB tail in linear light and the blue channel as metal");
+    require(value(1, true, true) == vec3(0), "Unlit paint returns no diffuse light");
+    scene.textures[1].bytes[2] = 255;
+    require(value(1) == vec3(0) && glm::length(value(.5f) - .5f * paint) < 1.e-5f, "Metallic edits modulate the live factor");
+    material.shader = 0;
+    require(value(.5f) == value(.5f, false), "A custom material owns its map semantics");
+    material.shader = -1;
+    scene.textures[1].format = Format::bc7;
+    require(value(.5f) == value(.5f, false), "Do not combine a decoded colour with an unknown metallic map");
+    material.orm = -1;
+    auto& colour = scene.textures[0];
+    colour.levels = 1;
+    colour.bytes.resize(8);
+    require(value(.5f) == value(.5f, false), "A partial mip chain has no representative texel");
+    colour.levels = 2;
+    require(value(.5f) == value(.5f, false), "A truncated chain cannot be read");
+    material.albedo = -1;
+    require(value(.5f) == value(.5f, false), "Constant materials keep their exact return");
+}
+
+void diffuseReservations() {
+    using engine::gpu::detail::DiffuseReservation;
+    DiffuseReservation kept;
+    kept.fitTrees(kept.trees / 4, 128);
+    kept.fitGrid(kept.grid / 4);
+    require(kept.bytes() == 320u * 1024, "A small scene needs only the initial tree and grid blocks");
+    auto packet = kept;
+    packet.fitTrees(kept.trees / 4 + 1, 128);
+    require(packet.trees == 2 * kept.trees && packet.grid == kept.grid, "Grow only the part that overflowed");
+    packet.fitGrid(kept.grid / 4 + 1);
+    require(packet.grid == 2 * kept.grid && kept.bytes() == 320u * 1024, "A dropped packet cannot advance either cursor");
+    kept = packet;
+    kept.fitTrees(0, 128);
+    kept.fitGrid(1);
+    require(kept.bytes() == packet.bytes(), "A smaller view or repacking retains the committed space");
+
+    for (unsigned draws : {1u, 128u, 512u, 513u, 1024u, 1025u, 1537u, 2048u}) {
+        const auto limit = (12u << 20) * (1 + (draws - 1) / 512);
+        DiffuseReservation full;
+        full.fitTrees(limit / 4, draws);
+        full.fitGrid((4u << 20) / 4);
+        require(full.trees == limit && full.grid == (4u << 20), "Keep every previous draw tier, even non-power-of-two caps");
+        for (bool grid : {false, true}) {
+            try {
+                if (grid)
+                    full.fitGrid(full.grid / 4 + 1);
+                else
+                    full.fitTrees(limit / 4 + 1, draws);
+                throw std::runtime_error("Diffuse growth exceeded the original limit");
+            } catch (const std::length_error&) {
+                require(full.bytes() == limit + (4u << 20), "Rejected growth leaves the old layout available");
+            }
+        }
+    }
+}
+
 void diffuseTreeRelocation() {
     // Five half-unit triangles point along +X, -X, +Y, -Y and +Z. The
     // missing -Z site stays zero. Area samples land on triangles 2 and 4.
@@ -590,6 +943,129 @@ void diffuseMeshes() {
             "How far a version may stray");
     draw.maximum.z = 0;
     require(near(diffuseTolerance(draw, one, DIFFUSE_ERROR, false), DIFFUSE_ERROR), "A card has no other side");
+}
+
+// The two faces must cover exactly the rectangle that the point rays sample.
+void panelFaces() {
+    using namespace engine;
+    using namespace engine::gpu::detail;
+    render::Scene scene;
+    for (const glm::vec3 p : {glm::vec3(-2, 1, 3), {2, 1, 3}, {-2, 4, 3}, {2, 4, 3}})
+        scene.vertices.push_back({.position = p});
+    const render::Draw draw{0, 0, 0, 6, {-2, 1, 3}, {2, 4, 3}};
+    const glm::mat3 basis(glm::vec3(0, 2, 0), glm::vec3(-3, 0, 0), glm::vec3(0, 0, 1));
+    const auto accepts = [&](std::array<std::uint32_t, 6> indices) {
+        return rectangularPanel(scene, {indices}, draw, basis, 2);
+    };
+    require(accepts({0, 1, 3, 0, 3, 2}) && accepts({0, 1, 2, 1, 3, 2}), "Either diagonal can split a panel");
+    require(!accepts({0, 1, 3, 0, 1, 2}), "Overlapping halves can have the right total area");
+    require(!accepts({0, 1, 3, 0, 2, 3}), "Both panel triangles must face the same way");
+    require(!accepts({0, 1, 3, 0, 3, 3}) && !accepts({0, 1, 3, 0, 3, 4}), "Degenerate or missing panel corner");
+    const std::uint32_t indices[]{0, 1, 3, 0, 3, 2};
+    const DiffuseSource mesh{indices};
+    const render::clusters::Data clusters;
+    require(!rectangularPanel(scene, {mesh.indices.first(3)}, draw, basis, 2) &&
+                !rectangularPanel(scene, {indices, &clusters}, draw, basis, 2) &&
+                !rectangularPanel(scene, {indices, nullptr, 0, false}, draw, basis, 2),
+            "The selected mesh must supply two valid triangles");
+    require(!rectangularPanel(scene, mesh, draw, basis, 3) && !rectangularPanel(scene, mesh, draw, basis, 1),
+            "A panel needs a valid axis with zero thickness");
+    auto invalid = basis;
+    invalid[1].y = .25f;
+    require(!rectangularPanel(scene, mesh, draw, invalid, 2), "Sheared panel");
+    invalid[1] = glm::vec3(0);
+    require(!rectangularPanel(scene, mesh, draw, invalid, 2), "Collapsed panel");
+    invalid[1].x = std::numeric_limits<float>::infinity();
+    require(!rectangularPanel(scene, mesh, draw, invalid, 2), "Nonfinite panel transform");
+    scene.vertices[3].position.x = 1;
+    require(!rectangularPanel(scene, mesh, draw, basis, 2), "One corner lies inside the bounding rectangle");
+}
+
+void panelTranslation() {
+    using namespace engine;
+    using gpu::detail::PanelTranslation;
+    using glm::vec3;
+    render::FrameView view;
+    view.reset = false;
+    const vec3 centre(4, -5, 6), step(.5f, -1, 0), radius(.25f, .5f, .125f);
+    const std::array now{centre - radius, centre + radius};
+    const std::array before{now[0] - step, now[1] - step};
+    render::Instance box{};
+    box.previous = glm::mat4(1);
+    box.world = glm::translate(box.previous, step);
+    const auto stationary = render::Instance{.world = box.previous, .previous = box.previous};
+    const auto moving = [&](PanelTranslation& motion) { motion.observe(1, box, true, true, 3, 3, before, now); };
+
+    // Keep an unrelated shape on either side. The current centre need not coincide with the instance origin.
+    constexpr unsigned at = 36 + 48;
+    std::array<std::uint32_t, 36 + 3 * 48> grid;
+    grid.fill(0x7fc00000u); // A missing bound reads as NaN.
+    grid[0] = 3;
+    grid[3] = 1;
+    grid[7] = grid[11] = grid[12] = 0;
+    for (unsigned k = 0; k < 3; ++k)
+        grid[at + k] = std::bit_cast<std::uint32_t>(centre[k]);
+    PanelTranslation active(view, true);
+    active.observe(0, stationary, false, true, 3, 3, now, now);
+    moving(active);
+    auto stopped = active, two = active;
+    active.observe(2, stationary, true, true, 3, 3, now, now);
+    auto packed = grid;
+    active.write(packed);
+    require(packed[11] == 2, "The translated shape uses a one-based slot");
+    const auto read = [&](unsigned i) { return std::bit_cast<float>(packed[i]); };
+    for (unsigned k = 0; k < 3; ++k) {
+        require(read(at + 45 + k) == centre[k] - step[k], "Previous centre of the moving box");
+        for (int phase = -2; phase <= 1; ++phase) {
+            const float p = centre[k] + float(phase) * step[k];
+            require(read(13 + k) < p - radius[k] && read(32 + k) > p + radius[k], "Cull bounds cover all four box poses");
+        }
+        packed[at + 45 + k] = grid[at + 45 + k];
+        packed[13 + k] = grid[13 + k];
+        packed[32 + k] = grid[32 + k];
+    }
+    packed[11] = grid[11];
+    require(packed == grid, "Translation left the other shapes and header words intact");
+
+    const auto untouched = [&](const PanelTranslation& motion) {
+        auto output = grid;
+        motion.write(output);
+        return output == grid;
+    };
+    for (auto mask : {2, 255}) {
+        PanelTranslation changed(view, true);
+        changed.observe(1, box, true, true, 3, std::uint8_t(mask), before, now);
+        require(untouched(changed), "The moving draw just began casting or has no history");
+    }
+    PanelTranslation open(view, true), posed(view, true), noncaster(view, true);
+    open.observe(1, box, false, true, 3, 3, before, now);
+    posed.observe(1, box, true, false, 3, 3, before, now);
+    noncaster.observe(1, box, true, true, 2, 2, before, now);
+    require(untouched(open) && untouched(posed) && untouched(noncaster), "Only a rigid shadow-casting solid can move");
+    stopped.observe(2, stationary, true, true, 2, 3, now, now);
+    require(untouched(stopped), "A stationary draw stopped casting after the moving box was selected");
+    two.observe(2, box, true, true, 3, 3, before, now);
+    require(untouched(two), "Two translated boxes");
+    PanelTranslation stale(view, true);
+    stale.observe(1, box, true, true, 3, 3, now, now);
+    require(untouched(stale), "Previous bounds disagree with the translation");
+    auto rotated = box;
+    rotated.world[0].x = rotated.world[1].y = -1;
+    PanelTranslation turning(view, true);
+    turning.observe(1, rotated, true, true, 3, 3, before, now);
+    require(untouched(turning), "Matching bounds do not prove a pure translation");
+    PanelTranslation reset(view, false);
+    moving(reset);
+    require(untouched(reset), "No box history after a change of resident draws");
+    view.reset = true;
+    PanelTranslation cut(view, true);
+    moving(cut);
+    require(untouched(cut), "No box history after a camera cut");
+    grid[7] = 1;
+    require(untouched(active), "The local light list owns the upper bound words");
+    grid[7] = 0;
+    grid[3] = 2;
+    require(untouched(active), "A second emitter owns the lower bound words");
 }
 
 // A scene with more draws than live light sees keeps the large ones near the camera, and every light its walls.
@@ -3137,9 +3613,19 @@ int main() try {
     hostPictures();
     bends();
     mirroredViews();
+    probeFieldCuts();
+    probeHitPrefix();
+    probeSolidity();
+    probeColumns();
+    probeTurnMover();
+    probeSunTurn();
+    diffuseTextureMips();
+    diffuseReservations();
     diffuseTreeRelocation();
     diffuseMeshes();
     diffuseEdits();
+    panelFaces();
+    panelTranslation();
     diffuseSets();
     cameraVersions();
     transport();

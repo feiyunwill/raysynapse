@@ -10,8 +10,6 @@ Headers: `engine/device/pipeline.hpp`, `engine/device/pictures.hpp`, `engine/dev
 - `inline constexpr const char* engine::gpu::terrainLayersShader = "terrain_layers"` — Name of the engine's terrain layer program in Quality::shaders.
 - `enum class engine::gpu::Tracing { raster, automatic, required }` — Automatic chooses hardware queries if available.
 - `enum class engine::gpu::ShadowTechnique { raster, rayTraced }`
-- `enum class engine::gpu::DiffuseLight { off, low, shared, automatic, enhanced, probes }` — Scene-derived diffuse lighting, independent of the legacy full ray camera.
-- `enum class engine::gpu::DiffuseTechnique { off, surface, rayTraced, probes }`
 - `enum class engine::gpu::ScatterMode { none, edge, blur }` — Surfaces with MaterialLobes::scatter: none in view, a softer edge of the shadow, or their light blurred in the picture.
 - `enum class engine::gpu::PageFilter { soft, compact, hard }` — Edge filter for shadow pages, from best looking to cheapest.
 - `enum class engine::gpu::TemporalScale { off, native, percent67, percent50 }` — Shared photometric raster resolve.
@@ -159,10 +157,10 @@ Headers: `engine/device/pipeline.hpp`, `engine/device/pictures.hpp`, `engine/dev
 - `bool screenReflections = false` — Reserve screen-space reflections of the previous frame for Effects::screenReflections. Requires photometric raster and engine_stage_reflections.
 - `bool indirectSurfaces = false` — Replace the sun gather with setIndirectSurfaces.
 - `unsigned sunCascades = 0` — Fitted cascades at construction. Zero for both leaves page selection to the caller.
-- `float sunDistance = 0` — Metres. A zero shadowPages count reserves one page per cascade.
-- `float sunReach = 0` — Metres around the camera with sun shadows beyond the cascades, from two coarser maps of what stands still. Zero ends the shadows at sunDistance.
+- `float sunDistance = 0` — Metres. A zero shadowPages count reserves one page per cascade.; `float sunReach = 0` — Metres around the camera with sun shadows beyond the cascades, from two coarser maps of what stands still. Zero ends the shadows at sunDistance.
+- `bool sunCache = true` — Cache fitted sun shadows on a fixed grid when the reserved pages suffice.; `unsigned sunPoolMiB = 0` — Optional depth budget for fitted sun tiles, in MiB. Zero keeps the caller's pool.
 - `bool diffuseGrid = false` — Stage engine_stage_diffuse_grid after camera and material programs.
-- `unsigned diffuseDraws = 128` — The most draws that live light sees at once, 1 to 2048. Above 512 the light also takes room for more triangles, 12 MiB for each 512 draws.
+- `unsigned diffuseDraws = 128` — The most draws that live light sees at once, 1 to 2048. Mesh storage grows as needed up to 12 MiB per group of 512 draws. A browser whose buffers are too small for the full tier stays at 128.
 - `bool bakedLight = false` — Draw Scene::baked, DrawStyle::baked and lights::Light::bakedLamp: bounced light, the share of the sky and the shadows of up to four overlapping lamps, worked out ahead of time by the caller. 12 bytes a vertex.
 - `TemporalScale temporalScale = TemporalScale::off` — Opt in once at creation. A single-sampled view still uses the stock full-size resolve.
 - `std::optional<Upscale> upscale{}` — Optional temporal upscaling. ViewInput dimensions remain output pixels. Native is full-size temporal AA. Windows reports FSR notPrepared and uses reconstruction; its history-free fallback currently requires output size or holds a completed image.
@@ -172,6 +170,7 @@ Headers: `engine/device/pipeline.hpp`, `engine/device/pictures.hpp`, `engine/dev
 - `ReflectionTechnique reflectionTechnique = ReflectionTechnique::automatic` — screen forces the shared path.
 - `const materials::Environment* probeEnvironment = nullptr` — Optional local specular bake for Effects::probes. Borrowed during construction.
 - `std::span<const ReflectionPlane> reflectionPlanes{}` — Copied at construction.
+- `bool diffuseTextureMips = false` — Experimental.
 
 ### `engine::gpu::Finish` — Optional display-stage finishing. Defaults preserve the stock Reinhard sRGB output.
 - `static constexpr int shadedNormals = 6` — Inspect the mapped world normal in raster mode.
@@ -245,6 +244,7 @@ Headers: `engine/device/pipeline.hpp`, `engine/device/pictures.hpp`, `engine/dev
 - `LightPoints lightPoints = LightPoints::automatic` — Where the view works out probe light and ambient occlusion.
 - `unsigned diffuseSamples = 8` — 4, 8 or 16 area samples and four times as many visibility rays.
 - `ResolveFrame resolve{}`
+- `ProbeTracing probeTracing = ProbeTracing::software` — Experimental DXR 1.1 acceleration for DiffuseLight::probes.
 - `float motionStart(unsigned firstDynamic, std::size_t drawCount) const`
 - `bool sharesHistory(Effects previous, bool reflectionsReserved = false) const` — Surface inspection replaces scene colour before the history write. reflectionsReserved: Quality::screenReflections is on, so a change of reflections (the strength) changes the scene colour smoothly and keeps history, like fog.
 
@@ -336,7 +336,7 @@ Headers: `engine/device/pipeline.hpp`, `engine/device/pictures.hpp`, `engine/dev
 - `bool plainLobes() const noexcept` — True when every view draws its materials without their extra lobes, as with Effects::disableLobes.
 - `ScatterMode scatterMode() const noexcept` — How the last submitted view drew its surfaces with MaterialLobes::scatter.
 - `RasterProfile rasterProfile() const noexcept`
-- `bool selectRaster(RasterProfile profile)` — Select between frames. With upscaling prepared, first use allocates the profile's images.; `void selectRaster(RasterProfile profile, unsigned cascades, float distance, unsigned pageSide = 0, float reach = 0)` — Select a prepared profile and fit the shared page pool. Zero disables directional pages. Zero uses the reserved size. A change of size allocates them, redraws every page and restarts history. D3D12 waits for the GPU once.
+- `bool selectRaster(RasterProfile profile)` — Select between frames. With upscaling prepared, first use allocates the profile's images.; `void selectRaster(RasterProfile profile, unsigned cascades, float distance, unsigned pageSide = 0, float reach = 0, unsigned sunPoolMiB = 0)` — Select a prepared profile and fit the shared page pool. Zero disables directional pages. Zero uses the reserved size. A change of size allocates them, redraws every page and restarts history. D3D12 waits for the GPU once. reach follows setSunCascades. sunPoolMiB replaces the optional Quality budget for this level.
 - `void selectViews(const ViewProfile& profile)` — Choose between frames what the window and every render target hold: the scale and history of the temporal resolve, and the images of screen reflections. Without them a request throws std::invalid_argument and changes nothing. Allocates at the current sizes and restarts every history. D3D12 waits for the GPU once. When a history does not fit, the view draws the smaller one or the stock resolve, and temporalState() reports it.
 - `const ViewProfile& viewProfile() const noexcept`
 - `void setUpscale(Upscale request)` — Between frames on the render thread. The same request does nothing; the newest request is prepared before the next view's commands are recorded. Invalid enums throw invalid_argument naming Upscale.mode/technique; absent preparation names Quality::upscale and engine_stage_upscaling. Size/mode changes may allocate; hardware refusal chooses a fallback or holds the last completed picture. Steady draws allocate/compile no upscaling resources.; `void setUpscale(unsigned target, Upscale request)` — Independent request for an existing target slot. Replacement by setTargets invalidates its history and starts the new slot with the construction request. An invalid target throws out_of_range before changing anything.

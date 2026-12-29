@@ -1,10 +1,10 @@
 # Sun shadows over a whole level
 
-The sun casts soft shadows as far as you choose, not only in a box around the player. Up to four shadow maps, called cascades, follow the camera: fine near it and coarser further out. Two wide maps can shade the streets beyond. The same code runs on Direct3D 12 and WebGPU.
+Up to four shadow maps, called cascades, follow the camera. They give soft shadows with fine detail nearby. Two wide maps can shade distant streets. On High a stationary sun can reuse small patches of shadow, called tiles, as you walk. The same game keeps its cascades on a smaller card or in the browser.
 
 ## Turn it on
 
-A [new game](../examples/starter/README.md) already has them: three cascades on Medium and four on High, with [far shadows](#shade-the-distance) out to 320 m on both. Low keeps one shadow map around the player.
+A [new game](../examples/starter/README.md) uses three cascades on Medium and four on High. Both have [far shadows](#shade-the-distance) out to 320 m. High asks for tiles automatically. Low keeps one shadow map around the player.
 
 In your own loop, include `<engine/device/pipeline.hpp>`. Reserve one page per cascade for each view you draw, then choose the cascades once.
 
@@ -16,7 +16,7 @@ pipeline.setSunCascades(3, 80); // Three cascades out to 80 m. setSunCascades(0,
 pipeline.draw(view, light, effects);
 ```
 
-Stage the photometric and page shaders as for [shadow pages](../engine/device/README.md#local-lights-and-shadow-pages). Each view's camera places its own cascades, so a monitor drawn with `renderTo` gets its own from the same pool. `setSunCascades` keeps the shadowed lights you chose with `setShadowPages`. [District](../examples/district/README.md) uses three cascades out to 90 m over its streets.
+Stage the [page shaders](../engine/device/README.md#local-lights-and-shadow-pages). Each view, including `renderTo`, draws from the same pool. `setSunCascades` keeps lights selected with `setShadowPages`. [District](../examples/district/README.md) uses three cascades to 90 m.
 
 | Setting | Meaning | Default |
 |---|---|---|
@@ -29,11 +29,28 @@ Stage the photometric and page shaders as for [shadow pages](../engine/device/RE
 | `shadows::Options::bias` | Least depth offset of every shadow page, in metres | 0.0005 |
 | `Effects::bias` | Depth offset of the single sun map, which Low uses and the bounce light reads | 0.002 |
 
-The first cascade covers the ground around the player and gets the finest texels. Doubling `pageSize` halves the size of a texel. Halving the distance sharpens the far cascades most.
+Shorten the distance or increase `pageSize` to sharpen the shadows.
+
+### Reuse shadows while the camera moves
+
+To match High in your own loop, set these fields **before** construction. Zero `shadowPages` lets the renderer count the ordinary pages. Reserve any extra views and lamps yourself.
+
+```cpp
+engine::gpu::Quality q{.photometric = true, .pageSize = 1024};
+q.sunCascades = 4;
+q.sunDistance = 80;
+q.sunReach = 320;
+q.sunPoolMiB = engine::render::shadows::SUN_POOL_MIB;
+engine::gpu::Pipeline pipeline(scene, config, q);
+```
+
+Between frames, call `pipeline.selectRaster(pipeline.rasterProfile(), 4, 80, 1024, 320, q.sunPoolMiB)` to return to High. Leaving out the last argument restores the ordinary pool. `Quality::sunCache` defaults to true. Set it to false to force cascades.
+
+After drawing, check `pipeline.shadowStats()`. Both `sunCascades` and `sunTiles` contribute while `sunBlend` rises to one. `sunFallback` explains when cascades draw. `pipeline.rasterStorage().pages` gives the active depth bytes.
 
 ### Shade the distance
 
-Without this, a street beyond the last cascade lies in the sun, whatever stands in its way. Two wide maps around the camera shade it:
+Add two wide maps to shade streets beyond the last cascade.
 
 ```cpp
 engine::gpu::Quality quality{.photometric = true, .shadowPages = 5, .pageSize = 1024}; // Two pages more.
@@ -41,11 +58,11 @@ engine::gpu::Pipeline pipeline(scene, config, quality);
 pipeline.setSunCascades(3, 80, 320); // Cascades out to 80 m, far shadows out to 320 m.
 ```
 
-In the starter the last value of a row in `raster.hpp` is the reach. Zero turns it off. Say `style.moves` for doors, cars and lifts, as below.
+In the starter set `sunReach` in the level row in `raster.hpp`. Zero turns it off. Say `style.moves` for doors, cars and lifts, as below.
 
 ### Let bodies move without drawing the place again
 
-A body that moves redraws every page it shows in, and the whole place with it. Keep the place apart:
+Save the depth of still objects to avoid redrawing them with every moving body.
 
 ```cpp
 quality.movingShadows = true; // Before you create the Pipeline. Default false.
@@ -69,34 +86,27 @@ It works for the pages of the sun and of [shadowed lamps](display.md#cast-spotli
 
 | Tier | Suggestion | Page memory | Sun depth passes per view per frame |
 |---|---|---|---|
-| Low | Off. One sun map | 0 | 0 |
-| Medium | 3 cascades of 1024, D = 40 m, far shadows to 320 m | 20 MiB | 0 still, 1 to 3 with an animated caster, up to 3 moving |
-| High | 4 cascades of 1024, D = 80 to 160 m, far shadows to 320 m | 24 MiB | 0 still, 1 to 4 with an animated caster, up to 4 moving |
+| Low | One sun map | 384 KiB in the switchable starter | No page draws |
+| Medium | 3 cascades to 40 m and far maps to 320 m | 24 MiB | Up to 3 near and 2 far |
+| High with room | Tiles, 4 cascades to 80 m while filling, far shadows to 320 m | 192 MiB | Only changed tiles once filled |
+| High on smaller cards and WebGPU | 4 cascades to 80 m and far maps to 320 m | 24 MiB | Up to 4 near and 2 far |
 
-A page holds `pageSize² × 4` bytes of depth: 1 MiB at 512 and 4 MiB at 1024. The starter reserves six pages on both tiers, so Medium holds 24 MiB too. The pipeline also keeps its single sun map, `shadowResolution² × 20` bytes. With cascades fitted, only the [supplied bounce panels](indirect-light.md#keep-a-supplied-panel-list) read it, so it is not drawn without them. The starter keeps the 512² map that Low uses.
+A depth page uses `pageSize² × 4` bytes. The starter shares six 1024² layers across views. High can replace them with 192 layers of 512². A change of pool waits for the GPU on Direct3D 12 and restarts history. Both pools must fit briefly. It keeps Low's 512² sun map for [bounce panels](indirect-light.md#keep-a-supplied-panel-list), at `shadowResolution² × 20` bytes.
 
-A cascade is drawn again only when its position, its size or its casters change:
-
-- **Still camera, still casters.** None.
-- **An animated caster.** The cascades that show its shadow.
-- **Turning or walking.** Usually all of them.
-- **The two far maps.** Not for a camera that turns or a body that moves. Walking draws one every 25 m and the other every 50 m on High. A sun that moves draws both in each frame.
-- **Several views.** With `cascades` pages for each, a still view keeps its own while another moves. With fewer, both redraw in every frame.
+Walking usually redraws all near cascades. Still views reuse them until a caster moves or the sun turns.
 
 A cascade that is redrawn often [leaves out casters](engineering/how-it-works.md#casters-nobody-needs) whose shadow you cannot see.
 
-With `Quality::movingShadows` a page keeps the depth of what stands still in a second layer. When only bodies move, it takes their triangles alone. This doubles the memory of the pages, up to 64 MiB more. [Measured in a large scene](progress.md#keep-the-shadows-of-a-place-while-bodies-move).
+`Quality::movingShadows` doubles page memory to [save the depth of static casters](progress.md#keep-the-shadows-of-a-place-while-bodies-move). With that setting, allow 384 MiB in `sunPoolMiB` to keep tiles. Zero, the default in a bare pipeline, keeps the original allocation.
 
-`shadowStats()` counts the updates. Most of the time goes to the soft edge: [on a MacBook Air](progress.md#what-the-shadows-cost-before-the-next-stage) a quarter to half of the frame. The [compact filter](#change-the-edge-filter) saves most of that in the starter.
-
-Far shadows cost less than 0.1 ms a frame on an RTX 4090, [on both players](progress.md#sun-shadows-into-the-distance).
+`shadowStats()` counts updates. The [compact filter](#change-the-edge-filter) reduces the cost of soft edges. See [filter timings](progress.md#what-the-shadows-cost-before-the-next-stage) and [far shadow timings](progress.md#sun-shadows-into-the-distance).
 
 ## Limits
 
 - **Raster pipelines only.** DXR traces the sun itself.
 - **Beyond `sunDistance` only what stands still has a shadow.** A character or a car has none there. Something that moves without `style.moves` draws both far maps again every frame.
 - **Far shadows are coarse.** At a reach of 320 m a texel is 0.4 m wide, and 0.8 m beyond 160 m. A post or a narrow step in a wall is lost there.
-- **A camera that moves still draws the pages of the sun in full.** `movingShadows` helps them while the camera rests, and the pages of lamps always. Something that moves without `style.moves` draws its pages in full too.
+- **Fitted cascades cover a moving sun, a cold cache, large cuts, distant coordinates and crowded motion.** They also cover orthographic cameras, pools of 16 pages or fewer and any pool too small for the grid and lamp roots. Filling tiles can cost more than drawing just the cascades. The 512² layers can soften lamp shadows and fitted edges far from the origin. A rock edge can still flicker as you pass it. See the [moving camera test](progress.md#sun-tiles-on-high).
 - **Low draws one sun map** in a box around `Effects::center`, `Effects::extent` metres wide. So does a pipeline without pages. Shadows end at the edge of that box.
 - **A surface almost along the sun's rays** can shade itself a little, up to about 1° off them. A roof closer above it than 32 shadow texels, 3 m where a texel is 10 cm, can let some sun through. Use more cascades or a shorter `sunDistance`.
 - **A slight leak and a few specks remain**, mostly on curved terrain under a low sun, which can also leave a dashed pattern on a kerb. Give thin blockers a thickness.
@@ -104,17 +114,18 @@ Far shadows cost less than 0.1 ms a frame on an RTX 4090, [on both players](prog
 - **The sun's width follows the single map.** Soft edges use `Effects::penumbra` divided by the pipeline's `shadowResolution`, even when only the pages are read. If you make that map smaller, scale `penumbra` with it, as `raster::frame` in the starter does.
 - **Without `sunDistance` shadow pages cover the whole scene.** On wide land a texel is then metres wide.
 - **Very large or high land in one model** leaves a gap between a foot and its shadow. Cut it into models up to 6 km wide. Stay near the origin and move the world: shadows start up to 3 cm later at 32 km and up to 10 cm at 100 km.
-- **The cascades fit the camera, not the content.** A far plane closer than `sunDistance` ends them.
+- **The cascades fit the camera.** A far plane closer than `sunDistance` ends them.
 - **An orthographic view gets one cascade** whatever `cascades` says.
 - **A sun that crosses straight overhead** makes the edge steps jump once. Keep a time-of-day sun 3° off the zenith.
 - `sunDistance` needs `directional = true` and does not work with `refineDirectional`. `Effects::extendSunReceivers` rejects directional pages.
-- A pipeline with `Quality::alternateRaster` shares its page pool between profiles. Fit it at setup with `Quality::sunCascades` and `Quality::sunDistance`, and switch between frames with `pipeline.selectRaster(profile, 3, 40, 512)`. A smaller page size replaces the pool, so memory follows the size in use.
+- Both profiles of `Quality::alternateRaster` share the active pool.
 
 ## When it fails
 
+- **High stays on cascades.** `SunFallback::memory` means the game budget was too small, the device could not report enough space or the allocation failed. The original pages keep drawing. This is expected on WebGPU. Select High again after freeing memory. To keep the original projection and cost, set `sunCache = false` before construction.
 - **A setting is rejected.** `setShadowPages` and `setSunCascades` throw `std::invalid_argument` and name the setting: zero or more than four cascades, a negative, infinite or NaN distance, a split outside 0 to 1, or a reach that is no farther than the distance. The last good options and lights stay in use.
-- **The pool is too small.** `setShadowPages`, `setSunCascades` or `setLights` rejects it as soon as it is known: `Quality::shadowPages (3) is smaller than the 4 pages shadows::Options needs: 3 sun cascades, 1 for light 0`. Reserve more pages, ask for fewer cascades or set the reach to zero.
-- **The frame throws.** A distance at or under the camera's near plane is only known when the frame is drawn: `shadows::Options::sunDistance (X m) and the camera far plane must exceed the camera near plane (Y m)`.
+- **The pool is too small.** `setShadowPages`, `setSunCascades` and `setLights` check that the original pages hold every root map. Reserve more pages, reduce cascades or set reach to zero.
+- **The frame throws.** Set both `sunDistance` and the far plane beyond the camera's near plane.
 - **A moving character loses its shadow far away,** or beside a lamp with `movingShadows`. Its draw bounds did not follow the deformed mesh. Update them from `Skinning::bounds` after posing, as the [skinning guide](skinning.md#behavior-and-compatibility) says. Stage does this for you. Where bounds cannot follow, pad them with `DrawStyle::padding` by the furthest a vertex can move.
 - **Far shadows look blocky.** Shorten the distance or raise `pageSize`.
 - **Turn it off.** Call `setSunCascades(0, 0)` or `setShadowPages({})`, or make the pipeline without `shadowPages`.

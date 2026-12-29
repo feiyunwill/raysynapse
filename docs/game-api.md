@@ -43,7 +43,7 @@ Follow the [working starter loop](../examples/starter/template/main.cpp) for the
 
 | Upscaling combination | What draws and what to read |
 |---|---|
-| Photometric raster, perspective, temporal sampling, output pass | Built-in FSR on both backends. Stage `engine_stage_upscaling` after the camera and output groups. |
+| Photometric raster, perspective, temporal sampling, output pass | On Windows D3D12 in a source build with `ENGINE_ENABLE_STREAMLINE=ON` or `ENGINE_ENABLE_FSR_SIGNED=ON` and game-supplied signed files in `Config::vendorUpscaling`, `automatic` tries experimental DLSS (up to four views, Pipeline created before other D3D12/DXGI use) then AMD’s runtime before built-in FSR. Use built-in FSR for play while [DLSS qualification](engineering/upscaling.md#windows-dlss) remains open. Elsewhere built-in FSR draws on both backends. Stage `engine_stage_upscaling` after the camera and output groups. |
 | Four scene samples | Active upscaling asks for one. Retain the saved four-sample profile when a legal pair exists; otherwise even prepared Off can use one. Compare `requestedSamples` with `sceneSamples`. |
 | Surfaces, skin, morphs, sky, clouds, weather, glass, smoke, fire and particles | Built-in FSR. Supply previous poses and signal cuts. A topology change restarts history. Clouds need a scene at least 256 pixels wide. |
 | Reflections, mirrors, bloom, exposure, focus and motion blur | Built-in FSR. `coverageBloom` selects existing reconstruction. |
@@ -199,11 +199,14 @@ This table covers photometric raster. Ray tracing and non-photometric paths are 
 | `Quality::field` | Requires `Quality::photometric`. Stage engine_stage_field or engine_stage_field_graph for the primary view | `Quality::resolve`, `Quality::tracing`, `Quality::atmosphere`, `Quality::alternateRaster`, `Quality::outputPass`, `Quality::temporalScale`, `Pipeline::setTargets`, `Quality::outlineSamples`, `Quality::debugDraw` |
 | `Quality::diffuseGrid` | Requires `Quality::photometric`. Use a photometric raster camera | `Quality::indirectSurfaces`, `Quality::tracing`, `Quality::bakedLight` |
 | `Quality::diffuseDraws` | 1 to 2048 draws | — |
+| `Quality::diffuseTextureMips` | Requires `Quality::diffuseGrid`. Reserve the grid for textured bounce | — |
 | `Quality::bakedLight` | Requires `Quality::photometric`. Use a photometric raster camera | `Quality::diffuseGrid`, `Quality::indirectSurfaces`, `Quality::tracing`, `Quality::sampleCutouts`, `Quality::jointFiltering`, `Quality::differentialMotion`, `Quality::directionalRefinement` |
 | `Quality::indirectSurfaces` | Register opaque rectangles and stage indirect light | `Quality::diffuseGrid`, `Quality::bakedLight`, `Quality::alternateRaster`, `Quality::separateCoverage`, `Quality::materialMaps`, `Quality::computeBend`, `Quality::fogTile`, `Quality::differentialMotion`, `Quality::sampleCutouts`, `Quality::jointFiltering`, `Quality::directionalRefinement`, `Quality::pageFilter`, `Quality::atmosphere` |
 | `Quality::sunCascades` | One to four fitted cascades | — |
 | `Quality::sunDistance` | Positive metres with sunCascades | — |
 | `Quality::sunReach` | More metres than sunDistance | — |
+| `Quality::sunCache` | Cache fitted sun shadows when the reserved pages fit | — |
+| `Quality::sunPoolMiB` | Optional depth budget in MiB for fitted sun tiles | — |
 | `Quality::probeEnvironment` | Requires `Quality::environment`. Supply the distant environment or omit the local bake | — |
 | `Effects::center` | Focus of the directional map | — |
 | `Effects::extent` | Positive extent in metres | — |
@@ -252,6 +255,7 @@ This table covers photometric raster. Ray tracing and non-photometric paths are 
 | `Effects::scatterBlur` | Quality::scatterBlur reserves it. False draws the softer shadow edge | — |
 | `Effects::diffuseLight` | Requires `Quality::diffuseGrid`. Reserve the grid programs and stage engine_stage_diffuse_grid | — |
 | `Effects::diffuseSamples` | 4, 8 or 16 area samples per emitter | — |
+| `Effects::probeTracing` | Prefer hardware traversal for probes where available | — |
 | `Effects::lightPoints` | Work out probe light and occlusion at every pixel, to compare | — |
 | `Effects::indirectGrid` | One to eight cells per dimension | — |
 | `Effects::resolve` | Requires `Quality::resolve`. Reserve a resolve program or leave it disabled | — |

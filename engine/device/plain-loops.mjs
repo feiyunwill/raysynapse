@@ -1,4 +1,4 @@
-// Write the counted loops of a compiled WGSL program as `for`, then drop its indents and empty lines.
+// Write the counted loops of a compiled WGSL program as `for`, then drop its indents, empty lines and spare spaces.
 //
 // Slang ends every loop with a break: `loop { if(i < n) { } else { break; } .. i = i + 1; }`. A browser
 // cannot see that such a loop ends, so it may add a counter of its own, and GPU compilers then optimize
@@ -190,8 +190,11 @@ export function plainLoops(code) {
 // Slang indents its text and leaves empty lines, a fifth of what a player downloads. One statement a
 // line is kept, so a browser's message still names a useful place.
 export const withoutIndents = (code) => code.replace(/^[ \t]+|[ \t]+$/gm, '').replace(/(?:\r?\n){2,}/g, '\n').trimStart();
+// The spaces beside brackets, commas and colons are another 6%. One between two operators stays, since `--` and
+// `>=` are words of their own.
+export const withoutSpaces = (code) => code.replace(/ *([,;:{}]) */g, '$1').replace(/\( +/g, '(').replace(/ +\)/g, ')').replace(/([\w)\]]) = /g, '$1=');
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const file = process.argv[2], code = readFileSync(file, 'utf8'), plain = withoutIndents(plainLoops(code));
+  const file = process.argv[2], code = readFileSync(file, 'utf8'), plain = withoutSpaces(withoutIndents(plainLoops(code)));
   if (plain !== code) writeFileSync(file, plain);
 }

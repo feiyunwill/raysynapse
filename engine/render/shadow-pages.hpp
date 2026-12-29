@@ -16,6 +16,9 @@ constexpr uint32_t capacity(uint32_t size) {
 // Camera-fitted sun cascades. Fade the shadow out over this last share of sunDistance.
 // Depth tolerance of fitted cascades in their own root texels, on top of Options::bias.
 constexpr uint32_t MAX_FITTED = 4;
+// One full density pool. Each 512 by 512 depth layer costs one MiB.
+constexpr uint32_t TILE_COUNT = 192, TILE_SIDE = 512;
+constexpr uint32_t SUN_POOL_MIB = TILE_COUNT * TILE_SIDE * TILE_SIDE * 4 / (1u << 20);
 constexpr float FADE = .1f, TEXEL_BIAS = .5f;
 // A point is shaded by the first cascade that holds it. Past this share of the half width it
 // blends with the next one. Matches pageVisibility in shadow-pages.slang.
@@ -176,9 +179,16 @@ struct State {
     bool otherTriangles = false;
 };
 
+// Why fitted cascades are drawing instead of a resident sun grid.
+enum class SunFallback { none, disabled, capacity, movingSun, warming, movingCasters, precision, unsupported, memory };
+
 struct Stats {
     uint32_t pages{}, requests{}, hits{}, updates{}, evictions{}, invalidations{}, fallbacks{}, draws{},
         bytes{};
+    bool sunCascades = false; // Fitted cascades are available to the receiver.
+    bool sunTiles = false;    // The receiver reads world-fixed sun tiles in this frame.
+    float sunBlend = 0;       // Tile weight while returning from the fitted cascades.
+    SunFallback sunFallback = SunFallback::none;
     uint32_t skipped{}; // Casters left out of redrawn sun cascades because no reader could see their shadow.
     uint32_t kept{};    // Redrawn pages that kept the depth of what stands still. See Quality::movingShadows.
 };
@@ -235,7 +245,11 @@ inline void validate(uint32_t slots, uint32_t size, const Options& options) {
     }
     if (!options.cascades || options.cascades > 5)
         throw std::invalid_argument("shadows::Options::cascades must be 1 to 5");
-    if (!slots || slots > capacity(size) || !std::has_single_bit(options.divisions) ||
+    auto limit = capacity(size);
+    // An explicit high-density reservation. Keep ordinary page counts and defaults unchanged.
+    if (size == TILE_SIDE && slots == TILE_COUNT)
+        limit = slots;
+    if (!slots || slots > limit || !std::has_single_bit(options.divisions) ||
         options.divisions > 8 ||
         !(options.bias >= 0 && std::isfinite(options.bias)) ||
         !(options.pointRadius >= 0 && options.pointRadius <= 1.e15f) || options.lights.size() > slots)
@@ -307,6 +321,7 @@ struct Object {
     // Along each axis of the draw the longest side of a triangle, in its own units, so that a move changes nothing.
     // Negative until a map asks.
     glm::vec3 longest{-1};
+    uint64_t detailKey{}; // Cluster mesh and allowed error of the caster in the tile cache.
 };
 // The simplest version whose error stays below the caster's limit in texels of this page. It depends on
 // the page and the caster alone, so a page that both leave as they are never has to draw again.
@@ -460,6 +475,7 @@ struct Slot {
     } still = Layer::nowhere;
     bool stale = false; // Something moved in it while no view asked for the page.
     bool again = false; // See Set::redraw.
+    bool tile = false;  // World-fixed sun tile, including one kept for another view.
     bool wide = false;  // A map of Options::sunReach: no caster that moves is in it.
     glm::vec3 center{}; // Of that map.
     std::vector<Draw> ranges{}; // See Update::ranges.
@@ -471,16 +487,27 @@ struct Slot {
 // Bit of a key: the page belongs to the render targets and not to the window. Below it are the view of
 // a fitted cascade in 15 bits, then the source, the face and the detail page.
 inline constexpr uint64_t OFFSCREEN = 1ull << 63;
+struct SunTiles;
 struct Page {
     uint64_t key;
     uint32_t address;
     glm::mat4 matrix;
     uint32_t priority, old;
     glm::vec3 center{};
+    bool tile = false;
 };
 } // namespace detail
 
 class Set {
+    friend struct detail::SunTiles;
+    struct SunHistory {
+        glm::vec3 direction{};
+        glm::vec3 eye{}, forward{};
+        unsigned viewId{}, rest{}, blend{}, start{}, calm{};
+        bool seen = false;
+    };
+    SunHistory sunHistory[2]{}; // Window and last offscreen view.
+    SunFallback decline = SunFallback::capacity;
     std::vector<uint32_t> table;
     std::vector<Update> changes;
     std::vector<detail::Slot> slots;
@@ -510,6 +537,12 @@ class Set {
     void refineSun(uint32_t cascades, std::span<const State> states);
     void select(const Perspective& camera, glm::vec3 toSun, float distance, Readers readers,
                 std::span<const detail::Projection> faces);
+    void prepare(uint32_t count, uint32_t pageSize, const Options& options, const Scene& scene,
+                 std::span<const Instance> instances, std::span<const State> states,
+                 std::span<const lights::Light> sources, glm::vec3 toSun, glm::vec3 point,
+                 glm::vec3 focus, float extent, const FrameView& view, const Perspective* camera,
+                 uint32_t viewId, Readers readers, bool drawSun);
+    void guards(uint32_t endOfSources);
     void schedule(bool cache, bool all, bool keep);
     void header(uint32_t divisions, float bias, size_t sources);
 
@@ -522,6 +555,7 @@ class Set {
     [[nodiscard]] std::span<const Update> updates() const { return changes; }
     [[nodiscard]] const Stats& stats() const { return info; }
     void reset() {
+        sunHistory[0] = sunHistory[1] = {};
         slots.clear();
         objects.clear();
         demand.clear();
@@ -900,11 +934,12 @@ inline void Set::schedule(bool cache, bool all, bool keep) {
     if (all && pending.size() > slots.size())
         throw std::invalid_argument("Full shadow reference exceeds page capacity");
     for (auto& page : pending)
-        for (uint32_t slot = 0; slot < slots.size(); ++slot)
-            if (page.key == slots[slot].key) {
-                page.old = slot;
-                break;
-            }
+        if (!page.tile) // The tile grid already resolved its slots.
+            for (uint32_t slot = 0; slot < slots.size(); ++slot)
+                if (page.key == slots[slot].key && !slots[slot].tile) {
+                    page.old = slot;
+                    break;
+                }
     if (pending.size() > slots.size()) {
         // Prefer visible receiver overlap, then a resident page. Keep all roots.
         const auto better = [](const detail::Page& a, const detail::Page& b) {
@@ -971,7 +1006,7 @@ inline void Set::schedule(bool cache, bool all, bool keep) {
         auto& slot = slots[index];
         table[page.address] = index + 1;
         const Frustum volume(page.matrix);
-        const bool fitted = (page.key & ~detail::OFFSCREEN) >> 48 != 0; // A sun cascade that follows the camera.
+        const bool fitted = !page.tile && (page.key & ~detail::OFFSCREEN) >> 48 != 0; // A sun cascade that follows the camera.
         const bool padded = fitted || apart;
         const auto cascade = uint32_t(page.key >> 24) & 0xff;
         const bool wide = fitted && cascade >= wideFace;
@@ -1007,6 +1042,7 @@ inline void Set::schedule(bool cache, bool all, bool keep) {
         const bool partial = fitted && !wide && !all && selection.active && resident && !current && (slot.history & 15);
         slot.history = current ? 0 : resident ? slot.history << 1 | 1 : 1;
         slot.key = page.key;
+        slot.tile = page.tile;
         slot.matrix = page.matrix;
         slot.wide = wide;
         slot.center = page.center;
@@ -1091,6 +1127,21 @@ inline void Set::build(uint32_t count, uint32_t pageSize, const Options& options
                        std::span<const lights::Light> sources, glm::vec3 toSun, glm::vec3 point,
                        glm::vec3 focus, float extent, const FrameView& view, const Perspective* camera,
                        uint32_t viewId, Readers readers) try {
+    prepare(count, pageSize, options, scene, instances, states, sources, toSun, point, focus,
+            extent, view, camera, viewId, readers, true);
+    schedule(options.cache, options.allPages, options.directional && options.sunDistance > 0);
+    guards(uint32_t(table.size()));
+} catch (...) {
+    reset();
+    throw;
+}
+
+// Gather once. A warming sun may add tiles to the same list before scheduling it.
+inline void Set::prepare(uint32_t count, uint32_t pageSize, const Options& options, const Scene& scene,
+                         std::span<const Instance> instances, std::span<const State> states,
+                         std::span<const lights::Light> sources, glm::vec3 toSun, glm::vec3 point,
+                         glm::vec3 focus, float extent, const FrameView& view, const Perspective* camera,
+                         uint32_t viewId, Readers readers, bool drawSun) {
     using namespace detail;
     validate(count, pageSize, options);
     lights::validate(sources);
@@ -1124,12 +1175,13 @@ inline void Set::build(uint32_t count, uint32_t pageSize, const Options& options
     demand.resize(roots);
     nextFace = 0;
     info = {};
+    info.sunCascades = fittedSun && drawSun;
     pending.clear();
     changes.clear();
     selection = {};
     const auto viewer = camera ? camera->eye : glm::vec3(view.eyeTime);
     header(divisions, std::max(options.bias, glm::length(viewer) * detail::ROUNDING), sources.size());
-    if (options.directional) {
+    if (drawSun && options.directional) {
         if (!finite(toSun) || !(glm::length(toSun) > 1.e-6f) || !finite(focus) ||
             !(extent >= .001f && std::isfinite(extent)))
             throw std::invalid_argument("Invalid directional shadow region");
@@ -1259,6 +1311,8 @@ inline void Set::build(uint32_t count, uint32_t pageSize, const Options& options
             std::memcpy(table.data() + sunWords + 8, &plane, sizeof plane);
         }
     }
+    if (!drawSun)
+        nextFace = options.cascades + (options.sunReach > 0 ? WIDE_MAPS : 0u);
     if (options.point) {
         if (!finite(point))
             throw std::invalid_argument("Invalid point shadow source");
@@ -1281,10 +1335,12 @@ inline void Set::build(uint32_t count, uint32_t pageSize, const Options& options
         demand.clear();
     else if (options.refineDirectional && options.directional && pending.size() > count)
         refineSun(options.cascades, states);
-    schedule(options.cache, options.allPages, fittedSun);
+}
+inline void Set::guards(uint32_t endOfSources) {
+    using namespace detail;
     // A fully demoted cube has the same face transition as a root-only
     // request. Any resident detail requires the narrower, guard-safe band.
-    for (uint32_t base = HEADER + uint32_t(sources.size()); base < table.size();) {
+    for (uint32_t base = HEADER + table[6]; base < endOfSources;) {
         table[base + 2] = 1;
         const auto end = base + SOURCE + table[base + 1] * table[7];
         for (auto face = base + SOURCE; face < end; face += table[7])
@@ -1293,8 +1349,5 @@ inline void Set::build(uint32_t count, uint32_t pageSize, const Options& options
                     table[base + 2] = std::max(table[base + 2], table[face + 19]);
         base = end;
     }
-} catch (...) {
-    reset();
-    throw;
 }
 } // namespace engine::render::shadows

@@ -141,7 +141,7 @@ const sources = [
   ["Reference", "", "recipes", "Recipes", "docs/recipes/index.md", "Short tasks with code that compiles."],
   ["Reference", "", "errors", "Error codes", "docs/errors.md", "Every error the tools report, with its fix."],
   ["Reference", "", "dev", "Commands", "docs/dev.md", "What ./dev can do."],
-  ...["animation","assets","cameras","characters","debug","device","gameplay","host","input","lights","navigation","physics","pipeline","render","save","sound","stage","text","upscaling","volumes"].map(name =>
+  ...["animation","assets","cameras","characters","debug","device","diffuse-light","gameplay","host","input","lights","navigation","physics","pipeline","render","save","sound","stage","text","upscaling","volumes"].map(name =>
     ["Reference", "API by module", "api-" + name, name[0].toUpperCase() + name.slice(1) + " API", "docs/api/" + name + ".md",
      (/^#\s+(.+)$/m.exec(readFileSync("docs/api/" + name + ".md", "utf8"))?.[1].trim() ?? name) + "."]),
   ["Reference", "How each module works", "render", "Frame and scene", "engine/render/README.md", "The render core: turn a scene and a camera into draws."],
@@ -196,7 +196,7 @@ const sources = [
   ["Project", "", "contributing", "Contributing", "CONTRIBUTING.md", "How to report a bug or send a change."],
   ["Project", "", "conduct", "Code of conduct", "CODE_OF_CONDUCT.md", "How we treat each other."],
   ["Project", "", "security", "Report a vulnerability", "SECURITY.md", "Tell us in private about a security problem."],
-  ["Project", "", "privacy", "Privacy", "website/guides/privacy.md", "This site does not track you."],
+  ["Project", "", "privacy", "Privacy", "website/guides/privacy.md", "How optional homepage analytics works and what stays on your device."],
   ["Project", "", "notices", "Credits and licences", "NOTICES.md", "The code, fonts and art this project uses."],
   ["Project", "", "records", "Engineering record", "website/guides/records.md", "Test logs, plans and reviews behind the guides."],
 
@@ -210,7 +210,7 @@ const sources = [
   ["Engineering record", "", "shadows", "Shadows plan", "docs/engineering/shadows.md", ""],
   ["Engineering record", "", "phase-review", "Phase 1 and 2 review", "docs/engineering/phase-review.md", ""],
   ["Engineering record", "", "temporal-quality", "Temporal detail and memory budgets", "docs/engineering/temporal-quality.md", ""],
-  ["Engineering record", "", "upscaling-record", "Upscaling notes", "docs/engineering/upscaling.md", "Supported scenes and checks still needed."],
+  ["Engineering record", "", "upscaling-record", "Upscaling notes", "docs/engineering/upscaling.md", "Supported scenes, Windows runtime locks and checks still needed."],
   ["Engineering record", "", "temporal-plan", "Temporal reconstruction plan", "docs/engineering/temporal-plan.md", ""],
   ["Engineering record", "", "quality-plan", "Quality presets", "docs/engineering/quality-plan.md", ""],
   ["Engineering record", "", "finish-oracle", "Test colour and bloom", "docs/engineering/finish-oracle.md", ""],
