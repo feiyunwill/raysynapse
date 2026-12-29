@@ -278,6 +278,7 @@ endfunction()
 function(engine_stage_atmosphere target)
     engine_stage_shaders(${target} engine-atmosphere-shaders ${ARGN})
     set_target_properties(${target} PROPERTIES ENGINE_HAS_ATMOSPHERE TRUE)
+    _engine_stage_output_atmosphere(${target})
 endfunction()
 
 function(engine_stage_photometric target)
@@ -334,9 +335,32 @@ function(engine_stage_baked_light target)
     engine_stage_shaders(${target} ${target}-baked-cameras)
 endfunction()
 
+# Stage the four atmosphere linear resolves once both output and atmosphere are staged, in either order.
+function(_engine_stage_output_atmosphere target)
+    get_target_property(hasOutput ${target} ENGINE_STAGED_OUTPUT)
+    get_target_property(hasAtmosphere ${target} ENGINE_HAS_ATMOSPHERE)
+    get_target_property(staged ${target} ENGINE_STAGED_OUTPUT_ATMOSPHERE)
+    if(hasOutput AND hasAtmosphere AND NOT staged)
+        set_property(TARGET ${target} PROPERTY ENGINE_STAGED_OUTPUT_ATMOSPHERE TRUE)
+        if(TARGET engine-output-atmosphere-shaders OR TARGET RaySynapse::engine-output-atmosphere-shaders)
+            engine_stage_shaders(${target} engine-output-atmosphere-shaders)
+        endif()
+    endif()
+endfunction()
+
 # Automatic exposure and HDR output. Pair with Quality::outputPass.
+# Atmosphere linear resolves are staged only when the target also calls engine_stage_atmosphere.
 function(engine_stage_output target)
-    engine_stage_shaders(${target} engine-output-shaders)
+    get_target_property(staged ${target} ENGINE_STAGED_OUTPUT)
+    if(NOT staged)
+        set_property(TARGET ${target} PROPERTY ENGINE_STAGED_OUTPUT TRUE)
+        if(TARGET engine-output-physical-shaders OR TARGET RaySynapse::engine-output-physical-shaders)
+            engine_stage_shaders(${target} engine-output-physical-shaders)
+        else()
+            engine_stage_shaders(${target} engine-output-shaders)
+        endif()
+    endif()
+    _engine_stage_output_atmosphere(${target})
 endfunction()
 
 # Programs with a folder of their own. A browser build preloads it with one short link option. Installed

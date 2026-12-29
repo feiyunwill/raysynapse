@@ -104,6 +104,39 @@ const configure = (folder, ...options) => {
   return Object.fromEntries([...run.stdout.matchAll(/^-- (\w+): (\S+\.(?:dxil|wgsl) .*)$/gm)].map(([, name, files]) => [name, files.trim().split(' ')]));
 };
 
+test('Atmosphere linear output resolves stage only when both output and atmosphere are staged, in any order', { skip: !cmake && 'needs CMake' }, () => {
+  const physical = ['output-meter', 'output-adapt', 'output-vs', 'output-ps',
+    'physical-linear-resolve-ps', 'physical-linear-resolve4-ps', 'physical-temporal-linear-resolve-ps', 'physical-temporal-linear-resolve4-ps'];
+  const atmosphere = ['atmosphere-linear-resolve-ps', 'atmosphere-linear-resolve4-ps',
+    'atmosphere-temporal-linear-resolve-ps', 'atmosphere-temporal-linear-resolve4-ps'];
+  for (const [label, ext, extra] of [['windows', '.dxil', []], ['browser', '.wgsl', ['-DBROWSER=ON']]]) {
+    const folder = mkdtempSync(join(tmpdir(), `raysynapse-output-${label}-`));
+    try {
+      const source = configure(join(folder, 'source'), ...extra);
+      const installed = configure(join(folder, 'installed'), ...extra, `-DPACKAGE=${join(folder, 'source', 'package')}`);
+      const wantPhysical = physical.map(name => name + ext);
+      const wantAtmosphere = atmosphere.map(name => name + ext);
+      for (const [where, lists] of Object.entries({ source, installed })) {
+        const countOf = (list, file) => list.filter(item => item === file).length;
+        for (const file of wantPhysical) {
+          assert.equal(countOf(lists.output_only, file), 1, `${label}/${where} output_only missing ${file}`);
+          assert.equal(countOf(lists.atmo_only, file), 0, `${label}/${where} atmo_only unexpected ${file}`);
+        }
+        for (const file of wantAtmosphere) {
+          assert.equal(countOf(lists.output_only, file), 0, `${label}/${where} output_only must not stage ${file}`);
+          assert.equal(countOf(lists.atmo_only, file), 0, `${label}/${where} atmo_only must not stage ${file}`);
+        }
+        for (const name of ['output_atmo', 'atmo_output', 'output_later_atmo', 'atmo_later_output', 'output_repeated']) {
+          for (const file of [...wantPhysical, ...wantAtmosphere])
+            assert.equal(countOf(lists[name], file), 1, `${label}/${where} ${name}: expected one ${file}`);
+        }
+      }
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }
+});
+
 test('On Windows the build makes each camera that a pipeline can ask for, and no other', { skip: !cmake && 'needs CMake' }, () => {
   const folder = mkdtempSync(join(tmpdir(), 'raysynapse-cameras-'));
   try {

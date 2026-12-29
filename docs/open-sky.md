@@ -173,15 +173,15 @@ sky.lightning = {.color = {1, .5f, 2}, .bolts = .6f, .branches = 2}; // Violet, 
 | `medium` | Worked out for each view, at a quarter of its pixels across and down | 4 to 5 ms more | 1 and 1.6 ms more | 99 MB, 103 with a storm, up to 160 during a change of weather and for a minute after it |
 | `high` | More pixels, more steps, every ray in every frame. For a fast graphics card | 17 to 23 ms more | 2 and 4 ms more | 175 MB, 182 with a storm, up to 298 during a change of weather and for a minute after it |
 
-On experimental Vulkan, a [sample-count switch](../engine/device/README.md#prepare-a-second-raster-profile) keeps the sky lighting update in progress. Budget for temporary replacement resources during the switch. D3D12 and Vulkan can read an extra noise level while building low-cloud maps. Once a cloud transition finishes, all three backends sample only the current map for sky lighting. [Compare the two backends](progress.md#vulkan-sky-continuity) after restaging the sky shaders.
+[Experimental Vulkan](progress.md#vulkan-sky-continuity) retains sky lighting across sample changes. Allow temporary space for replacement images.
 
-New clouds in a clear sky appear in about a second, or up to two after a jump in time or place. A [camera cut](cameras.md) has them at once, for one longer frame.
+New clouds appear in about a second, up to two after a jump. A [camera cut](cameras.md) shows them immediately in one longer frame.
 
-**A change of weather costs more, steady weather does not.** While clouds change, drawing two sets of them takes 2.5 ms more on `low` and `medium`: for six seconds in a quick change, nearly all of a one-minute change, half of a five-minute one. Without room for it, change the weather with `view.cut = true` while nobody sees the sky.
+**Changing weather** draws two cloud sets, adding 2.5 ms on `low` and `medium` for six seconds during a quick change, almost a minute during a one-minute change and half of a five-minute transition. To save memory, switch with `view.cut = true` while the sky is hidden.
 
-On the processor the sky takes 0.2 ms a frame in a browser, 0.6 with clouds, 0.8 while they change. `openSkyState().bytes` is the memory of your setup. It keeps a little of the largest window until the tier changes.
+Browser CPU time is 0.2 ms per frame, 0.6 with clouds and 0.8 during transitions. `openSkyState().bytes` includes some storage retained from the largest window until the tier changes.
 
-On Windows the starter gets 120 more programs, 11 MB on disk, and a full build takes 80 seconds longer on four cores. With weather, a large shader of your own compiles up to a quarter longer.
+Windows starter builds add 120 programs, 11 MB and 80 seconds on four cores. Weather can add 25% to compilation time for large custom shaders.
 
 Lightning costs a browser 1.4 ms on `low` and `medium` while a bolt burns, and nothing with `flashes = 0`. On Windows it takes 0.01 ms in every frame.
 
