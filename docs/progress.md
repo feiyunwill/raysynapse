@@ -2,6 +2,23 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## What a player sees far from the origin
+
+29 December 2026 · Direct3D 12 and Chromium on an RTX 4090 · 1920 × 1080 · Pictures of 28 December on the renderer of `7a025297`
+
+**Outcome.** Nothing up to 4 km. At 8 km fine specks on sunlit stones and narrow dark strips on a few roofs, in a close comparison. At 32 km clear flaws on both backends. Four moving views were drawn at 0, 4, 8 and 32 km and compared frame by frame at full size. Nobody watched them play.
+
+| View | What is wrong at 32 km | Likely cause, from switching one thing off |
+|---|---|---|
+| Fire, walking past | It jumps to the left and briefly back | Not switched off. `volume.hpp` divides a rounded point 0.2 m from the eye by its distance |
+| Stones on the ground | Crawling specks and a second shadow | Contact shadows. Without them both go |
+| Balls in shade | A dark ring with a shimmering edge | Ambient occlusion. Without it the ring goes |
+| Houses from 60 m up | Dark wedges on the roofs, split shadows | The order of depth. Contact shadows add a part |
+
+**Reversed depth removes most of it.** With `Quality::reversedDepth` the pixels of the houses more than 24 codes from the picture at the origin fell from 6,067 to 28 on Direct3D 12 and from 6,047 to 321 in the browser. It also cleared the visible flaws of the stones and the balls. These are single frames, so they do not prove it in motion. Fire was not tried with it.
+
+**Lamps:** one still picture on Direct3D 12 shows black specks at 8 km, and none without contact shadows. The [sun tiles](#sun-tiles-on-high) came later. They are not in these pictures and change none of the causes above.
+
 ## The browser rule for animated models
 
 29 December 2026 · [How a view chooses](engineering/virtual-characters.md#clusters-or-simpler-versions) · [Body checks](../examples/kit-check/README.md)
