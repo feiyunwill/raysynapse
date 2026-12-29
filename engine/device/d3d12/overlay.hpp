@@ -4,6 +4,7 @@
 // only. The pass is created lazily by the first request that needs it.
 
 #include "display.hpp"
+#include "hud-slots.hpp"
 #include "pipeline.hpp"
 #include "../hud.hpp"
 #include <algorithm>
@@ -100,9 +101,10 @@ class HudPass {
             sampler(0, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_CLAMP)};
         auto nextRoot = signature(*context.gpu.Get(), params, samplers);
         auto nextState = build(context, describe(nextRoot.Get(), vs, ps, OUTPUT_FORMAT));
+        const auto count = static_cast<UINT>(textures.size());
+        hud_slots::HazardTracker nextUsed(count);
         shaders = directory;
 
-        const auto count = static_cast<UINT>(textures.size());
         heap.create(*context.gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2 + count + UINT(maxTargets));
         nullView(context, 0);
         sourceModes.assign(count, detail::hudUnsupported);
@@ -110,6 +112,7 @@ class HudPass {
         for (UINT i = 0; i < count; ++i)
             source(context, textures, i);
         textureCount = count;
+        used = std::move(nextUsed);
         for (UINT i = 0; i <= maxTargets; ++i)
             nullView(context, 1 + count + i);
         root = std::move(nextRoot);
@@ -127,10 +130,17 @@ class HudPass {
 
     // Scene images replaced by an edit. Images added after creation have no HUD slot.
     void refresh(Context& context, std::span<const Resource> textures, std::span<const uint32_t> ids) {
-        if (std::ranges::none_of(ids, [&](uint32_t id) { return id < textureCount; }))
+        bool any = false;
+        for (const auto id : ids)
+            if (id < textureCount) {
+                if (id >= textures.size())
+                    throw std::out_of_range("Scene texture slot");
+                any = true;
+            }
+        if (!any)
             return;
-        if (std::exchange(sourced, false))
-            context.drain(); // A frame in flight may still read one of these slots.
+        // A frame in flight may still read a changed slot; clear only after drain succeeds.
+        used.drainIfUsed(ids, [&] { context.drain(); });
         for (const auto id : ids)
             if (id < textureCount)
                 source(context, textures, id);
@@ -194,14 +204,11 @@ class HudPass {
         list.SetGraphicsRoot32BitConstant(0, scale, 3);
         list.SetGraphicsRootShaderResourceView(1, upload.gpu);
         Hud::forEachBatch(quads, [&](size_t first, size_t count, uint32_t key) {
-            UINT slot = 0;
-            if (key == HudQuad::glyphs)
-                slot = 1 + textureCount + UINT(maxTargets);
-            else if (key != HudQuad::none) {
-                slot = (key & HudQuad::feed) ? 1 + textureCount + (key & ~HudQuad::feed) : 1 + key;
-                sourced = sourced || !(key & HudQuad::feed);
-            }
-            list.SetGraphicsRootDescriptorTable(2, heap.gpu(slot));
+            const auto binding = hud_slots::batchSlot(key, textureCount);
+            const auto handle = heap.gpu(binding.descriptor);
+            if (binding.sceneTexture)
+                used.mark(key);
+            list.SetGraphicsRootDescriptorTable(2, handle);
             list.SetGraphicsRoot32BitConstant(0, static_cast<UINT>(first), 2);
             list.DrawInstanced(6, static_cast<UINT>(count), 0, 0);
         });
@@ -227,7 +234,7 @@ class HudPass {
     std::vector<uint8_t> sourceModes;
     std::vector<render::Format> sourceFormats;
     UINT textureCount = 0;
-    bool sourced = false; // A quad showed a scene image since the last refresh.
+    hud_slots::HazardTracker used; // Scene slots bound since the last successful drain.
     Resource glyphs;
     detail::GlyphUploads uploads;
 

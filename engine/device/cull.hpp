@@ -85,26 +85,33 @@ inline bool visible(const glm::mat4& viewProjection, const glm::mat4& world, con
         bits |= c.z < -m ? 16u : 0u;
         bits |= c.z > c.w + m ? 32u : 0u;
         outside &= bits;
+        if (!outside)
+            return true;
     }
-    return outside == 0;
+    return false;
 }
 
-// Rebuild the table from caller bounds. CPU-deformed draws from firstSkinned
+// Rebuild the table in place from caller bounds. CPU-deformed draws from firstSkinned
 // onward, inverted and non-finite boxes are always kept. Returns true on change.
 inline bool refresh(std::span<const render::Draw> draws, uint32_t firstSkinned, std::vector<Bounds>& table) {
-    std::vector<Bounds> next(draws.size());
+    bool changed = table.size() != draws.size();
+    if (changed)
+        table.resize(draws.size());
     for (size_t id = 0; id < draws.size(); ++id) {
         const auto& d = draws[id];
         const bool valid =
             finite(d.minimum) && finite(d.maximum) && glm::all(glm::lessThanEqual(d.minimum, d.maximum));
         const bool keep = !valid || id >= firstSkinned;
-        next[id] = {glm::vec4(valid ? d.minimum : glm::vec3(0), keep ? 1.f : 0.f),
-                    glm::vec4(valid ? d.maximum : glm::vec3(0), 0.f)};
+        const Bounds entry{glm::vec4(valid ? d.minimum : glm::vec3(0), keep ? 1.f : 0.f),
+                           glm::vec4(valid ? d.maximum : glm::vec3(0), 0.f)};
+        if (changed)
+            table[id] = entry;
+        else if (!(table[id] == entry)) {
+            table[id] = entry;
+            changed = true;
+        }
     }
-    if (next == table)
-        return false;
-    table.swap(next);
-    return true;
+    return changed;
 }
 
 // Mirror the direct encoder exactly. Each emitted range becomes one command and

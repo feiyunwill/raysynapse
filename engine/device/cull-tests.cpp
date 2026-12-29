@@ -191,6 +191,86 @@ void table() {
     draws[0].maximum.x = 2;
     require(cull::refresh(draws, 3, t) && t[0].maximum.x == 2, "Follow moving bounds");
     require(cull::refresh(draws, UINT32_MAX, t) && t[3].minimum.w == 0, "Cull without deformation");
+
+    // In-place steady-state refresh performs zero reallocations across unchanged, mutated, and shrunk calls.
+    std::vector<render::Draw> dense(256);
+    for (unsigned i = 0; i < dense.size(); ++i)
+        dense[i] = {i, 0, 0, 3, {-1, -1, -1}, {float(i % 7) + 1.f, 1, 1}};
+    std::vector<cull::Bounds> live;
+    require(cull::refresh(dense, 200, live) && live.size() == 256, "Build dense bounds");
+    const auto* const stableData = live.data();
+    const auto stableCap = live.capacity();
+    require(!cull::refresh(dense, 200, live), "Steady-state refresh must report unchanged");
+    require(live.data() == stableData && live.capacity() == stableCap, "Unchanged refresh reallocated");
+    dense[128].maximum.y = 4.f;
+    require(cull::refresh(dense, 200, live) && live[128].maximum.y == 4.f, "In-place single edit missed");
+    require(live.data() == stableData && live.capacity() == stableCap, "In-place edit reallocated");
+    require(cull::refresh(dense, 100, live) && live[100].minimum.w == 1.f && live[99].minimum.w == 0.f,
+            "In-place firstSkinned shift missed");
+    require(live.data() == stableData && live.capacity() == stableCap, "firstSkinned shift reallocated");
+    // Negative control: corrupted NaN in existing table must be detected and repaired.
+    live[5].minimum.x = nan;
+    require(cull::refresh(dense, 100, live) && live[5].minimum.x == -1.f, "NaN corruption was not repaired");
+    require(live.data() == stableData && live.capacity() == stableCap, "Repair reallocated");
+    // Shrink in place and empty transition.
+    require(cull::refresh(std::span<const render::Draw>(dense).first(64), 100, live) && live.size() == 64,
+            "Shrink bounds");
+    require(live.data() == stableData && live.capacity() == stableCap, "Shrink reallocated");
+    require(cull::refresh({}, 0, live) && live.empty(), "Clear bounds on empty scene");
+    require(!cull::refresh({}, 0, live), "Empty scene stays unchanged");
+}
+
+// Reference 8-corner visibility check without early exit, verifying exact equivalence including NaN corners.
+bool visibleReference(const glm::mat4& viewProjection, const glm::mat4& world, const cull::Bounds& box,
+                      float tolerance = cull::TOLERANCE) {
+    if (box.minimum.w > .5f || !cull::affine(world))
+        return true;
+    unsigned outside = 63;
+    for (unsigned i = 0; i < 8; ++i) {
+        const glm::vec3 p{(i & 1) ? box.maximum.x : box.minimum.x, (i & 2) ? box.maximum.y : box.minimum.y,
+                          (i & 4) ? box.maximum.z : box.minimum.z};
+        const glm::vec3 w = glm::vec3(world * glm::vec4(p, 1));
+        const glm::vec4 c = viewProjection * glm::vec4(w, 1);
+        if (!cull::finite(glm::vec3(c)) || !std::isfinite(c.w))
+            return true;
+        const float m = tolerance * (std::abs(c.x) + std::abs(c.y) + std::abs(c.z) + std::abs(c.w));
+        unsigned bits = 0;
+        bits |= c.x < -c.w - m ? 1u : 0u;
+        bits |= c.x > c.w + m ? 2u : 0u;
+        bits |= c.y < -c.w - m ? 4u : 0u;
+        bits |= c.y > c.w + m ? 8u : 0u;
+        bits |= c.z < -m ? 16u : 0u;
+        bits |= c.z > c.w + m ? 32u : 0u;
+        outside &= bits;
+    }
+    return outside == 0;
+}
+
+void visibleEquivalence() {
+    uint32_t seed = 4242;
+    const render::Perspective eye{{0, 0, 0}, {0, 0, -1}, 1.f, 4.f / 3, .1f, 20.f};
+    const auto vp = lens(eye);
+    for (int i = 0; i < 2000; ++i) {
+        glm::mat4 world(1);
+        for (int c = 0; c < 3; ++c)
+            for (int r = 0; r < 3; ++r)
+                world[c][r] = 2 * signedUnit(seed);
+        world[3] = glm::vec4(signedUnit(seed) * 15.f, signedUnit(seed) * 15.f, signedUnit(seed) * 15.f, 1);
+        const glm::vec3 lo(signedUnit(seed), signedUnit(seed), signedUnit(seed));
+        const auto b = box(lo, lo + glm::vec3(2 * unit(seed), 2 * unit(seed), 2 * unit(seed)));
+        require(cull::visible(vp, world, b) == visibleReference(vp, world, b),
+                "Early-exit visible() diverged from 8-corner reference");
+    }
+    // Partial NaN: corner 0 inside vs outside while maximum.z is NaN; both must return true.
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const auto nanInside = box({-.5f, -.5f, -5.5f}, {.5f, .5f, nan});
+    const auto nanOutside = box({-50.f, -50.f, 5.f}, {-40.f, -40.f, nan});
+    require(cull::visible(vp, glm::mat4(1), nanInside) == visibleReference(vp, glm::mat4(1), nanInside) &&
+                cull::visible(vp, glm::mat4(1), nanInside),
+            "Partial NaN inside box diverged");
+    require(cull::visible(vp, glm::mat4(1), nanOutside) == visibleReference(vp, glm::mat4(1), nanOutside) &&
+                cull::visible(vp, glm::mat4(1), nanOutside),
+            "Partial NaN outside box diverged");
 }
 
 void planning() {
@@ -326,6 +406,7 @@ int main() {
         nearPlane();
         sweep();
         table();
+        visibleEquivalence();
         planning();
         kernel();
         packets();
