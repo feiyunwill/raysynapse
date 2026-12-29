@@ -2,6 +2,27 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Stream and replace texture levels for an hour (29 December 2026)
+
+At `e4d86e6c`, a paced 384×256 D3D12 debug workload on an RTX 4090 read mip levels from an immutable pack, rotated demand, cancelled reads, evicted and restored finer levels and applied edits to a live pipeline. It completed 3,606.2 seconds, 13,895 cycles, 175,172 frames, 161,272 edits, 663,030 level transitions and 13,895 cancellations. All 1,399 full-image checks matched. The watchdog collected 1,200 samples. There were no validation warnings or errors.
+
+| Median from periodic reports | Minutes 1–6 | Minutes 10–15 | Last five minutes |
+|---|---:|---:|---:|
+| Private commit, MiB | 165.05 | 171.48 | 171.63 |
+| Working set, MiB | 153.09 | 159.36 | 159.50 |
+| Tracked graphics, MiB | 20.625 | 20.625 | 20.625 |
+| Awaiting retirement, MiB | 9.5 | 9.5 | 9.5 |
+| Live allocations including pools | 56 | 56 | 56 |
+| Process handles | 393 | 393 | 393 |
+
+The initial rise in commit levelled off. After ten minutes the reports showed 19 live allocations outside the pools and 56 in total. Pending retirements peaked at 15.39 MiB over the run. The longest measured step was 301.27 ms during setup. After ten minutes the longest was 23.01 ms. Steps include resource work and are unsuitable for inferring gameplay frame rates.
+
+The test closed and recreated the pipeline twice near the beginning. It exercises planned recovery. The [controlled removal tests](#duplicate-texture-uploads-on-d3d12-29-december-2026) cover a separate path. Repeated shutdown still needs a handle-lifetime investigation. This run cannot establish physical device-loss behavior or a leak bound for other workloads.
+
+## Model imports after a settings edit (29 December 2026)
+
+In the new [starter template](../examples/starter/README.md), a two-model Ninja fixture invoked the importer twice initially, zero times after a scene-only change and twice again when the player bindings changed. Four focused tests passed, including validation failure, tool downgrade and reverting a live edit in a shared staging folder. Fourteen related importer and diagnostic checks passed. The fixture measures invocations. It does not measure import wall time on a production asset set.
+
 ## Stream existing local packs (29 December 2026)
 
 [Native Stage loads](../engine/assets/README.md#stream-pack-mip-levels-in-stage) can keep the smaller mip levels and fetch finer ones from an immutable pack without reimporting it. This is opt-in. The loader still reads the full chains once. Keep the pack available until the final request and reconstruction are complete.
@@ -57,6 +78,8 @@ The runtime tested here ends at `a0092549`. Recipe and staging checks include `6
 **Hardware recipes.** All 66 passed on Windows and all 66 on Chromium hardware WebGPU. The Windows music test can reach its last unpaced frame while the mix still has the next track queued. It waits for decoding and the real tune handoff with a five-second deadline, without advancing simulation time. Three launches then passed before the full suite. On Chromium, 600 redraws could finish in 4.3 seconds while a pipeline was still compiling. `44aa48cf` gives the scripted ticks a single 60-second deadline and records the last state on failure. The passing run used 1,278 redraws. Both suites retain the original state assertions.
 
 **Open image gate.** In the 1672×941, four-sample camera fixture, Chromium's instrumented and clean default renders differed by one code in one channel at pixel (687, 518) in two frames. Two independent uninstrumented runs also differed by one code. On D3D12, the initial clean and timed renders agreed. A repeat with the viewer look differed in one channel at (649, 523). The exact preflight stopped the three-trial performance comparison. No cross-backend performance or deterministic replay claim follows from the capture runs.
+
+A follow-up experiment requested `Config::repeatable` for both clean and instrumented measurements. The WebGPU default look still differed at one pixel per frame, by one code in one channel. Frames 7 and 8 matched. Frame 9 differed at (693, 531) and frames 10 and 11 at (687, 518). The experiment ended at the first failed preflight. We discarded the change and kept exact comparison. Shader readiness alone has not explained the differences.
 
 ## Keep the working set within the page budget
 
