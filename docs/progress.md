@@ -2,6 +2,12 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Check the contact shader package
+
+29 December 2026 · P4.1 · [Contact implementation](#reuse-probe-geometry-for-contact)
+
+The Windows packaging check rejected two new members of each sky and weather set at `405f6cd8`. The built shaders were present. The expected list still covered only software tracing. Require both the 1× and 4× point-query programs for the Windows source and installed packages. Keep the software tests and explicitly reject query programs in the browser's plain set. Run `node --test tools/staging.test.mjs` with CMake in a developer shell. This changes the test inventory only.
+
 ## Reuse probe geometry for contact
 
 29 December 2026 · P4.1 · [Previous measurements](#trace-the-selected-meshes) · [Run the comparison](../examples/sponza-gi/README.md#compare-hardware-and-software)
