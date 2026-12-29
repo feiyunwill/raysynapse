@@ -2,6 +2,12 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Pack browser shaders tighter
+
+29 December 2026. The District download passed its limit of 10 MiB on `main` at `8f0f9a47`. The live copy had 39 KB left. The sun tiles add 6.5 KB to each of its five shaders with shadow pages, 32 KB in all, and the sky test at the surface adds 3 KB to a shader with probes. The limit stays.
+
+The build step that drops the indents of a browser shader now drops the spaces beside brackets, commas and colons too. Over 490 programs, those of kit check and of the live District, this saves 5.6% of the text. Each keeps every word in its order, and Chromium accepts all of them on a GeForce RTX 4090. In the District that is about 130 KB. `node --test tools/plain-loops.test.mjs` covers the step.
+
 ## Sun tiles on High
 
 28 December 2026 · [Sun shadows](sun-shadows.md) · [How the cache works](engineering/how-it-works.md#sun-shadows)
