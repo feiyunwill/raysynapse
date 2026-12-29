@@ -107,6 +107,12 @@ void checkWalk() {
         float tilt=float(k)*.01;
         if(fieldAperture(tilt,.25,.005,.8,8.,1.)*fieldSkyRim(tilt,.25,.8,8.,1.)!=0.) ++failures;
     }
+    // No support, one probe, then two equal probes at quarter sky.
+    if(fieldSkyExcess(0.,0.,0.)!=0. || fieldSkyExcess(.0625,.125,.25)!=0. ||
+       fieldSkyExcess(.25,.5,1.)!=0.) ++failures;
+    // A quarter-open probe and a closed one, equally weighted. Both
+    // the linear and squared-root blends scale with the level weight.
+    if(fieldSkyExcess(.125,.25,1.)!=.0625 || fieldSkyExcess(.0625,.125,.5)!=.03125) ++failures;
     // A planar sample, a valley and a single edge preserve support.
     if(fieldRidgeSupport(0.,1.,float2(1.,1.))!=1. || fieldRidgeSupport(-1.,1.,float2(1.,1.))!=1. ||
        fieldRidgeSupport(1.,1.,float2(1.,0.))!=1. || fieldRidgeSupport(1.,1.,float2(0.,1.))!=1. ||

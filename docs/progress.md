@@ -2,6 +2,20 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Blend sky under small openings
+
+29 December 2026 · Rendering P4.1 and P1.4 · Base `bd858892` · [Earlier visibility test](#check-a-skylight-above-the-horizon) · [Reproduce the view](../examples/sponza-gi/README.md#look-under-the-arcade)
+
+**What changed.** The shaded stone beneath an arch receives less stray light. In each probe level, compare mean sky transmission with the square of the mean square root, including closed contributions. Equal probes and single probes have zero excess. Apply the difference only where the surface supports a small high opening. Keep any stronger blocker. No extra rays or resources. Both paths use the same test. [Majercik et al., section 4.2](https://jcgt.org/published/0010/02/01/) and [RTXGI](https://github.com/NVIDIAGameWorks/RTXGI-DDGI/blob/main/rtxgi-sdk/shaders/ddgi/Irradiance.hlsl) describe the interpolation principle.
+
+- Two variance estimates introduced new flashes at silhouettes. Reject both. The new blend reduced mean absolute linear luminance error against the independent CPU reference at 256 sites from 0.007986 to 0.007445 without sun at tick 192, on both software and hardware probes. The 103 blocked sites improved only from 0.003256 to 0.003225. The 108 open sites went from 0.012731 to 0.011749. One open site lost light in daylight. The floor, wall and return patch held.
+- Against the earlier control without the aperture test, excess brightness steps over four codes fell from 42 to 40. Three disappeared and one appeared at (447, 142) at tick 168. The largest cluster stayed at eight pixels. No reversal grew by more than four codes across 76 triples against either control. The rim near (460, 129) still leaks.
+- With the luminance shoulder and contrast 1.25, the upper gallery at 960 × 540 moved closer to the matched reference on ticks 96, 160, 192 and 353. Mean absolute RGB error at 192 went from 6.877 to 6.608 at 67% with shared history and from 6.679 to 6.407 at native scale. Inspect individual steps as well as mean error.
+- Direct3D 12 Release, RTX 4090, Sponza, 1080p with traced contact, [same timing method](#reuse-depth-tests-across-a-pixel). Three interleaved runs each, 128 warmup and 160 measured frames per mode. At 67% with shared history the median went from 2.499 to 2.500 ms, p95 from 3.070 to 3.094, p99 from 3.476 to 3.458. Native went from 3.809 to 3.804 ms, p95 from 4.604 to 4.618 and p99 from 4.929 to 5.011. Tracked bytes held. Median differences fit run variation.
+- Classic room, RTX 4090, one and four raster samples. All 40 Direct3D 12 frames matched the old shader. The first harness run lacked its finish setting and produced no frames. Set it explicitly for both. In hardware Chromium 160 WebGPU all 144 captures matched with the same WebAssembly and only the two probe shaders changed. These checks cover fallback, cuts and contact toggles. The room does not reproduce the small skylight.
+
+**Separate reconstruction experiment.** On the earlier sky shader a live Direct3D 12 compute pass took motion and depth support from the resolve, reused a tile of luminance for the 3 × 3 network and filtered its correction before display. It leaves probe transport and temporal colour history intact. At 67% the median rose from 2.505 to 2.596 ms, p95 from 3.094 to 3.171. Extra tracked storage was 26.28 MB. Moving Sponza error against native fell from 3.930 to 3.541 and stopped reversals over four codes fell from 303 to 157 per frame. The largest still reached 165. Room motion error barely moved and stopped error rose. Keep this experiment outside the standard player. Test the first moving sample and changes in object motion separately.
+
 ## Reuse depth tests across a pixel
 
 29 December 2026 · Rendering P1.4 and P4.1 · Base `9f25ee6a` · [Earlier timing](#compare-reconstruction-costs) · [Check a lossless change](../examples/sponza-gi/README.md#check-a-lossless-change)

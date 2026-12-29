@@ -155,7 +155,7 @@ float skySupport(Place place,float3 axis) {
 // The probe may see the receiver and a skylight separately while a
 // ceiling blocks the path between them. The ceiling can be off screen.
 // Use the shared software tree even when probe capture uses inline queries.
-float pointSkyTransmission(uint base,Place place,float3 axis,float mean,float narrow,float reach) {
+float pointSkyTransmission(uint base,Place place,float3 axis,float mean,float narrow,float reach,float contrast) {
     float3 p=place.p+occlusion.eye.xyz,n=place.n;
     float size=length(axis);
     float3 d=axis/max(size,1.e-9);
@@ -166,6 +166,10 @@ float pointSkyTransmission(uint base,Place place,float3 axis,float mean,float na
     float aperture=fieldAperture(tilt,width,mean,narrow,reach,spacing);
     [branch] if(aperture>=.001) aperture*=skySupport(place,d);
     if(max(rim,aperture)<.001 || reach<=.02) return 1.;
+    // A supported small aperture can be visible from just one probe.
+    // Prefer the square-root blend there. A confirmed closer blocker
+    // may still reduce it, without charging the same loss twice.
+    float fallback=1.-aperture*contrast;
     float distance=reach*(aperture>=.001?fieldSkyCorner:.5);
     // A light change can discard the history that covered camera jitter.
     // Aim the aperture query from the unjittered pixel on this same plane.
@@ -187,10 +191,10 @@ float pointSkyTransmission(uint base,Place place,float3 axis,float mean,float na
                        false,false,unused,ignored,aperture>=.001?reach:0.);
     // The closest hit found so far is an upper bound on the true distance.
     // A missed closer hit can only attenuate more. An unconfirmed query
-    // keeps the original distance and contributes zero new shadow.
-    if(id>=miss-1u && !(aperture>=.001 && distance<reach*fieldSkyCorner)) return 1.;
+    // keeps the interpolation estimate and contributes no ray shadow.
+    if(id>=miss-1u && !(aperture>=.001 && distance<reach*fieldSkyCorner)) return fallback;
     float ratio=distance/reach;
-    return min(fieldRimTransmission(rim,ratio),fieldApertureTransmission(aperture,ratio,mean));
+    return min(fallback,min(fieldRimTransmission(rim,ratio),fieldApertureTransmission(aperture,ratio,mean)));
 }
 // A nearby hit could itself be the source of the reflection. Check only
 // the visible depth along the mean direction and take at most half away.
@@ -232,7 +236,7 @@ void pointPass(uint3 group:SV_DispatchThreadID) {
     float3 lobe=float3(dot(point.x.rgb,fieldGrey),dot(point.y.rgb,fieldGrey),dot(point.z.rgb,fieldGrey));
     float trust=fieldReflectionTrust(pointData[base+10u]);
     float bounce=pointBounceTransmission(place.p,place.n,float2(place.pixel)+.5,lobe,point.shape.x,point.reach,trust);
-    float sky=pointSkyTransmission(base,place,float3(point.x.w,point.y.w,point.z.w),point.mean.w,point.shape.y,point.reach);
+    float sky=pointSkyTransmission(base,place,float3(point.x.w,point.y.w,point.z.w),point.mean.w,point.shape.y,point.reach,point.skyContrast);
     // As with the range fit, fade the single direction out for sampled lamps.
     float4 mask=float4(lerp(bounce,1.,smoothstep(0.,.0625,point.shape.z)).xxx,sky);
     float4 rows[4]={point.mean*mask,point.x*mask,point.y*mask,point.z*mask};

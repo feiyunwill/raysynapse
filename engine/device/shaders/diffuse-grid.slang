@@ -313,6 +313,7 @@ struct FieldLight {
 };
 // What the probes give a place as light from all sides, turned to a normal later. See points.slang.
 struct FieldPoint {
+    float skyContrast; // Excess of linear over perceptual interpolation.
     float reach; // Local to the fill pass. The spacings blended here, in metres.
     float4 mean,x,y,z; // Light, and the open share of the sky in w.
     float3 shape; // How narrow the light and the open sky are, and the emitters' share. See fieldShape.
@@ -383,6 +384,7 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
     [unroll] for(int b=0;b<2;++b) spread[b].squares=spread[b].mixed=spreadGuess[b].squares=spreadGuess[b].mixed=0.;
     float lampsAll=0.,lampsGuess=0.;
     point.reach=0.;
+    point.skyContrast=0.;
 #endif
     [loop] for(uint level=0u;level<fieldLevels;++level) {
         float s=fieldSpacing(base,level);
@@ -408,7 +410,7 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
         float4 around[4]={float4(0),float4(0),float4(0),float4(0)};
         FieldMoments spreadAround[2];
         [unroll] for(int m=0;m<2;++m) spreadAround[m].squares=spreadAround[m].mixed=0.;
-        float lampsAround=0.;
+        float lampsAround=0.,skyRoot=0.;
 #endif
         uint shapeWord=526u;
 #ifdef DIFFUSE_FIELD
@@ -500,6 +502,10 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
                 spreadAround[0].add(lean/max(length(lean),1.e-9),w*bright*shape.x);
                 spreadAround[1].add(gap/max(length(gap),1.e-9),w*h.x*shape.z);
                 lampsAround+=w*bright*shape.w;
+                // Keep the receiver's blocked share in the denominator,
+                // just as in the linear sky blend. Transmission is part
+                // of the signal, not the interpolation weight.
+                skyRoot+=support*sqrt(visibility.y*h.x);
 #endif
 #ifdef FIELD_SPLIT
                 if(fieldSplits) {
@@ -554,6 +560,7 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
         }
         // A blind fallback and the open sky supply no local scale.
         point.reach+=s*share;
+        point.skyContrast+=fieldSkyExcess(around[0].w,skyRoot,weights)*part;
         lampsAll+=lampsAround*part;
         lampsGuess+=lampsAround*fade;
 #endif
@@ -608,6 +615,9 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
         spread[m].mixed+=shared*spreadGuess[m].mixed;
     }
     float bright=dot(rows[0].rgb,fieldGrey);
+    // Unsupported fallbacks and the sky beyond the grid provide no
+    // evidence of disagreement, but still contribute to the mean.
+    point.skyContrast=saturate(point.skyContrast/max(rows[0].w,1.e-9));
     point.shape.x=spread[0].narrow(bright,float3(dot(rows[1].rgb,fieldGrey),dot(rows[2].rgb,fieldGrey),dot(rows[3].rgb,fieldGrey)));
     point.shape.y=spread[1].narrow(rows[0].w,float3(rows[1].w,rows[2].w,rows[3].w));
     point.shape.z=saturate((lampsAll+shared*lampsGuess)/max(bright,1.e-9));
