@@ -852,6 +852,18 @@ class Skinning {
 };
 
 namespace detail {
+// A fixed cast can change shape but cannot grow its vertex or joint tables.
+// Only an editable cast benefits from spare capacity. Keep the requested count
+// intact for the caller's device-limit check, even on an unsupported adapter.
+constexpr std::size_t skinCapacity(std::size_t count, std::size_t held, bool editable,
+                                   std::size_t minimum, std::size_t limit) {
+    if (count <= held)
+        return held;
+    if (!editable || count >= limit)
+        return count;
+    return std::min(limit, std::max(minimum, std::bit_ceil(count)));
+}
+
 // Pack directly into an upload range, including ranges that start inside an
 // actor. A fixed setup can reshape vertices but cannot change its weights.
 inline void writeSkinWeights(std::byte* to, const Skinning& setup, std::size_t first, std::size_t count) {

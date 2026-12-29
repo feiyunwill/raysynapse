@@ -227,6 +227,21 @@ void validation() {
     rejects([&] { (void)skinning.profile(true, 1); }, "Partial packed motion");
 }
 
+void fixedStorage() {
+    using render::detail::skinCapacity;
+    constexpr auto max = render::Skinning::MAX_VERTICES;
+    static_assert(skinCapacity(0, 0, false, 1024, max) == 0);
+    static_assert(skinCapacity(3, 0, false, 1024, max) == 3);
+    static_assert(skinCapacity(131073, 0, false, 1024, max) == 131073);
+    static_assert(skinCapacity(131073, 0, true, 1024, max) == 262144);
+    static_assert(skinCapacity(3, 0, true, 1024, max) == 1024);
+    static_assert(skinCapacity(100, 2048, true, 1024, max) == 2048);
+    static_assert(skinCapacity(1600, 1024, true, 1024, 1700) == 1700);
+    static_assert(skinCapacity(1800, 1024, true, 1024, 1700) == 1800);
+    static_assert(skinCapacity(96 * 513, 0, false, 0, 65536) == 96 * 513);
+    static_assert(skinCapacity(96 * 513, 0, true, 0, 60000) == 60000);
+}
+
 void destinations() {
     using Skinning = render::Skinning;
     using Output = Skinning::Output;
@@ -255,6 +270,10 @@ void destinations() {
     checkSkinWrites(&fixed, prefix);
     require(fixed.output() == Output::scene && !fixed.borrowsRest(), "Output ownership is independent of CPU rest data");
     Fixture aligned;
+    gpu::detail::checkSkinSource(aligned.scene, nullptr, true);
+    rejects([&] { gpu::detail::checkSkinSource(aligned.scene, &fixed, false); }, "Foreign tail before upload");
+    rejects([&] { gpu::detail::checkSkinSource(f.scene, &fixed, true); }, "Conflicting deformation before upload");
+    gpu::detail::checkSkinSource(f.scene, &fixed, false);
     aligned.scene.vertices.insert(aligned.scene.vertices.begin(), 3, vertex({0, 0, 0}, 0));
     aligned.scene.deform.firstVertex += 3;
     auto actors = aligned.actors();
@@ -1198,6 +1217,7 @@ void growth() {
 
 int main() try {
     validation();
+    fixedStorage();
     destinations();
     sharedWeights(false);
     sharedWeights(true);

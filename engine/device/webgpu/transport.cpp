@@ -720,6 +720,7 @@ struct Pipeline::Impl final : MapScene {
     Impl(render::Scene& scene, const Config& cfg, Quality& quality)
         : MapScene(scene, cfg.canvas, sizeof(detail::Constants), quality.materialMaps, cfg.forceUncompressedTextures),
           skin(scene), scene(scene) {
+        detail::checkSkinSource(scene, quality.skinning, quality.computeBend);
         lazyRaster = quality.photometric && quality.upscale.has_value();
         if (quality.photometric && quality.upscale && !quality.field.enabled() && !quality.resolve)
             enableUpscaleCameras();
@@ -816,8 +817,6 @@ struct Pipeline::Impl final : MapScene {
             bends.create(gpu, queue, shader(cfg.shaderDirectory, "bend"), pose, pose.size(), 1);
         }
         if (quality.skinning) {
-            if (quality.computeBend)
-                throw std::invalid_argument("GPU skinning and bends cannot share the deformation tail");
             if (quality.skinning->vertices()) // A setup that takes actors later may start empty.
                 (void)skin.bindPose();
             const auto stride = quality.skinning->weightStride();

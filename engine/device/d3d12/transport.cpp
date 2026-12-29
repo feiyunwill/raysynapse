@@ -1270,6 +1270,7 @@ struct Pipeline::Impl {
                    .startVendors = d3d12::PipelineVendors::start}),
           scene(scene), skin(scene) {
         using namespace d3d12;
+        detail::checkSkinSource(scene, quality.skinning, quality.computeBend);
         moving = detail::movingShaders(config.shaderDirectory, quality);
         seeing = detail::seeingShaders(config.shaderDirectory, quality);
         lobedHosts = detail::lobedShaders(config.shaderDirectory, quality);
@@ -1494,8 +1495,6 @@ struct Pipeline::Impl {
             bends.create(context, config.shaderDirectory, pose, pose.size());
         }
         if (quality.skinning) {
-            if (quality.computeBend)
-                throw std::invalid_argument("GPU skinning and bends cannot share the deformation tail");
             if (quality.skinning->vertices()) // A setup that takes actors later may start empty.
                 (void)skin.bindPose();
             skins.create(context, config.shaderDirectory, *quality.skinning, scene,

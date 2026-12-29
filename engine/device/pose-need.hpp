@@ -8,6 +8,16 @@
 #include <vector>
 
 namespace engine::gpu::detail {
+// Reject a foreign or stale pose before it can determine a GPU buffer size,
+// storage range or resource flag. No texture callbacks have run at this point.
+inline void checkSkinSource(const render::Scene& scene, const render::Skinning* setup, bool bend) {
+    if (!setup)
+        return;
+    if (bend)
+        throw std::invalid_argument("GPU skinning and bends cannot share the deformation tail");
+    setup->associate(scene);
+}
+
 // A direct pose keeps its previous positions in the scene buffer. The same
 // ownership rule applies on a device that has to use separate output.
 inline void checkSkinWrites(const render::Skinning* setup, std::span<const render::SceneEdit::Range> writes) {

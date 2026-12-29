@@ -221,7 +221,7 @@ class SkinPass {
             return false;
         const auto rows = plan.current.size_bytes() * 2;
         if (!frame.palette || frame.palette->GetDesc().Width < rows)
-            frame.palette = context.buffer(std::bit_ceil(UINT64(rows)), D3D12_RESOURCE_STATE_GENERIC_READ,
+            frame.palette = context.buffer(setup->editable() ? std::bit_ceil(rows) : rows, D3D12_RESOURCE_STATE_GENERIC_READ,
                                            D3D12_HEAP_TYPE_UPLOAD, L"Skin palette");
         sync(context, list, frame);
         auto& palette = *frame.palette.Get();
@@ -280,9 +280,7 @@ class SkinPass {
     ComPtr<ID3D12RootSignature> root;
 
     [[nodiscard]] size_t room(size_t count) const {
-        return count <= capacity
-                   ? capacity
-                   : std::min(std::max<size_t>(std::bit_ceil(count), 1024), render::Skinning::MAX_VERTICES);
+        return render::detail::skinCapacity(count, capacity, setup->editable(), 1024, render::Skinning::MAX_VERTICES);
     }
     // Bring rest vertices and influences up to date inside this frame's commands. Buffers
     // idle in COMMON between submissions, so the copies below promote them.

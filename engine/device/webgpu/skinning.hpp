@@ -136,13 +136,11 @@ class SkinPass {
     bool synced{}, retained{}, inScene{};
 
     [[nodiscard]] size_t room(size_t count) const {
-        if (count <= capacity)
-            return capacity;
         // Report the same spare room before the first pose that sync() can
         // actually bind, including on devices with a non-power-of-two limit.
-        const auto next = std::min(std::max<size_t>(std::bit_ceil(count), 1024), render::Skinning::MAX_VERTICES);
         const auto most = size_t(limits.maxStorageBufferBindingSize / std::max(sizeof(render::Vertex), setup->weightStride()));
-        return std::max(count, std::min(next, most));
+        return render::detail::skinCapacity(count, capacity, setup->editable(), 1024,
+                                            std::min(most, render::Skinning::MAX_VERTICES));
     }
     void fits(const render::Skinning& skinning) const {
         const uint64_t binding = limits.maxStorageBufferBindingSize;
@@ -171,8 +169,10 @@ class SkinPass {
             rebind = true;
         }
         if (rows > paletteBytes) {
-            paletteBytes = std::bit_ceil(rows);
-            gpu.replace(palette, allocate(BufferUsage::Storage | BufferUsage::CopyDst, paletteBytes));
+            const auto bytes = render::detail::skinCapacity(rows, paletteBytes, setup->editable(), 0,
+                                                            size_t(limits.maxStorageBufferBindingSize));
+            gpu.replace(palette, allocate(BufferUsage::Storage | BufferUsage::CopyDst, bytes));
+            paletteBytes = bytes;
             rebind = true;
         }
         if (!synced || seen != setup->layout() || count > capacity) {
