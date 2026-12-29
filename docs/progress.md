@@ -2,6 +2,22 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Shadow pages, animated crowds and HUD updates (29 December 2026)
+
+The shadow scheduler reuses the frustum tests for a page and filters changes to the casters that can affect it. A synthetic CPU test covered 16,384 items and 16 movers in MSVC Release. The two runs reversed the order of the builds. The page tables, updates and draws agreed (checksum `afccb866e843b78d`).
+
+| Median time in µs | Before | After | Before, reversed | After, reversed |
+|---|---:|---:|---:|---:|
+| Four sun cascades and two wide maps | 1,901.2 | 1,608.1 | 1,880.0 | 1,603.6 |
+| Local lights | 1,791.6 | 989.8 | 1,754.3 | 983.8 |
+| Refresh unchanged bounds | 281.8 | 213.2 | 280.5 | 213.4 |
+
+At 4,096 items, refreshing unchanged bounds grew from 50.1–50.2 to 53.0 µs. Page and bounds tests passed. The wide maps retained the previous camera position within their snapping threshold, so the reference needs the same camera history. A separate cold reference checked the stateless cascades.
+
+[Copying a validated animation player](../engine/animation/README.md#share-one-validated-pose-prototype) took 0.835 ms including the initial bind, compared with 20.182 ms to bind all 24 actors separately. These are medians over 11 CPU trials with 65,536 vertices, 128 bones and four morphs. The poses matched.
+
+D3D12 checks whether a HUD texture slot has been drawn before waiting for its replacement. On an RTX 4090, the debug layer stayed clean during repeated updates to used, unused and newly appended slots. Two planned recreations and two application-local removals passed with 21 matching captures per test. The separate shutdown handle issue remains open.
+
 ## Texture streaming and pipeline storage (29 December 2026)
 
 Stage now looks up a streamed image by slot. It reuses sorting storage and keeps the mip sizes for the active compression settings. It still checks demand, budgets, pending conversions and retry state. The slot table assumes the dense indices allocated by Stage. Removing the last image releases the table and scratch storage.

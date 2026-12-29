@@ -2157,6 +2157,191 @@ void sunCache() {
     require(f.set.stats().sunFallback == SunFallback::capacity, "Small pool left no room for lamps");
 }
 
+// Reference-equivalence for separable CellGrid planes, PageFrustum, and dense populations.
+void denseEquivalence() {
+    std::mt19937 rng(2026);
+    const auto uniform = [&](float lo, float hi) { return std::uniform_real_distribution<float>(lo, hi)(rng); };
+    // 1. CellGrid and PageFrustum match Frustum(crop(...)) bit-for-bit across sun, spot, and all 6 cube faces.
+    const auto cubeFaces = detail::cube({.5f, 1.5f, -1.f});
+    std::vector<glm::mat4> projections = {
+        detail::sun({1, -2, 3}, glm::normalize(vec3(.37f, .71f, -.59f)), 12.f, 40.f, 120).matrix,
+        detail::local({-2, 4, 1}, glm::normalize(vec3(.2f, -.9f, -.38f)), std::tan(.55f)).matrix,
+    };
+    for (const auto& face : cubeFaces)
+        projections.push_back(face.matrix);
+    for (const auto& proj : projections)
+        for (const uint32_t size : {128u, 256u, 512u, 1024u})
+            for (const uint32_t div : {2u, 4u, 8u}) {
+                const detail::CellGrid grid(proj, size, div);
+                std::vector<engine::render::Frustum> ref;
+                std::vector<detail::PageFrustum> fast;
+                ref.reserve(size_t(div) * div);
+                fast.reserve(size_t(div) * div);
+                for (uint32_t y = 0; y < div; ++y)
+                    for (uint32_t x = 0; x < div; ++x) {
+                        const auto m = detail::crop(proj, size, div, x, y);
+                        ref.emplace_back(m);
+                        fast.emplace_back(m);
+                    }
+                // Random boxes plus targeted near-source (w ~= 0) and 45-degree cube-seam probes.
+                for (int b = 0; b < 134; ++b) {
+                    const engine::render::Bounds box =
+                        b == 128   ? engine::render::Bounds{{.5f, 1.5f, -1.f}, {.01f, .01f, .01f}}
+                        : b == 129 ? engine::render::Bounds{{1.5f, 2.5f, 0.f}, {.25f, .25f, .25f}}
+                        : b == 130 ? engine::render::Bounds{{-2.f, 4.f, 1.f}, {.001f, .001f, .001f}}
+                                   : engine::render::Bounds{
+                                         {uniform(-25, 25), uniform(-25, 25), uniform(-25, 25)},
+                                         {uniform(0, 6), uniform(0, 6), uniform(0, 6)},
+                                     };
+                    const uint32_t masks = grid.masks(box);
+                    const uint32_t xm = masks & 0xffu, ym = masks >> 8;
+                    for (uint32_t y = 0; y < div; ++y)
+                        for (uint32_t x = 0; x < div; ++x) {
+                            const bool expected = ref[y * div + x].intersects(box);
+                            const bool fastHit = fast[y * div + x].intersects(box);
+                            const bool gridHit = ((xm >> x) & 1u) != 0 && ((ym >> y) & 1u) != 0;
+                            require(fastHit == expected && gridHit == expected,
+                                    "PageFrustum or CellGrid diverged from Frustum");
+                        }
+                }
+            }
+
+    // 2. Dense mixed population: off-camera casters, non-casting receivers, hidden props, movers,
+    //    wide sunReach valleys, camera turns (receiver-only edits), rest(), and failure/recovery reset.
+    for (const auto readers : {Readers::anywhere, Readers::surfaces}) {
+        Fitted live;
+        live.set = Set(true);
+        live.count = 14;
+        live.size = 512;
+        live.readers = readers;
+        live.options = Options::sun(4, 120, 320);
+        // Add 320 mixed draws: casters, non-casting receivers, hidden objects, movers, dynamic, off-camera.
+        std::vector<unsigned> movers;
+        for (int i = 0; i < 320; ++i) {
+            const vec3 p(uniform(-180, 180), i % 11 == 0 ? uniform(-10, -2) : uniform(0, 18), uniform(-180, 180));
+            const vec3 h(uniform(.2f, 2.5f), uniform(.2f, 3.f), uniform(.2f, 2.5f));
+            const auto id = live.add(p - h, p + h);
+            live.states[id].visible = i % 9 != 0;
+            live.states[id].castsShadow = i % 4 != 0;
+            if (i % 40 == 0) {
+                live.states[id].moves = true;
+                movers.push_back(id);
+            } else if (i % 60 == 1) {
+                live.states[id].dynamic = true;
+                movers.push_back(id);
+            }
+        }
+        // Dedicated off-camera caster behind the eye that casts into view.
+        const auto offCam = live.add({2.5f, 0, 12}, {4.f, 16, 13.5f});
+        Fitted ref = live;
+        ref.set = Set(true);
+        ref.options.cache = false;
+        Layers liveLayers, refLayers;
+        for (int frame = 0; frame < 36; ++frame) {
+            // Turn camera every frame to create heavy receiver-only edits; move casters on selected frames.
+            const float yaw = .08f * float(frame);
+            live.camera.forward = glm::normalize(vec3(std::sin(yaw), -.1f, -std::cos(yaw)));
+            if (frame % 3 == 1)
+                for (const auto id : movers)
+                    live.instances[id].world[3].x += .15f;
+            if (frame == 12)
+                live.states[movers[0]].castsShadow = false; // Mover stops casting while slot.drawn is active.
+            if (frame == 18)
+                live.states[movers[0]].castsShadow = true;
+            if (frame == 20)
+                live.instances[offCam].world[3].x += .5f; // Off-camera caster moves.
+            if (frame == 24) {
+                const auto added = live.add({-2, 0, -14}, {0, 4, -12}); // Scene growth preserves cache validity.
+                ref.add({-2, 0, -14}, {0, 4, -12});
+                (void)added;
+            }
+            if (frame == 28) {
+                live.set.rest(live.count, live.size, {});
+                require(live.set.updates().empty() && !live.set.stats().pages, "Dense rest() produced updates");
+            }
+            ref.camera = live.camera;
+            ref.instances = live.instances;
+            ref.states = live.states;
+            live.build();
+            ref.build();
+            liveLayers.take(live.set, live.instances);
+            refLayers.take(ref.set, ref.instances);
+            const auto lw = live.set.words(), rw = ref.set.words();
+            require(std::ranges::equal(lw, rw), "Dense fitted scene diverged in shadow table");
+            for (const auto& update : live.set.updates()) {
+                require(std::ranges::is_sorted(update.draws), "Caster draw IDs out of order");
+                require(std::ranges::is_sorted(update.movers), "Mover draw IDs out of order");
+            }
+            const auto base = rw[4];
+            for (uint32_t f = 0; f < rw[base + 1]; ++f) {
+                const auto ls = lw[base + detail::SOURCE + f * lw[7] + 16];
+                const auto rs = rw[base + detail::SOURCE + f * rw[7] + 16];
+                require(ls && rs && liveLayers.pages.at(ls - 1).matrix == refLayers.pages.at(rs - 1).matrix,
+                        "Dense fitted page projection diverged");
+                if (readers == Readers::anywhere)
+                    require(liveLayers.pages.at(ls - 1).page == refLayers.pages.at(rs - 1).page,
+                            "Dense fitted page casters diverged from uncached reference");
+            }
+        }
+        // Negative control: invalid input resets cleanly, then recovers identically.
+        live.instances[offCam].world[0].x = NAN;
+        rejects([&] { live.build(); });
+        require(live.set.words().empty() && live.set.updates().empty(), "Failed dense build left stale output");
+        live.instances[offCam].world[0].x = 1.f;
+        live.build();
+        ref.set.reset();
+        ref.build();
+        require(std::ranges::equal(live.set.words(), ref.set.words()), "Recovery after dense failure diverged");
+    }
+
+    // 3. Dense local+directional pressure with divisions=8: static/dynamic receiver edits vs full rebuild.
+    {
+        Fixture live;
+        live.count = 56;
+        live.size = 256;
+        live.options.divisions = 8;
+        live.options.directionalDivisions = {8, 4};
+        for (int i = 0; i < 256; ++i) {
+            const vec3 p(uniform(-1.7f, 1.7f), uniform(-1.0f, 1.0f), uniform(.05f, .9f));
+            live.add(p - vec3(.04f), p + vec3(.04f), i % 3 != 0);
+            if (i % 37 == 0)
+                live.states.back().dynamic = true;
+            if (i % 13 == 0)
+                live.states.back().visible = false;
+        }
+        Fixture ref = live;
+        ref.options.cache = false;
+        std::array<std::vector<unsigned>, 56> liveDraws;
+        for (int tick = 0; tick < 28; ++tick) {
+            // Exercise receiver-only camera shifts, static edits, and dynamic-only receiver edit frames.
+            if (tick < 20)
+                live.view.viewProjection[3].x = .15f * std::sin(float(tick) * .4f);
+            if (tick >= 20) {
+                // Dynamic-only receiver edit path (staticReceiverEditCount == 0).
+                live.states[2].dynamic = true;
+                live.states[2].visible = (tick % 2) == 0;
+            } else if (tick % 2 == 1) {
+                const unsigned id = 2u + unsigned((tick * 29) % 256);
+                live.instances[id].world[3].x += .08f;
+                live.states[id].visible = tick % 5 != 0;
+            }
+            ref.view = live.view;
+            ref.instances = live.instances;
+            ref.states = live.states;
+            live.build();
+            ref.build();
+            require(std::ranges::equal(live.set.words(), ref.set.words()),
+                    "Dense pressure table diverged from uncached reference");
+            for (const auto& u : live.set.updates()) {
+                require(std::ranges::is_sorted(u.draws), "Dense pressure caster IDs out of order");
+                liveDraws[u.slot] = u.draws;
+            }
+            for (const auto& u : ref.set.updates())
+                require(liveDraws[u.slot] == u.draws, "Dense pressure caster list diverged from reference");
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -2200,6 +2385,7 @@ int main(int argc, char** argv) try {
     ownDetail();
     stillLayers();
     stillCost();
+    denseEquivalence();
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
