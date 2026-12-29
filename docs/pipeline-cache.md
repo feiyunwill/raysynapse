@@ -1,6 +1,6 @@
-# Keep D3D12 pipelines between runs
+# Keep native pipelines between runs
 
-The Direct3D 12 backend can store compiled pipeline states on disk and reuse them the next time your program starts, which can save repeated startup work. One environment variable turns it on. WebGPU builds ignore it.
+Direct3D 12 and [experimental Vulkan](../engine/device/README.md#try-experimental-vulkan) can save pipeline data between runs. This can reduce startup work. WebGPU ignores the setting. Use a private, writable directory for each application. Only load data created locally by the driver.
 
 ## Turn it on
 
@@ -13,7 +13,30 @@ $env:RAYSYNAPSE_PSO_CACHE = "$env:LOCALAPPDATA\MyGame\pipelines"
 Remove-Item Env:RAYSYNAPSE_PSO_CACHE
 ```
 
-The first run creates the directory and writes one `.pso` file for each distinct pipeline. The second run loads them. Remove the variable to return to normal compilation.
+Remove the variable to return to normal compilation. D3D12 writes a `.pso` file per distinct supported pipeline. Vulkan uses a separate `vulkan/` subdirectory.
+
+## Experimental Vulkan
+
+Set the same variable before creating a device. On Linux, try the [forward check](../engine/device/vulkan/tests.cpp) twice from a Vulkan build's `device` directory. Choose fresh capture folders.
+
+```sh
+export RAYSYNAPSE_PSO_CACHE="$HOME/.cache/my-game/pipelines"
+./engine-vulkan-compare shaders cold
+./engine-vulkan-compare shaders warm
+unset RAYSYNAPSE_PSO_CACHE
+```
+
+Build the `engine-vulkan-compare` target first. On Windows use the PowerShell setting above and run `.\engine-vulkan-compare.exe shaders cold`, then repeat with `warm`. On Android choose an absolute path under the app's cache directory.
+
+One logical device uses one driver cache for graphics and compute. Startup reads the file and teardown saves changed data after the device becomes idle. Separate devices or processes using the same GPU and driver can replace each other's data. The last successful write wins. A new driver, GPU or incompatible build starts fresh. Header-only caches and blobs larger than 16 MiB stay in memory.
+
+Include [`engine/device/vulkan/cache.hpp`](../engine/device/vulkan/cache.hpp) and call `engine::gpu::vk::cache::stats()` after the renderer is destroyed. The forward check prints these process totals when enabled.
+
+- `created` counts device caches and `pipelines` counts requests using them. `loaded` counts successful creations with validated initial data. The driver can still ignore it. Measure startup separately.
+- `stores` counts new or changed files. `skipped` counts empty or oversized results and `evicted` counts old files removed.
+- `rejected` counts corrupt or refused entries. The device retries with an empty cache. A file, setting or driver error increments `failures`. Rendering can continue without caching. Device loss still requires [recovery](graphics-failures.md).
+
+## Direct3D 12
 
 ### Set it from a host
 
@@ -67,25 +90,24 @@ Root signatures from `signature()` already carry the content the key needs. If y
 
 ## Cost
 
-The Windows loader checks the fixed header and file size before allocating the payload. A hit reads directly into the returned buffer. A write streams the header and the caller's bytes to a temporary file. Neither operation needs a second payload-sized file buffer. The cache format and its limits stay the same.
+The native loader checks the fixed header and file size before allocating the payload. A hit reads directly into the returned buffer. A write streams the header and the caller's bytes to a temporary file. Neither operation needs a second payload-sized file buffer. The cache format and its limits stay the same.
 
 - **First run.** The first compilation still costs time, and the first run takes extra time to save its entries.
 - **Later runs.** A hit means the driver accepted the blob. The driver may still do some work, and it often keeps its own shader cache, so the saving varies. Measure startup on your target hardware.
-- **Thread.** Files are read and written on the thread that creates the renderer.
-- **Disk.** One entry holds at most 16 MiB. The directory holds at most 1,024 entries and 256 MiB, headers included. After each write the oldest written entries are removed first.
+- **Thread.** D3D12 accesses files during pipeline creation. Vulkan reads during device creation and writes during destruction.
+- **Disk.** One entry holds at most 16 MiB. Each backend directory holds at most 1,024 entries and 256 MiB, headers included. After each write the oldest written entries are removed first.
 
 ## Limits
 
-- **Windows only.** WebGPU builds ignore the setting.
-- **Built-in compute passes are not cached.** Culling, skinning, bends, visibility and particles create their states directly.
-- **Entries match one setup.** Each file is keyed on the shaders, the pipeline state, the GPU and the driver version, so a shader edit or driver update needs no manual cleanup. The runtime and driver check the blob again when it is loaded.
+- **D3D12 compute exceptions.** Culling, skinning, bends, visibility and particles create their states directly.
+- **D3D12 entries match one setup.** Each file is keyed on the shaders, the pipeline state, the GPU and the driver version, so a shader edit or driver update needs no manual cleanup. The runtime and driver check the blob again when it is loaded.
 - **Limits can be exceeded briefly.** Two processes writing together can exceed them until the next write.
 - **Use a separate directory.** Only files named like cache entries are removed.
 - **Not flushed to disk.** Each entry is written to a temporary file and renamed, so other processes never read a partial entry. The checksum catches an entry damaged by a power loss.
 - **No protection against tampering.** The checksum detects damage only. Blobs go to the graphics driver, so use a directory that only the current user can write. Do not ship or download entries.
 - **Capture tools and debug layers** can withhold or refuse blobs. Those builds fall back to normal compilation.
 
-## When it fails
+## When D3D12 caching fails
 
 A cache problem never prevents rendering. A pipeline that fails to compile still throws as it does without the cache. The first failure prints one line to standard error.
 
@@ -100,4 +122,4 @@ A cache problem never prevents rendering. A pipeline that fails to compile still
 
 **Turn it off.** Remove the variable, or close the program and delete the directory. Entries are always rebuilt.
 
-[Compiled example](../examples/kit-check/main.cpp) · [How this was measured](progress.md) · [How it works](engineering/how-it-works.md#faster-starts-on-windows)
+[Compiled example](../examples/kit-check/main.cpp) · [How this was measured](progress.md) · [How it works](engineering/how-it-works.md#native-pipeline-caches)

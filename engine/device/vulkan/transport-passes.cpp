@@ -564,8 +564,7 @@ struct TransportPasses::State {
     }
 
     void programs(const Quality& quality, const Geometry& geometry) {
-        const auto d = context.device;
-        MaterialShaders load(d, directory, quality);
+        MaterialShaders load(context, directory, quality);
         const std::string prefix = atmosphere.view ? "atmosphere-" : lit ? "physical-" : "";
         auto variant = MaterialPass::camera(quality, rays && rays->available());
         if (trace)
@@ -707,7 +706,7 @@ struct TransportPasses::State {
         }
         if (panorama.view) {
             const auto vs = load("sky-vs"), ps = load("sky-ps");
-            sky = graphics(d, {.pass = scenePass,
+            sky = graphics(context, {.pass = scenePass,
                                .layout = skyLayout,
                                .vs = vs,
                                .ps = ps,
@@ -721,7 +720,7 @@ struct TransportPasses::State {
         const auto vs = load("resolve-vs");
         const auto ps = load((quality.openSky ? "open-sky-" : prefix) + (reconstructs() ? "temporal-" : "") +
                              (samples == VK_SAMPLE_COUNT_4_BIT ? "resolve4-ps" : "resolve-ps"));
-        resolve = graphics(d, {.pass = outputPass,
+        resolve = graphics(context, {.pass = outputPass,
                                .layout = resolveLayout,
                                .vs = vs,
                                .ps = ps,
@@ -884,9 +883,9 @@ void TransportPasses::configureOutput(const OutputState& display) {
         auto next = std::make_unique<HdrOutput>(p.context, window.color.extent);
         p.mapping->enableHdr(p.directory, next->pass);
         if (p.debug)
-            p.debug->enableHdr(p.directory, next->overlay);
+            p.debug->enableHdr(p.context, p.directory, next->overlay);
         if (p.outlines)
-            p.outlines->enableHdr(p.directory, next->overlay);
+            p.outlines->enableHdr(p.context, p.directory, next->overlay);
         window.high = std::move(next);
     }
     window.high->white = display.paperWhite / detail::scRgbWhite;
@@ -1059,7 +1058,7 @@ uint64_t TransportPasses::prepareUpscale(unsigned slot, upscaling::Extent render
     camera.upscale.reset();
     if (fsr && p.atmosphere.view && !p.sky && !p.atmosphereSky) {
         const auto d = p.context.device;
-        p.atmosphereSky = graphics(d, {.pass = p.scenePass,
+        p.atmosphereSky = graphics(p.context, {.pass = p.scenePass,
                                       .layout = p.sceneLayout,
                                       .vs = shader(d, p.directory / "upscale-camera-atmosphere-sky-vs.spv"),
                                       .ps = shader(d, p.directory / "upscale-camera-atmosphere-sky-ps.spv"),
@@ -1409,8 +1408,12 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                              p.reversed, camera.scene.depth, camera.scene.b, p.sceneSet,
                              bounce.rounds ? lights : nullptr, bounce.lampMoved, points, scratch,
                              mirror.index != UINT32_MAX, media.shadow);
+    // Targets with a monitor material never read their own output. A later
+    // camera without a monitor material can see all earlier completed feeds.
+    const bool monitors = view && camera.shape.material == UINT32_MAX && !p.feeds.monitors.sets.empty();
+    const auto& materials = monitors ? p.feeds.monitors.sets : geometry.current();
     if (rayBytes)
-        p.rays->bind(camera.scene.depth, *lights);
+        p.rays->bind(camera.scene.depth, *lights, materials);
     if (contactBytes)
         p.contacts->bind(camera.scene.depth, *lights);
     const auto& feedback = fsr ? upscale->feedback() : camera.history[camera.write];
@@ -1478,10 +1481,6 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                            camera.sets[1 - camera.write], feedback.view);
     const auto thinResolve = shadeThin ? shadeThin->resolve : camera.sets[1 - camera.write];
 
-    // Targets with a monitor material never read their own output. A later
-    // camera without a monitor material can see all earlier completed feeds.
-    const bool monitors = view && camera.shape.material == UINT32_MAX && !p.feeds.monitors.sets.empty();
-    const auto& materials = monitors ? p.feeds.monitors.sets : geometry.current();
     const auto& ranges = packet.ranges.empty() ? geometry.draws : packet.ranges;
     auto* test = plan && plan->active() ? p.visibility.get() : nullptr;
     if (test)

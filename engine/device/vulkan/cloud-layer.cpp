@@ -100,7 +100,7 @@ struct CloudLayer::State {
         const auto vertex = load("vs");
         const auto draw = [&](const Layer& layer, const char* name, VkCompareOp compare, bool moves) {
             const auto ps = load(name);
-            return graphics(d, {.pass = &layer == &sky ? scenePass : VkRenderPass(overlay),
+            return graphics(ctx, {.pass = &layer == &sky ? scenePass : VkRenderPass(overlay),
                                 .layout = layer.layout,
                                 .vs = vertex,
                                 .ps = ps,
@@ -119,7 +119,7 @@ struct CloudLayer::State {
                           VK_COMPARE_OP_NOT_EQUAL, false);
         const auto line = load("bolts-vs"), light = load("bolts-ps");
         bolts.pipeline =
-            graphics(d, {.pass = overlay,
+            graphics(ctx, {.pass = overlay,
                          .layout = bolts.layout,
                          .vs = line,
                          .ps = light,

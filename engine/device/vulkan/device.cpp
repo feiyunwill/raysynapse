@@ -93,7 +93,7 @@ struct Device::Impl {
         const auto vs = vk::shader(d, cfg.shaderDirectory / "forward-vs.spv");
         const auto ps = vk::shader(d, cfg.shaderDirectory / "forward-ps.spv");
         for (unsigned i = 0; i < 4; i++)
-            pipelines[i] = vk::graphics(d, {.pass = display,
+            pipelines[i] = vk::graphics(context, {.pass = display,
                                             .layout = layout,
                                             .vs = vs,
                                             .ps = ps,

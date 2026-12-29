@@ -39,7 +39,7 @@ FogPass::FogPass(Context& ctx, const Config& config, const Quality& quality, VkR
     const auto make = [&](Kernel& kernel, const char* name, std::span<const Slot> slots) {
         kernel.bindings = descriptorLayout(d, slots);
         kernel.layout = pipelineLayout(d, {kernel.bindings});
-        kernel.program = computePipeline(d, kernel.layout, load(name));
+        kernel.program = computePipeline(ctx, kernel.layout, load(name));
         kernel.set = allocate(d, pool, kernel.bindings);
         bindBuffer(d, kernel.set, 13, uniform, constants);
     };
@@ -63,7 +63,7 @@ FogPass::FogPass(Context& ctx, const Config& config, const Quality& quality, VkR
     make(integrate, "fog-integrate.spv", sum);
 
     const bool split = !ctx.features.independentBlend;
-    sky = graphics(d, {.pass = pass,
+    sky = graphics(ctx, {.pass = pass,
                        .layout = scene,
                        .vs = load("fog-sky-vs.spv"),
                        .ps = load("fog-sky-ps.spv"),

@@ -10,14 +10,14 @@ namespace engine::gpu::vk {
 class DebugPass {
   public:
     DebugPass(Context&, const std::filesystem::path& directory, VkRenderPass overlay);
-    void enableHdr(const std::filesystem::path&, VkRenderPass);
+    void enableHdr(const Context&, const std::filesystem::path&, VkRenderPass);
     void prepare(Context&, const detail::DebugWork&, VkImageView history, float white);
     void draw(VkCommandBuffer) const;
 
   private:
     SetLayout bindings;
     Layout layout;
-    Program build(const std::filesystem::path&, VkRenderPass) const;
+    Program build(const Context&, const std::filesystem::path&, VkRenderPass) const;
     Program program, extended;
     bool high = false;
     Buffer frame, records;

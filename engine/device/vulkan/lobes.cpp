@@ -141,7 +141,7 @@ SceneCopy::SceneCopy(Context& ctx, const Config& config, const Quality& quality,
     const auto screen = [&](VkRenderPass pass, VkPipelineLayout layout, const std::string& name,
                             bool two = false) {
         const auto ps = shader(d, config.shaderDirectory / (name + "-ps.spv"));
-        return graphics(d, {.pass = pass,
+        return graphics(ctx, {.pass = pass,
                             .layout = layout,
                             .vs = vs,
                             .ps = ps,

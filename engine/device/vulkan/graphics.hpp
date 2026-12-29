@@ -91,8 +91,8 @@ struct Graphics {
     bool rayShadows = false;     // Colour programs read the ray mask of a supported camera.
     bool maskMaximum = false;    // Accumulate reactive and transparency responses in RG8.
 };
-Program graphics(VkDevice device, const Graphics& g);
-Program computePipeline(VkDevice, VkPipelineLayout, VkShaderModule);
+Program graphics(const Context& context, const Graphics& g);
+Program computePipeline(const Context&, VkPipelineLayout, VkShaderModule);
 void dispatch(VkCommandBuffer, VkPipelineLayout, VkPipeline, VkDescriptorSet, uint32_t x, uint32_t y,
               uint32_t z = 1);
 // Write a whole 2D image from compute, then sample from compute or a fragment shader.

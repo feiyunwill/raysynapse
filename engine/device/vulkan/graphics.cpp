@@ -91,7 +91,7 @@ void bindSampler(VkDevice d, VkDescriptorSet set, uint32_t binding, VkSampler sa
     write(d, set, binding, VK_DESCRIPTOR_TYPE_SAMPLER, nullptr, &info);
 }
 
-Program computePipeline(VkDevice d, VkPipelineLayout layout, VkShaderModule module) {
+Program computePipeline(const Context& context, VkPipelineLayout layout, VkShaderModule module) {
     VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                   nullptr,
@@ -100,8 +100,8 @@ Program computePipeline(VkDevice d, VkPipelineLayout layout, VkShaderModule modu
                   module,
                   "main"};
     info.layout = layout;
-    return Program::make(d, "Create Vulkan compute pipeline", vkCreateComputePipelines, VkPipelineCache{}, 1u,
-                         &info);
+    return Program::make(context.device, "Create Vulkan compute pipeline", vkCreateComputePipelines,
+                         context.pipelineCache(), 1u, &info);
 }
 void dispatch(VkCommandBuffer cmd, VkPipelineLayout layout, VkPipeline pipeline, VkDescriptorSet set,
               uint32_t x, uint32_t y, uint32_t z) {
@@ -125,7 +125,7 @@ void storageTransition(VkCommandBuffer cmd, VkImage image, bool writing) {
                          nullptr, 1, &barrier);
 }
 
-Program graphics(VkDevice d, const Graphics& g) {
+Program graphics(const Context& context, const Graphics& g) {
     // Both scene stages specialize the footprint of small blended emitters.
     // The camera fragment program also selects its light path in constants.slang.
     constexpr VkSpecializationMapEntry entries[] = {{12, 0, sizeof(VkBool32)},
@@ -290,8 +290,8 @@ Program graphics(VkDevice d, const Graphics& g) {
     info.layout = g.layout;
     info.renderPass = g.pass;
     info.subpass = g.subpass;
-    return Program::make(d, "Create graphics pipeline", vkCreateGraphicsPipelines, VkPipelineCache{}, 1u,
-                         &info);
+    return Program::make(context.device, "Create graphics pipeline", vkCreateGraphicsPipelines,
+                         context.pipelineCache(), 1u, &info);
 }
 
 DepthSupport depthSupport(const Context& context, VkFormat format, VkImageUsageFlags usage) {

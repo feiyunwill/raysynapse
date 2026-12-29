@@ -10,7 +10,7 @@ DebugPass::DebugPass(Context& context, const std::filesystem::path& directory, V
                                     {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT},
                                     {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT}});
     layout = pipelineLayout(d, {bindings});
-    program = build(directory, overlay);
+    program = build(context, directory, overlay);
     frame = Buffer(context, sizeof(detail::DebugFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     pool = descriptorPool(d, 1,
                           {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
@@ -20,9 +20,10 @@ DebugPass::DebugPass(Context& context, const std::filesystem::path& directory, V
     bindBuffer(d, set, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame);
 }
 
-Program DebugPass::build(const std::filesystem::path& directory, VkRenderPass target) const {
-    const auto d = layout.device;
-    return graphics(d, {.pass = target,
+Program DebugPass::build(const Context& context, const std::filesystem::path& directory,
+                         VkRenderPass target) const {
+    const auto d = context.device;
+    return graphics(context, {.pass = target,
                         .layout = layout,
                         .vs = shader(d, directory / "debug-draw-vs.spv"),
                         .ps = shader(d, directory / "debug-draw-ps.spv"),
@@ -32,9 +33,9 @@ Program DebugPass::build(const std::filesystem::path& directory, VkRenderPass ta
                         .blended = true});
 }
 
-void DebugPass::enableHdr(const std::filesystem::path& directory, VkRenderPass target) {
+void DebugPass::enableHdr(const Context& context, const std::filesystem::path& directory, VkRenderPass target) {
     if (!extended)
-        extended = build(directory, target);
+        extended = build(context, directory, target);
 }
 
 void DebugPass::prepare(Context& context, const detail::DebugWork& work, VkImageView history, float white) {

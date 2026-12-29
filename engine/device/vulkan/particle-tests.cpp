@@ -223,7 +223,7 @@ void indirect(vk::Context& context, const Path& shaders) {
     batch.bind(set, 0, 1);
     const auto vs = vk::shader(device, shaders / "particle-test-vs.spv");
     const auto ps = vk::shader(device, shaders / "particle-test-ps.spv");
-    const auto program = vk::graphics(device, {.pass = pass,
+    const auto program = vk::graphics(context, {.pass = pass,
                                                .layout = layout,
                                                .vs = vs,
                                                .ps = ps,

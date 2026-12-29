@@ -12,10 +12,12 @@
 
 namespace engine::gpu {
 struct Config;
+enum class Hdr;
 struct Output;
 struct OutputState;
 
 namespace vk {
+class PipelineCache;
 class OutOfMemory final : public std::runtime_error {
   public:
     using std::runtime_error::runtime_error;
@@ -26,6 +28,23 @@ inline void check(VkResult result, const char* action) {
     if (result != VK_SUCCESS)
         fail(result, action, "");
 }
+
+// Surface format changes must be handled before the next batch records a
+// view. Ordinary out-of-date and minimized swapchains can retry independently.
+class OutputCheck {
+  public:
+    void rebuilt(bool compatible) noexcept { lost = !compatible; }
+    void applied() noexcept {
+        lost = false;
+        checks = 0;
+    }
+    [[nodiscard]] bool due(Hdr mode, bool window) noexcept;
+    [[nodiscard]] static const char* unavailable(Hdr mode);
+
+  private:
+    bool lost = false;
+    unsigned checks = 0;
+};
 
 // One recording and one submission at a time. A new recording waits for the
 // preceding submission. Wait explicitly before reusing its resources on the CPU.
@@ -48,9 +67,11 @@ class Context final {
     RayDevice rays;
     bool rayQueries = false;
     bool memoryBudget = false;
+    OutputCheck outputCheck;
     [[nodiscard]] std::optional<uint64_t> headroom() const noexcept;
     std::uint64_t presented = 0; // Images accepted by vkQueuePresentKHR, excluding skipped and out-of-date frames.
 
+    [[nodiscard]] VkPipelineCache pipelineCache() const noexcept;
     [[nodiscard]] VkInstance instanceHandle() const noexcept { return instance; }
     [[nodiscard]] VkCommandBuffer begin();
     void markPass(const char* name) {
@@ -82,6 +103,7 @@ class Context final {
             fail(result, action, properties.deviceName, diagnostics.get());
     }
 
+    std::unique_ptr<PipelineCache> pipelines;
     std::unique_ptr<Diagnostics> diagnostics;
     VkInstance instance = VK_NULL_HANDLE;
     VkSurfaceKHR surface = VK_NULL_HANDLE;

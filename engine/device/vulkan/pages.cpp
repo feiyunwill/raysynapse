@@ -157,7 +157,7 @@ struct Pages::State {
         bindBuffer(device, set, 1, storage, geometry.instances);
         bindSampler(device, set, 2, wrap);
         layout = materialLayout(device, bindings, geometry);
-        MaterialShaders stages(device, config.shaderDirectory, quality);
+        MaterialShaders stages(ctx, config.shaderDirectory, quality);
         const auto vs = stages("page-vs"), ps = stages("page-ps");
         const Graphics page{.pass = clear,
                             .layout = layout,

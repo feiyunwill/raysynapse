@@ -156,7 +156,17 @@ void csTile(uint3 id:SV_DispatchThreadID) {
             // Half a level wider than its share, so few directions leave no pattern. Matte faces have many, and would get
             // light of what lies behind them.
             float level=clamp(.5*log2(max(footprint,room)/texel)+(matte ? 0. : .5),0.,WHOLE_LEVELS-1.);
-            light+=weight*whole.SampleLevel(smooth,d,level).rgb;
+#ifndef WEB
+            // All 128 diffuse taps straddle one integer level. D3D12 can snap
+            // each to the same mip. Preserve the solid-angle footprint.
+            [branch] if(matte) {
+                float lower=floor(level);
+                float3 lo=whole.SampleLevel(smooth,d,lower).rgb;
+                float3 hi=whole.SampleLevel(smooth,d,lower+1.).rgb;
+                light+=lerp(lo,hi,level-lower);
+            } else
+#endif
+                light+=weight*whole.SampleLevel(smooth,d,level).rgb;
             weights+=weight;
         }
         light/=max(1e-6,weights);

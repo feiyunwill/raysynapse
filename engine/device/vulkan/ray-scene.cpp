@@ -159,6 +159,7 @@ struct RayScene::State {
     Buffer scratch, instances;
     using Object = VkAccelerationStructureInstanceKHR;
     std::vector<Object> visible, previous;
+    std::vector<Cut> cuts;
     std::vector<Tree*> owners;
     std::vector<Build> builds, shapes;
     std::vector<VkAccelerationStructureBuildGeometryInfoKHR> commands;
@@ -186,6 +187,7 @@ struct RayScene::State {
         ranges.clear();
         builds.clear();
         visible.clear();
+        cuts.clear();
         owners.clear();
         trace = rebuild = false;
         std::erase_if(trees, [](const auto& entry) { return !entry.second.ready; });
@@ -203,6 +205,7 @@ struct RayScene::State {
         ranges.clear();
         owners.clear();
         visible.clear();
+        cuts.clear();
         scratch = {};
         instances = {};
         resident = triangles = incoming = wait = 0;
@@ -317,7 +320,7 @@ RayScene::~RayScene() = default;
 
 RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const render::Instance> instances,
                                  const RayInputs& inputs, std::span<const uint8_t> solidHosts,
-                                 const Effects& effects) try {
+                                 const Effects& effects, unsigned packed, std::string_view cutoutObstacle) try {
     const auto& [casters, levels, choices] = inputs;
     auto& p = *state;
     auto& ctx = p.context;
@@ -364,7 +367,7 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
         const auto mesh = choices.empty() ? clusters::NONE : choices[id].mesh;
         const bool streaming = mesh != clusters::NONE && !scene.clusters.meshes.at(mesh)->away.empty();
         const auto faces = draw.indexCount / 3;
-        if (cut || host || streaming || !faces || draw.indexCount % 3 || id > 0xffffffu ||
+        if (host || streaming || !faces || draw.indexCount % 3 || id > 0xffffffu ||
             faces > ctx.rays.limits.maxPrimitiveCount ||
             p.visible.size() >= ctx.rays.limits.maxInstanceCount) {
             result.mapped = true;
@@ -374,6 +377,11 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
             draw.indexCount > scene.indices.size() - draw.firstIndex)
             throw std::invalid_argument("Invalid Vulkan ray-query index range");
         const float determinant = glm::determinant(glm::mat3(instance.world));
+        if (cut && !cutoutObstacle.empty()) {
+            result.mapped = true;
+            result.reason = cutoutObstacle;
+            continue;
+        }
         if (!std::isfinite(determinant) || determinant == 0.f) {
             result.mapped = true;
             continue;
@@ -404,11 +412,21 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
                 object.transform.matrix[row][column] = instance.world[column][row];
         object.instanceCustomIndex = id & 0x00ffffffu;
         object.mask = 1;
-        object.flags = VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR |
-                       (determinant < 0 ? VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR : 0);
+        // A shared mesh may be opaque in one instance and masked in another.
+        object.flags = cut ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR
+                           : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
+        if (determinant < 0)
+            object.flags |= VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR;
+        if (cut) {
+            p.cuts.resize(p.visible.size());
+            p.cuts.back() = {draw.firstIndex, draw.material, instance.surface.w / instance.base.a, id >= packed};
+        }
     }
-    if (p.visible.empty())
-        return {.mapped = result.mapped, .reason = "No eligible opaque ray casters"};
+    if (p.visible.empty()) {
+        if (result.reason.empty())
+            result.reason = "No eligible ray casters";
+        return result;
+    }
     if (bytes)
         p.allocateMeshes(bytes);
     if (partial) {
@@ -417,6 +435,8 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
     } else {
         p.objects();
         result.ready = p.trace = true;
+        result.reason = {};
+        result.cuts = p.cuts;
     }
     p.schedule();
     return result;
@@ -568,7 +588,7 @@ struct RayScene::State {};
 RayScene::RayScene(Context&) {}
 RayScene::~RayScene() = default;
 RayScene::Look RayScene::prepare(const Geometry&, std::span<const render::Instance>, const RayInputs&,
-                                 std::span<const uint8_t>, const Effects&) {
+                                 std::span<const uint8_t>, const Effects&, unsigned, std::string_view) {
     return {.reason = "Vulkan headers lack KHR ray queries"};
 }
 void RayScene::bind(VkDescriptorSet, unsigned) const {}

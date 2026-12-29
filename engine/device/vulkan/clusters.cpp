@@ -64,9 +64,9 @@ struct Depth {
         next = descriptorLayout(d, {{0, uniform, cs}, {1, storage, cs}, {3, uniform, cs}});
         first = pipelineLayout(d, {start});
         rest = pipelineLayout(d, {next});
-        one = computePipeline(d, first, shader(d, directory / "depth-pyramid.spv"));
-        many = computePipeline(d, first, shader(d, directory / "depth-pyramid4.spv"));
-        reduce = computePipeline(d, rest, shader(d, directory / "depth-pyramid-reduce.spv"));
+        one = computePipeline(ctx, first, shader(d, directory / "depth-pyramid.spv"));
+        many = computePipeline(ctx, first, shader(d, directory / "depth-pyramid4.spv"));
+        reduce = computePipeline(ctx, rest, shader(d, directory / "depth-pyramid-reduce.spv"));
         const auto stride = std::max(VkDeviceSize(16), ctx.properties.limits.minUniformBufferOffsetAlignment);
         levels = Buffer(ctx, stride * (mips.size() - 1), uniformBuffer);
         for (unsigned i = 0; i < mips.size(); ++i) {
@@ -181,7 +181,7 @@ struct ClusterPass::State {
         plans.create(d, descriptors, {5, 8});
         write.create(d, descriptors, {1, 2, 3, 5, 7, 9, 12});
         const auto make = [&](const Groups& group, const char* name) {
-            return computePipeline(d, group.layout,
+            return computePipeline(ctx, group.layout,
                                    shader(d, directory / ("cluster-" + std::string(name) + ".spv")));
         };
         records = make(walk, "records");
@@ -543,9 +543,10 @@ struct ClusterDraw::State {
     using Variants = std::array<std::array<Program, 4>, 3>;
     std::vector<Variants> programs, biased;
 
-    Program& pipeline(VkDevice device, const std::filesystem::path& directory, const Geometry& geometry,
+    Program& pipeline(const Context& ctx, const std::filesystem::path& directory, const Geometry& geometry,
                       VkDescriptorSetLayout corners, int id, bool two, bool layer, Variant variant,
                       bool upscale) {
+        const auto device = ctx.device;
         auto& cache = upscale ? biased : programs;
         if (cache.empty())
             cache.resize(1 + shaders.size());
@@ -604,7 +605,7 @@ struct ClusterDraw::State {
             fragment = shader(device, directory / (pixel + ".spv"));
         g.vs = vertexShader;
         g.ps = fragment;
-        program = graphics(device, g);
+        program = graphics(ctx, g);
         return program;
     }
 };
@@ -656,7 +657,7 @@ std::span<const unsigned> ClusterDraw::draw(VkCommandBuffer cmd, ClusterPass& pi
                              : lobed                          ? State::independent
                                                               : State::ordinary;
         const auto& program =
-            state->pipeline(p.context.device, picks.directory, geometry, p.corners, m.shader, m.doubleSided,
+            state->pipeline(p.context, picks.directory, geometry, p.corners, m.shader, m.doubleSided,
                             selection.layer && !state->profile.depthOnly, variant, selection.upscale);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, program);
         const auto bind = [&](unsigned at, VkDescriptorSet set) {

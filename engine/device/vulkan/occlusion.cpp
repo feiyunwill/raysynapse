@@ -48,7 +48,7 @@ Occlusion::Occlusion(Context& ctx, const Config& config, unsigned samples, bool 
     const auto program = [&](std::string pass, bool trace = false) {
         const auto name = (trace ? std::string(airPrefix) : "") + "ambient-occlusion-" + pass +
                           (samples == 4 ? "4.spv" : ".spv");
-        return computePipeline(d, trace && rayLayout ? rayLayout.value : layout.value,
+        return computePipeline(ctx, trace && rayLayout ? rayLayout.value : layout.value,
                                shader(d, config.shaderDirectory / name));
     };
     horizon = program("horizon");
@@ -57,7 +57,7 @@ Occlusion::Occlusion(Context& ctx, const Config& config, unsigned samples, bool 
         pointRays = program("point-rays", true);
         pointFilter = program("point-filter");
         pointSmooth = computePipeline(
-            d, layout, shader(d, config.shaderDirectory / "ambient-occlusion-point-smooth.spv"));
+            ctx, layout, shader(d, config.shaderDirectory / "ambient-occlusion-point-smooth.spv"));
     }
     filter = program("filter");
     VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -247,7 +247,7 @@ Contacts::Contacts(Context& ctx, const Config& config, VkSampleCountFlagBits sam
     layout = pipelineLayout(device, {bindings});
     const auto kernel = [&](std::string pass) {
         const auto name = "contact-" + pass + (samples == VK_SAMPLE_COUNT_4_BIT ? "4.spv" : ".spv");
-        return computePipeline(device, layout, shader(device, config.shaderDirectory / name));
+        return computePipeline(ctx, layout, shader(device, config.shaderDirectory / name));
     };
     clear = kernel("clear");
     march = kernel("shadows");

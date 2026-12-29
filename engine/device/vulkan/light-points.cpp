@@ -20,7 +20,7 @@ LightPointPass::LightPointPass(Context& ctx, const Config& config, const Quality
     const auto kernel = [&](std::string pass, bool samplesDepth = true) {
         const auto suffix = samplesDepth && quality.sceneSamples == 4 ? "4.spv" : ".spv";
         const auto file = config.shaderDirectory / ("point-" + pass + suffix);
-        return computePipeline(device, layout, shader(device, file));
+        return computePipeline(ctx, layout, shader(device, file));
     };
     place = kernel("place");
     if (quality.diffuseGrid)

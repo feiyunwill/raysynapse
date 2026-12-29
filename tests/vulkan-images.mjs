@@ -1446,6 +1446,32 @@ function upscaleRays(load, software) {
   }
 }
 
+function cutoutRayShadows(load, software) {
+  for (const samples of [1, 4]) {
+    const get = name => load(`ray-shadow-${samples}-cut-${name}`);
+    // The mask centre projects to x = .62 - .65. Probe each texel's
+    // centre on the receiver, a quarter of the .56-wide card away.
+    const halves = (image, left, right) => {
+      rayReceiver(image, -.17, left);
+      rayReceiver(image, .11, right);
+    };
+    halves(get('off'), false, false);
+    const maps = get('maps');
+    halves(maps, true, false);
+    if (software) {
+      compare(maps, get('unsupported'), 0);
+      continue;
+    }
+    const on = get('on');
+    halves(on, true, false);
+    halves(get('flipped'), false, true);
+    halves(get('vertices'), false, false);
+    compare(on, get('held'), 0);
+    compare(on, get('restored'), 0);
+    compare(maps, get('disabled'), 0);
+  }
+}
+
 function rayShadows(load, software) {
   for (const samples of [1, 4]) {
     const get = (name, ...args) => load(`ray-shadow-${samples}-${name}`, ...args);
@@ -1796,6 +1822,8 @@ function check(folder) {
     upscaleRays(load, existsSync(join(folder, 'upscale-rays-forward-fallback.png')));
   if (existsSync(join(folder, 'ray-shadow-1-off.png')))
     rayShadows(load, existsSync(join(folder, 'ray-shadow-1-unsupported.png')));
+  if (existsSync(join(folder, 'ray-shadow-1-cut-off.png')))
+    cutoutRayShadows(load, existsSync(join(folder, 'ray-shadow-1-cut-unsupported.png')));
   if (existsSync(join(folder, 'ray-shadow-4-mixed-plain.png'))) {
     const software = existsSync(join(folder, 'ray-shadow-4-mixed-unsupported.png'));
     for (const mapped of [false, true]) mixedRayShadows(load, software, mapped);

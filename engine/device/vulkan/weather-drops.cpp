@@ -48,7 +48,7 @@ WeatherDrops::WeatherDrops(Context& ctx, const Config& config, const Buffer& fra
     const auto kernel = [&](Kernel& k, const char* name, std::span<const Slot> slots) {
         k.bindings = descriptorLayout(device, slots);
         k.layout = pipelineLayout(device, {k.bindings});
-        k.pipeline = computePipeline(device, k.layout, load(name));
+        k.pipeline = computePipeline(ctx, k.layout, load(name));
         k.set = allocate(device, pool, k.bindings);
     };
     const Slot shade[]{{20, uniform, compute}, {21, storage, compute}, {23, texture, compute}};
@@ -82,7 +82,7 @@ WeatherDrops::WeatherDrops(Context& ctx, const Config& config, const Buffer& fra
     linear = sampler(device, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
     bindSampler(device, set, 25, linear);
     const auto draw = [&](const std::string& name) {
-        return graphics(device, {.pass = overlay,
+        return graphics(ctx, {.pass = overlay,
                                  .layout = layout,
                                  .vs = load(name + "-vs"),
                                  .ps = load(name + "-ps"),

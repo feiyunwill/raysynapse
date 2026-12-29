@@ -83,7 +83,7 @@ struct HudPass::State {
         sourceLayout =
             descriptorLayout(device, {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT}});
         layout = pipelineLayout(device, {frameLayout, sourceLayout});
-        program = graphics(device, {.pass = pass,
+        program = graphics(context, {.pass = pass,
                                     .layout = layout,
                                     .vs = vs,
                                     .ps = ps,

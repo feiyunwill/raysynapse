@@ -13,10 +13,10 @@ Layout materialLayout(VkDevice device, VkDescriptorSetLayout frame, const Geomet
 
 MaterialShaders::Shader MaterialShaders::operator()(const std::string& name) {
     if (!quality.fixedMaterials)
-        return {.local = shader(device, directory / (name + ".spv"))};
+        return {.local = shader(context.device, directory / (name + ".spv"))};
     if (const auto found = names.find(name); found != names.end())
         return {.retained = found->second};
-    auto module = std::make_shared<Module>(shader(device, directory / (name + ".spv")));
+    auto module = std::make_shared<Module>(shader(context.device, directory / (name + ".spv")));
     const auto handle = module->value;
     modules.emplace(handle, std::move(module));
     names.emplace(name, handle);
@@ -27,12 +27,13 @@ void MaterialPass::Sides::build(const MaterialShaders& stages, Graphics pass) {
     if (stages.quality.fixedMaterials) {
         // Never borrow a stack-local module, a material or its descriptor set.
         // Render passes and pipeline layouts belong to the enclosing pass.
-        pending = std::make_unique<Recipe>(Recipe{pass, stages.keep(pass.vs), stages.keep(pass.ps)});
+        pending = std::make_unique<Recipe>(
+            Recipe{stages.context, pass, stages.keep(pass.vs), stages.keep(pass.ps)});
         return;
     }
-    ready[0] = graphics(stages.device, pass);
+    ready[0] = graphics(stages.context, pass);
     pass.twoSided = true;
-    ready[1] = graphics(stages.device, pass);
+    ready[1] = graphics(stages.context, pass);
 }
 
 VkPipeline MaterialPass::Sides::get(bool both) const {
@@ -44,7 +45,7 @@ VkPipeline MaterialPass::Sides::get(bool both) const {
         pass.twoSided = both;
         // A failed creation keeps its recipe for the next draw. An already
         // submitted sibling pipeline is never replaced by a material edit.
-        program = graphics(pending->vertex->device, pass);
+        program = graphics(pending->context, pass);
         if (ready[!both].value)
             pending.reset();
     }

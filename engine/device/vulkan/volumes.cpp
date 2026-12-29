@@ -141,7 +141,7 @@ struct VolumePass::State {
         };
         const auto program = [&](Kernel& kernel, const char* name, std::initializer_list<Slot> slots) {
             kernel.make(d, slots);
-            kernel.program = computePipeline(d, kernel.layout, module(name));
+            kernel.program = computePipeline(ctx, kernel.layout, module(name));
         };
         program(voxels, "voxels", {{0, dynamic, cs}, {1, texture, cs}, {2, filter, cs}, {3, target, cs}});
         program(advect, "advect",
@@ -184,7 +184,7 @@ struct VolumePass::State {
         }
         illuminate.make(d, lit);
         illuminate.program =
-            computePipeline(d, illuminate.layout, module(pages ? "light-pages" : "light", true));
+            computePipeline(ctx, illuminate.layout, module(pages ? "light-pages" : "light", true));
 
         const auto layerTarget = [&](VkFormat format, bool withBend = false) {
             return colorPass(d, VK_FORMAT_UNDEFINED, sampled, format, withBend, VK_SAMPLE_COUNT_1_BIT, false,
@@ -203,7 +203,7 @@ struct VolumePass::State {
             const bool accumulate = pass == marchPass;
             const bool spark = &kernel == &streak;
             const auto sparkVs = spark ? module("spark-vs") : Module{};
-            kernel.program = graphics(d, {.pass = pass,
+            kernel.program = graphics(ctx, {.pass = pass,
                                           .layout = kernel.layout,
                                           .vs = spark ? sparkVs.value : triangle.value,
                                           .ps = module(name, spark || accumulate),

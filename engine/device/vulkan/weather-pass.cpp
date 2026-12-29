@@ -108,7 +108,7 @@ struct WeatherPass::State {
         const auto load = [&](const char* name) { return shader(d, config.shaderDirectory / name); };
         const bool split = !ctx.features.independentBlend;
         sky =
-            graphics(d, {.pass = scenePass,
+            graphics(ctx, {.pass = scenePass,
                          .layout = sceneLayout,
                          .vs = load("weather-sky-vs.spv"),
                          .ps = load("weather-sky-ps.spv"),
@@ -134,7 +134,7 @@ struct WeatherPass::State {
         page = Buffer(ctx, sizeof(detail::PageFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
         bindBuffer(d, set, 0, uniform, page);
         bindSampler(d, set, 2, wrap);
-        MaterialShaders stages(d, config.shaderDirectory, quality);
+        MaterialShaders stages(ctx, config.shaderDirectory, quality);
         const auto vs = stages("page-vs"), ps = stages("page-ps");
         casters.build(stages,
                       {.pass = shelter,
@@ -147,11 +147,11 @@ struct WeatherPass::State {
         computeBindings = descriptorLayout(d, {{3, texture, compute}, {21, storage, compute}});
         computeLayout = pipelineLayout(d, {computeBindings});
         packSet = allocate(d, pool, computeBindings);
-        pack = computePipeline(d, computeLayout, load("weather-shelter.spv"));
-        squares = computePipeline(d, computeLayout, load("weather-squares.spv"));
-        mask = computePipeline(d, computeLayout, load("weather-mask.spv"));
+        pack = computePipeline(ctx, computeLayout, load("weather-shelter.spv"));
+        squares = computePipeline(ctx, computeLayout, load("weather-squares.spv"));
+        mask = computePipeline(ctx, computeLayout, load("weather-mask.spv"));
         if (quality.openSky)
-            shade = computePipeline(d, computeLayout, load("weather-shade.spv"));
+            shade = computePipeline(ctx, computeLayout, load("weather-shade.spv"));
     }
 
     void prepareShelter(View& view, const detail::Constants& constants, const Geometry& geometry) {

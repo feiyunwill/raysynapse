@@ -3,6 +3,7 @@
 #include "test-scene.hpp"
 #include <cstdio>
 #include <string>
+#include <utility>
 
 namespace {
 namespace gpu = engine::gpu;
@@ -54,26 +55,45 @@ void addMixed(render::Scene& scene, bool mapped) {
     scene.draws.push_back({4, 4, 6, 6, {-1.1f, -.8f, .5f}, {-1.09f, .8f, .5f}});
 }
 
-enum class Profile { stock, light, mixed, mapped };
+enum class Profile { stock, light, mixed, mapped, cutout };
 
 void check(const gpu::Config& config, const fs::path& output, unsigned samples, Profile profile) {
     const bool combined = profile == Profile::light;
+    const bool cutout = profile == Profile::cutout;
     const bool mapped = profile == Profile::mapped;
     const bool mixed = mapped || profile == Profile::mixed;
     auto scene = gpu::test::receiverAndBlocker();
     if (mixed)
         addMixed(scene, mapped);
+    if (cutout) {
+        // The only caster is draw 1, TLAS slot 0. Only its nonzero index
+        // range has the UVs needed to distinguish the two texels.
+        const auto square = scene.vertices;
+        for (auto& vertex : scene.vertices)
+            vertex.uv = {0, 0};
+        scene.vertices.insert(scene.vertices.end(), square.begin(), square.end());
+        scene.indices.insert(scene.indices.end(), {4, 5, 6, 4, 6, 7});
+        scene.draws[1].firstIndex = 6;
+        scene.textures = {{"coverage", 2, 1, 1, render::Format::srgb8, {255, 255, 255, 255, 255, 255, 255, 0}}};
+        scene.materials[1] = {
+            .name = "cutout", .base = {1, .02f, .01f, 1}, .cutoff = .5f, .albedo = 0, .unlit = true};
+    }
     auto& card = scene.nodes[1].local;
-    card[0] = {.18f, 0, 0, 0};
+    if (cutout)
+        card[3].x = .62f;
+    card[0] = {cutout ? .28f : .18f, 0, 0, 0};
     card[1] = {0, .27f, 0, 0};
     scene.updateWorld();
     Casters casters;
     auto view = gpu::test::camera(config);
     const gpu::Lighting light{.ambient = glm::vec3(.08f), .direction = {1, .25f, 1}};
     gpu::Effects effects{.extent = 3, .indirect = 0, .reflections = 0};
+    if (cutout)
+        effects.penumbra = 0;
     const auto options = render::shadows::Options::sun(1, 5);
     const auto prefix = "ray-shadow-" + std::to_string(samples) +
-                        (combined ? "-light-"
+                        (cutout   ? "-cut-"
+                         : combined ? "-light-"
                          : mapped ? "-mapped-"
                          : mixed  ? "-mixed-"
                                   : "-");
@@ -120,7 +140,7 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
             scene.materials[0].shader = 0;
             scene.baked.assign(scene.vertices.size(), render::bakeLight(glm::vec3(.02f), 1.f));
         }
-    } else {
+    } else if (!cutout) {
         gpu::Pipeline map(scene, config, quality);
         map.setShadowPages(options);
         try {
@@ -183,7 +203,30 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
         return;
     }
     draw("held", true);
-    if (mixed) {
+    if (cutout) {
+        const auto mask = [&](bool flipped) {
+            const std::uint32_t image = 0;
+            auto& pixels = scene.textures[0].bytes;
+            pixels = {255, 255, 255, 255, 255, 255, 255, 0};
+            if (flipped)
+                std::swap(pixels[3], pixels[7]);
+            pipeline.edit({.textures = {&image, 1}});
+        };
+        const auto tint = [&](float alpha) {
+            for (unsigned i = 4; i < 8; ++i)
+                scene.vertices[i].color.a = alpha;
+            const render::SceneEdit::Range corners{4, 4}, caster{1, 1};
+            pipeline.edit({.vertices = {&corners, 1}, .draws = {&caster, 1}});
+        };
+        mask(true);
+        draw("flipped", true);
+        tint(.25f);
+        draw("vertices", true);
+        tint(1);
+        mask(false);
+        draw("restored", true);
+    }
+    if (mixed || cutout) {
         effects.rayShadows.enabled = false;
         draw("disabled", false);
         return;
@@ -222,6 +265,7 @@ int main(int argc, char** argv) try {
     for (unsigned samples : {1u, 4u}) {
         check(config, argv[2], samples, Profile::stock);
         check(config, argv[2], samples, Profile::light);
+        check(config, argv[2], samples, Profile::cutout);
     }
     check(config, argv[2], 4, Profile::mixed);
     check(config, argv[2], 4, Profile::mapped);

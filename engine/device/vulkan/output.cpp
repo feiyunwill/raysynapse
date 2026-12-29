@@ -121,7 +121,7 @@ struct OutputPass::State {
 
     Program program(const std::filesystem::path& directory, VkRenderPass pass) const {
         const auto d = context.device;
-        return graphics(d, {.pass = pass,
+        return graphics(context, {.pass = pass,
                             .layout = showLayout,
                             .vs = shader(d, directory / "output-vs.spv"),
                             .ps = shader(d, directory / displayShader),
@@ -200,15 +200,15 @@ struct OutputPass::State {
         // The meter uses a 16x16 group. Vulkan 1.1 guarantees only 128
         // invocations. Keep the manual display effects available there.
         if (ctx.properties.limits.maxComputeWorkGroupInvocations >= 256) {
-            meter = computePipeline(d, computeLayout, load("output-meter"));
-            adapt = computePipeline(d, computeLayout, load("output-adapt"));
+            meter = computePipeline(ctx, computeLayout, load("output-meter"));
+            adapt = computePipeline(ctx, computeLayout, load("output-adapt"));
         }
         const std::string prefix = std::string(quality.openSky && temporal ? "open-sky-"
                                                : quality.atmosphere        ? "atmosphere-"
                                                                            : "physical-") +
                                    (temporal ? "temporal-linear-" : "linear-");
         resolve =
-            graphics(d, {.pass = linear,
+            graphics(ctx, {.pass = linear,
                          .layout = linearLayout,
                          .vs = load("resolve-vs"),
                          .ps = load(prefix + (quality.sceneSamples == 4 ? "resolve4-ps" : "resolve-ps")),
@@ -225,11 +225,11 @@ struct OutputPass::State {
                                                  {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, compute},
                                                  {4, filter, compute}});
             bloomLayout = pipelineLayout(d, {bloomBindings});
-            down = computePipeline(d, bloomLayout, load("bloom-down"));
-            up = computePipeline(d, bloomLayout, load("bloom-up"));
+            down = computePipeline(ctx, bloomLayout, load("bloom-down"));
+            up = computePipeline(ctx, bloomLayout, load("bloom-up"));
         }
         if (quality.focusBlur)
-            focus = std::make_unique<Focus>(d, config.shaderDirectory);
+            focus = std::make_unique<Focus>(ctx, config.shaderDirectory);
     }
 
     void poll() {

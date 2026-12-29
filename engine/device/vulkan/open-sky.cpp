@@ -37,15 +37,16 @@ struct Kernel {
     Program program;
     std::vector<VkDescriptorSet> sets;
 
-    void make(VkDevice d, VkDescriptorPool pool, const std::filesystem::path& directory, const char* name,
+    void make(const Context& ctx, VkDescriptorPool pool, const std::filesystem::path& directory, const char* name,
               std::initializer_list<Slot> slots, unsigned count = 1) {
+        const auto d = ctx.device;
         std::vector<Slot> fields(slots);
         for (auto& field : fields)
             field.stages = VK_SHADER_STAGE_COMPUTE_BIT;
         bindings = descriptorLayout(d, fields);
         layout = pipelineLayout(d, {bindings});
         program =
-            computePipeline(d, layout, shader(d, directory / ("open-sky-" + std::string(name) + ".spv")));
+            computePipeline(ctx, layout, shader(d, directory / ("open-sky-" + std::string(name) + ".spv")));
         for (unsigned i = 0; i < count; ++i)
             sets.push_back(allocate(d, pool, bindings));
     }
@@ -241,15 +242,15 @@ struct OpenSkyPass::State {
 void OpenSkyPass::State::programs() {
     const auto d = context.device;
     const auto& dir = config.shaderDirectory;
-    beam.make(d, pool, dir, "through", {{0, uniform}, {8, writeImage}});
-    scatter.make(d, pool, dir, "again",
+    beam.make(context, pool, dir, "through", {{0, uniform}, {8, writeImage}});
+    scatter.make(context, pool, dir, "again",
                  {{0, uniform}, {1, filter}, {3, texture}, {4, texture}, {8, writeImage}}, 2);
-    paint.make(d, pool, dir, "view",
+    paint.make(context, pool, dir, "view",
                {{0, uniform}, {1, filter}, {3, texture}, {4, texture}, {8, writeImage}, {9, writeImage}});
-    milky.make(d, pool, dir, "galaxy", {{0, uniform}, {8, writeImage}});
-    far.make(d, pool, dir, "far",
+    milky.make(context, pool, dir, "galaxy", {{0, uniform}, {8, writeImage}});
+    far.make(context, pool, dir, "far",
              {{0, uniform}, {1, filter}, {3, texture}, {4, texture}, {7, uniform}, {8, storage}});
-    sphere.make(d, pool, dir, "whole",
+    sphere.make(context, pool, dir, "whole",
                 {{0, uniform},
                  {1, filter},
                  {2, filter},
@@ -261,12 +262,12 @@ void OpenSkyPass::State::programs() {
                  {8, writeImage},
                  {9, texture},
                  {10, texture}});
-    smaller.make(d, pool, dir, "smaller", {{3, texture}, {8, writeImage}}, detail::skyCubeLevels - 1);
-    tile.make(d, pool, dir, "tile", {{1, uniform}, {2, filter}, {3, texture}, {8, writeImage}}, rest);
-    table.make(d, pool, dir, "table", {{1, uniform}, {8, writeImage}}, unsigned(atlases.size()));
-    slopes.make(d, pool, dir, "lobes", {{1, uniform}, {3, texture}, {8, storage}});
-    blend.make(d, pool, dir, "blend", {{1, uniform}, {3, texture}, {4, texture}, {8, writeImage}});
-    shine.make(d, pool, dir, "shine", {{1, uniform}, {3, storage}, {8, storage}});
+    smaller.make(context, pool, dir, "smaller", {{3, texture}, {8, writeImage}}, detail::skyCubeLevels - 1);
+    tile.make(context, pool, dir, "tile", {{1, uniform}, {2, filter}, {3, texture}, {8, writeImage}}, rest);
+    table.make(context, pool, dir, "table", {{1, uniform}, {8, writeImage}}, unsigned(atlases.size()));
+    slopes.make(context, pool, dir, "lobes", {{1, uniform}, {3, texture}, {8, storage}});
+    blend.make(context, pool, dir, "blend", {{1, uniform}, {3, texture}, {4, texture}, {8, writeImage}});
+    shine.make(context, pool, dir, "shine", {{1, uniform}, {3, storage}, {8, storage}});
     const auto step = [&](VkDescriptorSet group, unsigned index = rest, unsigned at = 1) {
         bindBuffer(d, group, at, uniform, steps, index * stride, sizeof(detail::SkyLightStep));
     };
@@ -340,7 +341,7 @@ void OpenSkyPass::State::programs() {
     const auto make = [&](std::string prefix, bool additive) {
         const auto vs = shader(d, dir / (prefix + "vs.spv"));
         const auto ps = shader(d, dir / (prefix + "ps.spv"));
-        return graphics(d, {.pass = scenePass,
+        return graphics(context, {.pass = scenePass,
                             .layout = layout,
                             .vs = vs,
                             .ps = ps,

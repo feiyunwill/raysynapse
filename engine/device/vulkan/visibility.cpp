@@ -26,10 +26,11 @@ struct Kernel {
     SetLayout bindings;
     Layout layout;
     Program program;
-    void create(VkDevice device, const Config& cfg, const char* name, std::initializer_list<Slot> slots) {
+    void create(const Context& ctx, const Config& cfg, const char* name, std::initializer_list<Slot> slots) {
+        const auto device = ctx.device;
         bindings = descriptorLayout(device, slots);
         layout = pipelineLayout(device, {bindings});
-        program = computePipeline(device, layout,
+        program = computePipeline(ctx, layout,
                                   shader(device, cfg.shaderDirectory / (std::string(name) + ".spv")));
     }
 };
@@ -58,16 +59,16 @@ struct Visibility::State {
           frame(ctx, sizeof(hidden::Constants), constants),
           groups(ctx, sizeof(VkDispatchIndirectCommand), indirect) {
         const auto device = ctx.device;
-        first.create(device, cfg, samples == VK_SAMPLE_COUNT_4_BIT ? "depth-pyramid4" : "depth-pyramid",
+        first.create(ctx, cfg, samples == VK_SAMPLE_COUNT_4_BIT ? "depth-pyramid4" : "depth-pyramid",
                      {{0, uniform, compute}, {1, storage, compute}, {2, texture, compute}});
-        reduce.create(device, cfg, "depth-pyramid-reduce",
+        reduce.create(ctx, cfg, "depth-pyramid-reduce",
                       {{0, uniform, compute}, {1, storage, compute}, {3, uniform, compute}});
         test.create(
-            device, cfg, "hidden-test",
+            ctx, cfg, "hidden-test",
             {{0, uniform, compute}, {1, storage, compute}, {2, storage, compute}, {4, storage, compute}});
-        starts.create(device, cfg, "hidden-starts",
+        starts.create(ctx, cfg, "hidden-starts",
                       {{0, uniform, compute}, {3, storage, compute}, {4, storage, compute}});
-        draws.create(device, cfg, "hidden-draws",
+        draws.create(ctx, cfg, "hidden-draws",
                      {{0, uniform, compute},
                       {3, storage, compute},
                       {5, storage, compute},

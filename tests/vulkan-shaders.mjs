@@ -37,9 +37,11 @@ function check(file) {
   const word = i => module.readUInt32LE(i * 4);
   const length = module.length / 4;
   const camera = indexedCameras.has(file);
-  const query = camera || file === 'ray-first.spv' || file === 'ray-edge.spv';
+  const cutout = file === 'ray-first-cut.spv' || file === 'ray-edge-cut.spv';
+  const indexed = camera || cutout;
+  const query = indexed || file === 'ray-first.spv' || file === 'ray-edge.spv';
   const indexing = new Set();
-  let descriptorExtension = false;
+  let descriptorExtension = false, instanceIndex = false, confirm = false;
   let queryCap = false, queryExtension = false, acceleration = false, trace = false;
   if (length < 5 || !Number.isInteger(length) || word(0) !== 0x07230203 ||
       word(1) < 0x10000 || word(1) > (query ? 0x10400 : 0x10300) || !word(3) || word(4))
@@ -73,7 +75,7 @@ function check(file) {
         perSample = true;
       else if (id === storageImageExtendedFormats && (pressure || clouds || stores)) extended = true;
       else if (query && id === rayQueryKHR) queryCap = true;
-      else if (camera && indexedCaps.has(id)) indexing.add(id);
+      else if (indexed && indexedCaps.has(id)) indexing.add(id);
       else if (!baseline.has(id)) throw new Error(`Unsupported OpCapability ${id} at word ${i}`);
       if (id === 1) shader = true;
     }
@@ -84,7 +86,7 @@ function check(file) {
       const name = module.toString('utf8', start, end);
       if (op === 10) {
         if (query && name === 'SPV_KHR_ray_query') queryExtension = true;
-        else if (camera && name === 'SPV_EXT_descriptor_indexing') descriptorExtension = true;
+        else if (indexed && name === 'SPV_EXT_descriptor_indexing') descriptorExtension = true;
         else if (!query || name !== 'SPV_KHR_storage_buffer_storage_class')
           throw new Error(`Unsupported SPIR-V extension ${name}`);
         i += count;
@@ -96,6 +98,8 @@ function check(file) {
     }
     if (op === 5341) acceleration = true; // OpTypeAccelerationStructureKHR
     if (op === 4473) trace = true; // OpRayQueryInitializeKHR
+    if (op === 4476) confirm = true; // OpRayQueryConfirmIntersectionKHR
+    if (op === 6020) instanceIndex = true; // OpRayQueryGetIntersectionInstanceIdKHR
     if (op === 25 && stores) {
       if (count < 9) throw new Error(`Invalid OpTypeImage at word ${i}`);
       if (word(i + 7) === 2) {
@@ -139,9 +143,11 @@ function check(file) {
   if (query ? (!queryCap || !queryExtension || !acceleration || !trace || execution !== (camera ? 4 : 5) ||
                word(1) !== 0x10400) : (acceleration || trace))
     throw new Error('Expected KHR ray queries only in the SPIR-V 1.4 shadow passes and tracing cameras');
-  if (camera && (!descriptorExtension || indexing.size !== indexedCaps.size ||
+  if (indexed && (!descriptorExtension || indexing.size !== indexedCaps.size ||
       perSample !== file.includes('-coverage-')))
-    throw new Error('Expected indexed sampled textures and coverage matching the tracing camera');
+    throw new Error('Expected indexed sampled textures and coverage matching the ray query program');
+  if (cutout && (!confirm || !instanceIndex))
+    throw new Error('Expected candidate alpha testing by acceleration-structure instance index');
   for (const [id, field] of fields) {
     const expected = field === 'baked' ? 10 : 11;
     if (locations.get(id) !== expected)
@@ -150,7 +156,7 @@ function check(file) {
   if ((file === 'baked-scene-vs.spv' || file === 'rays-baked-material-ray_surface-occlusion-center-pages-ps.spv') &&
       fields.size !== 2)
     throw new Error('Expected the named baked and lamps varyings in the linked camera controls');
-  return {perSample, extended, query, camera};
+  return {perSample, extended, query, indexed};
 }
 
 try {
@@ -158,11 +164,11 @@ try {
     throw new Error('Use node tests/vulkan-shaders.mjs <staged-shader-directory>');
   const files = readdirSync(path).filter(name => name.endsWith('.spv'));
   if (!files.length) throw new Error(`No .spv files in ${path}`);
-  let samples = 0, formats = 0, queries = 0, cameras = 0;
+  let samples = 0, formats = 0, queries = 0, indexedPrograms = 0;
   for (const file of files) {
     try {
-      const {perSample, extended, query, camera} = check(file);
-      if (camera) ++cameras;
+      const {perSample, extended, query, indexed} = check(file);
+      if (indexed) ++indexedPrograms;
       if (query) ++queries;
       if (perSample) ++samples;
       if (extended) ++formats;
@@ -172,7 +178,7 @@ try {
   }
   console.log(`Checked ${files.length} SPIR-V modules in ${path}, ${samples} requiring sampleRateShading, ` +
     `${formats} requiring shaderStorageImageExtendedFormats, ${queries} requiring VK_KHR_ray_query, ` +
-    `${cameras} requiring sampled texture descriptor indexing.`);
+    `${indexedPrograms} requiring sampled texture descriptor indexing.`);
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

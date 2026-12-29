@@ -117,7 +117,7 @@ struct HostResolve::Simulation {
         }
         const auto kernel =
             shader(d, config.shaderDirectory / (program.graph ? "field-graph.spv" : "field-step.spv"));
-        update = computePipeline(d, layout, kernel);
+        update = computePipeline(ctx, layout, kernel);
     }
 
     Snapshot* available(Context& ctx, FieldCopy copy) {
@@ -261,7 +261,7 @@ HostResolve::HostResolve(Context& ctx, const Config& config, const Quality& qual
     const auto name = std::string(field ? "field-resolve" : "custom-resolve") +
                       (quality.sceneSamples == 4 ? "4-ps.spv" : "-ps.spv");
     const auto ps = shader(d, config.shaderDirectory / name);
-    program = graphics(d, {.pass = target,
+    program = graphics(ctx, {.pass = target,
                            .layout = layout,
                            .vs = vs,
                            .ps = ps,

@@ -11,7 +11,8 @@ constexpr auto compute = VK_SHADER_STAGE_COMPUTE_BIT;
 constexpr auto fragment = VK_SHADER_STAGE_FRAGMENT_BIT;
 } // namespace
 
-Focus::Focus(VkDevice device, const std::filesystem::path& directory) {
+Focus::Focus(const Context& ctx, const std::filesystem::path& directory) {
+    const auto device = ctx.device;
     const auto load = [&](std::string program) { return shader(device, directory / (program + ".spv")); };
     const auto kernel = [&](const char* name, unsigned reads, unsigned writes) {
         std::vector<Slot> slots{{0, uniform, compute}, {8, filter, compute}};
@@ -22,7 +23,7 @@ Focus::Focus(VkDevice device, const std::filesystem::path& directory) {
         Kernel result;
         result.bindings = descriptorLayout(device, slots);
         result.layout = pipelineLayout(device, {result.bindings});
-        result.pipeline = computePipeline(device, result.layout, load(name));
+        result.pipeline = computePipeline(ctx, result.layout, load(name));
         return result;
     };
     half = kernel("focus-half", 2, 2);
@@ -41,7 +42,7 @@ Focus::Focus(VkDevice device, const std::filesystem::path& directory) {
                                          {6, texture, fragment},
                                          {8, filter, fragment}});
     layout = pipelineLayout(device, {bindings});
-    draw = graphics(device, {.pass = composite,
+    draw = graphics(ctx, {.pass = composite,
                              .layout = layout,
                              .vs = load("output-vs"),
                              .ps = load("focus-ps"),

@@ -45,7 +45,7 @@ CullPass::CullPass(Context& context, const std::filesystem::path& shaderDirector
                                          {3, storage, compute},
                                          {4, storage, compute}});
     layout = pipelineLayout(device, {bindings});
-    program = computePipeline(device, layout, module);
+    program = computePipeline(context, layout, module);
 
     params = Buffer(context, sizeof(cull::Params), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     bounds = Buffer(context, capacity * sizeof(cull::Bounds), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);

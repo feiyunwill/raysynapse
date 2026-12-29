@@ -17,11 +17,11 @@ class MaterialShaders {
     std::unordered_map<VkShaderModule, Shared> modules;
 
   public:
-    VkDevice device;
+    const Context& context;
     const std::filesystem::path& directory;
     const Quality& quality;
-    MaterialShaders(VkDevice d, const std::filesystem::path& folder, const Quality& options)
-        : device(d), directory(folder), quality(options) {}
+    MaterialShaders(const Context& ctx, const std::filesystem::path& folder, const Quality& options)
+        : context(ctx), directory(folder), quality(options) {}
     struct Shader {
         Module local;
         VkShaderModule retained{};
@@ -34,6 +34,7 @@ class MaterialShaders {
 struct MaterialPass {
     struct Sides {
         struct Recipe {
+            const Context& context;
             Graphics pass;
             std::shared_ptr<const Module> vertex, pixel;
         };

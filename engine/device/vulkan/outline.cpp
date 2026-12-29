@@ -78,7 +78,7 @@ OutlinePass::OutlinePass(Context& ctx, const Config& config, unsigned count, con
     bindSampler(d, markSet, 2, wrap);
     const auto vs = load("page-vs.spv"), ps = load("page-ps.spv");
     for (unsigned i = 0; i < 2; ++i)
-        marks[i] = graphics(d, {.pass = marking,
+        marks[i] = graphics(ctx, {.pass = marking,
                                 .layout = markLayout,
                                 .vs = vs,
                                 .ps = ps,
@@ -95,7 +95,7 @@ OutlinePass::OutlinePass(Context& ctx, const Config& config, unsigned count, con
         pass.layout = pipelineLayout(d, {pass.bindings});
         pass.set = allocate(d, pool, pass.bindings);
         bindBuffer(d, pass.set, 0, uniform, frame);
-        pass.pipeline = graphics(d, {.pass = target,
+        pass.pipeline = graphics(ctx, {.pass = target,
                                      .layout = pass.layout,
                                      .vs = cover,
                                      .ps = load(name),
@@ -112,11 +112,11 @@ OutlinePass::OutlinePass(Context& ctx, const Config& config, unsigned count, con
            "outline-show-ps.spv", true);
 }
 
-void OutlinePass::enableHdr(const std::filesystem::path& directory, VkRenderPass target) {
+void OutlinePass::enableHdr(const Context& ctx, const std::filesystem::path& directory, VkRenderPass target) {
     if (extended)
         return;
-    const auto d = show.layout.device;
-    extended = graphics(d, {.pass = target,
+    const auto d = ctx.device;
+    extended = graphics(ctx, {.pass = target,
                             .layout = show.layout,
                             .vs = shader(d, directory / "outline-vs.spv"),
                             .ps = shader(d, directory / "outline-show-ps.spv"),

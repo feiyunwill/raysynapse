@@ -16,8 +16,11 @@ function(engine_shader output directory name source entry stage)
         set(format spv)
         set(profile spirv_1_3)
         if(entry STREQUAL "rayPass" AND ("-DFIRST=1" IN_LIST ARGN OR "-DEDGE=1" IN_LIST ARGN))
-            # Only these two optional compute programs use VK_KHR_ray_query.
+            # First and edge use ray queries. Only their cutout variants index maps.
             set(profile spirv_1_4+spvRayQueryKHR)
+            if("-DCUTOUTS=1" IN_LIST ARGN)
+                string(APPEND profile "+spvShaderNonUniformEXT")
+            endif()
         elseif(entry STREQUAL "psScene" AND "-DRAY=1" IN_LIST ARGN)
             set(profile spirv_1_4+spvRayQueryKHR+spvShaderNonUniformEXT)
         endif()

@@ -96,7 +96,8 @@ struct Programs {
     Sampler linear;
     std::array<Kernel, passCount> kernels;
     std::array<uint32_t, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER + 1> counts{};
-    Programs(VkDevice device, const std::filesystem::path& directory, Tier tier) {
+    Programs(const Context& ctx, const std::filesystem::path& directory, Tier tier) {
+        const auto device = ctx.device;
         VkSamplerCreateInfo clamp{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         clamp.addressModeU = clamp.addressModeV = clamp.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         clamp.minFilter = clamp.magFilter = VK_FILTER_LINEAR;
@@ -122,7 +123,7 @@ struct Programs {
                 kernel.groups[g] = descriptorLayout(device, slots[g]);
             kernel.layout = pipelineLayout(device, {kernel.groups[0], kernel.groups[1], kernel.groups[2]});
             kernel.pipeline = computePipeline(
-                device, kernel.layout, shader(device, directory / (std::string(info.shaderStem) + suffix)));
+                ctx, kernel.layout, shader(device, directory / (std::string(info.shaderStem) + suffix)));
         }
     }
     Pool pool(VkDevice device) const {
@@ -437,7 +438,7 @@ struct Fsr31::State {
     Programs programs;
     std::unique_ptr<Resources> resources;
     State(Context& ctx, const std::filesystem::path& directory, Tier formatTier)
-        : context(ctx), tier(formatTier), programs(ctx.device, directory, tier) {}
+        : context(ctx), tier(formatTier), programs(ctx, directory, tier) {}
 };
 
 upscaling::Limits Fsr31::limits(const Context& context) noexcept {

@@ -85,7 +85,6 @@ struct Pipeline::Impl {
     DeviceLimits limits;
     Output request;
     OutputState display{.format = "Vulkan RGBA8 SDR"};
-    unsigned checks = 0;
     struct Refusal {
         upscaling::Extent output;
         unsigned edits = 0;
@@ -117,10 +116,10 @@ struct Pipeline::Impl {
             drawn = false;
         display = std::move(chosen);
         request = next;
-        checks = 0;
+        context.outputCheck.applied();
     }
-    void followDisplay() {
-        if (request.hdr == Hdr::available && ++checks >= 30)
+    void followDisplay(bool window = true) {
+        if (context.outputCheck.due(request.hdr, window))
             evaluate(request);
     }
 
@@ -451,8 +450,7 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     auto& g = *impl_->geometry;
     impl_->context.wait();
     const bool directView = packet.target == UINT32_MAX;
-    if (directView)
-        impl_->followDisplay();
+    impl_->followDisplay(directView);
     const auto slot = directView ? 0u : packet.target + 1;
     if (packet.hidden.active()) {
         // Decide from the actual raster extent. A smaller temporal view can

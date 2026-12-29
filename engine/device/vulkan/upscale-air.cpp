@@ -40,8 +40,8 @@ UpscaleAir::UpscaleAir(Context& ctx, const std::filesystem::path& directory, con
       response(framebuffer(device, pass, extent, std::array{masks.view})),
       descriptors(descriptorPool(device, 2, {{uniform, 4}, {texture, 8}, {filter, 3}, {image, 1}})) {
     const auto load = [&](const char* name) { return shader(device, directory / name); };
-    picture = computePipeline(device, pictureLayout, load("upscale-cloud-picture.spv"));
-    mask = graphics(device, {.pass = pass,
+    picture = computePipeline(ctx, pictureLayout, load("upscale-cloud-picture.spv"));
+    mask = graphics(ctx, {.pass = pass,
                              .layout = maskLayout,
                              .vs = load("upscale-bridge-vs.spv"),
                              .ps = load("upscale-cloud-mask.spv"),

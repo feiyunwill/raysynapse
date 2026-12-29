@@ -8,6 +8,96 @@ constexpr auto uniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 constexpr auto texture = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
 constexpr auto storage = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
 constexpr auto compute = VK_SHADER_STAGE_COMPUTE_BIT;
+constexpr auto filter = VK_DESCRIPTOR_TYPE_SAMPLER;
+
+static_assert(offsetof(render::Vertex, uv) == 24 && offsetof(render::Vertex, color) == 48);
+
+struct MaskLayout {
+    std::array<VkDescriptorSetLayoutBinding, 5> fields{{
+        {0, storage, 1, compute, nullptr},
+        {1, storage, 1, compute, nullptr},
+        {2, storage, 1, compute, nullptr},
+        {3, filter, 1, compute, nullptr},
+        {4, texture, 0, compute, nullptr},
+    }};
+    explicit MaskLayout(uint32_t count) { fields.back().descriptorCount = count; }
+
+    VkDescriptorSetLayoutCreateInfo info() const {
+        return {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, uint32_t(fields.size()),
+                fields.data()};
+    }
+};
+
+std::string_view cutoutObstacle(const Context& ctx, const Geometry& geometry) {
+    if (!ctx.rays.indexed)
+        return "Vulkan cutout shadows need non-uniform indexing of runtime texture arrays";
+    const auto& limits = ctx.properties.limits;
+    if (geometry.vertices.size > limits.maxStorageBufferRange ||
+        geometry.indices.size > limits.maxStorageBufferRange ||
+        geometry.draws.size() > limits.maxStorageBufferRange / sizeof(RayScene::Cut))
+        return "Vulkan cutout shadows exceed maxStorageBufferRange";
+    // Count both compute sets. Depth plus one albedo per material, five
+    // storage buffers, a uniform block, a sampler and the acceleration structure.
+    const auto images = 1ull + geometry.maps.size();
+    if (images == 1 || limits.maxBoundDescriptorSets < 2 ||
+        images > limits.maxPerStageDescriptorSampledImages || images > limits.maxDescriptorSetSampledImages ||
+        limits.maxPerStageDescriptorStorageBuffers < 5 || limits.maxDescriptorSetStorageBuffers < 5 ||
+        images + 8 > limits.maxPerStageResources)
+        return "Vulkan cutout shadows exceed the compute descriptor limits";
+    const MaskLayout table(uint32_t(geometry.maps.size()));
+    const auto info = table.info();
+    VkDescriptorSetLayoutSupport supported{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT};
+    vkGetDescriptorSetLayoutSupport(ctx.device, &info, &supported);
+    if (!supported.supported)
+        return "Vulkan cutout shadows exceed the material descriptor set capacity";
+    return {};
+}
+
+// The optional set belongs only to first/edge when a visible caster cuts
+// holes. Depth, smoothing and fully opaque scenes keep the smaller layout.
+struct Masks {
+    SetLayout bindings;
+    Layout layout;
+    Program first, edge;
+    Sampler wrap;
+    Buffer rows;
+    Pool pool;
+    VkDescriptorSet set{};
+    std::vector<VkCopyDescriptorSet> copies;
+
+    Masks(Context& ctx, const std::filesystem::path& directory, VkDescriptorSetLayout base, uint32_t count)
+        : copies(count) {
+        const auto device = ctx.device;
+        const MaskLayout table(count);
+        const auto info = table.info();
+        bindings = SetLayout::make(device, "Create Vulkan ray cutout bindings", vkCreateDescriptorSetLayout, &info);
+        layout = pipelineLayout(device, {base, bindings});
+        first = computePipeline(ctx, layout, shader(device, directory / "ray-first-cut.spv"));
+        edge = computePipeline(ctx, layout, shader(device, directory / "ray-edge-cut.spv"));
+        wrap = sampler(device, VK_SAMPLER_ADDRESS_MODE_REPEAT);
+        pool = descriptorPool(device, 1, {{storage, 3}, {filter, 1}, {texture, count}});
+        set = allocate(device, pool, bindings);
+        bindSampler(device, set, 3, wrap);
+    }
+
+    void prepare(Context& ctx, const Geometry& geometry, std::span<const RayScene::Cut> cuts) {
+        if (rows.size < cuts.size_bytes())
+            rows = Buffer(ctx, cuts.size_bytes(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        rows.write(cuts.data(), cuts.size_bytes());
+        bindBuffer(ctx.device, set, 0, storage, geometry.vertices);
+        bindBuffer(ctx.device, set, 1, storage, geometry.indices);
+        bindBuffer(ctx.device, set, 2, storage, rows);
+    }
+
+    void bind(std::span<const VkDescriptorSet> materials) {
+        // Follow live map replacements and the same monitor views as the camera.
+        if (materials.size() != copies.size())
+            throw std::logic_error("Vulkan cutout table does not match the scene materials");
+        for (uint32_t i = 0; i < copies.size(); ++i)
+            copies[i] = {VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET, nullptr, materials[i], 0, 0, set, 4, i, 1};
+        vkUpdateDescriptorSets(bindings.device, 0, nullptr, uint32_t(copies.size()), copies.data());
+    }
+};
 
 void publish(VkCommandBuffer cmd, bool final) {
     VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -32,8 +122,13 @@ struct RayShadowPass::State {
     Pool pool;
     VkDescriptorSet set{};
     VkExtent2D groups{};
+    std::filesystem::path directory;
+    std::unique_ptr<Masks> masks;
+    std::string_view obstacle;
+    bool checked{}, holes{};
 
-    State(Context& ctx, const Config& config, const Quality& quality) : context(ctx), scene(ctx) {
+    State(Context& ctx, const Config& config, const Quality& quality)
+        : context(ctx), scene(ctx), directory(config.shaderDirectory) {
 #if ENGINE_VULKAN_RAY_QUERY
         for (const auto& name : quality.shaders)
             solidHosts.push_back(detail::neverDiscards(config.shaderDirectory, name) &&
@@ -50,7 +145,7 @@ struct RayShadowPass::State {
         const std::array names{samples == 4 ? "ray-depth4.spv" : "ray-depth.spv", "ray-first.spv",
                                "ray-edge.spv", "ray-smooth.spv"};
         for (size_t i = 0; i < names.size(); ++i)
-            kernels[i] = computePipeline(device, layout, shader(device, config.shaderDirectory / names[i]));
+            kernels[i] = computePipeline(ctx, layout, shader(device, directory / names[i]));
         pool = descriptorPool(device, 1, {{uniform, 1}, {texture, 1}, {storage, 2}, {acceleration, 1}});
         set = allocate(device, pool, bindings);
         constants = Buffer(ctx, sizeof(detail::RayFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
@@ -107,11 +202,27 @@ VkDeviceSize RayShadowPass::prepare(const Geometry& geometry, std::span<const re
     }
     if (lights.size_bytes() > first)
         throw std::logic_error("Vulkan ray shadows overlap the light list");
-    const auto casting = p.scene.prepare(geometry, instances, inputs, p.solidHosts, effects);
+    if (!p.checked) {
+        p.obstacle = cutoutObstacle(p.context, geometry);
+        p.checked = true;
+    }
+    const auto packed = frame.temporal.z >= 0 ? unsigned(frame.temporal.z) : UINT32_MAX;
+    const auto casting = p.scene.prepare(geometry, instances, inputs, p.solidHosts, effects, packed, p.obstacle);
     prepared = true;
     if (!casting.ready) {
         last.reason = casting.reason.empty() ? "The trees of the scene are being built" : casting.reason;
         return 0;
+    }
+    p.holes = !casting.cuts.empty();
+    if (p.holes) {
+        try {
+            if (!p.masks || p.masks->copies.size() != geometry.maps.size())
+                p.masks = std::make_unique<Masks>(p.context, p.directory, p.bindings, uint32_t(geometry.maps.size()));
+            p.masks->prepare(p.context, geometry, casting.cuts);
+        } catch (const OutOfMemory&) {
+            last.reason = "Not enough Vulkan memory for cutout ray shadows";
+            return 0;
+        }
     }
     if (bytes > p.work.size) {
         try {
@@ -132,13 +243,15 @@ VkDeviceSize RayShadowPass::prepare(const Geometry& geometry, std::span<const re
     return required;
 }
 
-void RayShadowPass::bind(const Image& depth, const Buffer& lights) {
+void RayShadowPass::bind(const Image& depth, const Buffer& lights, std::span<const VkDescriptorSet> materials) {
     auto& p = *state;
     const auto d = p.context.device;
     bindTexture(d, p.set, 1, depth.view);
     bindBuffer(d, p.set, 2, storage, p.work);
     p.scene.bind(p.set);
     bindBuffer(d, p.set, 4, storage, lights);
+    if (p.holes)
+        p.masks->bind(materials);
 }
 
 bool RayShadowPass::pending() const noexcept {
@@ -151,7 +264,13 @@ void RayShadowPass::build(VkCommandBuffer cmd) const {
 void RayShadowPass::encode(VkCommandBuffer cmd) const {
     const auto& p = *state;
     for (size_t i = 0; i < p.kernels.size(); ++i) {
-        dispatch(cmd, p.layout, p.kernels[i], p.set, p.groups.width, p.groups.height);
+        if (p.holes && (i == 1 || i == 2)) {
+            const auto& masks = *p.masks;
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, masks.layout, 1, 1, &masks.set, 0,
+                                    nullptr);
+            dispatch(cmd, masks.layout, i == 1 ? masks.first : masks.edge, p.set, p.groups.width, p.groups.height);
+        } else
+            dispatch(cmd, p.layout, p.kernels[i], p.set, p.groups.width, p.groups.height);
         publish(cmd, i + 1 == p.kernels.size());
     }
 }
@@ -168,8 +287,10 @@ void RayShadowPass::submitted() noexcept {
 }
 
 void RayShadowPass::edited() noexcept {
-    if (state)
+    if (state) {
         state->scene.edited();
+        state->checked = false;
+    }
     prepared = false;
 }
 } // namespace engine::gpu::vk

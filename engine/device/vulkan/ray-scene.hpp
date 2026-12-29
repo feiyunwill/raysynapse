@@ -15,14 +15,23 @@ struct RayInputs {
 // uses original draw IDs and includes shadow casters outside the camera.
 class RayScene {
   public:
+    // Indexed by CandidateInstanceIndex, not the draw's custom ID.
+    struct Cut {
+        uint32_t first, map;
+        float least;
+        uint32_t packed;
+    };
+    static_assert(sizeof(Cut) == 16);
     struct Look {
         bool ready{}, mapped{}, full{};
         std::string_view reason{};
+        std::span<const Cut> cuts{};
     };
     explicit RayScene(Context&);
     ~RayScene();
     Look prepare(const Geometry&, std::span<const render::Instance>, const RayInputs&,
-                 std::span<const uint8_t> solidHosts, const Effects&);
+                 std::span<const uint8_t> solidHosts, const Effects&, unsigned packed,
+                 std::string_view cutoutObstacle);
     // Full transport reserves all immutable draw ranges before selecting its
     // profile. Every hit remains a candidate for per-pixel alpha testing.
     void reserveHits(const Geometry&);

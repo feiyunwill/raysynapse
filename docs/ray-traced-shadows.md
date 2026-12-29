@@ -59,7 +59,7 @@ The Windows build compiles a second version of each camera program with shadow p
 
 ## Limits
 
-- **Hardware support.** Use DXR on Windows or Vulkan 1.2 with ray queries and acceleration structures. Vulkan uses the centre filter on shadow pages. Try the [paired checks](../engine/device/vulkan/ray-shadow-tests.cpp) for material, grid and baked lighting cameras. `rayShadows().reason` says why the maps drew.
+- **Hardware support.** Use DXR on Windows or Vulkan 1.2 with ray queries and acceleration structures. Vulkan uses the centre filter on shadow pages. Try the [paired checks](../engine/device/vulkan/ray-shadow-tests.cpp) for cutout casters, material, grid and baked lighting cameras. `rayShadows().reason` explains a whole-view fallback. It stays empty when rays and maps share the view.
 - **The maps still draw.** Hair, light through thin leaves and what comes in during a load read them. Set `movingShadows` to keep them cheap.
 - **A scene comes in over some frames.** The card builds half a million triangles a frame, and the maps draw until all of it is there. A new object below that size has its shadow in its first frame.
 - **Some objects keep their maps.** Rays see neither how a host shader bends grass or cuts holes, nor the finest pieces of a [model that streams](virtual-geometry.md#read-the-detail-while-you-play). While such an object casts, the maps count as well, so no shadow is missing.
@@ -67,7 +67,7 @@ The Windows build compiles a second version of each camera program with shadow p
 - **Tested up to 32 km from the origin.** The ground was right in [all tests](progress.md#ground-that-turned-dark-with-ray-traced-shadows) up to 32 km at eye height, and up to 8 km from high up, for level views and for lamps. The [starter](../examples/starter/README.md) turns these shadows on at High. Far out, their edges move a little from frame to frame. In a larger world, keep the player near the origin and move the world.
 - **No contact shadows beside rays.** Lamps past `lamps` and objects that keep their maps go without them.
 - **Memory.** The trees take at most half of the graphics memory that is free. A scene that needs more keeps its maps. They stay while `enabled` is off, so that rays return at once.
-- **Holes come from the colour texture** and `Material::cutoff`.
+- **Stock cutouts.** Rays test the colour texture at mip zero with the material and vertex alpha against `Material::cutoff`. Animated vertices that store motion in their colour use a vertex alpha of one. Vulkan needs `runtimeDescriptorArray` and `shaderSampledImageArrayNonUniformIndexing` for these casters. The compute passes need five storage buffers and room for depth plus one sampled image per material. If these features or limits are missing, cutouts keep mapped shadows and eligible opaque casters can still use rays.
 - **Bodies without simpler versions** keep every triangle in their tree. Import a model again if an older version of RaySynapse made its file.
 - **Raster pipelines only,** with shadow pages. Layer inspection and `jointFiltering` draw the maps.
 
@@ -76,7 +76,7 @@ The Windows build compiles a second version of each camera program with shadow p
 - **`Quality::rayShadows requires Quality::photometric`, or `requires raster`.** Set `q.photometric = true` and leave `Quality::tracing` at raster.
 - **`Effects::rayShadows requires Quality::rayShadows`.** Reserve them when you make the pipeline.
 - **`RayShadows::lamps` or `rays` must be in a range.** Correct the field and draw again. The last good frame stays.
-- **`Quality::rayShadows needs rays-….dxil`, or another shader is missing.** Call `engine_stage_ray_shadows` for the target and build again. If you copy shader files yourself, take those that start with `rays-` and `bare-rays-` too.
+- **`Quality::rayShadows needs rays-….dxil`, or another shader is missing.** Call `engine_stage_ray_shadows` for the target and build again. If you copy shader files yourself, take those that start with `rays-` and `bare-rays-` too. Vulkan also needs `ray-first-cut.spv` and `ray-edge-cut.spv` when a stock cutout first casts a traced shadow.
 - **`drawn` is false.** Read `reason`. A loading scene needs some frames. A view that neither the sun nor a lamp with a shadow map reaches has nothing to trace. When the card runs out of memory, the maps draw and rays try again after a few seconds.
 
 [How it works](engineering/how-it-works.md#ray-traced-shadows) · [The plan and its sources](engineering/shadows.md)

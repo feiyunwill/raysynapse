@@ -12,6 +12,7 @@
 #endif
 
 #include "context.hpp"
+#include "pipeline-cache.hpp"
 #include "surface.hpp"
 #include "surface-transform.hpp"
 #include "../device.hpp"
@@ -438,6 +439,7 @@ Context::Context(const Config& config, bool requestRays) : requested{config.widt
         }
         if (diagnostics)
             diagnostics->inspect();
+        pipelines = PipelineCache::open(device, properties);
     } catch (...) {
         release();
         throw;
@@ -445,6 +447,10 @@ Context::Context(const Config& config, bool requestRays) : requested{config.widt
 }
 
 Context::~Context() { release(); }
+
+VkPipelineCache Context::pipelineCache() const noexcept {
+    return pipelines ? pipelines->use() : VK_NULL_HANDLE;
+}
 
 void Context::releaseSwapchain() noexcept {
     for (auto signal : ready)
@@ -458,7 +464,10 @@ void Context::releaseSwapchain() noexcept {
 
 void Context::release() noexcept {
     if (device) {
-        vkDeviceWaitIdle(device);
+        const auto idle = vkDeviceWaitIdle(device);
+        if (pipelines && idle == VK_SUCCESS)
+            pipelines->save(properties);
+        pipelines.reset();
         releaseSwapchain();
         vkDestroySemaphore(device, available, nullptr);
         vkDestroyFence(device, completed, nullptr);
@@ -484,7 +493,22 @@ void Context::resize(std::uint32_t width, std::uint32_t height) {
     if (acquired != UINT32_MAX)
         throw std::logic_error("Submit the acquired Vulkan image before resizing");
     requested = {width, height};
-    rebuild();
+    outputCheck.rebuilt(rebuild());
+}
+
+bool OutputCheck::due(Hdr mode, bool window) noexcept {
+    // Include a first renderTo after format loss. A rejected forced request
+    // must leave the batch closed so the caller can still select SDR.
+    if (lost)
+        return mode != Hdr::off;
+    return window && mode == Hdr::available && ++checks >= 30;
+}
+
+const char* OutputCheck::unavailable(Hdr mode) {
+    constexpr auto message = "This surface cannot present FP16 scRGB. Use SDR or capture HDR offscreen";
+    if (mode == Hdr::always)
+        throw std::invalid_argument(message);
+    return message;
 }
 
 OutputState Context::evaluate(const Output& request) {
@@ -496,20 +520,15 @@ OutputState Context::evaluate(const Output& request) {
     const char* reason = surface ? display.reason : "An offscreen display has no monitor";
     const bool force = request.hdr == Hdr::always;
     bool use = force || (wanted && !reason);
-    constexpr auto missing = "This surface cannot present FP16 scRGB. Use SDR or capture HDR offscreen";
     if (surface && use && (!colorSpaces || surfaceFormat(physical, surface, true) != linear)) {
-        if (force)
-            throw std::invalid_argument(missing);
-        reason = missing;
+        reason = OutputCheck::unavailable(request.hdr);
         use = false;
     }
     const auto previous = scRgb;
     try {
         scRgb = use;
         if (surface && (use != previous || dirty) && !rebuild()) {
-            if (force)
-                throw std::invalid_argument(missing);
-            reason = missing;
+            reason = OutputCheck::unavailable(request.hdr);
             use = scRgb = false;
             rebuild();
         }
@@ -672,7 +691,7 @@ void Context::present(VkImage src, VkExtent2D extent) {
     // rapidly changing window must not hold up the game loop indefinitely.
     for (unsigned attempt = 0;; ++attempt) {
         if (dirty)
-            rebuild();
+            outputCheck.rebuilt(rebuild());
         if (dirty)
             return;
         std::uint32_t index = 0;

@@ -104,7 +104,7 @@ ReflectionPass::ReflectionPass(Context& ctx, const Config& config, const Quality
     traceLayout = pipelineLayout(device, {traceBindings});
     tileLayout = pipelineLayout(device, {traceBindings, arguments});
     const auto load = [&](VkPipelineLayout layout, const char* name) {
-        return computePipeline(device, layout, shader(device, config.shaderDirectory / name));
+        return computePipeline(ctx, layout, shader(device, config.shaderDirectory / name));
     };
     first = load(pyramidLayout, "reflect-first.spv");
     reduce = load(pyramidLayout, "reflect-reduce.spv");

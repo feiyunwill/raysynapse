@@ -17,7 +17,7 @@ class RayShadowPass {
     VkDeviceSize prepare(const Geometry&, std::span<const render::Instance>, const RayInputs&, const Effects&,
                          detail::Constants&, VkExtent2D, bool reverse, std::span<const uint32_t> lights,
                          std::span<const uint32_t> pages, unsigned first);
-    void bind(const Image& depth, const Buffer& lights);
+    void bind(const Image& depth, const Buffer& lights, std::span<const VkDescriptorSet> materials);
     [[nodiscard]] bool pending() const noexcept;
     void build(VkCommandBuffer) const;
     void encode(VkCommandBuffer) const;

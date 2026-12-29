@@ -2,6 +2,10 @@
 // Compile this same offscreen check against the native reference and Vulkan.
 #include "../../render/renderer.hpp"
 #include "test-scene.hpp"
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#include "cache.hpp"
+#include <cinttypes>
+#endif
 #include <cstdio>
 #include <filesystem>
 #include <stdexcept>
@@ -149,6 +153,14 @@ void check(gpu::Config config, const fs::path& output) {
 int main(int argc, char** argv) try {
     auto config = engine::gpu::test::captureConfig(argc, argv);
     check(config, argv[2]);
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    const auto cache = engine::gpu::vk::cache::stats();
+    if (cache != engine::gpu::vk::cache::Stats{})
+        std::printf("Vulkan caches %" PRIu64 " loaded %" PRIu64 " pipelines %" PRIu64 " stores %" PRIu64
+                    " rejected %" PRIu64 " skipped %" PRIu64 " failures %" PRIu64 "\n",
+                    cache.created, cache.loaded, cache.pipelines, cache.stores, cache.rejected, cache.skipped,
+                    cache.failures);
+#endif
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Forward capture failed. %s\n", error.what());

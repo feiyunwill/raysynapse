@@ -132,6 +132,12 @@ void bounds() {
     write(root.path / "notes.pso", bytes("host file"));
     const auto abandoned = root.path / (hex(key(8)) + ".0123456789abcdef.tmp");
     const auto active = root.path / (hex(key(9)) + ".0123456789abcdef.tmp");
+    const auto unrelated = root.path / (hex(key(8)) + ".0123456789abcdeg.tmp");
+    const auto joined = root.path / (hex(key(8)) + "-0123456789abcdef.tmp");
+    write(unrelated, bytes("host file"));
+    write(joined, bytes("host file"));
+    age(unrelated, 2);
+    age(joined, 2);
     write(abandoned, bytes("crash"));
     write(active, bytes("other process"));
     age(root.path / "notes.pso", 100);
@@ -148,6 +154,7 @@ void bounds() {
                cache::load(root.path, key(3)).status == cache::Load::hit,
            "newer entries stay");
     expect(fs::exists(root.path / "notes.pso"), "unrelated files are kept");
+    expect(fs::exists(unrelated) && fs::exists(joined), "only exact temporary names belong to the cache");
     expect(!fs::exists(abandoned) && fs::exists(active), "only abandoned temporary files are removed");
 
     limits.entries = 10;

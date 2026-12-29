@@ -77,7 +77,7 @@ void ThinForeground::prepare(VkDevice d, const detail::Constants& base, VkExtent
 
 void ThinPass::prepare(MaterialShaders& load, Graphics scene, VkPipelineLayout resolve, VkRenderPass overlay,
                        bool reconstructs) {
-    const auto device = load.device;
+    const auto device = load.context.device;
     const auto& quality = load.quality;
     const auto vs = load(quality.bakedLight              ? "baked-physical-thin-vs"
                          : quality.differentialMotion    ? "physical-thin-motion-vs"
@@ -94,7 +94,7 @@ void ThinPass::prepare(MaterialShaders& load, Graphics scene, VkPipelineLayout r
     const auto fullscreen = load("resolve-vs");
     const auto compositeProgram = [&](VkRenderPass pass, std::string prefix) {
         const auto ps = load(prefix + (scene.samples == VK_SAMPLE_COUNT_4_BIT ? "4" : "1"));
-        return graphics(device, {.pass = pass,
+        return graphics(load.context, {.pass = pass,
                                  .layout = resolve,
                                  .vs = fullscreen,
                                  .ps = ps,

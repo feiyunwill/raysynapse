@@ -16,7 +16,7 @@ if(ENGINE_MATERIAL_MAPS)
 endif()
 if(ENGINE_EXPERIMENTAL_VULKAN)
     find_package(Vulkan 1.1 REQUIRED)
-    target_sources(engine-device PRIVATE vulkan/context.cpp vulkan/resources.cpp vulkan/graphics.cpp
+    target_sources(engine-device PRIVATE vulkan/context.cpp vulkan/pipeline-cache.cpp vulkan/resources.cpp vulkan/graphics.cpp
         vulkan/geometry.cpp vulkan/clusters.cpp vulkan/cull.cpp vulkan/hud.cpp vulkan/capture.cpp vulkan/device.cpp
         vulkan/transport.cpp vulkan/transport-passes.cpp vulkan/pages.cpp vulkan/output.cpp vulkan/focus.cpp
         vulkan/deform.cpp vulkan/occlusion.cpp vulkan/debug-draw.cpp vulkan/outline.cpp vulkan/diffuse.cpp
@@ -635,15 +635,12 @@ engine_shader(contactFour "${dir}" contact-shadows4 "${contact}" contactPass com
 set(contacts "${contactClear}" "${contactClearFour}" "${contactOne}" "${contactFour}")
 add_custom_target(engine-contact-shadow-shaders DEPENDS ${contacts})
 set_property(TARGET engine-contact-shadow-shaders PROPERTY FILES "${contacts}")
-# Ray-traced shadows. Only staged by engine_stage_ray_shadows. The Vulkan
-# query path uses triangles with opaque coverage and retains maps for cutouts.
+# Ray-traced shadows. Only staged by engine_stage_ray_shadows.
+# The two cutout passes also read albedo maps at candidate hits.
 set(rayPrograms)
 if(NOT groupedBindings OR ENGINE_EXPERIMENTAL_VULKAN)
     foreach(program IN ITEMS "depth COPY" "depth4 COPY FOUR_SAMPLES" "first FIRST" "first-cut FIRST CUTOUTS" "edge EDGE"
                              "edge-cut EDGE CUTOUTS" "smooth SMOOTH")
-        if(ENGINE_EXPERIMENTAL_VULKAN AND program MATCHES "CUTOUTS")
-            continue()
-        endif()
         separate_arguments(program)
         list(POP_FRONT program name)
         list(TRANSFORM program PREPEND -D)
@@ -988,6 +985,9 @@ if(BUILD_TESTING AND (WIN32 OR ENGINE_EXPERIMENTAL_VULKAN))
         add_executable(engine-vulkan-diagnostic-tests vulkan/diagnostic-tests.cpp)
         target_link_libraries(engine-vulkan-diagnostic-tests PRIVATE engine::device)
         add_test(NAME engine-vulkan-diagnostic-tests COMMAND engine-vulkan-diagnostic-tests)
+        add_executable(engine-vulkan-cache-tests vulkan/cache-tests.cpp)
+        target_link_libraries(engine-vulkan-cache-tests PRIVATE engine::device)
+        add_test(NAME engine-vulkan-cache-tests COMMAND engine-vulkan-cache-tests)
         _engine_compare_pipeline(timing timing)
         engine_stage_forward(engine-vulkan-timing)
         add_executable(engine-vulkan-particles EXCLUDE_FROM_ALL vulkan/particle-tests.cpp)

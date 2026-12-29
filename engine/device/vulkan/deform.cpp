@@ -61,7 +61,7 @@ Deform::Deform(Context& ctx, const Config& config, const Quality& quality, const
     layout = pipelineLayout(device, {bindings});
     const auto load = [&](const std::string& file) {
         const auto module = shader(device, config.shaderDirectory / file);
-        return computePipeline(device, layout, module);
+        return computePipeline(ctx, layout, module);
     };
     if (actors) {
         const auto width = actors->weightStride();

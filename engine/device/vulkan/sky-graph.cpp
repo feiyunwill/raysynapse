@@ -191,7 +191,7 @@ struct Kernel {
         bindings = descriptorLayout(device, slots);
         layout = pipelineLayout(device, {bindings});
         pipeline =
-            computePipeline(device, layout, shader(device, directory / (std::string(program.name) + ".spv")));
+            computePipeline(ctx, layout, shader(device, directory / (std::string(program.name) + ".spv")));
     }
 };
 } // namespace

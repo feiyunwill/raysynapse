@@ -7,9 +7,10 @@ The starter matrix covers Windows D3D12 and browser WebGPU. [Native Vulkan](../e
 | Experimental Vulkan | Checked path | Fallback or limit |
 |---|---|---|
 | [Scene and lighting](progress.md#vulkan-camera-and-lighting-checks) | Forward and photometric raster, live edits and temporal history | Check the device limits for the chosen samples and depth |
-| [Ray queries](progress.md#vulkan-clusters-and-ray-queries) | Shadow queries and full transport on RTX 4090 | Maps and raster when optional. Required transport reports an error |
+| [Ray queries](progress.md#vulkan-clusters-and-ray-queries) | Opaque and [stock cutout shadows](ray-traced-shadows.md) and full transport on RTX 4090 | Cutouts need indexed maps. Maps and raster when optional. Required transport reports an error |
 | [Reconstruction](upscaling.md#experimental-vulkan) | Built-in FSR 3.1, temporal and spatial scaling | Inspect `upscaleState()` for the active size and reason. Vendor providers are unavailable |
-| [Sky, weather and materials](progress.md#vulkan-studio-and-reconstructed-effects) | Shared cameras with effects and masks | [Small FSR differences remain open](progress.md#vulkan-sky-continuity). [Skin scattering passed the Windows comparison](progress.md#vulkan-diffusion-and-exposure) |
+| [Sky, weather and materials](progress.md#vulkan-studio-and-reconstructed-effects) | Shared cameras with effects and masks | [Small FSR differences remain open](progress.md#vulkan-sky-filtering). [Skin scattering passed the Windows comparison](progress.md#vulkan-diffusion-and-exposure) |
+| [Pipeline cache](pipeline-cache.md#experimental-vulkan) | Opt-in graphics and compute cache | Disable it by unsetting `RAYSYNAPSE_PSO_CACHE`. Drivers may ignore cached data |
 | [Display](progress.md#vulkan-hdr-and-installed-devices) | Windows SDR presentation and offscreen HDR | Automatic HDR needs an active HDR monitor signal. External surfaces default to SDR |
 
 ## Starter tiers

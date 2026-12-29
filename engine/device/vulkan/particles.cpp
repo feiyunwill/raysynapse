@@ -106,7 +106,7 @@ struct ParticleBatch::State {
         bindings = descriptorLayout(device, slotsUsed);
         layout = pipelineLayout(device, {bindings});
         const auto load = [&](const char* entry) {
-            return computePipeline(device, layout, shader(device, directory / (std::string(entry) + ".spv")));
+            return computePipeline(ctx, layout, shader(device, directory / (std::string(entry) + ".spv")));
         };
         for (size_t i = 0; i < kernels.size(); ++i)
             programs[i] = load(kernels[i]);

@@ -36,7 +36,7 @@ DiffusePass::DiffusePass(Context& ctx, const Config& config, const Buffer& const
     for (unsigned i = 0; i < count; ++i) {
         const auto prefix = i == seed || i == wide || i == field ? airPrefix : std::string_view{};
         const auto path = config.shaderDirectory / (std::string(prefix) + names[i] + ".spv");
-        kernels[i] = computePipeline(d, layout, shader(d, path));
+        kernels[i] = computePipeline(ctx, layout, shader(d, path));
     }
     pool = descriptorPool(d, 1, {{uniform, 1}, {storage, 2}});
     set = allocate(d, pool, bindings);

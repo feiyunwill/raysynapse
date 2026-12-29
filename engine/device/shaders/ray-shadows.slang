@@ -35,17 +35,30 @@ void rayPass(uint3 id:SV_DispatchThreadID) {
 [[vk::binding(3,0)]] RaytracingAccelerationStructure casters : register(t1);
 [[vk::binding(4,0)]] RWStructuredBuffer<uint> shade : register(u0);
 #ifdef CUTOUTS
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+// The 64-byte vertex stores its normal at byte 12, unlike std430 float3.
+[[vk::binding(0,1)]] StructuredBuffer<float4> cornerData;
+struct Corner { float2 uv; float4 c; };
+Corner corner(uint index) {
+    return {cornerData[4u*index+1u].zw,cornerData[4u*index+3u]};
+}
+#else
 struct Corner { float3 p,n; float2 uv; float4 t,c; };
-struct Cut { uint first,map; float least; uint packed; }; // One for each object. Its triangles, its texture and the least alpha that stops light.
 StructuredBuffer<Corner> corners : register(t2);
-StructuredBuffer<uint> triangles : register(t3);
-StructuredBuffer<Cut> cuts : register(t4);
-Texture2D<float4> maps[] : register(t0,space1);
-SamplerState wrap : register(s0);
+#endif
+struct Cut { uint first,map; float least; uint packed; }; // One for each object. Its triangles, its texture and the least alpha that stops light.
+[[vk::binding(1,1)]] StructuredBuffer<uint> triangles : register(t3);
+[[vk::binding(2,1)]] StructuredBuffer<Cut> cuts : register(t4);
+[[vk::binding(4,1)]] Texture2D<float4> maps[] : register(t0,space1);
+[[vk::binding(3,1)]] SamplerState wrap : register(s0);
 bool stops(uint object,uint tri,float2 b) {
     Cut cut=cuts[object];
     uint first=cut.first+3u*tri;
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    Corner x=corner(triangles[first]), y=corner(triangles[first+1u]), z=corner(triangles[first+2u]);
+#else
     Corner x=corners[triangles[first]], y=corners[triangles[first+1u]], z=corners[triangles[first+2u]];
+#endif
     float3 share=float3(1.-b.x-b.y,b);
     float2 uv=share.x*x.uv+share.y*y.uv+share.z*z.uv;
     // An animated body keeps its last place in the colour.
@@ -114,7 +127,11 @@ float2 disc(float2 u) {
 // To the first triangle that stops a ray, or -1.
 float trace(RayDesc ray,uint flags) {
 #ifdef CUTOUTS
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+#else
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+#endif
     q.TraceRayInline(casters,flags,1,ray);
     while(q.Proceed())
         if(stops(q.CandidateInstanceIndex(),q.CandidatePrimitiveIndex(),q.CandidateTriangleBarycentrics())) q.CommitNonOpaqueTriangleHit();

@@ -81,7 +81,7 @@ ScatterPass::ScatterPass(Context& ctx, const Config& config, const Quality& qual
         const auto ps = shader(device, config.shaderDirectory / ("scatter-" + name + "-ps.spv"));
         // psAlong emits a signed difference with zero alpha. Premultiplied
         // blending therefore adds it while preserving the original coverage.
-        step.pipeline = graphics(device, {.pass = add ? combine.value : blur.value,
+        step.pipeline = graphics(ctx, {.pass = add ? combine.value : blur.value,
                                           .layout = step.layout,
                                           .vs = vs,
                                           .ps = ps,

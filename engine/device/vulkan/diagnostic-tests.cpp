@@ -11,6 +11,7 @@
 #endif
 #include "../capture-tool.hpp"
 #include "../lost-device.hpp"
+#include "../output.hpp"
 #include <bit>
 #include <cstdio>
 #include <stdexcept>
@@ -23,6 +24,39 @@ using gpu::vk::Diagnostics;
 void require(bool ok, const char* text) {
     if (!ok)
         throw std::runtime_error(text);
+}
+
+void surfaceOutput() {
+    using gpu::Hdr;
+    using gpu::vk::OutputCheck;
+    OutputCheck check;
+    for (unsigned frame = 1; frame < 30; ++frame) {
+        check.rebuilt(true); // Out of date, minimized or rebuilt without losing the format.
+        require(!check.due(Hdr::available, false) && !check.due(Hdr::available, true),
+                "A target or a transient swapchain retry advanced the display check");
+    }
+    require(check.due(Hdr::available, true), "The regular display check missed frame 30");
+    check.applied();
+    for (bool window : {false, true}) {
+        check.rebuilt(false); // The active FP16 format disappeared without a resize.
+        require(check.due(Hdr::available, window), "Automatic SDR fallback waited for the timer");
+        require(std::string_view(OutputCheck::unavailable(Hdr::available)).find("scRGB") !=
+                    std::string_view::npos,
+                "Missing automatic fallback reason");
+        check.applied();
+        require(!check.due(Hdr::available, true), "The format change was not acknowledged");
+        check.rebuilt(false);
+        require(check.due(Hdr::always, window), "A forced output could skip presentation indefinitely");
+        try {
+            (void)OutputCheck::unavailable(Hdr::always);
+            throw std::logic_error("An unsupported forced output silently selected SDR");
+        } catch (const std::invalid_argument&) {
+        }
+        require(check.due(Hdr::always, window), "A refusal swallowed the outstanding format change");
+        check.applied(); // The host chose SDR or the display recovered.
+        require(!check.due(Hdr::off, window) && !check.due(Hdr::always, window),
+                "Stable SDR or forced HDR repeatedly probed the display");
+    }
 }
 
 void surfaceTransforms() {
@@ -415,6 +449,7 @@ void rasterSwitch() {
 
 int main() try {
     surfaceTransforms();
+    surfaceOutput();
     depthProfiles();
     messages();
     features();

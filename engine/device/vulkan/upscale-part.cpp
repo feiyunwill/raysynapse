@@ -91,9 +91,9 @@ struct MaskHistory {
           response(framebuffer(device, overlay, extent, std::array{masks.view})),
           history(framebuffer(device, savePass, extent, std::array{before.view})) {
         const auto load = [&](const char* name) { return shader(device, directory / name); };
-        remember = computePipeline(device, composeLayout, load("upscale-snapshot.spv"));
+        remember = computePipeline(ctx, composeLayout, load("upscale-snapshot.spv"));
         const auto program = [&](VkRenderPass pass, VkShaderModule ps, bool preserve, bool maximum) {
-            return graphics(device, {.pass = pass,
+            return graphics(ctx, {.pass = pass,
                                      .layout = finishLayout,
                                      .vs = vs,
                                      .ps = ps,
@@ -171,8 +171,7 @@ UpscaleCamera::UpscaleCamera(Context& ctx, const std::filesystem::path& director
                              const std::string& host, VkRenderPass depth, VkPipelineLayout lobeLayout,
                              VkRenderPass scatterPass)
     : pass(coveragePass(ctx)), keep(coveragePass(ctx, true)), openSky(quality.openSky) {
-    const auto d = ctx.device;
-    MaterialShaders load(d, directory, quality);
+    MaterialShaders load(ctx, directory, quality);
     const auto vs = load(vertex), opaque = load("upscale-camera-" + pixel);
     base.vs = vs;
     base.ps = opaque;
@@ -267,7 +266,7 @@ struct UpscalePart::State {
                                                    {3, image, compute},
                                                    {4, uniform, compute}});
             composeLayout = pipelineLayout(d, {composeBindings});
-            compose = computePipeline(d, composeLayout, load("upscale-compose"));
+            compose = computePipeline(ctx, composeLayout, load("upscale-compose"));
             composeSet = allocate(d, descriptors, composeBindings);
             bindBuffer(d, composeSet, 0, uniform, frame);
             bindTexture(d, composeSet, 1, scene.view);
@@ -301,7 +300,7 @@ struct UpscalePart::State {
                    .depth = false,
                    .dual = true};
         g.resolveOnly = ctx.features.independentBlend != VK_FALSE;
-        display = graphics(d, g);
+        display = graphics(ctx, g);
         if (snapshotNeeded) {
             snapshot = std::make_unique<MaskHistory>(ctx, directory, frame, bridge, scene, motion, masks,
                                                      color.extent, composeBindings, finishBindings,
@@ -317,7 +316,7 @@ struct UpscalePart::State {
             g.pass = meter;
             g.layout = linearLayout;
             g.ps = shaderLinear;
-            linear = graphics(d, g);
+            linear = graphics(ctx, g);
         }
     }
 };

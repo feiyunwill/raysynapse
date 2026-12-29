@@ -21,7 +21,7 @@ class Focus {
     Program draw;
 
   public:
-    Focus(VkDevice, const std::filesystem::path& shaderDirectory);
+    Focus(const Context&, const std::filesystem::path& shaderDirectory);
     class Camera {
         const Focus& focus;
         Buffer uniforms;
