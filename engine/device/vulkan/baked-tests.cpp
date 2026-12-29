@@ -18,12 +18,18 @@ struct Places : render::ScenePolicy {
     }
 };
 
-void check(const gpu::Config& config, const fs::path& output) {
+void check(const gpu::Config& config, const fs::path& output, bool compact) {
     auto scene = gpu::test::receiverAndBlocker();
     const auto square = scene.vertices;
     scene.vertices.insert(scene.vertices.end(), square.begin(), square.end());
     scene.indices.insert(scene.indices.end(), {4, 5, 6, 4, 6, 7});
     scene.draws[1].firstIndex = 6;
+    // The visible left quad straddles two packed pages. Its neighbour
+    // starts in the implicit neutral tail, as in the dense control.
+    const unsigned first = compact ? unsigned(render::BakedStorage::pageRows) - 2 : 0;
+    scene.vertices.insert(scene.vertices.begin(), first, square.front());
+    for (auto& index : scene.indices)
+        index += first;
     for (unsigned i = 0; i < 2; ++i) {
         scene.materials[i].base = glm::vec4(1);
         auto& transform = scene.nodes[i].local;
@@ -38,27 +44,41 @@ void check(const gpu::Config& config, const fs::path& output) {
     Places places;
     const auto draw = [&](gpu::Pipeline& pipeline, const char* name) {
         pipeline.draw(view, light, effects, places);
-        pipeline.capture(output / (std::string("baked-") + name + ".png"));
+        const std::string prefix = compact ? "baked-compact-" : "baked-";
+        pipeline.capture(output / (prefix + name + ".png"));
     };
     const glm::vec4 shade{1, 1, 1, 0};
     {
         gpu::Pipeline ordinary(scene, config, {.shadowResolution = 128, .photometric = true});
         draw(ordinary, "off");
     }
-    scene.baked.assign(4, render::bakeLight(glm::vec3(0), 0, shade));
+    const auto closed = render::bakeLight(glm::vec3(0), 0, shade);
+    scene.baked.assign(first + 4, closed);
+    if (compact && !scene.compactBaked())
+        throw std::runtime_error("Expected compact uniform baked light pages");
     gpu::Pipeline pipeline(scene, config, {.shadowResolution = 128, .photometric = true, .bakedLight = true});
     std::printf("Baked light on %s\n", pipeline.adapter().c_str());
     draw(pipeline, "sky");
 
-    const render::SceneEdit::Range left{0, 4};
+    const render::SceneEdit::Range left{first, 4};
     const auto edit = [&] {
         const auto upload = pipeline.edit({.vertices = {&left, 1}});
         if (upload.grew || upload.uploaded != 4 * (sizeof(render::Vertex) + sizeof(render::BakedLight)))
             throw std::runtime_error("Expected four vertices and their baked light to upload in place");
     };
-    scene.baked[0] = scene.baked[3] = render::bakeLight({1, 0, 0}, 0, shade);
-    scene.baked[1] = scene.baked[2] = render::bakeLight({0, 0, 1}, 0, shade);
+    const auto red = render::bakeLight({1, 0, 0}, 0, shade);
+    const auto blue = render::bakeLight({0, 0, 1}, 0, shade);
+    scene.setBaked(first, red);
+    scene.setBaked(first + 1, blue);
+    scene.setBaked(first + 2, blue);
+    scene.setBaked(first + 3, red);
+    auto invalid = blue;
+    invalid.sky = 2;
+    if (compact)
+        scene.setBaked(0, invalid); // Outside the submitted range. Never referenced by either draw.
     edit();
+    if (compact)
+        scene.setBaked(0, closed);
     draw(pipeline, "vertices");
     places.right = render::bakeLight({0, 1, 0}, 0, shade);
     draw(pipeline, "draw");
@@ -71,17 +91,20 @@ void check(const gpu::Config& config, const fs::path& output) {
     lamp.bakedLamp = -1;
     pipeline.setLights({&lamp, 1});
     draw(pipeline, "open");
-    scene.baked[1].sky = 2;
+    scene.setBaked(first + 1, invalid);
     try {
         edit();
         throw std::runtime_error("Accepted invalid baked sky visibility");
     } catch (const std::invalid_argument&) {
-        scene.baked[1].sky = 0;
+        scene.setBaked(first + 1, blue);
     }
     draw(pipeline, "rejected");
     pipeline.setLights({});
     places.right = {};
-    scene.baked.clear();
+    scene.expandBaked();
+    scene.baked.resize(first);
+    if (compact && !scene.compactBaked())
+        throw std::runtime_error("Expected the shortened baked light stream to stay compact");
     edit();
     draw(pipeline, "neutral");
 }
@@ -89,7 +112,8 @@ void check(const gpu::Config& config, const fs::path& output) {
 
 int main(int argc, char** argv) try {
     const auto config = engine::gpu::test::captureConfig(argc, argv);
-    check(config, argv[2]);
+    check(config, argv[2], false);
+    check(config, argv[2], true);
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "Baked light: %s\n", e.what());

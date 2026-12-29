@@ -192,6 +192,12 @@ Note: Low-level pass encoding (`Renderer`, `DrawQueue`, `Visibility`, `Lod`, `We
 - `std::vector<DrawLevel> levels` — Optional simpler versions of static draws, ordered by draw and then from fine to coarse.
 - `std::vector<std::uint32_t> levelIndices`
 - `render::clusters::Set clusters` — Optional clusters of static draws, for Quality::virtualGeometry.
+- `BakedStorage packedBaked` — Opt-in lossless paged CPU storage for baked light, mutually exclusive with `baked`.
+- `std::size_t bakedCount() const`
+- `BakedLight bakedAt(std::size_t index) const`
+- `void setBaked(std::size_t index, const BakedLight& value)`
+- `bool compactBaked()`
+- `void expandBaked()`
 - `void updateWorld()`
 - `void updateVisibility(std::vector<bool>& visible) const`
 

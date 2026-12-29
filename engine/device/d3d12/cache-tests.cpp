@@ -171,6 +171,86 @@ void errors() {
            "a directory in place of an entry is reported");
     expect(!cache::trim(root.path / "absent", key(1)).complete, "an unreadable directory is reported");
 }
+
+void payloadLengths() {
+    const Directory root;
+
+    // Exact payloads: 1-byte minimum, exact entryBytes limit, and multi-block crossing stream buffers.
+    expect(cache::store(root.path, key(10), bytes("x")).status == cache::Store::written, "1-byte write");
+    const auto one = cache::load(root.path, key(10));
+    expect(one.status == cache::Load::hit && std::ranges::equal(one.blob, bytes("x")),
+           "1-byte exact payload hits");
+    const auto oneDecoded = cache::decode(key(10), cache::encode(key(10), bytes("x")));
+    expect(oneDecoded && std::ranges::equal(*oneDecoded, bytes("x")), "1-byte encode/decode matches");
+
+    cache::Limits tight{.entryBytes = 16, .totalBytes = cache::HEADER + 16, .entries = 1};
+    const auto exact16 = bytes("0123456789abcdef");
+    expect(cache::store(root.path, key(11), exact16, tight).status == cache::Store::written,
+           "exact limit write");
+    const auto hit16 = cache::load(root.path, key(11), tight);
+    expect(hit16.status == cache::Load::hit && std::ranges::equal(hit16.blob, exact16),
+           "exact limit payload hits");
+    tight.entryBytes = 15;
+    const auto over15 = cache::load(root.path, key(11), tight);
+    expect(over15.status == cache::Load::corrupt && over15.blob.empty(),
+           "payload one byte over limit is corrupt");
+
+    std::vector<std::byte> medium(8229);
+    for (std::size_t i = 0; i < medium.size(); ++i)
+        medium[i] = static_cast<std::byte>((i * 131u + 17u) & 0xffu);
+    expect(cache::store(root.path, key(12), medium).status == cache::Store::written, "multi-block write");
+    const auto hitMedium = cache::load(root.path, key(12));
+    expect(hitMedium.status == cache::Load::hit && std::ranges::equal(hitMedium.blob, medium),
+           "multi-block exact payload survives");
+    const auto decodedMedium = cache::decode(key(12), cache::encode(key(12), medium));
+    expect(decodedMedium && std::ranges::equal(*decodedMedium, medium),
+           "multi-block encode/decode matches");
+
+    // Truncated payloads at header boundary, mid-payload, and one byte short.
+    const auto payload32 = bytes("0123456789abcdef0123456789abcdef");
+    const auto good = cache::encode(key(13), payload32);
+    const auto path = root.path / cache::fileName(key(13));
+    for (const std::size_t truncatedSize : {cache::HEADER, cache::HEADER + 1, cache::HEADER + 16, good.size() - 1}) {
+        const auto slice = std::span(good).first(truncatedSize);
+        expect(!cache::decode(key(13), slice).has_value(), "truncated payload rejected by decode");
+        write(path, slice);
+        const auto loaded = cache::load(root.path, key(13));
+        expect(loaded.status == cache::Load::corrupt && loaded.blob.empty(),
+               "truncated payload rejected by load");
+    }
+
+    // Malformed header lengths (zero, mismatched, over limit, signed overflow, UINT64_MAX) and bad version.
+    const cache::Limits capped{.entryBytes = 64, .totalBytes = 1024, .entries = 4};
+    const auto setLength = [](std::vector<std::byte>& entry, std::uint64_t length) {
+        for (std::size_t i = 0; i < 8; ++i)
+            entry[8 + i] = static_cast<std::byte>((length >> (8 * i)) & 0xffu);
+    };
+    const std::array<std::uint64_t, 6> badLengths{
+        0ull,
+        payload32.size() - 1,
+        payload32.size() + 1,
+        capped.entryBytes + 1,
+        1ull << 63,
+        ~std::uint64_t{0},
+    };
+    for (const auto badLength : badLengths) {
+        auto malformed = good;
+        setLength(malformed, badLength);
+        expect(!cache::decode(key(13), malformed).has_value(), "malformed length rejected by decode");
+        write(path, malformed);
+        const auto loaded = cache::load(root.path, key(13), capped);
+        expect(loaded.status == cache::Load::corrupt && loaded.blob.empty(),
+               "malformed length rejected by load");
+    }
+
+    auto badVersion = good;
+    badVersion[7] = static_cast<std::byte>('2');
+    expect(!cache::decode(key(13), badVersion).has_value(), "bad version rejected by decode");
+    write(path, badVersion);
+    const auto loadedVersion = cache::load(root.path, key(13), capped);
+    expect(loadedVersion.status == cache::Load::corrupt && loadedVersion.blob.empty(),
+           "bad version rejected by load");
+}
 } // namespace
 
 int main() {
@@ -180,6 +260,7 @@ int main() {
         corruption();
         bounds();
         errors();
+        payloadLengths();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "pipeline-cache: %s\n", e.what());
         return 1;

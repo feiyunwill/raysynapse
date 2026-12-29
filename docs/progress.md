@@ -2,6 +2,23 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Sparse mesh replacement and pipeline cache copies
+
+29 December 2026 · Windows x64, MSVC 14.51, C++23, /O2 · Control `22faed0e`
+
+The [CPU probe](../tools/staging/stream-costs.cpp) checks the published geometry and complete texture binding list after sparse replacements. Build it against each set of headers with the command in the file. Use a new directory for each run. Keep both versions on the same compiler and machine.
+
+| Work after warmup, 4,096 slots, 8 mapped | Control | With sparse tracking |
+|---|---:|---:|
+| 4,000 geometry replacements | 1.924 ms | 0.750 ms |
+| 2,000 mapped replacements | 20.094 ms | 0.441 ms |
+| Allocations during mapped replacements | 2,000 | 0 |
+| Cumulative allocated bytes during mapped replacements | 49,230,000 | 0 |
+
+These are preliminary elapsed times from one pair with a checked mock device. The allocation counts measure requests to the C++ allocator. They do not measure peak process memory. The stream retains two slot bitsets and at most eight reusable vertex buffers in addition to pending work. Dense map sets still use a dynamic list.
+
+For a separate 2 MiB pipeline cache entry, allocations of at least the payload size fell from one to zero while writing and from two to one on a hit. The reader returned the original bytes. This measures file handling alone. It does not time driver compilation or predict game startup.
+
 ## Bring up native Vulkan
 
 29 December 2026 · P1.3, P3.1, P3.5 · Experimental · Base `8bf1b9c5` · [Device guide](../engine/device/README.md#try-experimental-vulkan) · [Native host](../examples/vulkan/README.md)
@@ -209,6 +226,16 @@ Keep this backend experimental. Repeat after all shader changes on the same revi
 **Cloud comparison.** Changing the multiply-add order or separating the curvature term left the cut mismatch in `stock-mad13` and `stock-curve13b`. A separate probe had missed a D3D12 vertex shader in `stock-curve13`. At matching positions in the low cloud volume we found up to 3.95 m disagreement in signed distance and a one-code change in sky openness. Blend neighbouring noise levels explicitly on the native backends when building the near and far maps. When two lighting inputs point to the same atlas, read it once and scale it by the sum of the weights. This leaves the march and reconstruction filters intact. The D3D12-only probe in `air-lobe11` left 22 outliers. Explicit filtering in the lighting tile in `air-combined11` helped only two more pixels than the shared fix and could double many cube reads. Kept the cheaper tile shader.
 
 **Repeat.** Windows RTX 4090, driver 616.92. Use [the paired check](#vulkan-studio-and-reconstructed-effects) with `--only open-sky`, `--only weather` and `--only upscale-air` separately. In `r13g` all 33 sky pairs passed at 2/255 and all 32 weather pairs at 1/255. Output, state, temporal, sample switching and scattering passed again. The 36 air pairs still failed at 10 of 3,537,408 pixels, worst 4/255, down from 46 at 8/255. Five per depth convention are confined to held low clouds with FSR. Check wall illumination before reconstruction next. Chromium 160 on NVIDIA Lovelace accepted the eight scattering WGSL modules and created the three changed sky compute pipelines. That checks compilation, leaving browser sky images and performance to test.
+
+### Vulkan compact light uploads
+
+29 December 2026 · P1.5, P2.2, P3.3, P3.5 · Experimental · Base `35fb013d` with `0cb08906` · [Baked light](baked-light.md#keep-the-cpu-copy-compact) · [Sky comparison](#vulkan-sky-continuity)
+
+**Vertex edits.** Vulkan now uses the bounded CPU reader to populate its mapped buffer on construction and the listed ranges on edits. Keep the existing dense GPU layout. Check invalid values in the edited rows and leave other rows alone. With the [paired check](#vulkan-studio-and-reconstructed-effects), run `--only baked` then `--only streaming`. Windows RTX 4090, driver 616.92. All 18 and 11 pairs respectively matched byte for byte in `r13h`. The [bake test](../engine/device/vulkan/baked-tests.cpp) places a quad across row 4,096 and edits only four vertices. Nine dense and compact captures matched exactly on each backend, including neutral values after shortening the stream. CPU tests for mesh streaming, the pipeline cache, both baked-light components, sky, clouds, device and diagnostics passed.
+
+**End of a cloud transition.** At full weight, the cube map still read a previous image and applied a power curve. In `air-whole11` 227 of 256 sampled D3D12 weights fell below 1 and five exceeded it. Read only the current map at full weight. Intermediate blends stay unchanged. Chromium on NVIDIA Lovelace accepted the updated WGSL compute pipeline. The sphere height, high-cloud lookup and expensive cube filtering alternatives are absent from this build.
+
+**Retest.** Rebuild the [sky programs](../engine/device/shaders/open-sky-light.slang). Run `--only open-sky`, `--only weather` and `--only upscale-air` separately. All 33 sky and 32 weather pairs passed in `r13j`. The held FSR comparison still fails at 10 of 3,537,408 pixels, worst 4/255 near (109, 129). Keep the 2/255 limit. In `air-bits11` the local sky inputs matched. Differences in the half-precision wall lighting grew during reconstruction. Check the source cloud textures that feed the diffuse cube map next.
 
 ## Keep the lit ledge
 

@@ -515,23 +515,36 @@ inline void checkThinLayout(const render::Scene& scene, size_t uploaded) {
 // Quality::bakedLight: check the entries of the listed vertices. A pipeline without it refuses
 // the stream, so a missing setting cannot pass for a dark or a flat bake.
 inline void checkBaked(const render::Scene& scene, bool enabled, std::span<const render::SceneEdit::Range> ranges) {
-    if (scene.baked.empty())
+    const size_t count = scene.bakedCount();
+    if (!count)
         return;
     if (!enabled)
         throw std::invalid_argument("Scene::baked needs Quality::bakedLight and engine_stage_baked_light. "
                                     "Set both or clear Scene::baked");
-    if (scene.baked.size() > scene.vertices.size())
-        throw std::invalid_argument("Scene::baked has " + std::to_string(scene.baked.size()) + " entries for " +
+    if (count > scene.vertices.size())
+        throw std::invalid_argument("Scene::baked has " + std::to_string(count) + " entries for " +
                                     std::to_string(scene.vertices.size()) + " vertices");
     for (const auto& r : ranges) {
-        const size_t end = std::min(scene.baked.size(), size_t(r.first) + r.count);
-        for (size_t i = r.first; i < end; ++i)
-            if (!(scene.baked[i].sky >= 0 && scene.baked[i].sky <= 1))
-                throw std::invalid_argument("Scene::baked[" + std::to_string(i) + "].sky must lie in [0, 1]");
+        if (r.first >= count)
+            continue;
+        const size_t n = std::min(count - size_t(r.first), size_t(r.count));
+        if (!scene.packedBaked.empty()) {
+            render::detail::writeBaked(scene, r.first, n, [&](size_t at, std::span<const render::BakedLight> chunk) {
+                for (size_t i = 0; i < chunk.size(); ++i)
+                    if (!(chunk[i].sky >= 0 && chunk[i].sky <= 1))
+                        throw std::invalid_argument("Scene::baked[" + std::to_string(at + i) + "].sky must lie in [0, 1]");
+            });
+        } else {
+            const size_t end = size_t(r.first) + n;
+            for (size_t i = r.first; i < end; ++i)
+                if (!(scene.baked[i].sky >= 0 && scene.baked[i].sky <= 1))
+                    throw std::invalid_argument("Scene::baked[" + std::to_string(i) + "].sky must lie in [0, 1]");
+        }
     }
 }
 inline void checkBaked(const render::Scene& scene, bool enabled) {
-    const render::SceneEdit::Range all{0, unsigned(scene.baked.size())};
+    const size_t count = scene.bakedCount();
+    const render::SceneEdit::Range all{0, static_cast<std::uint32_t>(std::min<size_t>(count, UINT32_MAX))};
     checkBaked(scene, enabled, std::span(&all, 1));
 }
 

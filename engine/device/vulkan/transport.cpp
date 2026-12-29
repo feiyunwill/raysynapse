@@ -34,7 +34,6 @@ void checkVulkan(const render::Scene& scene, const Quality& q) {
     render::checkPoser(scene, q.skinning);
     detail::checkSkinSource(scene, q.skinning, q.computeBend);
     detail::checkShaders(scene, q.shaders.size());
-    detail::checkBaked(scene, q.bakedLight);
 }
 
 bool tracePrograms(const Quality& q, const std::filesystem::path& directory) {
@@ -202,6 +201,8 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
       upscalePreparedOffRaster(detail::startRaster(detail::prepareQuality(quality, scene.thin.empty()))),
       impl_([&] {
           checkVulkan(scene, quality);
+          // Later Pipeline::edit calls validate only the listed vertex ranges.
+          detail::checkBaked(scene, quality.bakedLight);
           detail::checkPicturesRead(config.shaderDirectory, quality);
 #ifdef ENGINE_STUDIO_BENCHMARK
           if (quality.benchmark && !config.trackMemory) {

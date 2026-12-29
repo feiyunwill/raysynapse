@@ -76,9 +76,16 @@ void csWhole(uint3 id:SV_DispatchThreadID,uint own:SV_GroupIndex) {
     }
     light=skyColour(light);
     [branch] if(work.tile.w>0.) {
-        float4 a=before.SampleLevel(smooth,skyFold(d),0), b=clouds.SampleLevel(smooth,skyFold(d),0);
-        a.rgb=a.rgb*work.turns.w+light*a.a; b.rgb=b.rgb*work.tile.w+light*b.a;
-        light=lerp(a.rgb,b.rgb,evenShare(a.g,b.g,work.blend.w));
+        float2 at=skyFold(d);
+        float4 b=clouds.SampleLevel(smooth,at,0);
+        b.rgb=b.rgb*work.tile.w+light*b.a;
+        // A fresh sky has no previous picture. Do not fetch a retired slot or
+        // round a full contribution through the perceptual transition.
+        [branch] if(work.blend.w<1.) {
+            float4 a=before.SampleLevel(smooth,at,0);
+            a.rgb=a.rgb*work.turns.w+light*a.a;
+            light=lerp(a.rgb,b.rgb,evenShare(a.g,b.g,work.blend.w));
+        } else light=b.rgb;
     }
     wholeOut.Store(id,float4(clamp(light,0.,60000.),1));
 }

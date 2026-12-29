@@ -169,8 +169,12 @@ function blocker(image) {
   return sum / count;
 }
 
-function baked(load) {
-  const get = name => load('baked-' + name);
+function baked(load, compact) {
+  const get = name => {
+    const dense = load('baked-' + name);
+    if (compact) compare(dense, load('baked-compact-' + name), 0);
+    return dense;
+  };
   const off = get('off'), sky = get('sky'), gradient = get('vertices');
   const draw = get('draw'), blocked = get('blocked'), right = get('right'), open = get('open');
   compare(off, get('neutral'), 0);
@@ -1758,7 +1762,8 @@ function check(folder) {
   if (existsSync(join(folder, 'upscale-effects-forward-ambient-off.png'))) upscaleEffects(load);
   if (existsSync(join(folder, 'outline-1-off.png'))) outline(load);
   if (existsSync(join(folder, 'upscale-display-forward-sharp.png'))) upscaleDisplay(load);
-  if (existsSync(join(folder, 'baked-off.png'))) baked(load);
+  if (existsSync(join(folder, 'baked-off.png')))
+    baked(load, existsSync(join(folder, 'baked-compact-off.png')));
   if (existsSync(join(folder, 'clusters-1-fine.png'))) clusters(load);
   if (existsSync(join(folder, 'upscale-samples-native.png'))) upscaleSamples(load);
   if (existsSync(join(folder, 'upscale-clusters-forward-native.png'))) upscaleClusters(load);

@@ -10,6 +10,14 @@ namespace {
 constexpr auto editableUsage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 constexpr auto vertexUsage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | editableUsage;
 constexpr auto indexUsage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT | editableUsage;
+
+// Decode only the requested rows. The callback uses absolute vertex IDs,
+// while each edit occupies a separate range in the staging buffer.
+void writeBakedRows(Buffer& buffer, size_t offset, const render::Scene& scene, size_t first, size_t count) {
+    render::detail::writeBaked(scene, first, count, [&](size_t at, std::span<const render::BakedLight> rows) {
+        buffer.write(rows.data(), rows.size_bytes(), offset + (at - first) * sizeof(render::BakedLight));
+    });
+}
 } // namespace
 Geometry::Geometry(Context& context, render::Scene& scene, const Geometry* previous)
     : skin(previous ? previous->skin : detail::SkinUpload(scene)), draws(scene.draws), source(scene) {
@@ -70,9 +78,9 @@ Geometry::Geometry(Context& context, render::Scene& scene, const Config& config,
         deformation = std::make_unique<Deform>(context, config, *quality, scene, skin,
                                                direct ? &vertices : nullptr);
     if (quality && quality->bakedLight) {
-        const auto stream = render::detail::bakedRange(scene, 0, scene.vertices.size());
-        bakedBytes = stream.size() * sizeof(render::BakedLight);
-        baked = upload(stream, vertexUsage);
+        bakedBytes = scene.vertices.size() * sizeof(render::BakedLight);
+        baked = Buffer(context, std::max<size_t>(4, bakedBytes), vertexUsage);
+        writeBakedRows(baked, 0, scene, 0, scene.vertices.size());
     }
     instances = Buffer(context, std::max<size_t>(1, draws.size()) * sizeof(render::Instance),
                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
@@ -183,11 +191,10 @@ SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& scene, 
         pack(scene.indices, indexCopies);
         // Missing bake entries are neutral light. A shortened stream must
         // overwrite any old values for every vertex in the dirty range.
-        for (const auto& copy : bakedCopies) {
-            const auto stream = render::detail::bakedRange(scene, copy.dstOffset / sizeof(render::BakedLight),
-                                                           copy.size / sizeof(render::BakedLight));
-            uploads.write(stream.data(), size_t(copy.size), size_t(copy.srcOffset));
-        }
+        for (const auto& copy : bakedCopies)
+            writeBakedRows(uploads, size_t(copy.srcOffset), scene,
+                           size_t(copy.dstOffset) / sizeof(render::BakedLight),
+                           size_t(copy.size) / sizeof(render::BakedLight));
     }
     const auto grow = [&](Buffer& buffer, const Buffer& prior, size_t required, VkBufferUsageFlags usage) {
         if (required <= prior.size)

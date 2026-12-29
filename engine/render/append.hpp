@@ -91,6 +91,10 @@ inline StaticRange appendStatic(Scene& host, Scene&& attachment, int parent = -1
     if (&host == &attachment || parent < -1 ||
         (parent >= 0 && static_cast<std::size_t>(parent) >= host.nodes.size()))
         throw std::invalid_argument("Invalid static attachment or parent");
+    (void)host.bakedCount();
+    (void)attachment.bakedCount();
+    if (!host.packedBaked.empty() || !attachment.packedBaked.empty())
+        throw std::invalid_argument("Call Scene::expandBaked() before appendStatic on a scene with packedBaked");
     StaticRange r;
     detail::staticRange(host.nodes, attachment.nodes, r.firstNode, r.nodeCount);
     detail::staticRange(host.draws, attachment.draws, r.firstDraw, r.drawCount);
@@ -226,7 +230,7 @@ inline StaticRange appendStatic(Scene& host, Scene&& attachment, int parent = -1
         !fits(host.textures.size(), original.firstTexture, original.textureCount) ||
         host.vertices.size() > INT32_MAX || host.indices.size() > INT32_MAX ||
         host.materials.size() > INT32_MAX || host.textures.size() > INT32_MAX ||
-        host.baked.size() > host.vertices.size() || host.poser)
+        host.bakedCount() > host.vertices.size() || host.poser)
         throw std::invalid_argument("Invalid static instance range");
     const auto room = [&](const auto& items, std::size_t per) {
         const auto limit = (std::min)(items.max_size(), std::size_t(INT32_MAX));

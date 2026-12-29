@@ -67,6 +67,8 @@ Root signatures from `signature()` already carry the content the key needs. If y
 
 ## Cost
 
+The Windows loader checks the fixed header and file size before allocating the payload. A hit reads directly into the returned buffer. A write streams the header and the caller's bytes to a temporary file. Neither operation needs a second payload-sized file buffer. The cache format and its limits stay the same.
+
 - **First run.** The first compilation still costs time, and the first run takes extra time to save its entries.
 - **Later runs.** A hit means the driver accepted the blob. The driver may still do some work, and it often keeps its own shader cache, so the saving varies. Measure startup on your target hardware.
 - **Thread.** Files are read and written on the thread that creates the renderer.

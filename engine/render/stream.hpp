@@ -10,6 +10,7 @@
 #include <atomic>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <type_traits>
@@ -103,7 +104,9 @@ class MeshStream {
     std::uint64_t lastRevision{};
     std::vector<Slot> slots;
     std::vector<unsigned> available;
-    std::vector<std::uint64_t> stamps;
+    std::vector<std::uint64_t> stamps, dirtyBits, mappedBits;
+    unsigned mappedSlots{};
+    std::vector<std::vector<Vertex>> stagingPool;
     std::size_t resident{}, reserved{};
     std::uint64_t reservedCharge{};
     bool restoreMaps{};
@@ -192,11 +195,79 @@ class MeshStream {
         pageCheck(s.page);
         return s;
     }
-    void mark(Slot& s) noexcept {
+    static void setBit(std::vector<std::uint64_t>& bits, unsigned index) noexcept {
+        bits[index >> 6] |= std::uint64_t{1} << (index & 63u);
+    }
+    static void clearBit(std::vector<std::uint64_t>& bits, unsigned index) noexcept {
+        bits[index >> 6] &= ~(std::uint64_t{1} << (index & 63u));
+    }
+    static bool testBit(const std::vector<std::uint64_t>& bits, unsigned index) noexcept {
+        return (bits[index >> 6] & (std::uint64_t{1} << (index & 63u))) != 0;
+    }
+    template <class Fn>
+    static bool visitBitsRange(const std::vector<std::uint64_t>& bits, unsigned begin, unsigned end, Fn&& fn) {
+        if (begin >= end)
+            return true;
+        unsigned wordIndex = begin >> 6;
+        const unsigned lastWord = (end - 1) >> 6;
+        std::uint64_t word = bits[wordIndex] & (~std::uint64_t{0} << (begin & 63u));
+        for (;;) {
+            if (wordIndex == lastWord && (end & 63u) != 0)
+                word &= (std::uint64_t{1} << (end & 63u)) - 1;
+            while (word) {
+                const unsigned bit = static_cast<unsigned>(std::countr_zero(word));
+                if (!fn((wordIndex << 6) | bit))
+                    return false;
+                word &= word - 1;
+            }
+            if (wordIndex == lastWord)
+                return true;
+            word = bits[++wordIndex];
+        }
+    }
+    void mark(unsigned index) noexcept {
+        auto& s = slots[index];
         if (!s.dirty) {
             ++pendingSlots;
             s.dirty = true;
+            setBit(dirtyBits, index);
         }
+    }
+    void unmark(unsigned index) noexcept {
+        auto& s = slots[index];
+        if (s.dirty) {
+            --pendingSlots;
+            s.dirty = false;
+            clearBit(dirtyBits, index);
+        }
+    }
+    void setMapped(unsigned index, bool active) noexcept {
+        if (testBit(mappedBits, index) == active)
+            return;
+        if (active) {
+            setBit(mappedBits, index);
+            ++mappedSlots;
+        } else {
+            clearBit(mappedBits, index);
+            --mappedSlots;
+        }
+    }
+    void releaseStaging(std::vector<Vertex>& staging) noexcept {
+        staging.clear();
+        if (!staging.capacity())
+            return;
+        if (stagingPool.size() < maxEdits) {
+            stagingPool.push_back(std::move(staging));
+            return;
+        }
+        std::size_t smallest = 0;
+        for (std::size_t i = 1; i < stagingPool.size(); ++i)
+            if (stagingPool[i].capacity() < stagingPool[smallest].capacity())
+                smallest = i;
+        if (staging.capacity() > stagingPool[smallest].capacity())
+            stagingPool[smallest] = std::move(staging);
+        else
+            std::vector<Vertex>{}.swap(staging);
     }
 
     void validate(const Material& m) const {
@@ -220,38 +291,79 @@ class MeshStream {
 
     // Expand shared indices on the CPU. The immutable device index buffer
     // already addresses this page one-to-one. Validate before mutating a job.
-    void stage(Slot& s, const Geometry& mesh, const glm::mat4& world) {
+    void stage(unsigned index, const Geometry& mesh, const glm::mat4& world) {
         using namespace mesh_detail;
         const auto& v = mesh.vertices;
         const auto& ix = mesh.indices;
         const auto count = ix.empty() ? v.size() : ix.size();
         sizes(v.size(), count);
         check(count <= stride, "Mesh exceeds the stream's triangle capacity");
-        for (const auto& a : v) {
-            attributes(a);
-            frame(a);
-        }
-        for (const auto index : ix)
-            check(index < v.size(), "Invalid streamed triangle index");
-        const auto at = [&](std::size_t i) -> const Vertex& { return v[ix.empty() ? i : ix[i]]; };
-        auto low = at(0).position, high = low;
-        for (std::size_t i = 1; i < count; ++i) {
-            low = glm::min(low, at(i).position);
-            high = glm::max(high, at(i).position);
+        glm::vec3 low{}, high{};
+        if (ix.empty()) {
+            low = high = v[0].position;
+            for (const auto& a : v) {
+                attributes(a);
+                frame(a);
+                low = glm::min(low, a.position);
+                high = glm::max(high, a.position);
+            }
+        } else {
+            for (const auto& a : v) {
+                attributes(a);
+                frame(a);
+            }
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto vertexIndex = ix[i];
+                check(vertexIndex < v.size(), "Invalid streamed triangle index");
+                const auto& pos = v[vertexIndex].position;
+                if (i == 0)
+                    low = high = pos;
+                else {
+                    low = glm::min(low, pos);
+                    high = glm::max(high, pos);
+                }
+            }
         }
         placement(low, high, world);
-        s.next.reserve(stride);
-        s.next.clear();
+        auto& s = slots[index];
+        std::vector<Vertex> staging;
+        if (s.next.capacity() >= count) {
+            staging = std::move(s.next);
+            staging.clear();
+        } else {
+            if (!stagingPool.empty()) {
+                std::size_t pick = stagingPool.size() - 1;
+                for (std::size_t i = 0; i < stagingPool.size(); ++i)
+                    if (stagingPool[i].capacity() >= count) {
+                        pick = i;
+                        break;
+                    }
+                staging = std::move(stagingPool[pick]);
+                if (pick + 1 < stagingPool.size())
+                    stagingPool[pick] = std::move(stagingPool.back());
+                stagingPool.pop_back();
+                staging.clear();
+            }
+            try {
+                staging.reserve(count);
+            } catch (...) {
+                releaseStaging(staging);
+                throw;
+            }
+        }
+        if (ix.empty())
+            staging.insert(staging.end(), v.begin(), v.end());
+        else
+            for (const auto vertexIndex : ix)
+                staging.push_back(v[vertexIndex]);
+        if (s.next.capacity())
+            releaseStaging(s.next);
+        s.next = std::move(staging);
         s.low = low;
         s.high = high;
-        for (std::size_t i = 0; i < count; ++i)
-            s.next.push_back(at(i));
-        // Padding duplicates a vertex in the new bounds. No triangle from a
-        // previously longer mesh is left behind when the slot is recycled.
-        s.next.resize(stride, s.next.front());
         s.uploaded = 0;
         s.request = 0;
-        mark(s);
+        mark(index);
     }
 
     std::pair<std::size_t, std::uint64_t> mapBytes(const Maps& maps) const {
@@ -298,7 +410,14 @@ class MeshStream {
         auto& s = slots[edit.index];
         if (edit.count) {
             const unsigned start = firstVertex + stride * edit.page + s.uploaded;
-            std::copy_n(s.next.data() + s.uploaded, edit.count, scene.vertices.data() + start);
+            const auto actual = static_cast<unsigned>(s.next.size());
+            const unsigned copyCount = s.uploaded < actual ? (std::min)(edit.count, actual - s.uploaded) : 0u;
+            if (copyCount)
+                std::copy_n(s.next.data() + s.uploaded, copyCount, scene.vertices.data() + start);
+            // Padding duplicates a vertex in the new bounds. No triangle from a
+            // previously longer mesh is left behind when the slot is recycled.
+            if (copyCount < edit.count)
+                std::fill_n(scene.vertices.data() + start + copyCount, edit.count - copyCount, s.next.front());
             s.uploaded += edit.count;
             lastRevision = ++scene.deform.revision;
             (void)scene.deform.record(start, edit.count);
@@ -326,6 +445,7 @@ class MeshStream {
             s.residentCharge = s.nextCharge;
             s.maps = std::move(*s.replacement);
             s.replacement.reset();
+            setMapped(edit.index, s.residentBytes != 0);
         }
         m.normal = flat;
         m.normalScale = s.maps.normal ? s.normalScale : 0.f;
@@ -333,7 +453,7 @@ class MeshStream {
             auto& d = scene.draws[firstDraw + s.page];
             d.minimum = s.low;
             d.maximum = s.high;
-            s.next.clear();
+            releaseStaging(s.next);
             s.uploaded = 0;
         }
         auto& n = scene.nodes[firstNode + s.page];
@@ -341,36 +461,61 @@ class MeshStream {
         n.local = n.world = s.world;
         stamps[s.page] = issue();
         s.ready = true;
-        s.dirty = false;
-        --pendingSlots;
+        unmark(edit.index);
     }
 
     // The existing device contract takes the complete map set in one call.
     // Resolve each final physical page before editing any visible CPU state.
     template <class Device, class Map>
     void submit(Device& device, void (Device::*set)(std::span<const Map>), std::span<const Edit> edits) {
-        std::vector<Map> bindings;
-        bindings.reserve((std::min)(std::size_t(live()) * 3, std::size_t(1536)));
-        for (unsigned i = 0; i < slots.size(); ++i) {
-            const auto& s = slots[i];
-            unsigned page = s.page;
-            const Maps* maps = &s.maps;
-            for (const auto& e : edits)
-                if (e.index == i && e.publish) {
-                    page = e.page;
+        std::array<const Edit*, maxEdits> published{};
+        unsigned publishedCount = 0;
+        for (const auto& e : edits) {
+            if (!e.publish || !testBit(mappedBits, e.index))
+                continue;
+            unsigned pos = publishedCount++;
+            while (pos && published[pos - 1]->index > e.index) {
+                published[pos] = published[pos - 1];
+                --pos;
+            }
+            published[pos] = &e;
+        }
+        const auto fill = [&](auto&& push) {
+            unsigned ep = 0;
+            (void)visitBitsRange(mappedBits, 0, limits.capacity, [&](unsigned i) {
+                const auto& s = slots[i];
+                unsigned page = s.page;
+                const Maps* maps = &s.maps;
+                if (ep < publishedCount && published[ep]->index == i) {
+                    page = published[ep]->page;
                     if (s.replacement)
                         maps = &*s.replacement;
-                    break;
+                    ++ep;
                 }
-            const auto append = [&](const std::optional<Texture>& t, unsigned channel) {
-                if (t)
-                    bindings.push_back(
-                        {firstMaterial + page, static_cast<decltype(Map::channel)>(channel), &*t});
-            };
-            append(maps->albedo, 0);
-            append(maps->normal, 1);
-            append(maps->orm, 2);
+                const auto append = [&](const std::optional<Texture>& t, unsigned channel) {
+                    if (t)
+                        push(Map{firstMaterial + page, static_cast<decltype(Map::channel)>(channel), &*t});
+                };
+                append(maps->albedo, 0);
+                append(maps->normal, 1);
+                append(maps->orm, 2);
+                return true;
+            });
+        };
+        constexpr std::size_t inlineBindings = 64;
+        const std::size_t maxBindings = (std::min)(std::size_t(mappedSlots) * 3, std::size_t(1536));
+        if constexpr (std::is_default_constructible_v<Map> && std::is_copy_assignable_v<Map>) {
+            if (maxBindings <= inlineBindings) {
+                std::array<Map, inlineBindings> bindings{};
+                std::size_t count = 0;
+                fill([&](Map map) { bindings[count++] = map; });
+                (device.*set)(std::span<const Map>(bindings.data(), count));
+                return;
+            }
         }
+        std::vector<Map> bindings;
+        bindings.reserve(maxBindings);
+        fill([&](Map map) { bindings.push_back(map); });
         (device.*set)(std::span<const Map>(bindings));
     }
 
@@ -391,45 +536,46 @@ class MeshStream {
             stats.required = active;
             return stats;
         }
-        for (unsigned scanned = 0; scanned < slots.size() && count < maxEdits && count < pendingSlots;
-             ++scanned) {
-            const unsigned i = (cursor + scanned) % limits.capacity;
-            auto& s = slots[i];
-            if (!s.dirty)
-                continue;
-            const unsigned dest = !s.next.empty() && s.ready ? page : s.page;
-            pageCheck(s.page);
-            pageCheck(dest);
-            const auto remaining = budget - (rebind ? active : 0);
-            const auto limit = remaining >= tail ? tail : (std::min)(remaining, threshold - 1);
-            const auto needed = s.next.size() - s.uploaded;
-            const auto written = (std::min)(needed, (limit - bytes) / triangleBytes * 3);
-            bool publish = written == needed;
-            const auto payload = bytes + written * sizeof(Vertex);
-            const bool change = rebind || s.replacement.has_value() || (dest != s.page && s.residentBytes);
-            const auto after = s.replacement ? active - s.residentBytes + s.nextBytes : active;
-            if (publish && change && after > budget - charge(payload)) {
-                // All geometry may be on the hidden page already. Retry the
-                // indivisible map transaction by itself on the next frame.
-                publish = false;
-                stats.required = after;
-            } else if (publish) {
-                active = after;
-                rebind = change;
-            } else {
-                stats.required = triangleBytes;
-            }
-            if (publish || written) {
-                edits[count++] = {i, dest, static_cast<unsigned>(written), publish};
-                bytes = payload;
-            }
-            if (!publish) {
-                next = i;
-                break;
-            }
-            if (dest != s.page)
-                page = s.page;
-            next = (i + 1) % limits.capacity;
+        if (pendingSlots) {
+            const auto visit = [&](unsigned i) {
+                auto& s = slots[i];
+                const unsigned dest = !s.next.empty() && s.ready ? page : s.page;
+                pageCheck(s.page);
+                pageCheck(dest);
+                const auto remaining = budget - (rebind ? active : 0);
+                const auto limit = remaining >= tail ? tail : (std::min)(remaining, threshold - 1);
+                const auto needed = s.next.empty() ? std::size_t{0} : std::size_t(stride - s.uploaded);
+                const auto written = (std::min)(needed, (limit - bytes) / triangleBytes * 3);
+                bool publish = written == needed;
+                const auto payload = bytes + written * sizeof(Vertex);
+                const bool change = rebind || s.replacement.has_value() || (dest != s.page && s.residentBytes);
+                const auto after = s.replacement ? active - s.residentBytes + s.nextBytes : active;
+                if (publish && change && after > budget - charge(payload)) {
+                    // All geometry may be on the hidden page already. Retry the
+                    // indivisible map transaction by itself on the next frame.
+                    publish = false;
+                    stats.required = after;
+                } else if (publish) {
+                    active = after;
+                    rebind = change;
+                } else {
+                    stats.required = triangleBytes;
+                }
+                if (publish || written) {
+                    edits[count++] = {i, dest, static_cast<unsigned>(written), publish};
+                    bytes = payload;
+                }
+                if (!publish) {
+                    next = i;
+                    return false;
+                }
+                if (dest != s.page)
+                    page = s.page;
+                next = (i + 1) % limits.capacity;
+                return count < maxEdits && count < pendingSlots;
+            };
+            if (visitBitsRange(dirtyBits, cursor, limits.capacity, visit))
+                (void)visitBitsRange(dirtyBits, 0, cursor, visit);
         }
         mesh_detail::check(scene.deform.revision <= UINT64_MAX - count, "Deformation revision exhausted");
         // The only fallible publication is done first. A rejection leaves the
@@ -480,6 +626,10 @@ class MeshStream {
         // Reserve all fallible storage first. Index, draw and material IDs
         // will remain constant from here until scene destruction.
         slots.resize(limits.capacity);
+        const auto words = (limits.capacity + 63u) / 64u;
+        dirtyBits.resize(words);
+        mappedBits.resize(words);
+        stagingPool.reserve(maxEdits);
         stamps.resize(pages);
         available.reserve(limits.capacity);
         for (unsigned i = 0; i < limits.capacity; ++i) {
@@ -553,7 +703,7 @@ class MeshStream {
         id.index = available.back();
         auto& s = slots[id.index];
         pageCheck(s.page);
-        stage(s, mesh, world);
+        stage(id.index, mesh, world);
         s.material = std::move(copy);
         s.world = world;
         s.token = id.token = issue();
@@ -563,7 +713,7 @@ class MeshStream {
 
     void replace(Handle id, const Geometry& mesh) {
         auto& s = resolve(id);
-        stage(s, mesh, s.world);
+        stage(id.index, mesh, s.world);
     }
 
     // Issue on the render thread before dispatching an independent decode.
@@ -584,7 +734,7 @@ class MeshStream {
         auto& s = resolve(id);
         validate(look);
         s.material = Material(look);
-        mark(s);
+        mark(id.index);
     }
 
     // Replace all three channels. An omitted channel reverts to its initial
@@ -604,10 +754,9 @@ class MeshStream {
             s.nextCharge = 0;
             s.replacement.reset();
             s.nextBytes = 0;
-            if (s.dirty && s.next.empty() && !s.material) {
-                s.dirty = false;
-                --pendingSlots;
-            }
+            setMapped(id.index, false);
+            if (s.next.empty() && !s.material)
+                unmark(id.index);
             return;
         }
         s.replacement = Maps(replacement);
@@ -615,7 +764,8 @@ class MeshStream {
         s.nextBytes = bytes;
         reservedCharge = otherCharge + (std::max)(s.residentCharge, charge);
         s.nextCharge = charge;
-        mark(s);
+        setMapped(id.index, true);
+        mark(id.index);
     }
 
     // Recover from a device rejecting a format or dimension. Drop every
@@ -623,17 +773,19 @@ class MeshStream {
     template <class Device> void clearMaps(Device& device) {
         topology();
         device.setMaterialMaps({});
-        for (auto& s : slots) {
-            if (s.dirty && s.next.empty() && !s.material) {
-                s.dirty = false;
-                --pendingSlots;
-            }
+        (void)visitBitsRange(mappedBits, 0, limits.capacity, [&](unsigned i) {
+            auto& s = slots[i];
+            if (s.next.empty() && !s.material)
+                unmark(i);
             s.maps = {};
             s.replacement.reset();
             s.residentBytes = s.nextBytes = 0;
             s.residentCharge = s.nextCharge = 0;
             scene.materials[firstMaterial + s.page].normalScale = 0;
-        }
+            return true;
+        });
+        std::fill(mappedBits.begin(), mappedBits.end(), std::uint64_t{0});
+        mappedSlots = 0;
         reserved = resident = 0;
         reservedCharge = 0;
         restoreMaps = false;
@@ -659,19 +811,16 @@ class MeshStream {
         auto& s = resolve(id);
         if (s.ready)
             hide(s.page);
-        if (s.dirty)
-            --pendingSlots;
+        unmark(id.index);
+        setMapped(id.index, false);
         restoreMaps = restoreMaps || s.residentBytes != 0;
         resident -= s.residentBytes;
         reservedCharge -= (std::max)(s.residentCharge, s.nextCharge);
         reserved -= (std::max)(s.residentBytes, s.nextBytes);
-        // Reuse the CPU staging allocation, bounded by one page per handle.
-        auto storage = std::move(s.next);
-        storage.clear();
+        releaseStaging(s.next);
         const auto page = s.page;
         s = Slot{};
         s.page = page;
-        s.next = std::move(storage);
         available.push_back(id.index);
     }
 

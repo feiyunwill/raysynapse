@@ -466,6 +466,122 @@ void gameplay() {
     require(!picker.raycast(ray, 1) && prepare(1).opaque.empty(), "Picker and culling after relocation");
 }
 
+// Verify multi-word bitset traversal (dirty/mapped across 64-slot boundaries),
+// inline vs heap map submission, and unpadded staging across partial uploads.
+void sparseAndStaging() {
+    Scene scene;
+    constexpr unsigned capacity = 195, maxTriangles = 6;
+    MeshStream stream(scene, {capacity, maxTriangles, 4096});
+    Sink sink;
+    const auto mesh1 = face();
+    std::vector<MeshStream::Handle> ids;
+    ids.reserve(capacity);
+    for (unsigned i = 0; i < capacity; ++i)
+        ids.push_back(stream.add(mesh1));
+    while (stream.pending())
+        stream.flush(8 * maxTriangles * triangle, sink);
+    require(stream.live() == capacity && !stream.pending(), "Initial multi-word fill");
+
+    // Advance cursor to 65, then dirty sparse slots wrapping around word boundaries.
+    stream.replace(ids[64], face(2));
+    require(stream.flush(maxTriangles * triangle, sink).published == 1, "Advance cursor past word 0");
+    stream.replace(ids[0], face(10));
+    stream.replace(ids[63], face(11));
+    stream.replace(ids[64], face(12));
+    stream.replace(ids[194], face(13));
+    const auto firstHalf = stream.flush(2 * maxTriangles * triangle, sink);
+    require(firstHalf.published == 2 && firstHalf.pending == 2 &&
+                scene.draws[stream.draw(ids[194])].minimum.x == 12.f &&
+                scene.draws[stream.draw(ids[0])].minimum.x == 9.f &&
+                scene.draws[stream.draw(ids[63])].minimum.x == -1.f &&
+                scene.draws[stream.draw(ids[64])].minimum.x == 1.f,
+            "Cyclic wrap-around across 64-slot bitset words");
+    const auto secondHalf = stream.flush(2 * maxTriangles * triangle, sink);
+    require(secondHalf.published == 2 && !secondHalf.pending &&
+                scene.draws[stream.draw(ids[63])].minimum.x == 10.f &&
+                scene.draws[stream.draw(ids[64])].minimum.x == 11.f,
+            "Remaining sparse slots publish in order");
+
+    // Sparse mapped slots: ascending order, page swap + clear + update in one flush.
+    stream.maps(ids[194], {.albedo = tex(194)});
+    stream.maps(ids[0], {.albedo = tex(1)});
+    stream.maps(ids[64], {.albedo = tex(64)});
+    stream.maps(ids[127], {.albedo = tex(127)});
+    require(stream.flush(4096, sink).published == 4 && sink.bound.size() == 4 && sink.bound[0].value == 1 &&
+                sink.bound[1].value == 64 && sink.bound[2].value == 127 && sink.bound[3].value == 194,
+            "Sparse mapped bindings stay ordered");
+    const auto mat64Before = scene.draws[stream.draw(ids[64])].material;
+    stream.maps(ids[0], {});
+    stream.replace(ids[64], face(15));
+    stream.maps(ids[194], {.albedo = tex(200)});
+    require(stream.flush(maxTriangles * triangle + 4096, sink).published == 3 && sink.bound.size() == 3 &&
+                sink.bound[0].value == 64 && sink.bound[0].material != mat64Before &&
+                sink.bound[0].material == scene.draws[stream.draw(ids[64])].material &&
+                sink.bound[1].value == 127 && sink.bound[2].value == 200,
+            "Merged edits update swapped page, clear and replace maps atomically");
+    stream.remove(ids[127]);
+    require(stream.flush(4096, sink).bytes == 8 && sink.bound.size() == 2 && sink.bound[0].value == 64 &&
+                sink.bound[1].value == 200,
+            "Removing a sparse mapped slot updates mapped bitset");
+
+    // Exceed the inline binding buffer (> 64 maps) and verify clearMaps keeps geometry pending.
+    for (unsigned i = 1; i <= 25; ++i)
+        stream.maps(ids[i], {.albedo = tex(static_cast<std::uint8_t>(i)),
+                             .normal = tex(static_cast<std::uint8_t>(100 + i), Format::rgba8),
+                             .orm = tex(static_cast<std::uint8_t>(200 + i), Format::rgba8)});
+    while (stream.pending())
+        stream.flush(8 * maxTriangles * triangle + 4096, sink);
+    require(sink.bound.size() == 77 && sink.bound[0].value == 1 && sink.bound[1].value == 101 &&
+                sink.bound[2].value == 201 && sink.bound[75].value == 64 && sink.bound[76].value == 200,
+            "Vector fallback preserves ascending map binding order");
+    stream.maps(ids[1], {.albedo = tex(99)});
+    stream.replace(ids[65], face(20));
+    stream.clearMaps(sink);
+    require(sink.bound.empty() && stream.pending() == 1 &&
+                stream.flush(maxTriangles * triangle, sink).published == 1 && !stream.pending() &&
+                scene.draws[stream.draw(ids[65])].minimum.x == 19.f,
+            "clearMaps resets multi-word mapped state without dropping geometry");
+
+    // Partial upload straddling the actual-vertex / padding boundary, plus size superseding.
+    Geometry three = triangles(std::array{
+        glm::vec3(0, 0, 0), glm::vec3(1, 0, 0), glm::vec3(0, 1, 0), glm::vec3(2, 0, 0), glm::vec3(3, 0, 0),
+        glm::vec3(2, 1, 0), glm::vec3(4, 0, 0), glm::vec3(5, 0, 0), glm::vec3(4, 1, 0)});
+    stream.replace(ids[65], three);
+    require(!stream.flush(2 * triangle).published && !stream.flush(2 * triangle).published &&
+                stream.flush(2 * triangle).published == 1,
+            "Straddled partial copy and padding publish on final chunk");
+    const auto& d = scene.draws[stream.draw(ids[65])];
+    for (unsigned i = 0; i < 9; ++i)
+        require(scene.vertices[scene.indices[d.firstIndex + i]].position == three.vertices[i].position,
+                "Copied vertices across partial chunks");
+    for (unsigned i = 9; i < d.indexCount; ++i)
+        require(scene.vertices[scene.indices[d.firstIndex + i]].position == three.vertices[0].position,
+                "Padded tail vertices match first vertex");
+
+    // Supersede small -> larger and larger -> smaller in-flight staging buffers.
+    Geometry six = triangles(std::array{
+        glm::vec3(0, 0, 0), glm::vec3(1, 0, 0), glm::vec3(0, 1, 0), glm::vec3(1, 0, 0), glm::vec3(2, 0, 0),
+        glm::vec3(1, 1, 0), glm::vec3(2, 0, 0), glm::vec3(3, 0, 0), glm::vec3(2, 1, 0), glm::vec3(3, 0, 0),
+        glm::vec3(4, 0, 0), glm::vec3(3, 1, 0), glm::vec3(4, 0, 0), glm::vec3(5, 0, 0), glm::vec3(4, 1, 0),
+        glm::vec3(5, 0, 0), glm::vec3(6, 0, 0), glm::vec3(5, 1, 0)});
+    stream.replace(ids[65], face(3));
+    (void)stream.flush(triangle);
+    stream.replace(ids[65], six);
+    require(stream.flush(maxTriangles * triangle).published == 1, "Grow superseded staging buffer");
+    const auto& dLarge = scene.draws[stream.draw(ids[65])];
+    for (unsigned i = 0; i < 18; ++i)
+        require(scene.vertices[scene.indices[dLarge.firstIndex + i]].position == six.vertices[i].position,
+                "Grown superseded mesh matches");
+    stream.replace(ids[65], six);
+    (void)stream.flush(triangle);
+    stream.replace(ids[65], face(7));
+    require(stream.flush(maxTriangles * triangle).published == 1, "Reuse larger staging buffer for smaller mesh");
+    const auto& dSmall = scene.draws[stream.draw(ids[65])];
+    for (unsigned i = 3; i < dSmall.indexCount; ++i)
+        require(scene.vertices[scene.indices[dSmall.firstIndex + i]].position == glm::vec3(6, -1, 0),
+                "Shrunk superseded mesh pads cleanly");
+}
+
 // Thirty simulated minutes of updates at 60 ticks/second. No GPU or timing
 // claims. Every edit replaces one page while another version stays visible.
 void churn() {
@@ -511,6 +627,7 @@ int main() try {
     validation();
     animatedPrefix();
     gameplay();
+    sparseAndStaging();
     churn();
     std::cout << "Live mesh stream: budgets, pages, maps, policy and 108000 simulated ticks passed\n";
     return 0;
