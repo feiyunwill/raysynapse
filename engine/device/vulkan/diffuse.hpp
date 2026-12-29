@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "graphics.hpp"
+
+namespace engine::gpu::vk {
+// A frame packet places the grid header after the local lights on the CPU.
+// On the GPU it follows persistent probe and triangle fields instead.
+struct DiffuseWork {
+    unsigned offset{}, cells{}, rounds{}, grid{}, scratch{}, destination{};
+    bool wide{}, reuse{}, lampMoved{};
+    std::span<const uint32_t> triangles;
+
+    DiffuseWork() = default;
+    template <class Packet>
+    explicit DiffuseWork(const Packet& frame)
+        : offset(frame.diffuseOffset), cells(frame.diffuseCells), rounds(frame.diffuseField),
+          grid(frame.diffuseBegin()), scratch(frame.pointsBegin()), destination(frame.diffuseDestination),
+          wide(frame.diffuseWide), reuse(frame.diffuseReuse), lampMoved(frame.lampMoved),
+          triangles(frame.diffuseUpload) {}
+};
+
+class DiffusePass {
+  public:
+    DiffusePass(Context&, const Config&, const Buffer& constants);
+    // Raster and shadow profile changes keep the same scene and shared CPU cache.
+    void retain(const DiffusePass& previous) noexcept { live = previous.live; }
+    const Buffer& prepare(Context&, const DiffuseWork&, std::span<const uint32_t> words,
+                          VkDeviceSize required, VkDescriptorSet scene);
+    void encode(VkCommandBuffer, const DiffuseWork&) const;
+    void submitted() noexcept { live.swap(next); }
+
+  private:
+    enum Kernel { seed, step, back, smooth, wide, field, snapshot, count };
+    SetLayout bindings;
+    Layout layout;
+    std::array<Program, count> kernels;
+    Buffer upload;
+    std::shared_ptr<Buffer> live, next;
+    std::array<VkBufferCopy, 3> copies{};
+    unsigned regions = 0;
+    Pool pool;
+    VkDescriptorSet set{};
+};
+} // namespace engine::gpu::vk

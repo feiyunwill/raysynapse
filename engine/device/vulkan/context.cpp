@@ -209,6 +209,7 @@ void Context::createDevice(const Config& config) {
     vkGetPhysicalDeviceFeatures(physical, &supported);
     features.independentBlend = supported.independentBlend;
     features.sampleRateShading = supported.sampleRateShading;
+    features.fragmentStoresAndAtomics = supported.fragmentStoresAndAtomics;
     features.drawIndirectFirstInstance = supported.drawIndirectFirstInstance;
     features.textureCompressionBC = supported.textureCompressionBC;
     features.textureCompressionASTC_LDR = supported.textureCompressionASTC_LDR;

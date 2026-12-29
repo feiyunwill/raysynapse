@@ -1,6 +1,6 @@
 # A native Vulkan frame
 
-This experimental [host](main.cpp) draws [Pocket Cosmos](../model-viewer/orrery.hpp) with the camera from the [first-frame check](../first-frame/planet.cpp). Look for a blue globe in a brass ring on a stand. The camera stays fixed and the program exits after 120 draws. It has no game controls.
+This experimental [host](main.cpp) draws [Pocket Cosmos](../model-viewer/orrery.hpp). Look for a blue globe in a brass ring on a stand. The default forward check uses the fixed camera from the [first-frame check](../first-frame/planet.cpp) and exits after 120 draws. Enable the [photometric viewer](#photometric-viewer) for orbit, free flight and shadows.
 
 ## Desktop
 
@@ -19,6 +19,7 @@ To test shader loading and drawing on a desktop GPU without a display server or 
 ```sh
 cmake -S examples/vulkan -B out/vk-host -G Ninja -DCMAKE_BUILD_TYPE=Release -DVULKAN_OFFSCREEN=ON
 cmake --build out/vk-host --target vulkan-frame
+mkdir -p out/vk-proof
 out/vk-host/vulkan-frame 3 out/vk-proof/orrery.png
 ```
 
@@ -29,6 +30,36 @@ out/vk-host/vulkan-frame --software 1 out/vk-proof/orrery-cpu.png
 ```
 
 On Mesa 22.2.5 llvmpipe the renderer logs a warning and disables anisotropic filtering. This driver can fill transparent holes when gathering texture samples. The workaround requires Vulkan 1.2 or newer headers to read the driver version. Expect some differences in texture filtering and shadow edges compared with a GPU.
+
+## Photometric viewer
+
+The [optional viewer](physical.hpp) uses the [model viewer's camera, lights and shadow fit](../model-viewer/scene_view.hpp) with the stock raster `gpu::Pipeline`. It opens an interactive SDL window. Supply a draw count for a finite window check.
+
+```sh
+cmake -S examples/vulkan -B out/vk-view -G Ninja -DCMAKE_BUILD_TYPE=Release -DVULKAN_PHYSICAL=ON
+cmake --build out/vk-view --target vulkan-frame
+out/vk-view/vulkan-frame
+```
+
+| Action | Mouse and keyboard | Touch |
+|---|---|---|
+| Orbit or look around in flight | Drag with the left button | Drag from the centre |
+| Toggle free flight | Backtick | Tap the upper left corner |
+| Zoom | Mouse wheel | Drag vertically from the right edge |
+| Fly | WASD, Q down, E up, left Shift faster, left Ctrl slower | Drag up or down from the right edge and hold |
+| Move the light | Drag with the right button | — |
+| Reset the view or quit | R or Escape | — |
+
+Press **1** to request low quality or **2** for standard. Both render one sample per pixel at the drawable size. Low uses a 256-pixel shadow map and caps the host at 30 frames per second. Standard uses 512 pixels and a cap of 60. These caps are provisional. A profile change can pause while the renderer replaces images. Check the log for the active shadow size.
+
+For reproducible stills, build without SDL and select the profile at startup. The offscreen path runs without pacing. On a CPU-only installation, put `--software` before `--low` or the draw count.
+
+```sh
+cmake -S examples/vulkan -B out/vk-photo -G Ninja -DCMAKE_BUILD_TYPE=Release -DVULKAN_PHYSICAL=ON -DVULKAN_OFFSCREEN=ON
+cmake --build out/vk-photo --target vulkan-frame
+out/vk-photo/vulkan-frame 1 out/vk-photo/standard.png
+out/vk-photo/vulkan-frame --low 1 out/vk-photo/low.png
+```
 
 ## Android
 
@@ -59,10 +90,14 @@ adb logcat -d | grep 'Vulkan adapter\|Vulkan frame failed'
 
 CMake builds `libmain.so` and stages `forward-vs.spv` and `forward-ps.spv` under `assets/shaders` in the APK. At startup [SDL reads the assets](https://wiki.libsdl.org/SDL3/SDL_IOFromFile) and refreshes the regular files in the app's private `files/vulkan-frame` directory. No model download or shared storage is needed.
 
+For the interactive version, add `-Pphysical=true` to **both** Gradle commands. Check the APK with `unzip -l app/build/outputs/apk/debug/app-debug.apk | grep 'assets/shaders/'`. Expect six SPIR-V files for the light, scene and resolve passes. CMake generates the app's shader list from the same filenames it copies into the APK.
+
+On API 30 and newer, the [host](thermal.hpp) checks the [Android thermal status](https://developer.android.com/ndk/reference/group/thermal) once per second while drawing. Moderate throttling or worse limits the interactive viewer to low. After 30 seconds reporting no throttling it restores the requested profile. If the manager is unavailable, the selected profile stays active. An unknown reading during a limit delays recovery. Verify transitions and sustained frame pacing on a phone before relying on these settings.
+
 ## Check the result
 
 The log names the actual adapter. The window build also names the SDL video driver. [SDL supplies the instance extensions](https://wiki.libsdl.org/SDL3/SDL_Vulkan_GetInstanceExtensions) and [creates the surface](https://wiki.libsdl.org/SDL3/SDL_Vulkan_CreateSurface). The renderer calls the supplied destroy function before the host closes the window. The host updates the pixel dimensions on resize and drops the device on a background event so it can recreate it on return.
 
-A PNG records the source image before presentation. Check the physical display separately, including resize, rotation and a trip to the home screen. Linux window systems, Android packaging, phone lifecycle and sustained performance still need real-device checks. This example exercises the [forward Device](../../engine/device/README.md).
+A PNG records the source image before presentation. Check the physical display separately, including resize, rotation and a trip to the home screen. Linux window systems, Android packaging, phone lifecycle and sustained performance still need real-device checks. See the [device guide](../../engine/device/README.md) for the experimental Vulkan limits.
 
 If SDL cannot create a surface, verify the video driver and Vulkan window support. A GPU must support a graphics and compute queue and the window must accept an RGBA8 or BGRA8 blit. For a missing shader, rebuild the target and check the matching files beside the executable or inside the APK. If the driver loses the surface outside the normal pause sequence, relaunch the check.

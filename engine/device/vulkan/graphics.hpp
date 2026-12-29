@@ -77,6 +77,8 @@ struct Graphics {
     bool depthOnly = false;
     bool countLayers = false;
     bool preserveAlpha = false;
+    bool markStencil = false;
+    bool bakedLight = false;
 };
 Program graphics(VkDevice device, const Graphics& g);
 Program computePipeline(VkDevice, VkPipelineLayout, VkShaderModule);
@@ -92,7 +94,7 @@ VkFormat depthFormat(const Context&);
 Pass colorPass(VkDevice device, VkFormat depth, VkImageLayout finalLayout, VkFormat first = output,
                bool dual = false, VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT, bool split = false,
                bool invalidate = false, bool readDepth = false, bool loadDepth = false);
-Pass overlayPass(VkDevice, VkFormat);
+Pass overlayPass(VkDevice, VkFormat, VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 Framebuffer framebuffer(VkDevice, VkRenderPass, VkExtent2D, std::span<const VkImageView>);
 void beginPass(VkCommandBuffer, VkRenderPass, VkFramebuffer, VkExtent2D, const glm::vec4& clear,
                bool dual = false, float clearDepth = 1);

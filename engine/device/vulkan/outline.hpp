@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "geometry.hpp"
+
+namespace engine::gpu::vk {
+// One set of scratch images serves all cameras. Their resolved history
+// provides distance to the visible surface at full display resolution.
+class OutlinePass {
+  public:
+    OutlinePass(Context&, const Config&, unsigned samples, const Geometry&, VkSampler, VkRenderPass overlay);
+    [[nodiscard]] std::uint64_t bytes() const noexcept;
+    void prepare(Context&, const detail::OutlineWork&, const detail::Constants&, const Geometry&,
+                 const Image& history, glm::uvec2 largest);
+    template <class Draw>
+    void encode(VkCommandBuffer cmd, const detail::OutlineWork& work, const Draw& emit) const {
+        const VkExtent2D extent{work.area.z, work.area.w};
+        begin(cmd, extent);
+        for (const auto& run : work.runs) {
+            vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, run.outline);
+            emit(std::span(work.draws).subspan(run.first, run.count), markLayout, marks, nullptr);
+        }
+        vkCmdEndRenderPass(cmd);
+        find.encode(cmd, shapes, images.shapeFrame, extent);
+        spread.encode(cmd, distances, images.distanceFrame, extent);
+    }
+    // Inside the display-only overlay pass, before debug shapes and the HUD.
+    void draw(VkCommandBuffer, glm::uvec4 area, VkExtent2D outputExtent) const;
+
+  private:
+    struct Screen {
+        SetLayout bindings;
+        Layout layout;
+        Program pipeline;
+        VkDescriptorSet set{};
+        void draw(VkCommandBuffer) const;
+        void encode(VkCommandBuffer, VkRenderPass, VkFramebuffer, VkExtent2D) const;
+    };
+    void begin(VkCommandBuffer, VkExtent2D) const;
+    void reserve(Context&, glm::uvec2);
+    VkSampleCountFlagBits samples;
+    VkFormat format;
+    Pass marking, shapes, distances;
+    Buffer page, frame;
+    SetLayout markBindings;
+    Layout markLayout;
+    std::array<Program, 2> marks;
+    VkDescriptorSet markSet{};
+    Screen find, spread, show;
+    struct Images {
+        Image marked, found, nearest;
+        View depth, stencil;
+        Framebuffer markFrame, shapeFrame, distanceFrame;
+    } images;
+    Pool pool;
+};
+} // namespace engine::gpu::vk

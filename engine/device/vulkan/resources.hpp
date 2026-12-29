@@ -16,19 +16,23 @@ struct Charge {
     size_t index{};
     VkDeviceSize bytes{};
     Charge() = default;
-    Charge(const Charge&)=delete;
-    Charge& operator=(const Charge&)=delete;
-    ~Charge() { if (book) book->remove(index, bytes); }
+    Charge(const Charge&) = delete;
+    Charge& operator=(const Charge&) = delete;
+    ~Charge() {
+        if (book)
+            book->remove(index, bytes);
+    }
     void add(Context& context, VkDeviceSize size, render::MemoryKind kind, const char* name) {
-        if (!context.memory) return;
+        if (!context.memory)
+            return;
         index = context.memory->add(name, kind, size);
         bytes = size;
         book = &*context.memory;
     }
     void swap(Charge& other) noexcept {
-        std::swap(book,other.book);
-        std::swap(index,other.index);
-        std::swap(bytes,other.bytes);
+        std::swap(book, other.book);
+        std::swap(index, other.index);
+        std::swap(bytes, other.bytes);
     }
 };
 struct Buffer {
@@ -90,13 +94,23 @@ struct Image {
 // but never overlap. The input and transfer buffers are released before return.
 struct TextureSet {
     TextureStats stats;
-    std::vector<Image> images;
+    // Edits can retain an immutable image without reading its source again.
+    struct Resident {
+        std::shared_ptr<const Image> texture;
+        uint64_t sourceBytes{}, gpuBytes{};
+        bool transcoded{};
+        VkImageView view() const { return texture->view; }
+    };
+    std::vector<Resident> images;
     std::vector<render::Format> formats;
 
     TextureSet() = default;
     TextureSet(Context&, const render::Scene&, const Config&);
     TextureSet(Context&, std::span<const render::Texture>, const Config&);
     TextureSet(Context&, std::span<const render::Texture* const>, const Config&);
+    // A replacement is ready for binding before the current set is retired.
+    TextureSet edit(Context&, const render::Scene&, const Config&, std::span<const unsigned> changed,
+                    uint64_t& uploaded) const;
 
   private:
     void upload(Context&, std::span<const render::Texture* const>, const Config&);

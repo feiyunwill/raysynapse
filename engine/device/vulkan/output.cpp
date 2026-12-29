@@ -150,7 +150,8 @@ struct OutputPass::State {
     };
     std::array<std::unique_ptr<Camera>, slots> views;
 
-    State(Context& ctx, const Config& config, const Quality& quality, VkDescriptorSetLayout inputs)
+    State(Context& ctx, const Config& config, const Quality& quality, VkDescriptorSetLayout inputs,
+          bool temporal)
         : context(ctx) {
         const auto d = ctx.device;
         const auto load = [&](std::string name) {
@@ -177,7 +178,8 @@ struct OutputPass::State {
             meter = computePipeline(d, computeLayout, load("output-meter"));
             adapt = computePipeline(d, computeLayout, load("output-adapt"));
         }
-        const std::string prefix = quality.atmosphere ? "atmosphere-linear-" : "physical-linear-";
+        const std::string prefix = std::string(quality.atmosphere ? "atmosphere-" : "physical-") +
+                                   (temporal ? "temporal-linear-" : "linear-");
         resolve =
             graphics(d, {.pass = linear,
                          .layout = linearLayout,
@@ -219,8 +221,8 @@ struct OutputPass::State {
 };
 
 OutputPass::OutputPass(Context& ctx, const Config& config, const Quality& quality,
-                       VkDescriptorSetLayout inputs)
-    : state(std::make_unique<State>(ctx, config, quality, inputs)) {}
+                       VkDescriptorSetLayout inputs, bool temporal)
+    : state(std::make_unique<State>(ctx, config, quality, inputs, temporal)) {}
 
 OutputPass::~OutputPass() = default;
 

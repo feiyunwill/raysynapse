@@ -6,7 +6,8 @@ import {existsSync, mkdirSync, realpathSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 import {parseArgs} from 'node:util';
 
-const profiles = ['compare', 'pipeline', 'state', 'pages', 'sky', 'output', 'deformation', 'occlusion'];
+const profiles = ['compare', 'pipeline', 'state', 'pages', 'sky', 'output', 'deformation', 'occlusion',
+  'streaming', 'temporal', 'debug', 'outline', 'baked', 'diffuse'];
 const usage = `node tests/vulkan-run.mjs <vulkan-device-dir> <new-output-dir> [--d3d12 <device-dir>]
   [--only <profile>] [--window] [--json]
 Profiles include ${profiles.join(', ')}.

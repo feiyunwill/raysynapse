@@ -6,6 +6,8 @@
 #include "../../render/atmosphere.hpp"
 #include "../../materials/environment.hpp"
 #include "../lost-device.hpp"
+#include "../diffuse-cache.hpp"
+#include "../fog.hpp"
 #include <cstdio>
 
 namespace engine::gpu {
@@ -32,14 +34,10 @@ void checkVulkan(const render::Scene& scene, const Quality& q) {
         unavailable("ray shadows");
     if (q.fogTile || q.volumes)
         unavailable("volumetric fog or volumes");
-    if (q.outlineSamples || q.debugDraw)
-        unavailable("extended finish passes");
     if (q.screenReflections || q.indirectSurfaces || !q.reflectionPlanes.empty())
         unavailable("screen reflections or indirect surfaces");
-    if (q.diffuseGrid || q.bakedLight)
-        unavailable("diffuse grid or baked light");
-    if (q.temporalScale != TemporalScale::off || q.upscale)
-        unavailable("detail reconstruction or upscaling");
+    if (q.upscale)
+        unavailable("vendor upscaling");
     if (q.resolve || q.field.enabled())
         unavailable("custom resolve or fields");
     if (!scene.thin.empty())
@@ -50,7 +48,7 @@ void checkVulkan(const render::Scene& scene, const Quality& q) {
 #endif
     render::checkPoser(scene, q.skinning);
     detail::checkShaders(scene, 0);
-    detail::checkBaked(scene, false);
+    detail::checkBaked(scene, q.bakedLight);
 }
 
 std::vector<uint8_t> hudModes(const vk::TextureSet& textures) {
@@ -98,7 +96,14 @@ struct Pipeline::Impl {
         vkGetPhysicalDeviceProperties2(context.physical, &props);
         limits = {max.maxMemoryAllocationSize, context.properties.limits.maxStorageBufferRange,
                   context.properties.limits.maxImageDimension2D};
-        replace({});
+        geometry = std::make_unique<vk::Geometry>(context, scene, config, quality.bakedLight);
+        if (quality.skinning || quality.computeBend)
+            geometry->deformation =
+                std::make_unique<vk::Deform>(context, config, quality, scene, geometry->skin);
+        modes = hudModes(geometry->textures);
+        if (quality.shadowPages)
+            pages = std::make_unique<vk::Pages>(context, config, quality, *geometry);
+        passes = std::make_unique<vk::TransportPasses>(context, config, quality, *geometry, pages.get());
     }
 
     ~Impl() {
@@ -111,31 +116,6 @@ struct Pipeline::Impl {
     void require() const {
         if (loss)
             throw DeviceLost(*loss);
-    }
-    SceneStorage replace(std::span<const RenderTarget> targets) {
-        require();
-        context.wait();
-        const auto old = geometry ? geometry->vertices.size + geometry->indices.size : 0;
-        auto next = std::make_unique<vk::Geometry>(context, scene, config);
-        if (quality.skinning || quality.computeBend)
-            next->deformation = std::make_unique<vk::Deform>(context, config, quality, scene, next->skin);
-        auto nextModes = hudModes(next->textures);
-        std::unique_ptr<vk::Pages> pool;
-        if (quality.shadowPages)
-            pool = std::make_unique<vk::Pages>(context, config, quality, *next);
-        auto programs = std::make_unique<vk::TransportPasses>(context, config, quality, *next, pool.get());
-        if (!targets.empty())
-            programs->setTargets(targets, *next);
-        const auto bytes = next->vertices.size + next->indices.size;
-        passes = std::move(programs);
-        pages = std::move(pool);
-        geometry = std::move(next);
-        modes = std::move(nextModes);
-        drawn = false;
-        return {.uploaded = bytes + geometry->textures.stats.gpuBytes,
-                .reserved = bytes,
-                .skinning = geometry->deformation ? geometry->deformation->skinBytes() : 0,
-                .grew = bytes > old};
     }
 };
 
@@ -153,6 +133,15 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
     outputPass = quality.outputPass;
     bloomPyramid = quality.bloomPyramid;
     focusReserved = quality.focusBlur;
+    outlineSamples = quality.outlineSamples;
+    if (quality.diffuseGrid) {
+        const auto scratch = std::max(detail::pointLayout(width, height).bytes(),
+                                      detail::probeSnapshotBytes(fieldCount * fieldLevels));
+        if (diffuseEnd(quality.diffuseDraws) + scratch > std::min(limits().buffer, limits().storage))
+            quality.diffuseDraws = std::min(quality.diffuseDraws, Quality{}.diffuseDraws);
+        if (quality.environment)
+            distantLight = detail::environmentLobes(*quality.environment);
+    }
     initShadows(scene, quality);
     geometryAsked = quality.virtualGeometry != 0;
     if (geometryAsked)
@@ -238,22 +227,30 @@ bool Pipeline::switchRaster() {
     impl_->context.wait();
     auto next = std::make_unique<vk::TransportPasses>(impl_->context, impl_->config, q, *impl_->geometry,
                                                       impl_->pages.get());
+    next->configureViews(activeViews);
     if (!targets.empty())
         next->setTargets(targets, *impl_->geometry);
+    next->retainLights(*impl_->passes);
     impl_->passes = std::move(next);
     impl_->quality = std::move(q);
     impl_->drawn = false;
     return true;
 }
-SceneStorage Pipeline::store(const render::SceneEdit&) {
+SceneStorage Pipeline::store(const render::SceneEdit& edit) {
     if (!editable())
         throw std::logic_error("Scene edits need raster rendering without compute bends or map replacement");
+    impl_->require();
     checkVulkan(impl_->scene, impl_->quality);
-    const auto storage = impl_->replace(targets);
-    if (shadowSet)
-        shadowSet->reset();
-    reset();
-    return storage;
+    impl_->context.wait();
+    vk::SceneUpdate update(impl_->context, *impl_->geometry, impl_->scene, edit, impl_->quality,
+                           impl_->config);
+    auto modes = hudModes(update.next->textures);
+    impl_->passes->edit(*update.next, [&] { update.commit(); });
+    if (impl_->pages)
+        impl_->pages->rebind(*update.next);
+    impl_->geometry = std::move(update.next);
+    impl_->modes = std::move(modes);
+    return update.storage;
 }
 void Pipeline::setMaterialMaps(std::span<const MaterialMap> maps) {
     prepareMaps(maps);
@@ -296,18 +293,22 @@ void Pipeline::presentTargets(const Hud& hud, glm::vec4 clear) {
 std::uint64_t Pipeline::targetStorage(unsigned i) const noexcept {
     if (i >= targets.size())
         return 0;
-    return uint64_t(targets[i].width) * targets[i].height * (20u * activeRaster.sceneSamples + 16u + 4u);
+    return uint64_t(targets[i].width) * targets[i].height * (20u * activeRaster.sceneSamples + 16u + 4u) +
+           impl_->passes->extraTargetBytes(i);
 }
-void Pipeline::chargeViewStorage(RasterStorage&) const noexcept {}
+void Pipeline::chargeViewStorage(RasterStorage& storage) const noexcept {
+    impl_->passes->chargeViewStorage(storage);
+}
 void Pipeline::reportTemporal(TemporalState& state) const noexcept {
-    state.historyBytes = uint64_t(state.width) * state.height * 16u;
+    impl_->passes->reportTemporal(state);
 }
 void Pipeline::configureViews(const ViewProfile& profile) {
-    if (profile.temporalScale != TemporalScale::off || profile.screenReflections)
-        unavailable("enhanced view profiles");
+    if (profile.screenReflections)
+        unavailable("screen reflections");
+    impl_->passes->configureViews(profile);
 }
-bool Pipeline::prepareDetail(unsigned) {
-    return false;
+bool Pipeline::prepareDetail(unsigned target) {
+    return impl_->passes->prepareDetail(target);
 }
 bool Pipeline::mirrorAvailable(unsigned) const noexcept {
     return false;
@@ -354,9 +355,19 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     g.upload(packet.instances);
     if (impl_->pages)
         impl_->pages->prepare(packet.shadowWords, packet.changes);
+    impl_->passes->configureTemporal(frame, slot, packet.temporal, packet.unchangedSurfaces,
+                                     packet.accumulate, packet.resetDetail);
     impl_->passes->render(packet, frame, exposed, effects, g, directView ? &impl_->hud : nullptr,
-                          packet.lightWords, slot, stats, packet.effectCut, packet.shadowWords);
+                          packet.lightWords, slot, stats, packet.effectCut, packet.shadowWords, packet.debug,
+                          packet.outline, vk::DiffuseWork{packet});
     g.skin.committed();
+    activeDiffuse = !packet.diffuseOffset ? DiffuseTechnique::off
+                    : packet.diffuseField ? DiffuseTechnique::probes
+                                          : DiffuseTechnique::surface;
+    activePoints = {};
+    activeDiffuseBytes = packet.diffuseOffset && packet.diffuseField && !packet.diffuseReuse
+                             ? detail::probeSnapshotBytes(packet.diffuseCells)
+                             : 0;
     activeContact = impl_->passes->contactShadows();
     activeContactLamps = impl_->passes->contactLamps();
     if (g.deformation)
@@ -426,8 +437,10 @@ bool Pipeline::resizePages(unsigned count, unsigned size, bool optional) {
         auto pool = std::make_unique<vk::Pages>(impl_->context, impl_->config, q, *impl_->geometry);
         auto next = std::make_unique<vk::TransportPasses>(impl_->context, impl_->config, q, *impl_->geometry,
                                                           pool.get());
+        next->configureViews(activeViews);
         if (!targets.empty())
             next->setTargets(targets, *impl_->geometry);
+        next->retainLights(*impl_->passes);
         impl_->passes = std::move(next);
         impl_->pages = std::move(pool);
         impl_->quality = std::move(q);

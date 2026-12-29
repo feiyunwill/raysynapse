@@ -12,7 +12,8 @@ struct Geometry {
     std::vector<render::Draw> draws;
     std::vector<render::MaterialMaps> maps;
     std::vector<uint8_t> twoSided;
-    Buffer vertices, indices, instances;
+    Buffer vertices, indices, instances, baked;
+    size_t vertexBytes{}, indexBytes{}, bakedBytes{};
     TextureSet textures;
     SetLayout materials;
     struct Bindings {
@@ -26,12 +27,27 @@ struct Geometry {
         return useEdited && !edited.sets.empty() ? edited.sets : original.sets;
     }
 
-    Geometry(Context& context, render::Scene& scene, const Config& config);
+    Geometry(Context& context, render::Scene& scene, const Config& config, bool bakedLight = false);
+    Geometry(Context& context, render::Scene& scene, const Geometry* previous);
     // Material descriptors are immutable for the life of a submission. Changing
     // a map builds a complete replacement before the old sets are retired.
     Bindings bind(Context&, const detail::MapSet* plan, const Config&,
                   std::span<const VkImageView> monitors = {}) const;
     void upload(std::span<const render::Instance> values);
     void use(VkCommandBuffer) const;
+};
+// Construct all replacement bindings first. The live buffers do not change
+// until the pass owner has also accepted the updated material table.
+class SceneUpdate {
+    Context& context;
+    Geometry& old;
+    Buffer uploads;
+    std::vector<VkBufferCopy> vertexCopies, indexCopies, bakedCopies;
+
+  public:
+    std::unique_ptr<Geometry> next;
+    SceneStorage storage;
+    SceneUpdate(Context&, Geometry&, render::Scene&, const render::SceneEdit&, const Quality&, const Config&);
+    void commit();
 };
 } // namespace engine::gpu::vk

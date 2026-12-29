@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: MIT
+// The scene can render below display size. The HUD and history stay at output resolution.
+#include "test-scene.hpp"
+#include <cstdio>
+#include <string>
+
+namespace {
+namespace render = engine::render;
+namespace gpu = engine::gpu;
+namespace fs = std::filesystem;
+using Scale = gpu::TemporalScale;
+using History = gpu::TemporalHistory;
+using Technique = gpu::TemporalTechnique;
+
+void check(gpu::Pipeline& pipeline, render::Scene& scene, const gpu::Config& config, const fs::path& output,
+           const std::string& profile, Scale scale, History history) {
+    pipeline.selectViews({scale, history});
+    const gpu::Lighting light{.ambient = glm::vec3(.08f), .direction = {1, .25f, 1}};
+    const gpu::Effects effects{.extent = 3, .indirect = 0, .reflections = 0, .shadows = false};
+    auto view = gpu::test::camera(config);
+    auto monitor = view;
+    monitor.width = 144;
+    monitor.height = 96;
+    monitor.camera.eye.x = .8f;
+    monitor.sampling = render::Sampling::temporal;
+    const auto state = [&](const render::ViewInput& input, unsigned age, const char* name) {
+        const auto actual = pipeline.temporalState();
+        const bool temporal = input.sampling == render::Sampling::temporal;
+        const auto selected = temporal ? scale : Scale::off;
+        const auto percent = selected == Scale::percent67 ? 67u : selected == Scale::percent50 ? 50u : 100u;
+        const auto expected = [percent](unsigned n) { return (n * percent + 99) / 100; };
+        const bool finer = history == History::surface && temporal;
+        const auto technique = finer      ? Technique::supersampled
+                               : temporal ? Technique::shared
+                                          : Technique::single;
+        const auto bytes = (finer ? 80ull : temporal ? 16ull : 0ull) * input.width * input.height;
+        if (actual.width != expected(input.width) || actual.height != expected(input.height) ||
+            actual.scale != selected || actual.technique != technique || actual.historyFrames != age ||
+            actual.historyBytes != bytes)
+            throw std::runtime_error(
+                profile + " " + name + " unexpected temporal state: " + std::to_string(actual.width) + "x" +
+                std::to_string(actual.height) + " age " + std::to_string(actual.historyFrames) +
+                " technique " + std::to_string(unsigned(actual.technique)) + " bytes " +
+                std::to_string(actual.historyBytes));
+    };
+    const auto draw = [&](unsigned age, const char* name, bool moving = false) {
+        view.time = float(age) / 60;
+        view.camera.eye.x = moving ? .025f : 0;
+        scene.nodes[1].local[3].x = moving ? .53f : .4f;
+        scene.updateWorld();
+        pipeline.draw(view, light, effects);
+        state(view, age, name);
+        pipeline.capture(output / ("temporal-" + profile + "-" + name + ".png"));
+    };
+    const auto feed = [&](unsigned age) {
+        monitor.time = float(age) / 60;
+        pipeline.renderTo(0, monitor, light, effects);
+        state(monitor, age, "feed");
+    };
+    draw(0, "single");
+    view.sampling = render::Sampling::temporal;
+    draw(0, "start");
+    const auto start = pipeline.temporalState();
+    std::printf("%s: %ux%u scene, %ux%u output, %llu history bytes\n", profile.c_str(), start.width,
+                start.height, view.width, view.height, static_cast<unsigned long long>(start.historyBytes));
+    feed(0);
+    draw(1, "hold");
+    gpu::Hud hud;
+    hud.target(0, {8, 8, 144, 96});
+    pipeline.setHud(hud);
+    feed(1);
+    draw(2, "monitor");
+    pipeline.setHud({});
+    draw(3, "move", true);
+    // Replay the same ticks with no second camera or HUD. The main view
+    // must not have read or advanced the monitor's history.
+    pipeline.reset();
+    draw(0, "reset");
+    draw(1, "alone");
+    draw(2, "plain");
+    draw(3, "repeat", true);
+}
+
+void run(const gpu::Config& config, const fs::path& output) {
+    auto scene = gpu::test::receiverAndBlocker();
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .photometric = true,
+                            .temporalScale = Scale::native,
+                            .temporalHistory = History::output});
+    std::printf("Temporal reconstruction on %s\n", pipeline.adapter().c_str());
+    const gpu::RenderTarget feed{144, 96};
+    pipeline.setTargets({&feed, 1});
+    check(pipeline, scene, config, output, "native", Scale::native, History::output);
+    check(pipeline, scene, config, output, "67", Scale::percent67, History::output);
+    check(pipeline, scene, config, output, "50", Scale::percent50, History::output);
+    check(pipeline, scene, config, output, "surface", Scale::percent67, History::surface);
+}
+} // namespace
+
+int main(int argc, char** argv) try {
+    const auto config = engine::gpu::test::captureConfig(argc, argv);
+    run(config, argv[2]);
+    return 0;
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "Temporal reconstruction: %s\n", e.what());
+    return 1;
+}

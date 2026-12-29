@@ -179,6 +179,10 @@ void Pages::bind(VkDescriptorSet set) const {
     bindSampler(p.device, set, 9, p.compare);
     bindSampler(p.device, set, 10, p.nearest);
 }
+void Pages::rebind(const Geometry& geometry) noexcept {
+    const auto& p = *state;
+    bindBuffer(p.device, p.set, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, geometry.instances);
+}
 void Pages::prepare(std::span<const uint32_t> words, std::span<const render::shadows::Update> changes) {
     auto& p = *state;
     if (words.empty() || words.front() != p.active.extent.width || changes.size() > p.layers.size())

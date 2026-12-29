@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: MIT
+// Public partial scene edits. The unedited green image comes from a counted source.
+#include "test-scene.hpp"
+#include <array>
+#include <cstdio>
+#include <memory>
+#include <string>
+
+namespace {
+namespace render = engine::render;
+namespace gpu = engine::gpu;
+namespace fs = std::filesystem;
+using Range = render::SceneEdit::Range;
+
+void require(bool ok, const char* message) {
+    if (!ok)
+        throw std::runtime_error(message);
+}
+
+struct Green final : render::TextureSource {
+    mutable unsigned reads = 0;
+    std::size_t size() const noexcept override { return 4; }
+    void read(std::span<std::uint8_t> bytes) const override {
+        require(bytes.size() == size(), "Unexpected texture read size");
+        ++reads;
+        bytes[0] = bytes[2] = 0;
+        bytes[1] = bytes[3] = 255;
+    }
+};
+
+void check(const gpu::Config& config, const fs::path& output) {
+    auto scene = gpu::test::receiverAndBlocker();
+    const auto kept = std::make_shared<Green>();
+    scene.textures = {{"changing", 1, 1, 1, render::Format::srgb8, {255, 0, 0, 255}},
+                      {"kept", 1, 1, 1, render::Format::srgb8, {}, {}, kept}};
+    scene.materials = {{.name = "left", .albedo = 0, .unlit = true},
+                       {.name = "right", .albedo = 1, .unlit = true}};
+    const auto square = scene.vertices;
+    scene.vertices.insert(scene.vertices.end(), square.begin(), square.end());
+    scene.indices.insert(scene.indices.end(), {4, 5, 6, 4, 6, 7});
+    scene.draws[1].firstIndex = 6;
+    for (unsigned i = 0; i < 2; ++i) {
+        auto& transform = scene.nodes[i].local;
+        transform = glm::mat4(1);
+        transform[0][0] = transform[1][1] = .5625f;
+        transform[3].x = i ? 1.125f : -1.125f;
+    }
+    scene.updateWorld();
+    gpu::Pipeline pipeline(scene, config, {.shadowResolution = 128, .photometric = true});
+    std::printf("Streaming on %s\n", pipeline.adapter().c_str());
+    const auto view = gpu::test::camera(config);
+    const gpu::Lighting light{.clear = {0, 0, 0, 1}};
+    const gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
+    const gpu::RenderTarget feed{96, 64};
+    auto monitor = view;
+    monitor.width = feed.width;
+    monitor.height = feed.height;
+    pipeline.setTargets({&feed, 1});
+    pipeline.renderTo(0, monitor, light, effects);
+    gpu::Hud hud;
+    hud.target(0, {8, 8, 96, 64});
+    pipeline.setHud(hud);
+    const auto draw = [&](const char* name) {
+        pipeline.draw(view, light, effects);
+        pipeline.capture(output / (std::string("stream-") + name + ".png"));
+        require(kept->reads == 1, "Re-uploaded the unedited green texture");
+    };
+    draw("initial");
+    const Range left{0, 1}, bottom{0, 2}, corner{5, 1};
+    scene.vertices[0].position.y = scene.vertices[1].position.y = 0;
+    const auto vertices = pipeline.edit({.vertices = {&bottom, 1}, .draws = {&left, 1}});
+    require(!vertices.grew && vertices.reserved && vertices.uploaded == 2 * sizeof(render::Vertex),
+            "Expected just two vertices to upload in place");
+    draw("vertices");
+    scene.indices[5] = 0;
+    const auto indices = pipeline.edit({.indices = {&corner, 1}, .draws = {&left, 1}});
+    require(!indices.grew && indices.reserved == vertices.reserved &&
+                indices.uploaded == sizeof(std::uint32_t),
+            "Expected just one index to upload in place");
+    draw("indices");
+    scene.vertices[0].position.y = scene.vertices[1].position.y = -1;
+    scene.indices[5] = 3;
+    pipeline.edit({.vertices = {&bottom, 1}, .indices = {&corner, 1}, .draws = {&left, 1}});
+    draw("restored");
+
+    // The full-resolution texture adds detail around the same 1x1 mip.
+    const std::uint32_t changing = 0;
+    scene.textures[0].bytes = {0, 0, 188, 255};
+    const auto images = pipeline.edit({.textures = {&changing, 1}});
+    require(images.uploaded >= 4 && images.reserved == vertices.reserved, "Missing replacement image");
+    draw("coarse");
+    const auto coarse = scene.textures[0];
+    scene.textures[0] = {"changing", 2, 2, 2, render::Format::srgb8, {0,   0,   255, 255, 0,   0,  0,
+                                                                      255, 0,   0,   255, 255, 0,  0,
+                                                                      0,   255, 0,   0,   188, 255}};
+    const render::SceneEdit levels{.textures = {&changing, 1}, .levelsOnly = true};
+    const auto fine = pipeline.edit(levels);
+    require(fine.uploaded >= 20 && fine.reserved == vertices.reserved, "Missing finer levels");
+    draw("fine");
+    const auto reject = [&](render::SceneEdit edit, const char* failure) {
+        try {
+            pipeline.edit(edit);
+        } catch (const std::invalid_argument&) {
+            return;
+        }
+        throw std::runtime_error(failure);
+    };
+    const Range invalid{7, 2}, wrap{UINT32_MAX, 2};
+    const std::array<std::uint32_t, 2> duplicates{0, 0};
+    reject({.vertices = {&invalid, 1}}, "Accepted a partial vertex overrun");
+    reject({.indices = {&wrap, 1}}, "Accepted an overflowing index range");
+    reject({.textures = duplicates}, "Accepted a duplicate replacement");
+    reject({.textures = levels.textures, .draws = {&left, 1}, .levelsOnly = true},
+           "Accepted geometry in an image-only edit");
+    draw("rejected");
+    scene.textures[0] = coarse;
+    pipeline.edit(levels);
+    draw("demoted");
+    pipeline.renderTo(0, monitor, light, effects);
+    draw("refreshed");
+
+    // Grow both buffers. Only the new square is listed, so the first two
+    // depend on the copies of the live device data.
+    scene.vertices.insert(scene.vertices.end(), square.begin(), square.end());
+    scene.indices.insert(scene.indices.end(), {8, 9, 10, 8, 10, 11});
+    const auto image = std::uint32_t(scene.textures.size()); // Binding can append fallback maps.
+    scene.textures.push_back({"new", 1, 1, 1, render::Format::srgb8, {255, 255, 0, 255}});
+    scene.materials.push_back({.name = "centre", .albedo = int(image), .unlit = true});
+    scene.nodes.push_back({"centre"});
+    scene.nodes[2].local[0][0] = scene.nodes[2].local[1][1] = .3125f;
+    scene.draws.push_back({2, 2, 12, 6, {-1, -1, 0}, {1, 1, 0}});
+    scene.updateWorld();
+    const Range moreVertices{8, 4}, moreIndices{12, 6};
+    reject({.vertices = {&moreVertices, 1}, .indices = {&moreIndices, 1}},
+           "Accepted an unlisted appended image");
+    const auto growth = pipeline.edit(
+        {.vertices = {&moreVertices, 1}, .indices = {&moreIndices, 1}, .textures = {&image, 1}});
+    require(growth.grew && growth.reserved > vertices.reserved &&
+                growth.uploaded >= 4 * sizeof(render::Vertex) + 6 * sizeof(std::uint32_t) + 4,
+            "Missing vertex, index or image growth");
+    draw("growth");
+    pipeline.renderTo(0, monitor, light, effects);
+    draw("new-feed");
+    std::printf("Partial updates: %llu vertex bytes, %llu index bytes, %u kept-image read\n",
+                static_cast<unsigned long long>(vertices.uploaded),
+                static_cast<unsigned long long>(indices.uploaded), kept->reads);
+}
+} // namespace
+
+int main(int argc, char** argv) try {
+    const auto config = engine::gpu::test::captureConfig(argc, argv);
+    check(config, argv[2]);
+    return 0;
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "Scene streaming: %s\n", e.what());
+    return 1;
+}

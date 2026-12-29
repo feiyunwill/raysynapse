@@ -176,7 +176,7 @@ void HudPass::prepare(const Hud& hud, VkExtent2D extent, std::span<const VkImage
         else if (key == HudQuad::glyphs) {
             if (!sheet)
                 throw std::invalid_argument("Missing Vulkan HUD glyph sheet");
-        } else if ((key & HudQuad::feed) ? !feeds[key & ~HudQuad::feed] : !textures.images[key].view) {
+        } else if ((key & HudQuad::feed) ? !feeds[key & ~HudQuad::feed] : !textures.images[key].view()) {
             throw std::invalid_argument("Missing Vulkan HUD source image");
         }
     });
@@ -207,7 +207,7 @@ void HudPass::prepare(const Hud& hud, VkExtent2D extent, std::span<const VkImage
         auto& slot = atlas ? s.lookup.back() : s.lookup[feed ? textures.images.size() + id : id];
         if (slot == UINT32_MAX) {
             slot = static_cast<uint32_t>(s.views.size());
-            s.views.push_back(atlas ? s.coverage.view : feed ? feeds[id] : textures.images[id].view);
+            s.views.push_back(atlas ? s.coverage.view : feed ? feeds[id] : textures.images[id].view());
         }
         s.batches.push_back({static_cast<uint32_t>(first), static_cast<uint32_t>(count), slot});
     });

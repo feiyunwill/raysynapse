@@ -18,7 +18,7 @@ void publish(VkCommandBuffer cmd) {
 }
 } // namespace
 
-Occlusion::Occlusion(Context& ctx, const Config& config, unsigned samples)
+Occlusion::Occlusion(Context& ctx, const Config& config, unsigned samples, bool grid)
     : empty(ctx, 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) {
     constexpr std::array<unsigned, 4> zero{};
     empty.write(zero.data(), sizeof(zero));
@@ -29,6 +29,7 @@ Occlusion::Occlusion(Context& ctx, const Config& config, unsigned samples)
                                     {3, storage, compute},
                                     {4, storage, compute},
                                     {5, storage, compute},
+                                    {6, storage, compute},
                                     {7, VK_DESCRIPTOR_TYPE_SAMPLER, compute}});
     layout = pipelineLayout(d, {bindings});
     const auto program = [&](std::string pass) {
@@ -36,6 +37,8 @@ Occlusion::Occlusion(Context& ctx, const Config& config, unsigned samples)
         return computePipeline(d, layout, shader(d, config.shaderDirectory / name));
     };
     horizon = program("horizon");
+    if (grid)
+        traced = program("traced");
     filter = program("filter");
     VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     info.addressModeU = info.addressModeV = info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -44,47 +47,62 @@ Occlusion::Occlusion(Context& ctx, const Config& config, unsigned samples)
 
 void Occlusion::Camera::prepare(const Occlusion& programs, Context& ctx, const render::FrameView& view,
                                 detail::Constants& frame, const Effects& effects, bool cut, bool reverse,
-                                const Image& depth, const Image& motion, VkDescriptorSet scene) {
+                                const Image& depth, const Image& motion, VkDescriptorSet scene,
+                                const Buffer* probes, bool lampMoved) {
     const auto d = ctx.device;
-    const auto [width, height] = depth.extent;
+    // The full-size attachments may contain a reduced scene viewport.
+    const auto width = unsigned(view.screen.x), height = unsigned(view.screen.y);
     // The shared fallback uses the high horizon tier when there are no probe trees.
-    settings = detail::supportedOcclusion(effects.ambientOcclusion, false);
+    settings = detail::supportedOcclusion(effects.ambientOcclusion, probes != nullptr);
     step = detail::occlusionStep(track, settings, width, height, cut, view.reset,
                                  detail::occlusionCamera(view.inverseVP, glm::vec3(view.eyeTime)),
                                  view.sampling == render::Sampling::temporal);
     if (!step.run) {
-        track.valid = false;
         bindBuffer(d, scene, 13, storage, programs.empty);
         return;
     }
-    if (!pool) {
-        const VkDeviceSize count = detail::occlusionRaw(width, height, false);
+    const VkDeviceSize count = detail::occlusionRaw(width, height, false);
+    if (scratch.size < count * 4) {
         const VkDeviceSize bytes = (count + detail::occlusionHeader) * 4;
         detail::requireBuffer(bytes, ctx.properties.limits.maxStorageBufferRange,
                               "Vulkan ambient occlusion fields");
-        uniforms = Buffer(ctx, sizeof(detail::OcclusionFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-        scratch = Buffer(ctx, count * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Buffer::Placement::local);
-        for (auto& field : fields)
+        // Grow only after a larger viewport is selected. Keep the existing
+        // bindings usable until every allocation and descriptor has succeeded.
+        Camera next;
+        next.uniforms = Buffer(ctx, sizeof(detail::OcclusionFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+        next.scratch = Buffer(ctx, count * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Buffer::Placement::local);
+        for (auto& field : next.fields)
             field = Buffer(ctx, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Buffer::Placement::local);
-        auto next =
-            descriptorPool(d, 2, {{uniform, 2}, {texture, 4}, {storage, 6}, {VK_DESCRIPTOR_TYPE_SAMPLER, 2}});
+        next.pool =
+            descriptorPool(d, 2, {{uniform, 2}, {texture, 4}, {storage, 8}, {VK_DESCRIPTOR_TYPE_SAMPLER, 2}});
         for (unsigned i = 0; i < 2; ++i) {
-            const auto set = sets[i] = allocate(d, next, programs.bindings);
-            bindBuffer(d, set, 0, uniform, uniforms);
+            const auto set = next.sets[i] = allocate(d, next.pool, programs.bindings);
+            bindBuffer(d, set, 0, uniform, next.uniforms);
             bindTexture(d, set, 1, depth.view);
             bindTexture(d, set, 2, motion.view);
-            bindBuffer(d, set, 3, storage, scratch);
-            bindBuffer(d, set, 4, storage, fields[1 - i]);
-            bindBuffer(d, set, 5, storage, fields[i]);
+            bindBuffer(d, set, 3, storage, next.scratch);
+            bindBuffer(d, set, 4, storage, next.fields[1 - i]);
+            bindBuffer(d, set, 5, storage, next.fields[i]);
             bindSampler(d, set, 7, programs.nearest);
         }
-        pool = std::move(next);
+        next.step = step;
+        next.settings = settings;
+        next.track.frames = track.frames;
+        *this = std::move(next);
     }
     frame.occlusion = detail::occlusionConstant(step, settings, width, height);
     bindBuffer(d, scene, 13, storage, step.apply ? fields[step.read] : programs.empty);
-    const auto lens = detail::occlusionFrame(frame.vp, glm::vec3(frame.eyeTime),
-                                             {frame.jitter.z, frame.jitter.w}, width, height, settings,
-                                             step.history, step.history, unsigned(frame.temporal.y), reverse);
+    auto lens = detail::occlusionFrame(frame.vp, glm::vec3(frame.eyeTime), {frame.jitter.z, frame.jitter.w},
+                                       width, height, settings, step.history, step.history,
+                                       unsigned(frame.temporal.y), reverse);
+    // A changed emitter shortens the history. Match the probe table address
+    // used by the camera, in words. The allocation may have grown this frame.
+    bindBuffer(d, sets[step.write], 6, storage, probes ? *probes : programs.empty);
+    if (settings.quality == OcclusionQuality::traced) {
+        lens.control.y = lampMoved ? 5.f : 15.f;
+        lens.control.z = float(step.frame);
+        lens.depth.w = -frame.bounce.w;
+    }
     uniforms.write(&lens, sizeof(lens));
 }
 
@@ -92,11 +110,18 @@ void Occlusion::Camera::encode(const Occlusion& programs, VkCommandBuffer cmd, V
     if (!step.run)
         return;
     const auto x = (extent.width + 7) / 8, y = (extent.height + 7) / 8;
-    dispatch(cmd, programs.layout, programs.horizon, sets[step.write], x, y);
+    const auto& pass = settings.quality == OcclusionQuality::traced ? programs.traced : programs.horizon;
+    dispatch(cmd, programs.layout, pass, sets[step.write], x, y);
     publish(cmd);
     dispatch(cmd, programs.layout, programs.filter, sets[step.write], x, y);
     publish(cmd);
-    detail::occlusionRecorded(track, settings, extent.width, extent.height, step);
+}
+
+void Occlusion::Camera::submitted(VkExtent2D extent) {
+    if (step.run)
+        detail::occlusionRecorded(track, settings, extent.width, extent.height, step);
+    else
+        track.valid = false;
 }
 
 Contacts::Contacts(Context& ctx, const Config& config, VkFormat depth, VkSampleCountFlagBits samples)
@@ -147,11 +172,10 @@ Contacts::Contacts(Context& ctx, const Config& config, VkFormat depth, VkSampleC
 
 VkDeviceSize Contacts::prepare(const Effects& effects, detail::Constants& frame, VkExtent2D extent,
                                bool reverse, std::span<const uint32_t> lights,
-                               std::span<const uint32_t> pages, VkDeviceSize limit) {
+                               std::span<const uint32_t> pages, unsigned first, VkDeviceSize limit) {
     auto wanted = detail::contactShown(effects, frame, pages);
     // Keep a stable boundary independent of this frame's light binning. When
     // space runs short, the sun keeps its shade and lamps use their maps.
-    constexpr auto first = render::lights::MAX_BYTES;
     const auto end = [&](bool lamps) {
         return first + detail::contactBytes(extent.width, extent.height, lamps);
     };

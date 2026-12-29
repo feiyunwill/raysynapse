@@ -130,10 +130,13 @@ Buffer::Buffer(Context& context, VkDeviceSize bytes, VkBufferUsageFlags usage, P
     const auto type = types.select(requirements.memoryTypeBits, required, preferred);
     memory = types.allocate(device, type, requirements.size, {}, buffer);
     const bool transfer = !(usage & ~(VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT));
-    charge.add(context, requirements.size, transfer ? render::MemoryKind::transfer : render::MemoryKind::buffer,
-               transfer ? "Vulkan staging" : (usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ? "Vulkan vertices" :
-               (usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT) ? "Vulkan indices" :
-               (usage & VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ? "Vulkan uniforms" : "Vulkan storage");
+    charge.add(context, requirements.size,
+               transfer ? render::MemoryKind::transfer : render::MemoryKind::buffer,
+               transfer                                       ? "Vulkan staging"
+               : (usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)  ? "Vulkan vertices"
+               : (usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT)   ? "Vulkan indices"
+               : (usage & VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ? "Vulkan uniforms"
+                                                              : "Vulkan storage");
     check(vkBindBufferMemory(device, buffer, memory, 0), "bind Vulkan buffer memory");
     if (placement == Placement::local)
         return;
@@ -204,11 +207,12 @@ struct Image::Memory {
     VkDevice device;
     VkDeviceMemory handle;
     Charge charge;
-    Memory(const MemoryTypes& types, Context& context, uint32_t type, VkDeviceSize bytes, VkImage dedicated = {})
+    Memory(const MemoryTypes& types, Context& context, uint32_t type, VkDeviceSize bytes,
+           VkImage dedicated = {})
         : device(context.device) {
         charge.add(context, bytes, render::MemoryKind::texture,
                    dedicated ? "Vulkan image" : "Vulkan texture heap");
-        handle=types.allocate(device, type, bytes, dedicated);
+        handle = types.allocate(device, type, bytes, dedicated);
     }
     ~Memory() { vkFreeMemory(device, handle, nullptr); }
     Memory(const Memory&) = delete;
@@ -363,7 +367,8 @@ void transfer(Context& context, const Buffer& staging, std::span<const Image> im
 Image uploadedImage(Context& context, VkExtent2D extent, uint32_t mips, VkFormat format,
                     std::span<const std::byte> bytes) {
     if ((format != VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 && format != VK_FORMAT_R16G16B16A16_SFLOAT &&
-         format != VK_FORMAT_R8G8B8A8_UNORM) || !filterable(context, format))
+         format != VK_FORMAT_R8G8B8A8_UNORM) ||
+        !filterable(context, format))
         throw std::invalid_argument("Unsupported Vulkan atlas or panorama format");
     const unsigned stride = format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8u : 4u;
     if (!extent.width || !extent.height || !mips ||
@@ -425,7 +430,8 @@ void TextureSet::upload(Context& context, std::span<const render::Texture* const
         stats.uploadedMask |= 1u << static_cast<uint32_t>(format);
     }
 
-    images.resize(sources.size());
+    std::vector<Image> pending(sources.size());
+    images.reserve(sources.size());
     const MemoryTypes types(context);
     // Stage at most 32 MiB at once, or one larger texture. Limiting image count
     // also bounds the memory needed for the small mips' allocation padding.
@@ -467,7 +473,7 @@ void TextureSet::upload(Context& context, std::span<const render::Texture* const
             if (offset - start != sizes[i])
                 throw std::invalid_argument("Invalid Vulkan mip offsets for " + texture.name);
 
-            auto& target = images[i];
+            auto& target = pending[i];
             target.create(context, {texture.width, texture.height}, imageFormat(texture.format),
                           VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, texture.levels, 1,
                           VK_SAMPLE_COUNT_1_BIT, 0);
@@ -482,8 +488,7 @@ void TextureSet::upload(Context& context, std::span<const render::Texture* const
             const auto position = alignUp(total, req.alignment);
             if (dedicated.requiresDedicatedAllocation || position > types.limit ||
                 req.size > types.limit - position) {
-                auto memory =
-                    std::make_shared<Image::Memory>(types, context, type, req.size, target.image);
+                auto memory = std::make_shared<Image::Memory>(types, context, type, req.size, target.image);
                 target.bind(std::move(memory), 0, VK_IMAGE_ASPECT_COLOR_BIT, texture.levels, 1);
             } else {
                 placements[i - first] = {type, position};
@@ -494,16 +499,62 @@ void TextureSet::upload(Context& context, std::span<const render::Texture* const
         // Only optimal-tiled images share a heap. Each has its own aligned range.
         std::array<std::shared_ptr<Image::Memory>, VK_MAX_MEMORY_TYPES> heaps{};
         for (size_t i = first; i < last; ++i) {
-            if (images[i].memory)
+            if (pending[i].memory)
                 continue;
             const auto [type, position] = placements[i - first];
             auto& heap = heaps[type];
             if (!heap)
                 heap = std::make_shared<Image::Memory>(types, context, type, totals[type]);
-            images[i].bind(heap, position, VK_IMAGE_ASPECT_COLOR_BIT, sources[i]->levels, 1);
+            pending[i].bind(heap, position, VK_IMAGE_ASPECT_COLOR_BIT, sources[i]->levels, 1);
         }
-        transfer(context, staging, std::span(images).subspan(first, last - first), regions, barriers);
+        transfer(context, staging, std::span(pending).subspan(first, last - first), regions, barriers);
         first = last;
     }
+    for (size_t i = 0; i < pending.size(); ++i)
+        images.push_back({std::make_shared<Image>(std::move(pending[i])), sources[i]->byteCount(), sizes[i],
+                          render::isUniversalFormat(sources[i]->format)});
+}
+
+TextureSet TextureSet::edit(Context& context, const render::Scene& scene, const Config& config,
+                            std::span<const unsigned> changed, uint64_t& uploaded) const {
+    const auto count = scene.textures.size();
+    if (count < images.size() || count > UINT32_MAX)
+        throw std::invalid_argument("A scene cannot shrink or overflow its texture table");
+    std::vector<const render::Texture*> sources;
+    std::vector<bool> written(count);
+    sources.reserve(changed.size());
+    for (const auto id : changed) {
+        if (id >= count || written[id])
+            throw std::invalid_argument("List each edited texture once");
+        written[id] = true;
+        sources.push_back(&scene.textures[id]);
+    }
+    for (size_t id = images.size(); id < count; ++id)
+        if (!written[id])
+            throw std::invalid_argument("List every appended texture");
+    TextureSet result = *this;
+    if (changed.empty())
+        return result;
+    TextureSet replacements(context, sources, config);
+    uploaded += replacements.stats.gpuBytes;
+    result.images.resize(count);
+    result.formats.resize(count);
+    for (size_t i = 0; i < changed.size(); ++i) {
+        result.images[changed[i]] = std::move(replacements.images[i]);
+        result.formats[changed[i]] = replacements.formats[i];
+    }
+    auto& totals = result.stats;
+    totals.count = uint32_t(count);
+    totals.sourceBytes = totals.gpuBytes = 0;
+    totals.compressedCount = totals.transcodedCount = totals.uploadedMask = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto& image = result.images[i];
+        totals.sourceBytes += image.sourceBytes;
+        totals.gpuBytes += image.gpuBytes;
+        totals.compressedCount += render::isBlockFormat(result.formats[i]);
+        totals.transcodedCount += image.transcoded;
+        totals.uploadedMask |= 1u << static_cast<uint32_t>(result.formats[i]);
+    }
+    return result;
 }
 } // namespace engine::gpu::vk

@@ -64,6 +64,47 @@ function forward(folder, load) {
   } else console.log(`${folder} skipped material maps (build with ENGINE_MATERIAL_MAPS=ON to check them)`);
 }
 
+function streaming(load) {
+  const get = name => load('stream-' + name);
+  const initial = get('initial'), vertices = get('vertices'), indices = get('indices');
+  const coarse = get('coarse'), fine = get('fine'), refreshed = get('refreshed');
+  const red = [188, 0, 0, 255], blue = [0, 0, 157, 255], clear = [0, 0, 0, 255];
+  // The squares are 96 px wide and 24 px wide in the retained feed.
+  for (const image of [initial, vertices, indices, coarse, fine, refreshed]) {
+    checkPixel(image, 288, 128, [0, 188, 0, 255], 'unchanged texture');
+    checkPixel(image, 32, 40, image === refreshed ? blue : red, 'monitor image');
+  }
+  checkPixel(initial, 96, 152, red, 'lower half');
+  checkPixel(vertices, 96, 152, clear, 'moved vertices');
+  checkPixel(vertices, 64, 96, red, 'second triangle');
+  checkPixel(indices, 64, 96, clear, 'removed triangle');
+  checkPixel(indices, 128, 116, red, 'kept triangle');
+  for (const image of [coarse, refreshed]) {
+    checkPixel(image, 72, 128, blue, 'coarse left');
+    checkPixel(image, 120, 128, blue, 'coarse right');
+  }
+  // Pixel centres are half a pixel from the texel centres, so linear
+  // filtering mixes approximately 1% of the other texel on this card.
+  checkPixel(fine, 72, 128, [0, 0, 188, 255], 'finer bright stripe');
+  checkPixel(fine, 120, 128, clear, 'finer dark stripe', 35);
+  compare(initial, get('restored'), 0);
+  compare(fine, get('rejected'), 0);
+  compare(coarse, get('demoted'), 0);
+  const growth = get('growth'), updated = get('new-feed'), yellow = [188, 188, 0, 255];
+  for (const image of [growth, updated]) {
+    checkPixel(image, 192, 128, yellow, 'new square');
+    for (let y = 80; y < 176; ++y) {
+      for (const start of [48, 240]) {
+        const i = 4 * (y * image.width + start);
+        if (!image.data.subarray(i, i + 384).equals(refreshed.data.subarray(i, i + 384)))
+          throw new Error(`${image.path} changed an old square after growth at row ${y}`);
+      }
+    }
+  }
+  checkPixel(growth, 56, 40, clear, 'monitor retained across growth');
+  checkPixel(updated, 56, 40, yellow, 'new square in refreshed monitor');
+}
+
 // For this camera the orange blocker projects to 4440 pixels and moves 11.4 pixels right.
 function blocker(image) {
   let count = 0, sum = 0;
@@ -76,6 +117,152 @@ function blocker(image) {
   }
   if (count < 4000 || count > 4800) throw new Error(`${image.path} unexpected blocker area ${count}`);
   return sum / count;
+}
+
+function baked(load) {
+  const get = name => load('baked-' + name);
+  const off = get('off'), sky = get('sky'), gradient = get('vertices');
+  const draw = get('draw'), blocked = get('blocked'), right = get('right'), open = get('open');
+  compare(off, get('neutral'), 0);
+  compare(draw, blocked, 0);
+  compare(open, get('rejected'), 0);
+  const at = (image, x) => {
+    const first = 4 * (128 * image.width + x);
+    return [...image.data.subarray(first, first + 4)];
+  };
+  const ambient = at(off, 96);
+  if (ambient[0] < 100 || ambient[0] > 135 || Math.max(...ambient.slice(0, 3)) - Math.min(...ambient.slice(0, 3)) > 2)
+    throw new Error(`${off.path} expected neutral ambient light, got ${ambient}`);
+  checkPixel(sky, 96, 128, [0, 0, 0, 255], 'closed sky');
+  for (const image of [sky, gradient]) checkPixel(image, 288, 128, ambient, 'open sky on the neutral tail');
+  const [red, g0, blue] = at(gradient, 64), [r1, g1, b1] = at(gradient, 128);
+  if (red < 155 || b1 < 155 || blue < 60 || r1 < 60 || red - blue < 45 || b1 - r1 < 45 || g0 > 2 || g1 > 2)
+    throw new Error(`${gradient.path} expected interpolated red to blue bounce`);
+  checkPixel(draw, 288, 128, [0, 188, 0, 255], 'per-draw green bounce', 6);
+  checkPixel(right, 96, 128, at(gradient, 96), 'lamp blocked at the vertices');
+  checkPixel(open, 288, 128, at(right, 288), 'lamp unaffected on the right');
+  if (at(right, 288)[0] < 100 || at(open, 96)[1] < 100)
+    throw new Error(`${open.path} the live lamp did not reach both squares`);
+}
+
+function diffuse(load) {
+  const get = name => load('diffuse-' + name);
+  const off = get('off'), shared = get('shared');
+  compare(off, get('restored'), 0);
+  compare(shared, get('retained'), 0);
+  // The scene has no direct light. The luminous face points away from
+  // the camera. Only the warm bounce should be visible on the receiver.
+  for (let i = 0; i < off.data.length; i += 4)
+    if (off.data[i] > 2 || off.data[i + 1] > 2 || off.data[i + 2] > 2)
+      throw new Error(`${off.path} visible emitter or unexpected direct lighting`);
+  const patch = (image, x) => {
+    let sum = 0;
+    for (let y = 104; y < 152; ++y)
+      for (let u = x - 24; u < x + 24; ++u) {
+        const i = 4 * (y * image.width + u);
+        sum += image.data[i] - image.data[i + 2];
+      }
+    return sum / (48 * 48);
+  };
+  for (const image of [get('low'), shared, get('probes'), get('moved')]) {
+    const left = patch(image, 122), right = patch(image, 262);
+    const moved = image.path.endsWith('diffuse-moved.png');
+    const near = moved ? right : left, far = moved ? left : right;
+    if (near < 35 || near < far + 10)
+      throw new Error(`${image.path} expected warm bounce near the panel, got left ${left} and right ${right}`);
+    checkPixel(image, 12, 12, [0, 0, 0, 255], 'uncovered sky');
+  }
+  // The card spans x=179..227, y=79..155. Compare the receiver along
+  // both sides on matched ticks, excluding the silhouette itself.
+  for (let tick = 0; tick < 3; ++tick) {
+    const control = get('control-' + tick), traced = get('contact-' + tick);
+    if (!tick) {
+      compare(control, traced, 0); // No per-pixel contact field until the next frame.
+      continue;
+    }
+    let darker = 0;
+    for (let y = 84; y < 150; ++y)
+      for (let x = 155; x < 251; ++x) {
+        if (x >= 178 && x < 228) continue;
+        const i = 4 * (y * traced.width + x) + 1;
+        if (control.data[i] - traced.data[i] > 4) ++darker;
+      }
+    if (darker < 70) throw new Error(`${traced.path} only ${darker} pixels of probe contact shade`);
+  }
+}
+
+function outline(load) {
+  let single;
+  for (const samples of [1, 4]) {
+    const get = name => load(`outline-${samples}-${name}`);
+    const off = get('off'), on = get('on'), margin = get('margin'), clipped = get('clipped');
+    compare(off, get('unmarked'), 0);
+    compare(on, get('recovered'), 0);
+    // At y=128 the selected card runs from x=128 to x=256. Its left
+    // half is behind black. The green and red fills have 50% opacity.
+    const black = [0, 0, 0, 255], yellow = [255, 255, 0, 255], green = [94, 221, 94, 255];
+    checkPixel(off, 160, 128, black, 'black occluder');
+    checkPixel(off, 224, 128, [188, 188, 188, 255], 'white card');
+    checkPixel(on, 160, 128, [128, 0, 0, 255], 'hidden fill');
+    checkPixel(on, 124, 128, [255, 0, 255, 255], 'hidden line');
+    checkPixel(on, 224, 128, green, 'visible fill');
+    checkPixel(on, 259, 128, yellow, 'visible line');
+    checkPixel(on, 265, 128, black, 'outside six-pixel line');
+    checkPixel(margin, 160, 128, [0, 128, 0, 255], 'occluder within margin');
+    checkPixel(margin, 124, 128, yellow, 'line within margin');
+    checkPixel(clipped, 383, 128, green, 'fill at right edge');
+    checkPixel(clipped, 300, 128, yellow, 'line moved with card');
+    checkPixel(clipped, 259, 128, black, 'cleared previous outline');
+    if (samples === 1) single = on;
+    else {
+      let changed = 0;
+      for (let i = 0; i < on.data.length; i += 4)
+        if (Math.abs(on.data[i] - single.data[i]) > 4) ++changed;
+      if (changed < 100) throw new Error(`${on.path} four mask samples changed only ${changed} edge pixels`);
+    }
+  }
+}
+
+function temporal(load) {
+  let single, native;
+  for (const profile of ['native', '67', '50', 'surface']) {
+    const get = name => load(`temporal-${profile}-${name}`);
+    const control = get('single'), start = get('start'), hold = get('hold'), move = get('move');
+    compare(start, get('reset'), 0);
+    compare(hold, get('alone'), 0);
+    compare(move, get('repeat'), 0);
+    const initial = blocker(start), distance = blocker(move) - initial;
+    if (Math.abs(initial - 235.6) > 2 || Math.abs(distance - 11.4) > 2)
+      throw new Error(`${move.path} unexpected blocker motion from x=${initial} by ${distance} pixels`);
+    const plain = get('plain'), monitor = get('monitor');
+    // The target camera is offset by .8 m. Its orange blocker is at
+    // (64,52) and the main view must match everywhere outside the HUD.
+    const i = 4 * (52 * monitor.width + 64);
+    const [r, g, b] = monitor.data.subarray(i, i + 3);
+    if (r < 120 || r < g * 1.5 || r < b * 1.5)
+      throw new Error(`${monitor.path} missing target at (64,52)`);
+    for (let y = 0; y < monitor.height; ++y) {
+      const ranges = y >= 8 && y < 104 ? [[0, 8], [152, monitor.width]] : [[0, monitor.width]];
+      for (const [left, right] of ranges) {
+        const row = image => image.data.subarray(4 * (image.width * y + left), 4 * (image.width * y + right));
+        if (!row(monitor).equals(row(plain)))
+          throw new Error(`${monitor.path} changed main history outside the HUD on row ${y}`);
+      }
+    }
+    if (profile === 'native') {
+      single = control;
+      native = hold;
+    } else {
+      compare(single, control, 0);
+      let changed = 0;
+      for (let y = 65; y < 171; ++y)
+        for (let x = 196; x < 280; ++x) {
+          const j = 4 * (y * hold.width + x) + 1;
+          if (Math.abs(hold.data[j] - native.data[j]) > 4) ++changed;
+        }
+      if (changed < 60) throw new Error(`${hold.path} changed only ${changed} foreground pixels at reduced scale`);
+    }
+  }
 }
 
 function pipeline(load) {
@@ -304,6 +491,25 @@ function occlusion(load) {
   }
 }
 
+function debugShapes(load) {
+  const off = load('debug-off'), on = load('debug-on'), feed = load('debug-feed');
+  compare(off, load('debug-cleared'), 0);
+  compare(on, load('debug-restored'), 0);
+  const black = [0, 0, 0, 255], white = [255, 255, 255, 255];
+  checkPixel(off, 192, 80, black, 'empty view');
+  for (const image of [on, feed, load('debug-resized', 192, 128)]) {
+    const scale = image.width / 384;
+    const at = (x, y, ...args) => checkPixel(image, x * scale, y * scale, ...args);
+    at(192, 80, [64, 0, 0, 255], 'faded through the wall');
+    at(192, 128, black, 'hidden by the wall');
+    at(20, 128, [0, 255, 0, 255], 'visible end of the hidden line');
+    at(192, 176, [0, 0, 255, 255], 'always visible');
+    at(108, 110, [0, 245, 0, 255], 'filled triangle', 12);
+    checkPixel(image, 120, 32, white, 'screen line');
+    checkPixel(image, 60, 32, image === feed ? white : [255, 0, 255, 255], 'HUD over shapes');
+  }
+}
+
 function check(folder) {
   const images = new Map();
   function load(name, width = 384, height = 256) {
@@ -316,6 +522,11 @@ function check(folder) {
     return image;
   }
   if (existsSync(join(folder, 'forward.png'))) forward(folder, load);
+  if (existsSync(join(folder, 'stream-initial.png'))) streaming(load);
+  if (existsSync(join(folder, 'temporal-native-start.png'))) temporal(load);
+  if (existsSync(join(folder, 'outline-1-off.png'))) outline(load);
+  if (existsSync(join(folder, 'baked-off.png'))) baked(load);
+  if (existsSync(join(folder, 'diffuse-off.png'))) diffuse(load);
   if (existsSync(join(folder, 'pipeline-stock-off.png'))) pipeline(load);
   if (existsSync(join(folder, 'state-initial.png'))) state(folder, load);
   if (existsSync(join(folder, 'page-off.png'))) pages(load);
@@ -323,6 +534,7 @@ function check(folder) {
   if (existsSync(join(folder, 'output-manual.png'))) outputPass(load);
   if (existsSync(join(folder, 'deform-reference.png'))) deformation(load);
   if (existsSync(join(folder, 'occlusion-ambient-off.png'))) occlusion(load);
+  if (existsSync(join(folder, 'debug-off.png'))) debugShapes(load);
   if (!images.size) throw new Error(`No Vulkan parity captures in ${folder}`);
   console.log(`${folder} passed ${images.size} image checks, exact repeat and recovery`);
   return images;

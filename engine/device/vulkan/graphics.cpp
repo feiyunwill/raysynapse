@@ -135,9 +135,11 @@ Program graphics(VkDevice d, const Graphics& g) {
          "main", g.emitter ? &emitter : nullptr},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, g.ps,
          "main", g.emitter ? &emitter : nullptr}};
+    using render::BakedLight;
     using render::Vertex;
     const VkVertexInputBindingDescription binding[] = {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX},
-                                                       {1, sizeof(uint32_t), VK_VERTEX_INPUT_RATE_INSTANCE}};
+                                                       {1, sizeof(uint32_t), VK_VERTEX_INPUT_RATE_INSTANCE},
+                                                       {2, sizeof(BakedLight), VK_VERTEX_INPUT_RATE_VERTEX}};
     const VkVertexInputAttributeDescription attributes[] = {
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, position)},
         {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)},
@@ -145,12 +147,15 @@ Program graphics(VkDevice d, const Graphics& g) {
         {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Vertex, tangent)},
         {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Vertex, color)},
         // Slang emits the object input of vsScene at location 5 in SPIR-V.
-        {5, 1, VK_FORMAT_R32_UINT, 0}};
+        {5, 1, VK_FORMAT_R32_UINT, 0},
+        {6, 2, VK_FORMAT_R32_UINT, offsetof(BakedLight, bounce)},
+        {7, 2, VK_FORMAT_R8G8B8A8_UNORM, offsetof(BakedLight, lamps)},
+        {8, 2, VK_FORMAT_R32_SFLOAT, offsetof(BakedLight, sky)}};
     VkPipelineVertexInputStateCreateInfo vertices{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     if (g.mesh) {
-        vertices.vertexBindingDescriptionCount = g.numbered ? 2 : 1;
+        vertices.vertexBindingDescriptionCount = g.bakedLight ? 3 : g.numbered ? 2 : 1;
         vertices.pVertexBindingDescriptions = binding;
-        vertices.vertexAttributeDescriptionCount = g.numbered ? 6 : 5;
+        vertices.vertexAttributeDescriptionCount = g.bakedLight ? 9 : g.numbered ? 6 : 5;
         vertices.pVertexAttributeDescriptions = attributes;
     }
     VkPipelineInputAssemblyStateCreateInfo assembly{
@@ -165,6 +170,16 @@ Program graphics(VkDevice d, const Graphics& g) {
     z.depthTestEnable = g.depth;
     z.depthWriteEnable = g.depth && g.depthWrite && !g.blended;
     z.depthCompareOp = g.compare;
+    if (g.markStencil) {
+        z.stencilTestEnable = VK_TRUE;
+        z.front = z.back = {VK_STENCIL_OP_KEEP,
+                            VK_STENCIL_OP_REPLACE,
+                            VK_STENCIL_OP_KEEP,
+                            VK_COMPARE_OP_ALWAYS,
+                            0xff,
+                            0xff,
+                            0};
+    }
     VkPipelineMultisampleStateCreateInfo samples{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     samples.rasterizationSamples = g.samples;
     samples.pSampleMask = &g.mask;
@@ -199,9 +214,10 @@ Program graphics(VkDevice d, const Graphics& g) {
     VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     blend.attachmentCount = g.depthOnly ? 0 : g.dual ? 2 : 1;
     blend.pAttachments = colors.data();
-    constexpr VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    constexpr VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                         VK_DYNAMIC_STATE_STENCIL_REFERENCE};
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    dynamic.dynamicStateCount = std::size(states);
+    dynamic.dynamicStateCount = g.markStencil ? 3 : 2;
     dynamic.pDynamicStates = states;
     VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     info.stageCount = g.depthOnly && !g.ps ? 1u : 2u;
@@ -230,8 +246,7 @@ VkFormat depthFormat(const Context& context) {
     }
     throw std::runtime_error("No supported Vulkan depth attachment format");
 }
-Pass overlayPass(VkDevice d, VkFormat format) {
-    constexpr auto sampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+Pass overlayPass(VkDevice d, VkFormat format, VkImageLayout layout) {
     const VkAttachmentDescription color{0,
                                         format,
                                         VK_SAMPLE_COUNT_1_BIT,
@@ -239,8 +254,8 @@ Pass overlayPass(VkDevice d, VkFormat format) {
                                         VK_ATTACHMENT_STORE_OP_STORE,
                                         VK_ATTACHMENT_LOAD_OP_DONT_CARE,
                                         VK_ATTACHMENT_STORE_OP_DONT_CARE,
-                                        sampled,
-                                        sampled};
+                                        layout,
+                                        layout};
     const VkAttachmentReference target{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
     VkSubpassDescription subpass{};
     subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
@@ -253,8 +268,8 @@ Pass overlayPass(VkDevice d, VkFormat format) {
         {VK_SUBPASS_EXTERNAL, 0, shaders | write, write,
          VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
          VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT},
-        {0, VK_SUBPASS_EXTERNAL, write, shaders, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-         VK_ACCESS_SHADER_READ_BIT}};
+        {0, VK_SUBPASS_EXTERNAL, write, shaders | VK_PIPELINE_STAGE_TRANSFER_BIT,
+         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT}};
     VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
     info.attachmentCount = 1;
     info.pAttachments = &color;

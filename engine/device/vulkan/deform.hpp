@@ -30,6 +30,10 @@ class Deform {
                  const Effects&, bool reset, bool share);
     void encode(VkCommandBuffer, const Buffer& target) const;
     void committed();
+    void resume(Deform& previous) noexcept {
+        history = std::move(previous.history);
+        history.invalidate();
+    }
     uint64_t skinBytes() const;
 };
 } // namespace engine::gpu::vk

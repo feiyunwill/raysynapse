@@ -579,7 +579,13 @@ Resolved psResolve(float4 position:SV_Position) {
 #ifdef RECONSTRUCTION
     sharedResolve=frame.finishBloom.w>=4.;
     if(sharedResolve) {
-        scenePosition=position.xy/frame.reserved[2].zw*frame.screen.xy;
+        // Divide the extents first. At 2:1, rounding normalized UVs before
+        // scaling can move a jittered sample across an exact texel boundary.
+#if !defined(WEB) || defined(ENGINE_EXPERIMENTAL_VULKAN)
+        precise
+#endif
+        float2 sceneScale=frame.screen.xy/frame.reserved[2].zw;
+        scenePosition=position.xy*sceneScale;
         pixel=clamp(int2(floor(scenePosition+frame.jitter.xy*frame.screen.xy)),0,int2(frame.screen.xy)-1);
     }
 #endif

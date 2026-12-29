@@ -11,11 +11,11 @@ class Occlusion {
     SetLayout bindings;
     Layout layout;
     Sampler nearest;
-    Program horizon, filter;
+    Program horizon, traced, filter;
     Buffer empty;
 
   public:
-    Occlusion(Context&, const Config&, unsigned samples);
+    Occlusion(Context&, const Config&, unsigned samples, bool grid);
     class Camera {
         detail::OcclusionTrack track;
         detail::OcclusionStep step;
@@ -27,8 +27,10 @@ class Occlusion {
 
       public:
         void prepare(const Occlusion&, Context&, const render::FrameView&, detail::Constants&, const Effects&,
-                     bool cut, bool reverse, const Image& depth, const Image& motion, VkDescriptorSet scene);
+                     bool cut, bool reverse, const Image& depth, const Image& motion, VkDescriptorSet scene,
+                     const Buffer* probes, bool lampMoved);
         void encode(const Occlusion&, VkCommandBuffer, VkExtent2D);
+        void submitted(VkExtent2D);
     };
 };
 
@@ -51,7 +53,7 @@ class Contacts {
     Pass depthPass;
     Contacts(Context&, const Config&, VkFormat depth, VkSampleCountFlagBits samples);
     VkDeviceSize prepare(const Effects&, detail::Constants&, VkExtent2D, bool reverse,
-                         std::span<const uint32_t> lights, std::span<const uint32_t> pages,
+                         std::span<const uint32_t> lights, std::span<const uint32_t> pages, unsigned first,
                          VkDeviceSize limit);
     void bind(const Image& depth, const Buffer& lights);
     [[nodiscard]] bool enabled() const { return active; }

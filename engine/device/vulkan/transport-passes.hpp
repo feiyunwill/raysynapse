@@ -2,6 +2,9 @@
 #pragma once
 
 #include "geometry.hpp"
+#include "diffuse.hpp"
+#include "../debug-draw.hpp"
+#include <functional>
 
 namespace engine::gpu::vk {
 class Pages;
@@ -14,6 +17,15 @@ class TransportPasses {
 
     void resize(VkExtent2D);
     void setTargets(std::span<const RenderTarget> targets, const Geometry&);
+    void edit(const Geometry& next, const std::function<void()>& commit);
+    void retainLights(const TransportPasses& previous) noexcept;
+    void configureViews(const ViewProfile&);
+    bool prepareDetail(unsigned target);
+    void configureTemporal(detail::Constants&, unsigned slot, const TemporalState&, bool unchangedSurfaces,
+                           bool accumulate, bool resetDetail) const;
+    void reportTemporal(TemporalState&) const noexcept;
+    void chargeViewStorage(RasterStorage&) const noexcept;
+    [[nodiscard]] std::uint64_t extraTargetBytes(unsigned index) const noexcept;
     float beginExposure(unsigned view, float gain, bool cut, const Effects&);
     [[nodiscard]] std::optional<ExposureReading> reading(unsigned view) const;
     [[nodiscard]] bool contactShadows() const;
@@ -22,7 +34,8 @@ class TransportPasses {
                 const Lighting& light, const Effects& effects, const Geometry& geometry,
                 const Hud* hud = nullptr, std::span<const uint32_t> lightWords = {}, unsigned view = 0,
                 FrameStats::Totals* stats = nullptr, bool effectCut = false,
-                std::span<const uint32_t> shadowWords = {});
+                std::span<const uint32_t> shadowWords = {}, const detail::DebugWork& debug = {},
+                const detail::OutlineWork& outline = {}, const DiffuseWork& bounce = {});
     void present(const Hud&, glm::vec4 clear, const Geometry&);
     [[nodiscard]] const Image& display() const;
 

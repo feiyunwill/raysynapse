@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// A finite presentation check with the same model and camera as first-frame/planet.cpp.
+// The forward smoke test and an optional raster viewer share window and asset handling.
 #include "../model-viewer/orrery.hpp"
 #include <engine/device/device.hpp>
 #include <engine/render/renderer.hpp>
@@ -15,6 +15,12 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <SDL3/SDL_vulkan.h>
+#endif
+#ifdef VULKAN_PHYSICAL
+#include "physical.hpp"
+#endif
+#ifdef __ANDROID__
+#include "shader-list.hpp"
 #endif
 
 namespace {
@@ -42,7 +48,7 @@ fs::path shaderDirectory() {
         throw std::runtime_error(SDL_GetError());
     const auto directory = fs::path(files) / "vulkan-frame";
     fs::create_directories(directory);
-    for (const char* name : {"forward-vs.spv", "forward-ps.spv"}) {
+    for (const char* name : stagedShaders) {
         size_t bytes = 0;
         const auto asset = std::string("shaders/") + name;
         const std::unique_ptr<void, decltype(&SDL_free)> data(SDL_LoadFile(asset.c_str(), &bytes), SDL_free);
@@ -69,7 +75,16 @@ void run(int argc, char** argv) {
         ++argument;
     }
 #endif
+#ifdef VULKAN_PHYSICAL
+    const bool low = argument < argc && std::string_view(argv[argument]) == "--low";
+    if (low)
+        ++argument;
+#endif
+#if defined(VULKAN_PHYSICAL) && !defined(VULKAN_OFFSCREEN)
+    unsigned frames = 0; // Interactive until closed unless a draw count was supplied.
+#else
     unsigned frames = 120;
+#endif
     if (argument < argc) {
         const std::string_view text(argv[argument++]);
         const auto end = text.data() + text.size();
@@ -82,9 +97,12 @@ void run(int argc, char** argv) {
 #else
     if (!SDL_Init(SDL_INIT_VIDEO))
         throw std::runtime_error(SDL_GetError());
-    struct Quit { ~Quit() { SDL_Quit(); } } quit;
+    struct Quit {
+        ~Quit() { SDL_Quit(); }
+    } quit;
     const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
-        SDL_CreateWindow("Pocket Cosmos", int(config.width), int(config.height), SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE),
+        SDL_CreateWindow("Pocket Cosmos", int(config.width), int(config.height),
+                         SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE),
         SDL_DestroyWindow);
     if (!window)
         throw std::runtime_error(SDL_GetError());
@@ -99,14 +117,24 @@ void run(int argc, char** argv) {
 #endif
 
     auto scene = model_viewer::orrery();
+#ifdef VULKAN_PHYSICAL
+    cosmos::Physical viewer(scene, low);
+    std::unique_ptr<gpu::Pipeline> device;
+#else
     render::Renderer<> renderer(scene);
     std::unique_ptr<gpu::Device> device; // Destroyed before the SDL window.
-    for (unsigned drawn = 0; drawn < frames;) {
+#endif
+    for (unsigned drawn = 0; !frames || drawn < frames;) {
 #ifndef VULKAN_OFFSCREEN
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
                 return;
+#ifdef VULKAN_PHYSICAL
+            if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE)
+                return;
+            viewer.input(event, float(config.width) / float(config.height));
+#endif
             if (event.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
                 device.reset();
                 paused = true;
@@ -129,18 +157,38 @@ void run(int argc, char** argv) {
         }
 #endif
         if (!device) {
+#ifdef VULKAN_PHYSICAL
+            device = std::make_unique<gpu::Pipeline>(scene, config, viewer.quality());
+#else
             device = std::make_unique<gpu::Device>(scene, config);
+#endif
 #ifdef VULKAN_OFFSCREEN
-            std::printf("Vulkan %s %s\n", config.softwareAdapter ? "software diagnostic" : "adapter", device->adapter().c_str());
+            std::printf("Vulkan %s %s\n", config.softwareAdapter ? "software diagnostic" : "adapter",
+                        device->adapter().c_str());
 #else
             SDL_Log("Vulkan adapter %s on %s", device->adapter().c_str(), SDL_GetCurrentVideoDriver());
 #endif
+#ifdef VULKAN_PHYSICAL
+            const auto profile = device->rasterProfile();
+#ifdef VULKAN_OFFSCREEN
+            std::printf("Photometric raster, %u sample, %u shadow side\n", profile.sceneSamples,
+                        profile.shadowResolution);
+#else
+            SDL_Log("Photometric raster, %u sample, %u shadow side", profile.sceneSamples,
+                    profile.shadowResolution);
+#endif
+#endif
         }
+#ifdef VULKAN_PHYSICAL
+        viewer.draw(*device, config);
+#else
         const float aspect = float(config.width) / float(config.height);
-        const auto& packet = renderer.prepare({
-            .camera = {{0, 0, 6}, {0, 0, -1}, glm::radians(60.f), aspect, .1f, 100.f},
-            .width = config.width, .height = config.height});
+        const auto& packet =
+            renderer.prepare({.camera = {{0, 0, 6}, {0, 0, -1}, glm::radians(60.f), aspect, .1f, 100.f},
+                              .width = config.width,
+                              .height = config.height});
         device->render(packet);
+#endif
         ++drawn;
     }
     if (argument < argc)
