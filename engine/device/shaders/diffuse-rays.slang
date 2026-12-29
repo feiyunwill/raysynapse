@@ -67,7 +67,7 @@ uint meshIntersection(uint root,float3 o,float3 v,float leave,inout float distan
     return node<stop?65534u:closest;
 }
 
-#if defined(AT_POINTS) && defined(HORIZON) && !defined(WEB) && !defined(RAYSYNAPSE_EXPERIMENTAL_PANEL_GI) && !defined(FIELD_QUERY) && !defined(DIFFUSE_QUERY)
+#if defined(CONTACT_QUERY) || (defined(AT_POINTS) && defined(HORIZON) && !defined(WEB) && !defined(RAYSYNAPSE_EXPERIMENTAL_PANEL_GI) && !defined(FIELD_QUERY) && !defined(DIFFUSE_QUERY))
 #define FLAT_CONTACT 1
 // An 8x8 block of points can enter dozens of meshes at different times. Walk
 // just one node per lane per iteration. Entering a mesh saves one return address,
@@ -153,6 +153,28 @@ uint pointTrace(uint base,uint self,float3 p,float3 d,inout float distance,uint 
 uint firstSurface(uint base,uint self,float3 p,float3 d,inout float distance,bool anyHit=false,uint cap=1024u) {
     if(!(distance>.0001)) return miss;
 #ifdef FLAT_CONTACT
+#ifdef CONTACT_QUERY
+    // A simplified mesh may lie in front of the ray origin. The closest hit
+    // alone cannot tell what lies behind it when triangleHit rejects it.
+    if(self==miss && cap==1024u) {
+        RayDesc ray={p,.0001,d,distance};
+        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> q;
+        // Visibility alone can stop at any unambiguous blocker. Lamp
+        // attribution still needs the closest surface.
+        q.TraceRayInline(diffuseScene,anyHit?RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH:0u,1,ray);
+        while(q.Proceed()) {}
+        if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT) return miss;
+        uint winner=gridSlot(base,q.CommittedInstanceID());
+        if(winner<miss-1u) {
+            uint at=gridShape(base,winner);
+            float limit=q.CommittedRayT();
+            if(GRID[at+31u]>2u && !POSED(at) && limit>max(.0001,LEAVE(at)) && limit<distance) {
+                distance=limit;
+                return winner;
+            }
+        }
+    }
+#endif
     float3 unused;
     bool ignored;
     return pointTrace(base,self,p,d,distance,min(cap,(GRID[base+10u]&4u)!=0u?1024u:256u),false,anyHit,unused,ignored);
@@ -270,6 +292,10 @@ uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 norm
     }
     if(winner<miss-1u) {
         uint at=gridShape(base,winner),root=GRID[at+31u];
+#ifdef CONTACT_QUERY
+        if(POSED(at) || limit<=.0001 || limit>=distance)
+            return pointTrace(base,miss,p,d,distance,1024u,true,false,normal,back);
+#endif
         if(root==1u) {
             // Closed boxes have analytic entry and exit, independent of source winding.
             float guard=max(.0001,limit*.00001);
@@ -295,6 +321,12 @@ uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 norm
                 if((GRID[at+26u]&1u)!=0u) face=-face;
                 float area=dot(face,face);
                 if(area>0. && isfinite(area)) {
+#ifdef CONTACT_QUERY
+                    // triangleHit only rejects a close *back* face. Check
+                    // before fieldBack can reverse a two-sided normal.
+                    if(limit<=LEAVE(at) && dot(d,face)>=0.)
+                        return pointTrace(base,miss,p,d,distance,1024u,true,false,normal,back);
+#endif
                     normal=face*rsqrt(area);
                     back=fieldBack(GRID[at+26u],d,normal);
                     distance=limit;
@@ -304,8 +336,13 @@ uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 norm
         }
     }
     // Retry ambiguous hits with the ordinary software traversal and its visit limit.
+#ifdef CONTACT_QUERY
+    return pointTrace(base,miss,p,d,distance,1024u,true,false,normal,back);
+#else
     visits=offset=0u;
 #endif
+#endif
+#ifndef CONTACT_QUERY
     float3 worldInv=inverseDirection(d);
     uint top=GRID[base+9u],end=GRID[base+4u];
     [loop] while(top<end && visits<1024u) {
@@ -321,9 +358,10 @@ uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 norm
     }
     offset=fieldHitOffset(hit,offset,top<end);
     return hit;
+#endif
 }
 uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 normal,out bool back) {
-#ifdef FLAT_CONTACT
+#if defined(FLAT_CONTACT) && !defined(CONTACT_QUERY)
     return pointTrace(base,miss,p,d,distance,1024u,true,false,normal,back);
 #else
     uint ignored;

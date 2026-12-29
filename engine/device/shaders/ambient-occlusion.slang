@@ -89,6 +89,13 @@ static const float CLEAR_FIELD=1.;
 #endif
 #define FIELD_ONLY 1
 #include "diffuse-grid.slang"
+#ifdef CONTACT_QUERY
+#define FIELD_QUERY 1
+#define DIFFUSE_QUERY 1
+RaytracingAccelerationStructure diffuseScene : register(t5);
+StructuredBuffer<float4> fieldVertices : register(t6);
+StructuredBuffer<uint> fieldIndices : register(t7);
+#endif
 #include "diffuse-rays.slang"
 #if defined(SKY) || defined(WEATHER)
 #define CLOUD_SHADE 1

@@ -308,6 +308,23 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
         }
         repack = repack || diffuseRoots[i].draw != id || diffuseRoots[i].key != s.key;
     }
+    detail::ProbeChanges changed;
+    if (repack && effects.diffuseLight == DiffuseLight::probes && fieldUpdate && !packet.diffuseLimited &&
+        fieldPlaces.size() == diffuseRoots.size()) {
+        const auto previous = [&](unsigned i) {
+            const auto& root = diffuseRoots[i];
+            const auto& [id, place] = fieldPlaces[i];
+            const bool blocks = root.draw == id && id < scene.deform.firstDraw && root.probeMask != 255 &&
+                                (root.probeMask & 1);
+            return detail::ProbeChanges::Box{root.draw, blocks, place[0], place[1]};
+        };
+        const auto current = [&](unsigned i) {
+            const auto& draw = chosen(i);
+            const bool blocks = draw.blocks && draw.draw < scene.deform.firstDraw;
+            return detail::ProbeChanges::Box{draw.draw, blocks, draw.low, draw.high};
+        };
+        changed.select(packet.camera.eye, diffuseMost, unsigned(fieldPlaces.size()), previous, count, current);
+    }
     if (repack) {
         lastDiffuse.clear();
         diffuseRoots.resize(count);
@@ -539,7 +556,7 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
         words[start + 23] = tiles;
         words[start + 27] = fieldBegin / 4;
         const auto info = unsigned(words.size());
-        constexpr unsigned movers = 4;
+        constexpr unsigned movers = detail::ProbeChanges::limit;
         words.resize(info + 32 + 8 * movers);
         put(words, info, next.eye, std::bit_cast<Word>(detail::DIFFUSE_SPACING));
         for (unsigned k = 0; k < 4; ++k)
@@ -583,6 +600,26 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
                                              (words[start + packet.bounceFlags] & packet.bouncePanel) &&
                                              fieldPlaces.size() == count);
 #endif
+            const auto mark = [&](unsigned draw, vec3 lo, vec3 hi) {
+                auto m = std::ranges::find(fieldMovers, draw, &Mover::draw);
+                if (m == fieldMovers.end())
+                    m = fieldMovers.insert(m, {draw, 0, {vec3(1.e30f), vec3(1.e30f)}, {vec3(-1.e30f), vec3(-1.e30f)}});
+                m->age = 0;
+                m->low[0] = glm::min(m->low[0], lo);
+                m->high[0] = glm::max(m->high[0], hi);
+            };
+            // Never stretch a disappearance across the distance to a respawn.
+            if (window && !replace && !jumped && !packet.diffuseLimited) {
+                for (unsigned i = 0; i < changed.count; ++i) {
+                    const auto& box = changed.boxes[i];
+                    const auto m = std::ranges::find(fieldMovers, box.draw, &Mover::draw);
+                    if (m != fieldMovers.end() &&
+                        !detail::ProbeChanges::local(glm::min(box.lo, glm::min(m->low[0], m->low[1])),
+                                                     glm::max(box.hi, glm::max(m->high[0], m->high[1]))))
+                        continue;
+                    mark(box.draw, box.lo, box.hi);
+                }
+            }
             auto last = fieldPlaces.begin();
             for (unsigned id = 0; id < count; ++id) {
                 const auto draw = chosen(id).draw;
@@ -597,8 +634,8 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
                                        draw < scene.deform.firstDraw, packet.masks[draw], diffuseRoots[id].probeMask,
                                        last->second, places[id]);
                 }
-                diffuseRoots[id].probeMask = window ? packet.masks[draw] : 255;
 #endif
+                diffuseRoots[id].probeMask = window ? packet.masks[draw] : 255;
                 if (last == fieldPlaces.end() || last->first != draw || draw >= scene.deform.firstDraw)
                     continue;
                 const auto [from, to] = places[id];
@@ -606,12 +643,7 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
                 const auto size = to - from;
                 if (std::max({step.x, step.y, step.z}) < .002f || std::max({size.x, size.y, size.z}) < .2f)
                     continue;
-                auto m = std::ranges::find(fieldMovers, draw, &Mover::draw);
-                if (m == fieldMovers.end())
-                    m = fieldMovers.insert(m, {draw, 0, {vec3(1.e30f), vec3(1.e30f)}, {vec3(-1.e30f), vec3(-1.e30f)}});
-                m->age = 0;
-                m->low[0] = glm::min(m->low[0], glm::min(from, last->second[0]));
-                m->high[0] = glm::max(m->high[0], glm::max(to, last->second[1]));
+                mark(draw, glm::min(from, last->second[0]), glm::max(to, last->second[1]));
             }
 #ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
             motion.write(std::span(words).subspan(start));

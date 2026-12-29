@@ -53,6 +53,33 @@ class OcclusionPass {
         views.resize(SLOTS);
         samples = sceneSamples;
     }
+    // The rays pass needs neither the previous field nor the filtered output.
+    // Use those two slots for the query instead of overflowing the root budget.
+    void prepareContact(Context& context, const std::filesystem::path& directory, const std::string& air) {
+        if (contactTried)
+            return;
+        const auto file = directory / (air + "ambient-occlusion-point-query" + (samples == 4 ? "4.dxil" : ".dxil"));
+        if (!std::filesystem::exists(file)) {
+            contactTried = true;
+            return;
+        }
+        const D3D12_DESCRIPTOR_RANGE images{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0, 0};
+        D3D12_ROOT_PARAMETER constants{};
+        constants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        constants.Constants = {0, 0, UINT(sizeof(detail::OcclusionFrame) / 4)};
+        const auto srv = [](UINT slot) { return descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, slot); };
+        const std::array params{constants, table(images), descriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 0),
+                                srv(3), srv(5), srv(6), srv(7), srv(4)};
+        const std::array nearest{sampler(0, D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_CLAMP)};
+        contactRoot = signature(*context.gpu.Get(), std::span(params).first(air.empty() ? 7 : 8), nearest);
+        const Shader cs(file);
+        D3D12_COMPUTE_PIPELINE_STATE_DESC compute{};
+        compute.pRootSignature = contactRoot.Get();
+        compute.CS = cs.code();
+        contactQuery = build(context, compute, "Create hardware probe contact");
+        contactTried = true;
+    }
+
     [[nodiscard]] bool ready() const { return root != nullptr; }
 
     // Replacing buffers drains the GPU. Only scratch can grow at the same size, preserving both fields.
@@ -103,7 +130,8 @@ class OcclusionPass {
     // pixel-readable otherwise. Restores both states. Rebinds nothing of the caller's. A frame that names light
     // points traces from them. `clouds`: what they leave of the sun, or zeros, for programs with a prefix. Else 0.
     void record(Context& context, List& list, UINT slot, UINT flight, ID3D12Resource& depth, ID3D12Resource& motion,
-                const detail::OcclusionFrame& frame, const AmbientOcclusion& settings, ID3D12Resource* trees, GpuAddress clouds) {
+                const detail::OcclusionFrame& frame, const AmbientOcclusion& settings, ID3D12Resource* trees, GpuAddress clouds,
+                std::array<GpuAddress, 3> query) {
         auto& view = views.at(slot);
         const UINT first = (slot * FRAME_COUNT + flight) * 2;
         D3D12_SHADER_RESOURCE_VIEW_DESC z{};
@@ -129,6 +157,21 @@ class OcclusionPass {
             transition(list, *trees, pixel, both);
         ID3D12DescriptorHeap* heaps[] = {heap.get()};
         list.SetDescriptorHeaps(1, heaps);
+        const bool inlineRays = rays && frame.eye.w > 0 && query[0] && contactQuery;
+        if (inlineRays) {
+            list.SetComputeRootSignature(contactRoot.Get());
+            list.SetComputeRoot32BitConstants(0, sizeof(frame) / 4, &frame, 0);
+            list.SetComputeRootDescriptorTable(1, heap.gpu(first));
+            list.SetComputeRootUnorderedAccessView(2, view.raw->GetGPUVirtualAddress());
+            list.SetComputeRootShaderResourceView(3, trees->GetGPUVirtualAddress());
+            for (UINT i = 0; i < 3; ++i)
+                list.SetComputeRootShaderResourceView(4 + i, query[i]);
+            if (clouds)
+                list.SetComputeRootShaderResourceView(7, clouds);
+            list.SetPipelineState(contactQuery.Get());
+            list.Dispatch((view.width + 31) / 32, (view.height + 31) / 32, 2);
+            uavBarrier(list, *view.raw.Get());
+        }
         list.SetComputeRootSignature(root.Get());
         list.SetComputeRoot32BitConstants(0, sizeof(frame) / 4, &frame, 0);
         list.SetComputeRootDescriptorTable(1, heap.gpu(first));
@@ -142,7 +185,7 @@ class OcclusionPass {
         const UINT groupsX = (view.width + 7) / 8, groupsY = (view.height + 7) / 8;
         const bool points = frame.eye.w > 0;
         if (points) {
-            for (std::size_t i = 0; i < 2; ++i) {
+            for (std::size_t i = inlineRays ? 1 : 0; i < 2; ++i) {
                 list.SetPipelineState(atPoints[i].Get());
                 list.Dispatch((view.width + 31) / 32, (view.height + 31) / 32, 2);
                 uavBarrier(list, *view.raw.Get());
@@ -190,7 +233,9 @@ class OcclusionPass {
         list.ResourceBarrier(1, &barrier);
     }
     ComPtr<ID3D12RootSignature> root;
-    Pipeline horizon, traced, filter;
+    Pipeline horizon, traced, filter, contactQuery;
+    ComPtr<ID3D12RootSignature> contactRoot;
+    bool contactTried = false;
     std::array<Pipeline, 3> atPoints; // Rays, smoothing and the filter from light points.
     Descriptors heap;
     std::vector<View> views;

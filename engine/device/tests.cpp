@@ -803,6 +803,32 @@ void diffuseTreeRelocation() {
     }
 }
 
+void diffuseChanges() {
+    using engine::gpu::detail::ProbeChanges;
+    using Box = ProbeChanges::Box;
+    const auto box = [](unsigned id, float x, bool blocks = true) {
+        const glm::vec3 lo(x, 0, 0);
+        return Box{id, blocks, lo, lo + glm::vec3(1)};
+    };
+    const Box before[]{box(0, 9), box(2, 1), box(3, 5), box(6, 4), box(7, 2), box(8, 1, false)};
+    const Box after[]{box(1, 3), box(2, 8), box(4, 6), box(5, 1, false)};
+    const auto compare = [&](auto& a, auto& b, unsigned capacity) {
+        ProbeChanges result;
+        result.select(glm::vec3(0), capacity, unsigned(std::size(a)), [&](unsigned i) { return a[i]; },
+                      unsigned(std::size(b)), [&](unsigned i) { return b[i]; });
+        return result;
+    };
+    for (const auto& change : {compare(before, after, 12), compare(after, before, 12)})
+        require(change.count == 4 && change.boxes[0].draw == 7 && change.boxes[1].draw == 1 &&
+                    change.boxes[2].draw == 6 && change.boxes[3].draw == 3 && change.boxes[0].lo.x == 2,
+                "Only the nearest four new or vanished rigid blockers spend mover rays");
+    require(!compare(before, before, 12).count && !compare(before, after, 6).count && !compare(after, before, 6).count,
+            "An unchanged or capped set never contributes a visibility sweep");
+    require(!ProbeChanges::local(glm::vec3(0), glm::vec3(.1f)) && !ProbeChanges::local(glm::vec3(0), glm::vec3(4)) &&
+                !ProbeChanges::local(glm::vec3(0), glm::vec3(1, -1, 1)) && ProbeChanges::local(glm::vec3(0), glm::vec3(3)),
+            "Visibility sweeps have finite ordered local bounds");
+}
+
 // Which trees of probe light an edit leaves alone.
 void diffuseEdits() {
     using namespace engine;
@@ -3662,6 +3688,7 @@ int main() try {
     diffuseReservations();
     diffuseTreeRelocation();
     diffuseMeshes();
+    diffuseChanges();
     diffuseEdits();
     panelFaces();
     panelTranslation();

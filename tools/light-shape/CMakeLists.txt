@@ -13,14 +13,20 @@ target_include_directories(light-shape PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME light-shape COMMAND light-shape)
 
 # Compare contact and capture traversal in the real Slang source, without a GPU.
-set(contact "${CMAKE_CURRENT_BINARY_DIR}/contact-cpu.hpp")
-set(shaders "${root}/engine/device/shaders")
-add_custom_command(OUTPUT "${contact}"
-    COMMAND "${SLANGC}" "${CMAKE_CURRENT_SOURCE_DIR}/contact.slang" -stage compute -entry checkWalk
-        -I "${shaders}" -target cpp -O2 -o "${contact}"
-    DEPENDS contact.slang "${shaders}/diffuse-rays.slang" "${shaders}/diffuse-grid.slang" "${shaders}/light-shape.slang" VERBATIM)
-add_executable(light-contact contact.cpp "${contact}")
-target_compile_features(light-contact PRIVATE cxx_std_23)
-set_target_properties(light-contact PROPERTIES CXX_SCAN_FOR_MODULES OFF)
-target_include_directories(light-contact PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-add_test(NAME light-contact COMMAND light-contact)
+function(add_contact_check name)
+    set(out "${CMAKE_CURRENT_BINARY_DIR}/${name}-headers")
+    file(MAKE_DIRECTORY "${out}")
+    set(contact "${out}/contact-cpu.hpp")
+    set(shaders "${root}/engine/device/shaders")
+    add_custom_command(OUTPUT "${contact}"
+        COMMAND "${SLANGC}" "${CMAKE_CURRENT_SOURCE_DIR}/contact.slang" -stage compute -entry checkWalk
+            -I "${shaders}" ${ARGN} -target cpp -O2 -o "${contact}"
+        DEPENDS contact.slang "${shaders}/diffuse-rays.slang" "${shaders}/diffuse-grid.slang" "${shaders}/light-shape.slang" VERBATIM)
+    add_executable(${name} contact.cpp "${contact}")
+    target_compile_features(${name} PRIVATE cxx_std_23)
+    set_target_properties(${name} PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+    target_include_directories(${name} PRIVATE "${out}")
+    add_test(NAME ${name} COMMAND ${name})
+endfunction()
+add_contact_check(light-contact)
+add_contact_check(light-contact-query -DCONTACT_QUERY=1)
