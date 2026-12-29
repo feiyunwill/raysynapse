@@ -4,7 +4,10 @@
 #include "../transport.hpp"
 #include <bit>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
+#include <string_view>
+#include <utility>
 #include <vector>
 namespace engine::gpu::d3d12 {
 // The command allocator and upload bytes are writable only after their
@@ -23,6 +26,42 @@ struct Slot {
     Resource upload;
     UINT64 serial = 0;
 
+    Slot() = default;
+    ~Slot() {
+        uploadMapping.reset();
+        deformationMapping.reset();
+    }
+    Slot(const Slot&) = delete;
+    Slot& operator=(const Slot&) = delete;
+    Slot(Slot&& other) noexcept
+        : posing(std::move(other.posing)),
+          deformation(std::move(other.deformation)),
+          acceleration(std::move(other.acceleration)),
+          pictures(std::move(other.pictures)),
+          allocator(std::move(other.allocator)),
+          list(std::move(other.list)),
+          upload(std::move(other.upload)),
+          serial(std::exchange(other.serial, 0)),
+          deformationMapping(std::move(other.deformationMapping)),
+          uploadMapping(std::move(other.uploadMapping)) {}
+    Slot& operator=(Slot&& other) noexcept {
+        if (this == &other)
+            return *this;
+        uploadMapping.reset();
+        deformationMapping.reset();
+        posing = std::move(other.posing);
+        deformation = std::move(other.deformation);
+        acceleration = std::move(other.acceleration);
+        pictures = std::move(other.pictures);
+        allocator = std::move(other.allocator);
+        list = std::move(other.list);
+        upload = std::move(other.upload);
+        serial = std::exchange(other.serial, 0);
+        deformationMapping = std::move(other.deformationMapping);
+        uploadMapping = std::move(other.uploadMapping);
+        return *this;
+    }
+
     // Wait before replacing a buffer or writing its bytes. Allocate and map
     // vertex staging before opening the list so pressure can be retried.
     detail::SkinUpload::Ranges stageVertices(Context& context, const detail::SkinUpload& skin) {
@@ -31,13 +70,14 @@ struct Slot {
             return ranges;
         context.wait(serial);
         if (!deformation || deformation->GetDesc().Width < ranges.bytes)
-            deformation = context.buffer(ranges.stagingCapacity(skin.changed().size()),
-                                         D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD,
-                                         L"Skin upload");
-        const Mapping mapped(*deformation.Get());
+            replaceMapped(context, deformation, deformationMapping,
+                          ranges.stagingCapacity(skin.changed().size()), L"Skin upload");
+        else if (!deformationMapping)
+            deformationMapping = std::make_unique<Mapping>(*deformation.Get());
+        auto* dst = deformationMapping->data();
         size_t packed = 0;
         for (const auto& range : ranges) {
-            std::memcpy(mapped.data() + packed, range.bytes.data(), range.bytes.size());
+            std::memcpy(dst + packed, range.bytes.data(), range.bytes.size());
             packed += range.bytes.size();
         }
         return ranges;
@@ -51,9 +91,10 @@ struct Slot {
         // A scene edit can add draws. The wait above covers the buffer being replaced.
         const UINT64 bytes = sizeof(frame) + instances.size_bytes();
         if (!upload || upload->GetDesc().Width < bytes)
-            upload = context.buffer(upload ? std::bit_ceil(bytes) : bytes, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                    D3D12_HEAP_TYPE_UPLOAD, L"View and draw instances");
-        const Mapping mapped(*upload.Get());
+            replaceMapped(context, upload, uploadMapping, upload ? std::bit_ceil(bytes) : bytes,
+                          L"View and draw instances");
+        else if (!uploadMapping)
+            uploadMapping = std::make_unique<Mapping>(*upload.Get());
         if (!allocator) {
             auto next = context.allocator();
             list = context.commandList(*next.Get());
@@ -62,9 +103,10 @@ struct Slot {
             check(allocator->Reset(), "Reset frame allocator");
             check(list->Reset(allocator.Get(), nullptr), "Reset frame commands");
         }
-        std::memcpy(mapped.data(), &frame, sizeof(frame));
+        auto* dst = uploadMapping->data();
+        std::memcpy(dst, &frame, sizeof(frame));
         if (!instances.empty())
-            std::memcpy(mapped.data() + sizeof(frame), instances.data(), instances.size_bytes());
+            std::memcpy(dst + sizeof(frame), instances.data(), instances.size_bytes());
         return *list.Get();
     }
 
@@ -83,6 +125,19 @@ struct Slot {
         transition(commands, vertices, D3D12_RESOURCE_STATE_COPY_DEST, read);
         return true;
     }
+
+  private:
+    static void replaceMapped(Context& context, Resource& buffer, std::unique_ptr<Mapping>& mapping,
+                              UINT64 capacity, std::wstring_view label) {
+        auto next = context.buffer(capacity, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD, label);
+        auto mapped = std::make_unique<Mapping>(*next.Get());
+        mapping = std::move(mapped);
+        buffer = std::move(next);
+    }
+
+    // Declared after deformation and upload so mappings unmap before resources release.
+    std::unique_ptr<Mapping> deformationMapping;
+    std::unique_ptr<Mapping> uploadMapping;
 };
 inline void capture(Context& context, Display& display, bool rendered, const std::filesystem::path& path,
                     float paperWhite = 0) {

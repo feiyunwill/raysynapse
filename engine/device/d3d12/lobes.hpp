@@ -68,20 +68,41 @@ struct SceneColour {
         if (!image)
             allocate(context, 1, 1);
     }
-    [[nodiscard]] bool fits(UINT w, UINT h) const { return w <= width && h <= height; }
+    [[nodiscard]] bool fits(UINT w, UINT h) const {
+        return bool(image) && (!seeing || bool(distance)) && w <= width && h <= height;
+    }
+    struct Allocation {
+        Resource image, distance;
+        UINT width = 0, height = 0, levels = 0;
+        [[nodiscard]] explicit operator bool() const noexcept { return image != nullptr; }
+    };
+    // Build the replacement before draining the queue, so a failure leaves the live image and descriptors intact.
+    [[nodiscard]] Allocation prepare(Context& context, UINT w, UINT h) const {
+        Allocation next;
+        next.width = std::max(w, width);
+        next.height = std::max(h, height);
+        next.levels = std::min<UINT>(std::bit_width(std::max(next.width, next.height)), TARGETS);
+        const auto desc = imageDesc(next.width, next.height, HDR_FORMAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                    static_cast<UINT16>(next.levels));
+        next.image = context.create(desc, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_HEAP_TYPE_DEFAULT,
+                                    L"Transmission scene colour");
+        if (seeing)
+            next.distance = context.create(imageDesc(next.width, next.height, DISTANCE, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET),
+                                           D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_HEAP_TYPE_DEFAULT,
+                                           L"Distance of the solid scene");
+        return next;
+    }
+    // Drain the queue before replacing a live image.
+    void adopt(Allocation&& next) noexcept {
+        image = std::move(next.image);
+        distance = std::move(next.distance);
+        width = next.width;
+        height = next.height;
+        levels = next.levels;
+    }
     // Drain the queue before replacing a live image.
     void allocate(Context& context, UINT w, UINT h) {
-        width = std::max(w, width);
-        height = std::max(h, height);
-        levels = std::min<UINT>(std::bit_width(std::max(width, height)), TARGETS);
-        const auto desc = imageDesc(width, height, HDR_FORMAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                    static_cast<UINT16>(levels));
-        image = context.create(desc, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_HEAP_TYPE_DEFAULT,
-                               L"Transmission scene colour");
-        if (seeing)
-            distance = context.create(imageDesc(width, height, DISTANCE, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET),
-                                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_HEAP_TYPE_DEFAULT,
-                                      L"Distance of the solid scene");
+        adopt(prepare(context, w, h));
     }
     [[nodiscard]] UINT64 bytes() const {
         UINT64 total = 0;

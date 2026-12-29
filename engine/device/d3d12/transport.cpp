@@ -2353,12 +2353,28 @@ struct Pipeline::Impl {
         write = 0;
         return true;
     }
-    // Grow the shared transmission copy to cover a view. Drains the queue only when it grows.
+    // Prewarm the shared scene-colour copy only when the scene already has a consumer.
+    // Scenes without transmissive materials or behind-reading shaders keep the 1x1 placeholder until needed.
+    [[nodiscard]] bool sceneUsesColour() const {
+        if (!colour)
+            return false;
+        if (colour->seeing)
+            return true;
+        if (lobeProgram < 0 || (context.software && shadowDepth))
+            return false;
+        const detail::LobeRoute route{lobeProgram, lobedHosts};
+        return std::ranges::any_of(scene.materials, [&](const render::Material& material) {
+            return detail::transmissive(material, route);
+        });
+    }
+    // Grow the shared transmission copy to cover a view. Builds the replacement before draining
+    // so an allocation failure leaves the existing image and descriptors intact.
     void growColour(unsigned w, unsigned h) {
         if (!colour || colour->fits(w, h))
             return;
+        auto next = colour->prepare(context, w, h);
         context.drain();
-        colour->allocate(context, w, h);
+        colour->adopt(std::move(next));
         colour->views(context, heap);
         colour->targets(context, rtvs);
         if (views)
@@ -2420,7 +2436,8 @@ struct Pipeline::Impl {
             adoptReflection(reflectWindow(w, h, planned), w, h);
         }
         windowViews(lazyRaster() ? *raster : primary);
-        growColour(w, h);
+        if (sceneUsesColour())
+            growColour(w, h);
         scatter.release(0); // It also reads the old motion image.
         // Display::resize drained the queue before releasing the old targets.
         // Spare tables get a fresh prefix on the next edit.
@@ -2497,8 +2514,14 @@ struct Pipeline::Impl {
             throw std::length_error("Too many materials for this number of pipeline render targets");
         const auto samples = primary.profile.sceneSamples;
         const auto bytes = checkTargetMemory(context, list, samples, profile.screenReflections);
-        for (const auto& shape : list)
-            growColour(shape.width, shape.height);
+        if (sceneUsesColour()) {
+            unsigned maxW = 0, maxH = 0;
+            for (const auto& shape : list) {
+                maxW = std::max(maxW, shape.width);
+                maxH = std::max(maxH, shape.height);
+            }
+            growColour(maxW, maxH);
+        }
 
         // Build the whole replacement first. A failure here leaves the current set intact.
         std::vector<UINT> feeds(offsets.size(), UINT32_MAX);
@@ -2796,6 +2819,16 @@ struct Pipeline::Impl {
             states.upscaleCameras->begin(fsr);
             if (fsr && states.upscaleCameras->waiting()) return false;
         }
+        // Which program draws a surface, with and without its lobes.
+        const detail::LobeRoute route = effects.disableLobes ? detail::LobeRoute{} : detail::LobeRoute{lobeProgram, lobedHosts};
+        // Glass shows a copy of the solid scene, and so do the surfaces of host shaders that look behind them.
+        const bool blendedSee = detail::anySeeing(packet.transparent, scene, seeing);
+        const bool sees = blendedSee || detail::anySeeing(packet.opaque, scene, seeing);
+        const bool needColour = sees || (!effects.disableLobes && lobeProgram >= 0 &&
+                                         (detail::anyTransmissive(packet.opaque, scene, route) ||
+                                          detail::anyTransmissive(packet.transparent, scene, route)));
+        if (needColour)
+            growColour(viewWidth, viewHeight);
         Lighting exposed = lights;
         D3D12_CPU_DESCRIPTOR_HANDLE linearTarget{};
         float historyScale = 1;
@@ -2844,8 +2877,6 @@ struct Pipeline::Impl {
             frame.reserved[2].z = float(viewWidth);
             frame.reserved[2].w = float(viewHeight);
         }
-        // Which program draws a surface, with and without its lobes.
-        const detail::LobeRoute route = effects.disableLobes ? detail::LobeRoute{} : detail::LobeRoute{lobeProgram, lobedHosts};
         frame.direction.w = float(packet.shadeOffset);
         frame.scene.x = float(raster->profile.sceneSamples);
         if (packet.patchOffset)
@@ -3311,11 +3342,6 @@ struct Pipeline::Impl {
             list.SetGraphicsRootDescriptorTable(ATMOSPHERE, active.gpu(firstMaterial - 1));
         if (colour)
             list.SetGraphicsRootDescriptorTable(MAPS, active.gpu(colour->srv));
-        // Glass shows a copy of the solid scene, and so do the surfaces of host shaders that look behind them.
-        const bool blendedSee = detail::anySeeing(packet.transparent, scene, seeing);
-        const bool sees = blendedSee || detail::anySeeing(packet.opaque, scene, seeing);
-        const bool needColour = sees || (!effects.disableLobes && colour && (detail::anyTransmissive(packet.opaque, scene, route) ||
-                                                                             detail::anyTransmissive(packet.transparent, scene, route)));
         if (states.reflectTable) {
             list.SetGraphicsRootDescriptorTable(states.reflectTable, active.gpu(RESERVED));
             list.SetGraphicsRootDescriptorTable(states.reflectTable + 1, active.gpu(RESERVED));

@@ -4,9 +4,11 @@
 #define NOMINMAX
 #endif
 #include "geometry.hpp"
+#include "lobes.hpp"
 #include "skinning.hpp"
 #include "targets.hpp"
 #include "timing.hpp"
+#include "volumes.hpp"
 #include "../../render/bindings.hpp"
 
 #include <algorithm>
@@ -258,6 +260,86 @@ void targetDetail() {
     const auto resized = plan(8);
     require(target.prepareDetail(resized, make) && target.temporal.bytes == UINT64(128) * 32 * 16,
             "a replacement has a fresh plan at the new size");
+}
+
+// Deferred scene colour keeps a tiny 1x1 placeholder until first use, grows cleanly,
+// and rolls back without mutating the live image or descriptors when allocation fails.
+void sceneColour() {
+    for (const bool seeing : {false, true}) {
+        Context context({.software = true, .follow = true});
+        Descriptors heap, rtvs;
+        heap.create(*context.gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                    SceneColour::VIEWS + (seeing ? SceneColour::SEEING : 0));
+        rtvs.create(*context.gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, SceneColour::TARGETS + 1);
+        SceneColour colour;
+        colour.seeing = seeing;
+        require(!colour.fits(1, 1) && !colour.bytes(), "unallocated scene colour fits nothing");
+
+        colour.allocate(context, 1, 1);
+        colour.views(context, heap);
+        colour.targets(context, rtvs);
+        const auto* const placeholder = colour.image.Get();
+        const auto* const placeholderDistance = colour.distance.Get();
+        const auto placeholderBytes = context.memory().bytes;
+        require(placeholder && (seeing ? placeholderDistance != nullptr : placeholderDistance == nullptr) &&
+                    colour.fits(1, 1) && !colour.fits(1920, 1080) && colour.levels == 1 &&
+                    colour.bytes() == (seeing ? 12ull : 8ull) && placeholderBytes < (1ull << 20),
+                "1x1 placeholder keeps valid descriptors without 1080p memory cost");
+
+        const auto expectInvalidGrow = [&](UINT expectedW, UINT expectedH, UINT expectedLevels) {
+            const auto* const keptImage = colour.image.Get();
+            const auto* const keptDistance = colour.distance.Get();
+            const auto keptBytes = context.memory().bytes;
+            bool failed = false;
+            try {
+                auto bad = colour.prepare(context, D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION + 1, 1080);
+                (void)bad;
+            } catch (const std::runtime_error&) {
+                failed = true;
+            }
+            require(failed && colour.image.Get() == keptImage && colour.distance.Get() == keptDistance &&
+                        colour.width == expectedW && colour.height == expectedH && colour.levels == expectedLevels &&
+                        context.memory().bytes == keptBytes,
+                    "failed growth preserves the live scene colour image, dimensions and memory");
+        };
+        expectInvalidGrow(1, 1, 1);
+
+        auto full = colour.prepare(context, 1920, 1080);
+        context.drain();
+        colour.adopt(std::move(full));
+        colour.views(context, heap);
+        colour.targets(context, rtvs);
+        const auto fullBytes = context.memory().bytes;
+        require(colour.fits(1920, 1080) && colour.fits(1280, 720) && !colour.fits(2048, 1080) &&
+                    colour.width == 1920 && colour.height == 1080 && colour.levels == 11 &&
+                    colour.bytes() > (20ull << 20) && fullBytes > placeholderBytes + (20ull << 20),
+                "first use grows to cover the view with full mip chain and views");
+        expectInvalidGrow(1920, 1080, 11);
+
+        auto wider = colour.prepare(context, 2048, 1080);
+        context.drain();
+        colour.adopt(std::move(wider));
+        colour.views(context, heap);
+        colour.targets(context, rtvs);
+        require(colour.fits(2048, 1080) && colour.width == 2048 && colour.height == 1080 && colour.levels == 12,
+                "subsequent resize growth updates dimensions and levels");
+        context.diagnostics();
+    }
+    {
+        Context context({.software = true});
+        SceneColour colour;
+        colour.allocate(context, 1, 1);
+        const auto* const kept = colour.image.Get();
+        context.gpu->RemoveDevice();
+        bool lost = false;
+        try {
+            (void)colour.prepare(context, 1920, 1080);
+        } catch (const gpu::DeviceLost&) {
+            lost = true;
+        }
+        require(lost && colour.image.Get() == kept && colour.width == 1 && colour.height == 1 && colour.levels == 1,
+                "device loss during scene colour growth throws DeviceLost and leaves placeholder intact");
+    }
 }
 
 // Read the first and last indices and both sides of the break between two copies.
@@ -650,6 +732,62 @@ void fixedSkin(render::Skinning::Output destination, size_t weightBytes = 64) {
     context.diagnostics();
 }
 
+void volumeSolids() {
+    const UINT allOne = UINT(D3D12_FORMAT_SUPPORT1_TEXTURE3D) | UINT(D3D12_FORMAT_SUPPORT1_SHADER_LOAD) |
+                        UINT(D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE) |
+                        UINT(D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW);
+    require(VolumePass::solidsFormat(static_cast<D3D12_FORMAT_SUPPORT1>(allOne),
+                                     D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) == VolumePass::SOLIDS,
+            "two-channel solids require 3D texture, SRV load/sample and typed UAV store only (typed UAV load optional)");
+    for (const auto missing : {D3D12_FORMAT_SUPPORT1_TEXTURE3D, D3D12_FORMAT_SUPPORT1_SHADER_LOAD,
+                               D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE, D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW})
+        require(VolumePass::solidsFormat(static_cast<D3D12_FORMAT_SUPPORT1>(allOne & ~UINT(missing)),
+                                         D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) == HDR_FORMAT,
+                "missing any required Support1 flag falls back to HDR_FORMAT");
+    require(VolumePass::solidsFormat(static_cast<D3D12_FORMAT_SUPPORT1>(allOne), D3D12_FORMAT_SUPPORT2_NONE) == HDR_FORMAT,
+            "missing typed UAV store falls back to HDR_FORMAT");
+
+    // Both formats can fit in the same 64 KiB allocation for small grids.
+    // Compare committed bytes across many whole tiles.
+    constexpr glm::uvec3 cells{64, 64, 64};
+    constexpr std::uint64_t count = std::uint64_t(cells.x) * cells.y * cells.z;
+    require(VolumePass::slotBytes(cells, VolumePass::SOLIDS) == gpu::detail::volumeBytes(cells) - count * 4 &&
+                VolumePass::slotBytes(cells, HDR_FORMAT) == gpu::detail::volumeBytes(cells),
+            "volume slot accounting reflects two-channel solids and four-channel fallback");
+
+    Context context({.software = true, .follow = true});
+    const auto chosen = VolumePass::solidsFormat(*context.gpu.Get());
+    require(chosen == VolumePass::SOLIDS, "WARP FL12_0 selects two-channel R16G16_FLOAT solids");
+    const auto make = [&](DXGI_FORMAT format) {
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+        desc.Width = cells.x;
+        desc.Height = cells.y;
+        desc.DepthOrArraySize = UINT16(cells.z);
+        desc.MipLevels = 1;
+        desc.Format = format;
+        desc.SampleDesc.Count = 1;
+        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        const D3D12_HEAP_PROPERTIES place{D3D12_HEAP_TYPE_DEFAULT};
+        Resource made;
+        check(context.gpu->CreateCommittedResource(&place, D3D12_HEAP_FLAG_NONE, &desc, VolumePass::READS, nullptr,
+                                                   IID_PPV_ARGS(&made)),
+              "Create volume solids probe");
+        const auto bytes = context.gpu->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+        return std::pair{std::move(made), bytes};
+    };
+    const auto [narrow, narrowBytes] = make(chosen);
+    const auto [wide, wideBytes] = make(HDR_FORMAT);
+    require(narrow->GetDesc().Format == VolumePass::SOLIDS && wide->GetDesc().Format == HDR_FORMAT &&
+                narrowBytes < wideBytes,
+            "native R16G16_FLOAT 3D solids take less GPU memory than RGBA16F");
+    Descriptors heap;
+    heap.create(*context.gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2);
+    context.gpu->CreateUnorderedAccessView(narrow.Get(), nullptr, nullptr, heap.cpu(0));
+    context.gpu->CreateShaderResourceView(narrow.Get(), nullptr, heap.cpu(1));
+    context.diagnostics();
+}
+
 void messages() {
     render::Log log;
     log.show(render::LogLevel::detail);
@@ -688,6 +826,7 @@ int main() {
         lose();
         memory();
         targetDetail();
+        sceneColour();
         sceneUpload();
         bakedLamps();
         deferredImage();
@@ -697,6 +836,7 @@ int main() {
         fixedSkin(render::Skinning::Output::scene);
         fixedSkin(render::Skinning::Output::scene, 32);
         fixedSkin(render::Skinning::Output::scene, 48);
+        volumeSolids();
         messages();
         ahead();
     } catch (const std::exception& problem) {
