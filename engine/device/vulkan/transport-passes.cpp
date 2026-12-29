@@ -15,6 +15,9 @@
 #include "output.hpp"
 #include "pages.hpp"
 #include "pass-timing.hpp"
+#ifdef ENGINE_STUDIO_BENCHMARK
+#include "studio-timer.hpp"
+#endif
 #include "reflection.hpp"
 #include "thin.hpp"
 #include "material.hpp"
@@ -143,6 +146,9 @@ struct DetailPair {
 struct TransportPasses::State {
     Context& context;
     PassTimer timing{context};
+#ifdef ENGINE_STUDIO_BENCHMARK
+    std::optional<StudioTimer> studio;
+#endif
     Pages* pages;
     RayTransport* trace;
     std::filesystem::path directory;
@@ -333,6 +339,10 @@ struct TransportPasses::State {
                            ? (std::min)(8.f, ctx.properties.limits.maxSamplerAnisotropy)
                            : 1.f)),
           clamp(sampler(ctx.device, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)), thin(widths) {
+#ifdef ENGINE_STUDIO_BENCHMARK
+        if (quality.benchmark)
+            studio.emplace(ctx);
+#endif
         if (!trace && quality.shadowResolution > maxExtent(ctx))
             throw std::invalid_argument("Sun map exceeds Vulkan framebuffer limits");
         if (quality.sampleCutouts && !ctx.features.sampleRateShading)
@@ -363,7 +373,7 @@ struct TransportPasses::State {
             !quality.differentialMotion)
             points = std::make_unique<LightPointPass>(ctx, config, quality);
         if (quality.rayShadows)
-            rays = std::make_unique<RayShadowPass>(ctx, config, quality, ctx.rayQueries, thin.enabled);
+            rays = std::make_unique<RayShadowPass>(ctx, config, quality, ctx.rayQueries);
         const bool queries = rays && rays->available();
         const bool early = visibility || quality.contactShadows || points || queries || quality.virtualGeometry;
         // A prepass samples the same image even if the final camera discards depth.
@@ -822,6 +832,14 @@ TransportPasses::TransportPasses(Context& context, const Config& config, const Q
 
 TransportPasses::~TransportPasses() = default;
 
+#ifdef ENGINE_STUDIO_BENCHMARK
+BenchmarkSample TransportPasses::benchmarkSample() const {
+    if (!state->studio)
+        throw std::logic_error("Enable Quality::benchmark before reading Vulkan studio timestamps");
+    return state->studio->sample();
+}
+#endif
+
 void TransportPasses::replacePages(Pages& pages) {
     auto& p = *state;
     if (!p.pages)
@@ -899,6 +917,10 @@ void TransportPasses::resize(VkExtent2D extent) {
 
 void TransportPasses::setTargets(std::span<const RenderTarget> targets, const Geometry& geometry) {
     auto& p = *state;
+#ifdef ENGINE_STUDIO_BENCHMARK
+    if (p.studio && !targets.empty())
+        throw std::invalid_argument("Vulkan studio timing needs a single camera. Disable Quality::benchmark for render targets");
+#endif
     detail::validateTargets(targets, geometry.maps.size(), maxExtent(p.context));
     if (p.fog)
         for (const auto& target : targets)
@@ -1463,6 +1485,10 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         extension && extension->prepare(frame, light.ambient, effects.resolve, field, camera.scene.a.view,
                                         camera.scene.b.view, camera.history[1 - camera.write].view);
     const auto cmd = p.timing.begin();
+#ifdef ENGINE_STUDIO_BENCHMARK
+    if (p.studio)
+        p.studio->begin(cmd);
+#endif
     if (opened) {
         p.timing.pass("Sky light");
         opened->encode(cmd);
@@ -1493,6 +1519,10 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             p.timing.pass("Bounce light");
         p.diffuse->encode(cmd, bounce);
     }
+#ifdef ENGINE_STUDIO_BENCHMARK
+    if (p.studio)
+        p.studio->mark(cmd, StudioTimer::light);
+#endif
     if (geometry.deformation && geometry.deformation->active())
         p.timing.pass("Deformation");
     geometry.use(cmd);
@@ -1502,7 +1532,15 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     }
     if (p.rays && p.rays->pending()) {
         p.timing.pass("Ray acceleration structures");
+#ifdef ENGINE_STUDIO_BENCHMARK
+        if (p.studio)
+            p.studio->mark(cmd, StudioTimer::trees);
+#endif
         p.rays->build(cmd);
+#ifdef ENGINE_STUDIO_BENCHMARK
+        if (p.studio)
+            p.studio->mark(cmd, StudioTimer::built);
+#endif
     }
     if (geometry.pictures)
         geometry.pictures->upload(p.context, cmd);
@@ -1587,6 +1625,10 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         p.volumes->shine(cmd);
     }
 
+#ifdef ENGINE_STUDIO_BENCHMARK
+    if (p.studio)
+        p.studio->mark(cmd, StudioTimer::scene);
+#endif
     constexpr VkDeviceSize first = 0;
     vkCmdBindVertexBuffers(cmd, 1, 1, &p.numbers.buffer, &first);
     if (geometry.baked.buffer)
@@ -1656,8 +1698,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     clustered = picks != nullptr;
     const auto drawDepth = [&] {
         beginDepth(cmd, p.depthPass, camera.prepass, viewport, p.reversed);
-        // A per-sample cutout writes its depth only in the full camera pass.
-        // There is no matching per-sample depth-only shader for those holes.
+        // Thin draws and per-sample cutouts write depth in the full camera pass.
+        // They still cast shadows. A fragment without a matching ray depth uses maps.
         auto* solid = &p.depth.value();
         detail::drawOpaque(
             opaque, cutOut, p.holes ? (fsr ? &p.scaled->holes : &p.holes.value()) : nullptr,
@@ -1700,6 +1742,10 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                 camera.field.encode(*p.occlusion, cmd, viewport);
             }
         }
+#ifdef ENGINE_STUDIO_BENCHMARK
+        if (p.studio && (rayBytes || contactBytes))
+            p.studio->mark(cmd, StudioTimer::shade);
+#endif
         if (rayBytes) {
             p.timing.pass("Ray shadows");
             p.rays->encode(cmd);
@@ -1709,6 +1755,10 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             p.contacts->encode(cmd, camera.scene.depth);
         } else
             restoreDepth(cmd, camera.scene.depth);
+#ifdef ENGINE_STUDIO_BENCHMARK
+        if (p.studio && (rayBytes || contactBytes))
+            p.studio->mark(cmd, StudioTimer::shaded);
+#endif
     }
     p.timing.pass("Opaque");
     beginPass(cmd, early ? p.afterDepth : p.scenePass, camera.scene.frame, viewport, {}, true,
@@ -1894,6 +1944,10 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         p.timing.pass("Ambient occlusion");
         camera.field.encode(*p.occlusion, cmd, viewport);
     }
+#ifdef ENGINE_STUDIO_BENCHMARK
+    if (p.studio)
+        p.studio->mark(cmd, StudioTimer::resolve);
+#endif
     if (compositeMasks)
         upscale->composite(cmd);
     if (fsr && reflecting)
@@ -2003,7 +2057,15 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                                 .pass = overlayTarget});
     }
     vkCmdEndRenderPass(cmd);
+#ifdef ENGINE_STUDIO_BENCHMARK
+    if (p.studio)
+        p.studio->mark(cmd, StudioTimer::end);
+#endif
     p.timing.submit(view ? VK_NULL_HANDLE : display().image, extent);
+#ifdef ENGINE_STUDIO_BENCHMARK
+    if (p.studio)
+        p.studio->submitted();
+#endif
     if (upscale)
         upscale->submitted();
     else if (camera.upscale)
@@ -2052,6 +2114,10 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
 void TransportPasses::present(const Hud& hud, glm::vec4 clear, const Geometry& geometry) {
     auto& p = *state;
     auto& window = *p.window;
+#ifdef ENGINE_STUDIO_BENCHMARK
+    if (p.studio)
+        throw std::logic_error("Vulkan studio timing measures a camera draw. Disable Quality::benchmark for HUD-only composition");
+#endif
     p.context.wait();
     auto* overlay = hud.empty() ? nullptr : p.prepareHud(hud, geometry);
     const auto cmd = p.timing.begin();

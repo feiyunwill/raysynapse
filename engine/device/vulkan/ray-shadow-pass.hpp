@@ -8,7 +8,7 @@ namespace engine::gpu::vk {
 // resolved masks in the same part of the light list as contact shadows.
 class RayShadowPass {
   public:
-    RayShadowPass(Context&, const Config&, const Quality&, bool hardware, bool thin);
+    RayShadowPass(Context&, const Config&, const Quality&, bool hardware);
     ~RayShadowPass();
 
     [[nodiscard]] bool available() const noexcept { return bool(state); }

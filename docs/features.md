@@ -2,7 +2,15 @@
 
 Use the [starter](../examples/starter/README.md) to play, then [choose your features](choose.md) to change the picture. The [game API](game-api.md) lists the exact staging, lifetime and rejection rules. The library's bare Quality and Effects structs use different defaults.
 
-The matrix covers the Windows D3D12 and browser WebGPU builds. [Native Vulkan](../engine/device/README.md#try-experimental-vulkan) is an opt-in source experiment. See the [checks by feature and platform](progress.md#bring-up-native-vulkan) for its current reach.
+The starter matrix covers Windows D3D12 and browser WebGPU. [Native Vulkan](../examples/vulkan/README.md) is an experimental C++ opt-in on Windows, Linux and Android. See [device coverage](devices.md#where-it-runs) and [checks by feature](progress.md#bring-up-native-vulkan).
+
+| Experimental Vulkan | Checked path | Fallback or limit |
+|---|---|---|
+| [Scene and lighting](progress.md#vulkan-camera-and-lighting-checks) | Forward and photometric raster, live edits and temporal history | Check the device limits for the chosen samples and depth |
+| [Ray queries](progress.md#vulkan-clusters-and-ray-queries) | Shadow queries and full transport on RTX 4090 | Maps and raster when optional. Required transport reports an error |
+| [Reconstruction](upscaling.md#experimental-vulkan) | Built-in FSR 3.1, temporal and spatial scaling | Inspect `upscaleState()` for the active size and reason. Vendor providers are unavailable |
+| [Sky, weather and materials](progress.md#vulkan-studio-and-reconstructed-effects) | Shared cameras with effects and masks | Small cloud and skin scattering differences remain open |
+| [Display](progress.md#vulkan-hdr-and-installed-devices) | Windows SDR presentation and offscreen HDR | Automatic HDR needs an active HDR monitor signal. External surfaces default to SDR |
 
 ## Starter tiers
 

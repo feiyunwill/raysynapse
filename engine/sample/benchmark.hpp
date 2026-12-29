@@ -1,8 +1,13 @@
 #pragma once
 #include "lighting.hpp"
+#ifdef _WIN32
 #include <psapi.h>
+#else
+#include <sys/resource.h>
+#endif
 #include <cctype>
 #include <chrono>
+#include <cstdint>
 #include <vector>
 
 namespace {
@@ -23,9 +28,17 @@ void benchmark(const std::filesystem::path& directory, const std::filesystem::pa
     using namespace engine;
     using Clock = std::chrono::steady_clock;
     using Milliseconds = std::chrono::duration<double, std::milli>;
-    if ((backend != "raster" && backend != "dxr") ||
-        (mode != "control" && mode != "capture" && mode != "timing"))
-        throw std::invalid_argument("Invalid studio benchmark backend or mode");
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    const bool rays = backend == "vulkan-ray";
+    if (!rays && backend != "vulkan-raster")
+        throw std::invalid_argument("Use vulkan-raster or vulkan-ray with the Vulkan studio benchmark");
+#else
+    const bool rays = backend == "dxr";
+    if (!rays && backend != "raster")
+        throw std::invalid_argument("Use raster or dxr with the D3D12 studio benchmark");
+#endif
+    if (mode != "control" && mode != "capture" && mode != "timing")
+        throw std::invalid_argument("Invalid studio benchmark mode");
     const auto number = [](unsigned& value) {
         std::cin >> std::ws;
         return std::isdigit(std::cin.peek()) && (std::cin >> value);
@@ -43,9 +56,15 @@ void benchmark(const std::filesystem::path& directory, const std::filesystem::pa
     std::vector<Measurement> samples;
     samples.reserve(length);
     const auto start = Clock::now();
-    LightingStudio room(directory, backend == "dxr" ? gpu::Tracing::required : gpu::Tracing::raster, false,
+    LightingStudio room(directory, rays ? gpu::Tracing::required : gpu::Tracing::raster, false,
                         false, gpu::Quality{.benchmark = mode == "timing"});
     const auto setup = Milliseconds(Clock::now() - start).count();
+    if (room.tracing() != rays)
+        throw std::runtime_error("Studio benchmark did not activate the requested tracing mode");
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    std::cout << "Backend Vulkan\nTechnique " << backend << "\nAdapter " << room.pipeline().adapter()
+              << "\nTracing " << room.tracing() << '\n';
+#endif
     const auto expectUnavailable = [&](const char* reason) {
         try {
             (void)room.pipeline().benchmarkSample();
@@ -78,11 +97,19 @@ void benchmark(const std::filesystem::path& directory, const std::filesystem::pa
                                Milliseconds(submitted - begin).count(), Milliseconds(end - begin).count(),
                                gpu});
     }
+#ifdef _WIN32
     PROCESS_MEMORY_COUNTERS memory{};
     if (!GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory)))
         throw std::runtime_error("Cannot query peak working set");
-    std::cout << "Setup " << setup << " Peak " << memory.PeakWorkingSetSize << " First " << firstWallMs
-              << '\n';
+    const auto peakBytes = memory.PeakWorkingSetSize;
+#else
+    // Linux and Android return ru_maxrss in KiB.
+    rusage memory{};
+    if (getrusage(RUSAGE_SELF, &memory) != 0 || memory.ru_maxrss <= 0)
+        throw std::runtime_error("Cannot query peak resident memory with getrusage");
+    const auto peakBytes = std::uint64_t(memory.ru_maxrss) * 1024;
+#endif
+    std::cout << "Setup " << setup << " Peak " << peakBytes << " First " << firstWallMs << '\n';
     for (const auto& m : samples)
         std::cout << "Frame " << m.tick << ' ' << m.step.shot << ' ' << m.step.pose << ' ' << m.cpuMs << ' '
                   << m.wallMs << ' ' << m.gpu.lightMs << ' ' << m.gpu.sceneMs << ' ' << m.gpu.resolveMs << ' '

@@ -24,6 +24,9 @@ class TransportPasses {
     TransportPasses(Context&, const Config&, const Quality&, const Geometry&, ThinGeometry&,
                     Pages* pages = nullptr, RayTransport* trace = nullptr);
     ~TransportPasses();
+#ifdef ENGINE_STUDIO_BENCHMARK
+    [[nodiscard]] BenchmarkSample benchmarkSample() const;
+#endif
 
     void resize(VkExtent2D);
     void configureOutput(const OutputState&);

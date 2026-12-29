@@ -6,6 +6,9 @@
 #include "raster-switch.hpp"
 #include "surface.hpp"
 #include "surface-transform.hpp"
+#ifdef ENGINE_STUDIO_BENCHMARK
+#include "studio-timer.hpp"
+#endif
 #include "../capture-tool.hpp"
 #include "../lost-device.hpp"
 #include <bit>
@@ -295,6 +298,38 @@ void deviceLoss() {
             "The public loss simulation must also be persistent");
 }
 
+#ifdef ENGINE_STUDIO_BENCHMARK
+void studioTimestamps() {
+    using Timer = gpu::vk::StudioTimer;
+    // The sequence crosses a short counter period. Optional timestamps
+    // are interleaved with the four timing boundaries in submission order.
+    const Timer::Order order{0, 1, 4, 7, 8, 2, 3, 5, 6};
+    const Timer::Ticks ticks{250, 252, 253, 255, 0, 1, 3, 6, 8};
+    const auto sample = Timer::measure(order, ticks, 255, 1e6, 18e6);
+    require(sample.lightMs == 2 && sample.sceneMs == 8 && sample.resolveMs == 2 &&
+                sample.gpuMs == 14 && sample.shadeMs == 4,
+            "Vulkan studio timestamps lost the wrap, pre-light work or shadow passes");
+    const auto absent = unsigned(Timer::count);
+    const Timer::Order plain{0, 1, 2, 3, 4, absent, absent, absent, absent};
+    const auto stock = Timer::measure(plain, ticks, 255, 1e6, 18e6);
+    require(stock.gpuMs == 6 && stock.shadeMs == 0, "Absent studio passes accrued time");
+    for (double window : {4e6, 256e6}) {
+        try {
+            (void)Timer::measure(order, ticks, 255, 1e6, window);
+            throw std::logic_error("Accepted an impossible Vulkan studio counter interval");
+        } catch (const std::runtime_error&) {
+        }
+    }
+    auto broken = ticks;
+    broken[3] = 252;
+    try {
+        (void)Timer::measure(order, broken, 255, 1e6, 18e6);
+        throw std::logic_error("Accepted reversed Vulkan studio timestamps");
+    } catch (const std::runtime_error&) {
+    }
+}
+#endif
+
 void surfaceLoss() {
     for (const char* call : {"vkAcquireNextImageKHR", "vkQueuePresentKHR"}) {
         try {
@@ -385,6 +420,9 @@ int main() try {
     features();
     markers();
     surfaceLoss();
+#ifdef ENGINE_STUDIO_BENCHMARK
+    studioTimestamps();
+#endif
     deviceLoss();
     rasterSwitch();
     capture();

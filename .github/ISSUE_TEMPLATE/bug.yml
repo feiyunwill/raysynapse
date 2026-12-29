@@ -33,7 +33,7 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Include what you know about the OS, compiler or browser. For graphics issues, add the backend (Direct3D 12 or WebGPU), GPU and driver.
+      description: Include what you know about the OS, compiler or browser. For graphics issues, add the backend (Direct3D 12, browser WebGPU or experimental native Vulkan), GPU, driver and active setting or fallback.
   - type: textarea
     id: evidence
     attributes:

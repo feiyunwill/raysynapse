@@ -60,7 +60,7 @@ Nothing of this is in the game that you ship. The notes for agents are about 800
 - **WebGPU only.** `shot` starts an installed Chrome, Edge, Brave or Chromium. `./dev check --web` needs Playwright's Chromium.
 - **Numbers do not see beauty.** The checks find black pictures, lost contrast and things that float. Whether the picture is good, you or the agent has to see.
 - **Agents remember old versions.** The package is an alpha and names change. The notes tell agents to trust the installed guides.
-- **Windows pictures need Windows.** On a Mac or Linux an agent can only check the browser player.
+- **Windows pictures need Windows.** On Linux an agent can also check [experimental native Vulkan](../examples/vulkan/README.md#desktop). Record hardware and software runs separately.
 
 ## When it fails
 

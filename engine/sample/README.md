@@ -1,6 +1,6 @@
 # Standalone photometric meter
 
-For [experimental Vulkan captures](../device/README.md#studio-captures-on-vulkan), leave the benchmark option off. The standalone meter currently requires D3D12 or WebGPU.
+For experimental Vulkan use the [native commands](#measure-a-vulkan-frame) below.
 
 Follow [Build the studio](../device/README.md#build-the-studio) and set
 `ENGINE_STUDIO_BENCHMARK=ON` to build the optional `engine-meter` target.
@@ -31,6 +31,43 @@ pages. The masked and blended paths keep their ordinary shaders. The
 instrument stages the optional program in its own build only. Applications
 opting in separately need `engine_stage_photometric` and
 `engine_stage_joint_filtering` on their target.
+
+## Measure a Vulkan frame
+
+Configure the [Vulkan studio](../device/README.md#studio-captures-on-vulkan)
+first. From the same checkout root, enable the optional instruments.
+Use a fresh output directory for each command. On Windows add `.exe` and
+pipe the same input lines from PowerShell.
+
+```sh
+cmake -S engine -B out/studio-vk -DENGINE_STUDIO_BENCHMARK=ON
+cmake --build out/studio-vk --target engine-studio engine-meter -j 2
+printf '1 2\n0 0\n0 1\n0 2\n' | out/studio-vk/sample/player/engine-studio out/vk-ticks --benchmark vulkan-raster timing
+printf '23 0 0 0 0 2\n' | out/studio-vk/sample/meter/engine-meter out/vk-meter vulkan-raster capture 321 241 - - 1 0 0 0
+```
+
+With the workspace packages installed, run the [combined check](../../tests/vulkan-benchmark.mjs) from the root with `node tests/vulkan-benchmark.mjs out/studio-vk out/vk-meter-check`. Add `--rays` on hardware with Vulkan ray queries. It checks the fixed input schedule, rejects DXR and software arguments and compares the meter capture to its timed final frame. Discard these short runs when measuring performance.
+
+The studio takes a warmup count and measured length followed by one
+shot and 60 Hz ribbon tick per frame. Expect the Vulkan backend, technique,
+adapter, tracing state and two `Frame` records. Use `control` for serialized
+frames without timestamps and `capture` for the two measured PNGs. The
+meter takes six integers per frame. Its example writes `0.png` and
+`frames.csv`. Use `timing` to collect the CSV without image readback.
+
+Use `vulkan-ray` to require hardware ray queries or `vulkan-legacy` for the
+meter's legacy raster controls. Check the printed adapter. These commands
+run offscreen and omit `--software`. They do not select a DXR or WebGPU
+comparison run.
+
+Timing requires graphics queue timestamps and a single camera. Use
+`capture` when timestamps are unavailable. `gpuMs` covers the submitted
+camera before presentation or readback. The light, scene and resolve
+intervals exclude early preparation. Ray-shadow tree work counts toward
+scene time. `videoBytes` counts tracked Vulkan allocations, including
+host-visible buffers. This is separate from the studio's peak process
+working set in bytes. Disable `ENGINE_STUDIO_BENCHMARK` and rebuild to
+remove the instrumentation.
 
 ## Compare differential motion
 

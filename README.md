@@ -2,17 +2,18 @@
 
 <p align="center">
   <b>A C++23 renderer for real-time 3D games.</b><br>
-  Write the game once. Ship it as a Windows Direct3D 12 executable and as a WebGPU page anyone can open.
+  Ship on Windows with Direct3D 12 and in the browser with WebGPU. Try experimental Vulkan on Windows, Linux and Android.
 </p>
 
 <p align="center">
   <a href="https://github.com/georgevibing/raysynapse/actions/workflows/ci.yml"><img src="https://github.com/georgevibing/raysynapse/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
   <a href="https://github.com/georgevibing/raysynapse/releases"><img src="https://img.shields.io/github/v/release/georgevibing/raysynapse?include_prereleases&label=release&color=ff854e" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-39826e" alt="MIT licence"></a>
-  <img src="https://img.shields.io/badge/C%2B%2B-23-00599c?logo=cplusplus&logoColor=white" alt="C++23">
-  <img src="https://img.shields.io/badge/Direct3D-12-0078d4" alt="Direct3D 12">
-  <img src="https://img.shields.io/badge/WebGPU-browser-1a73e8" alt="WebGPU">
-  <img src="https://img.shields.io/badge/shaders-Slang-7b3fe4" alt="Slang shaders">
+  <a href="docs/build.md"><img src="https://img.shields.io/badge/Windows-Direct3D_12-0078d4" alt="Windows · Direct3D 12"></a>
+  <a href="docs/devices.md"><img src="https://img.shields.io/badge/Browser-WebGPU-1a73e8" alt="Browser · WebGPU"></a>
+  <a href="examples/vulkan/README.md#desktop"><img src="https://img.shields.io/badge/Windows-Vulkan_experimental-995123" alt="Windows · Vulkan experimental"></a>
+  <a href="examples/vulkan/README.md#desktop"><img src="https://img.shields.io/badge/Linux-Vulkan_experimental-995123" alt="Linux · Vulkan experimental"></a>
+  <a href="examples/vulkan/README.md#android"><img src="https://img.shields.io/badge/Android-Vulkan_experimental-995123" alt="Android · Vulkan experimental"></a>
 </p>
 
 <p align="center">
@@ -114,9 +115,10 @@ Stock-pipeline examples use only what a new game gets. The worlds add their own 
 |---|---|---|
 | Windows 10 and 11 | Direct3D 12 | Supported |
 | Desktop Chromium browsers | WebGPU | Supported |
+| [Windows and Linux](examples/vulkan/README.md#desktop), [Android](examples/vulkan/README.md#android) | Native Vulkan | Experimental · [Device coverage](docs/devices.md#where-it-runs) |
 | Phones and other WebGPU browsers | WebGPU | Runs where the browser provides WebGPU. Test your device. |
 
-Browser rendering is WebGPU only. A browser without it gets clear guidance before any game data downloads. There is no native mobile or console backend, and no visual editor. [Read the limits](docs/fit.md#limits) before you commit.
+Browser rendering is WebGPU only. A browser without it gets clear guidance before any game data downloads. There is no console backend or visual editor. [Read the limits](docs/fit.md#limits) before you commit.
 
 ## Project status
 

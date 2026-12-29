@@ -4,6 +4,8 @@ For an existing project, [install RaySynapse with vcpkg, Conan 2 or CMake](distr
 
 [Open the hosted viewer](https://raysynapse.com/viewer/) for a quick look. Download the [release and checksums](https://github.com/georgevibing/raysynapse/releases/tag/v0.1.0-alpha.13) to work locally.
 
+For [experimental native Vulkan](../examples/vulkan/README.md), use this checkout and a separate CMake build with `-DENGINE_EXPERIMENTAL_VULKAN=ON`. Follow the [desktop](../examples/vulkan/README.md#desktop) or [Android](../examples/vulkan/README.md#android) steps. Check [device coverage](devices.md#where-it-runs) before shipping.
+
 ## Try the viewer
 
 ![The WebGPU model viewer showing the procedural rangefinder camera, orbit controls and quality presets](rangefinder.png)

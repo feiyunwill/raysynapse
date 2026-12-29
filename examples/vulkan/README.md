@@ -2,6 +2,8 @@
 
 This experimental [host](main.cpp) draws [Pocket Cosmos](../model-viewer/orrery.hpp). Look for a blue globe in a brass ring on a stand. The default forward check uses the fixed camera from the [first-frame check](../first-frame/planet.cpp) and exits after 120 draws. Enable the [photometric viewer](#photometric-viewer) for orbit, free flight and shadows.
 
+The [example build](CMakeLists.txt) sets `ENGINE_EXPERIMENTAL_VULKAN=ON` for you. In your own C++ project [opt in explicitly](../../engine/device/README.md#try-experimental-vulkan). Windows hardware checks used an RTX 4090. Linux checks used an offscreen software adapter. Android packaging and phone runs still need verification. See [device coverage](../../docs/devices.md#where-it-runs).
+
 ## Desktop
 
 From the checkout root, use a C++23 compiler, CMake 3.28 or newer, Ninja, a Vulkan SDK, a Vulkan 1.1 GPU and `slangc` on PATH. The window needs [SDL3](https://wiki.libsdl.org/SDL3/README-cmake) 3.2 or newer with Vulkan support. CMake can use an installed SDL3 package or a local source tree supplied with `-DVULKAN_SDL_ROOT=/path/to/SDL`. Only the host links SDL.

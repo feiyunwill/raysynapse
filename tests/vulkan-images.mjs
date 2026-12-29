@@ -1472,6 +1472,39 @@ function rayShadows(load, software) {
   }
 }
 
+function mixedRayShadows(load, software, mapped) {
+  const get = name => load(`ray-shadow-4-${mapped ? 'mapped' : 'mixed'}-${name}`);
+  const plain = load('ray-shadow-4-mixed-plain'), off = get('off'), maps = get('maps');
+  const on = get(software ? 'unsupported' : 'on');
+  const green = (image, x, y) => image.data[4 * (y * image.width + x) + 1];
+  for (const image of [off, maps, on]) {
+    // The host mask is out of frame. Its opaque half shadows the wall
+    // at 1.255, and the other half must let sunlight through.
+    rayReceiver(image, -.25, image !== off);
+    rayReceiver(image, 1.255, mapped && image !== off);
+    rayReceiver(image, 1.495, false);
+    for (let y = 64; y < 96; ++y) {
+      // The unmarked strip misses every sample. The marked one covers
+      // part of each neighbouring pixel without hiding the wall.
+      for (const x of [79, 80]) {
+        const g = green(image, x, y);
+        if (g < 80 || g > green(plain, x, y) - 2)
+          throw new Error(`${image.path} missing partial strip coverage at (${x},${y})`);
+      }
+      const g = green(image, 120, y);
+      if (green(plain, 120, y) > 4 || (mapped ? g > 4 : g < 75 || g > 135))
+        throw new Error(`${image.path} unexpected mask coverage at (120,${y}) with green ${g}`);
+    }
+  }
+  if (software) return compare(maps, on, 0);
+  compare(on, get('held'), 0);
+  compare(maps, get('disabled'), 0);
+  let darker = 0;
+  for (let y = 96; y < 169; ++y) for (let x = 138; x < 203; ++x)
+    if (green(maps, x, y) > green(on, x, y) + 4) ++darker;
+  if (darker < 20) throw new Error(`${on.path} lost the traced opaque edge`);
+}
+
 function rayTransport(load, software) {
   // At z=0 the visible width is 3 times the aspect ratio. The blocker lies
   // .65 m closer to the camera. Its left half is opaque, its right half clear.
@@ -1729,6 +1762,10 @@ function check(folder) {
     upscaleRays(load, existsSync(join(folder, 'upscale-rays-forward-fallback.png')));
   if (existsSync(join(folder, 'ray-shadow-1-off.png')))
     rayShadows(load, existsSync(join(folder, 'ray-shadow-1-unsupported.png')));
+  if (existsSync(join(folder, 'ray-shadow-4-mixed-plain.png'))) {
+    const software = existsSync(join(folder, 'ray-shadow-4-mixed-unsupported.png'));
+    for (const mapped of [false, true]) mixedRayShadows(load, software, mapped);
+  }
   if (existsSync(join(folder, 'ray-transport-1-auto.png')))
     rayTransport(load, existsSync(join(folder, 'ray-transport-1-fallback.png')));
   if (existsSync(join(folder, 'sky-panorama.png'))) sky(load);

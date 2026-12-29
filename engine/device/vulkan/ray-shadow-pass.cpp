@@ -63,14 +63,13 @@ struct RayShadowPass::State {
     }
 };
 
-RayShadowPass::RayShadowPass(Context& ctx, const Config& config, const Quality& q, bool hardware, bool thin) {
+RayShadowPass::RayShadowPass(Context& ctx, const Config& config, const Quality& q, bool hardware) {
     if (!hardware)
         fallback = "Vulkan ray queries and acceleration structures are unavailable";
     else if (!q.shadowPages)
         fallback = "Rays need shadow pages. Set Quality::sunCascades or Quality::shadowPages";
-    else if (q.directionalRefinement || q.differentialMotion || q.jointFiltering || q.sampleCutouts || thin)
-        fallback = "Vulkan ray shadows need centre pages without differential motion, joint filtering, "
-                   "per-sample cutouts or thin features";
+    else if (q.directionalRefinement || q.differentialMotion || q.jointFiltering)
+        fallback = "Vulkan ray shadows need centre pages without differential motion or joint filtering";
     else
         state = std::make_unique<State>(ctx, config, q);
 }

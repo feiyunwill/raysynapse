@@ -8,14 +8,17 @@ The browser player needs WebGPU, and the page checks for it before it downloads 
 
 | Where | Result |
 |---|---|
-| Windows player | Plays. Run on one Windows computer |
+| Windows Direct3D 12 | Supported. Default native Windows build |
+| [Windows Vulkan](../examples/vulkan/README.md#desktop) | Experimental. RTX 4090 studio, offscreen and presentation checks. [Image comparisons and open differences](progress.md#vulkan-studio-and-reconstructed-effects) |
+| [Linux Vulkan](../examples/vulkan/README.md#desktop) | Experimental. Offscreen Ubuntu under WSL with Mesa llvmpipe and Vulkan validation. Hardware and window presentation pending |
+| [Android Vulkan](../examples/vulkan/README.md#android) | Experimental. ARM64 build instructions, shader packaging and simulated lifecycle checks. APK and phone runs pending |
 | Chromium and Edge on Windows | The starter plays and starts at high. [District](../examples/district/README.md#check-it) plays in Chromium |
 | Firefox on Windows, in a window | The starter plays. It starts at medium, because Firefox does not name the graphics card |
 | Firefox without a window | Stops before the download with "no graphics adapter is available" |
 | WebKit, the build Playwright installs | Stops before the download with "cannot show 3D graphics with WebGPU" |
 | Chromium on a MacBook Air with an Apple M5 | The starter and District play. Auto starts at high and settles on medium within half a minute. Medium [holds 60 frames a second](progress.md#rebuild-detail-by-default-on-a-macbook-air) after ten minutes. With District's crowd of 120 robots it goes on to low |
 | Safari 26.6 on the same MacBook Air | The starter and District play in a window half the screen wide. The starter stays at high. District goes from high to medium once the machine is warm. A window that fills the screen is not verified |
-| Phone, tablet, Linux, other laptop graphics | Not verified. Use the check below |
+| Browsers on phones, tablets, Linux and other laptop graphics | Not verified. Use the check below |
 
 Touch was tried with emulated fingers only. [How it works](engineering/how-it-works.md#devices-and-browsers) has the browser versions and the computer.
 

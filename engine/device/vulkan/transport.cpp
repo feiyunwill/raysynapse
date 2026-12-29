@@ -203,6 +203,13 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
       impl_([&] {
           checkVulkan(scene, quality);
           detail::checkPicturesRead(config.shaderDirectory, quality);
+#ifdef ENGINE_STUDIO_BENCHMARK
+          if (quality.benchmark && !config.trackMemory) {
+              auto tracked = config;
+              tracked.trackMemory = true;
+              return std::make_unique<Impl>(scene, tracked, quality);
+          }
+#endif
           return std::make_unique<Impl>(scene, config, quality);
       }()),
       renderer(scene), width(config.width), height(config.height),
@@ -547,6 +554,25 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
 } catch (const DeviceLost& e) {
     impl_->watch.stop(e);
 }
+
+#ifdef ENGINE_STUDIO_BENCHMARK
+void Pipeline::benchmarkWait() const {
+    impl_->watch.run([&] {
+        if (!impl_->drawn)
+            throw std::logic_error("Render a Vulkan studio frame before waiting for a benchmark result");
+        impl_->context.wait();
+    });
+}
+
+BenchmarkSample Pipeline::benchmarkSample() const {
+    benchmarkWait();
+    return impl_->watch.run([&] {
+        auto result = impl_->passes->benchmarkSample();
+        result.videoBytes = memory().bytes;
+        return result;
+    });
+}
+#endif
 
 void Pipeline::capture(const std::filesystem::path& path) const {
     impl_->watch.run([&] {

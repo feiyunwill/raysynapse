@@ -10,7 +10,7 @@ External documentation checked 20 December 2026. Each link points to the relevan
 
 | Decision | RaySynapse | Godot | three.js | bgfx |
 |---|---|---|---|---|
-| Platforms | [Windows D3D12 and WebGPU](devices.md) | [Desktop, mobile and web exports](https://docs.godotengine.org/en/stable/tutorials/export/index.html) | [Browser rendering](https://threejs.org/docs/pages/WebGPURenderer.html) | [Desktop, mobile, consoles and Wasm](https://bkaradzic.github.io/bgfx/overview.html) |
+| Platforms | [Windows D3D12 and WebGPU](devices.md), [experimental Vulkan](../examples/vulkan/README.md) | [Desktop, mobile and web exports](https://docs.godotengine.org/en/stable/tutorials/export/index.html) | [Browser rendering](https://threejs.org/docs/pages/WebGPURenderer.html) | [Desktop, mobile, consoles and Wasm](https://bkaradzic.github.io/bgfx/overview.html) |
 | Code | [C++23 and Slang](build.md), or [TypeScript](typescript.md) in the browser | [GDScript and C# among the choices](https://docs.godotengine.org/en/stable/about/list_of_features.html) | [JavaScript](https://github.com/mrdoob/three.js) | [C and C++ API](https://bkaradzic.github.io/bgfx/overview.html) |
 | Editing | [Blender plus live saves](levels.md), no GUI game editor | [Integrated editor](https://docs.godotengine.org/en/stable/about/list_of_features.html) | [Browser scene editor](https://threejs.org/editor/) | [Bring your own framework](https://bkaradzic.github.io/bgfx/overview.html) |
 | Assets | [glTF to game packs](import-support.md) | [glTF and Blender scene import](https://docs.godotengine.org/en/stable/tutorials/assets_pipeline/importing_3d_scenes/available_formats.html) | [glTF loader](https://threejs.org/docs/pages/GLTFLoader.html) | [Geometry and shader compilers](https://bkaradzic.github.io/bgfx/tools.html) |
@@ -22,6 +22,6 @@ External documentation checked 20 December 2026. Each link points to the relevan
 
 ## Limits
 
-**Can you ship to a phone?** You can serve the [WebGPU package](../examples/starter/README.md) over HTTPS. Test the actual browser and device with the touch controls at Low. Without WebGPU or a suitable adapter, the player gives guidance before downloading the game payload. There is no other browser backend, native mobile build or console backend. The desktop measurements do not establish phone performance.
+**Can you ship to a phone?** You can serve the [WebGPU package](../examples/starter/README.md) over HTTPS. Test the actual browser and device with the touch controls at Low. Without WebGPU or a suitable adapter, the player gives guidance before downloading the game payload. For a native Android app, try the [experimental Vulkan example](../examples/vulkan/README.md#android). Console builds are unavailable. The desktop measurements do not establish phone performance.
 
 There is no general water or vegetation system. [Meridian](../examples/meridian/README.md) shows the stock path. Read [which effects can run together](game-api.md#which-features-work-together) before designing a room around glass, mirrors and indirect light.

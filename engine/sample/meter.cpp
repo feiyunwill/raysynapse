@@ -253,7 +253,7 @@ class Meter {
             effects.shadows = !bounce && count == 0;
             effects.penumbra = 0;
             light.direction = {1, 0, 1};
-            light.radiance = glm::vec3(bounce ? 0 : 4);
+            light.radiance = glm::vec3(bounce ? 0.f : 4.f);
             if (bounce) {
                 // Tilt the emitting side towards the floor. A lost sign on
                 // the normal or a bad depth reconstruction changes the footprint.
@@ -695,15 +695,28 @@ int main(int argc, char** argv) try {
     const bool captureLast = argc == 15 && std::string_view(argv[14]) == "--capture-last";
     if (argc < 12 || argc > (captureLast ? 15 : 14))
         throw std::invalid_argument(
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+            "meter OUT vulkan-raster|vulkan-ray|vulkan-legacy capture|timing W H PACK|blocker|aperture|- IBL|- SAMPLES "
+#else
             "meter OUT raster|dxr|legacy capture|timing W H PACK|blocker|aperture|- IBL|- SAMPLES "
+#endif
             "FILTER PAGES DEPTH [SKY|- [FINISH|author|- [--capture-last]]]");
     const fs::path out(argv[1]);
     const std::string_view api(argv[2]), mode(argv[3]);
     const bool timing = mode == "timing";
     if (captureLast && !timing)
         throw std::invalid_argument("Final-frame verification requires timing mode");
-    if ((!timing && mode != "capture") || (api != "raster" && api != "dxr" && api != "legacy"))
-        throw std::invalid_argument("Unknown mode or API");
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    const bool rays = api == "vulkan-ray", legacy = api == "vulkan-legacy";
+    if (!rays && !legacy && api != "vulkan-raster")
+        throw std::invalid_argument("Use vulkan-raster, vulkan-ray or vulkan-legacy with the Vulkan meter");
+#else
+    const bool rays = api == "dxr", legacy = api == "legacy";
+    if (!rays && !legacy && api != "raster")
+        throw std::invalid_argument("Use raster, dxr or legacy with the D3D12 meter");
+#endif
+    if (!timing && mode != "capture")
+        throw std::invalid_argument("Unknown meter mode");
     using Clock = std::chrono::steady_clock;
     using Ms = std::chrono::duration<double, std::milli>;
     std::vector<Step> frames;
@@ -719,10 +732,15 @@ int main(int argc, char** argv) try {
         throw std::invalid_argument("Need frames and a fresh output directory");
     const auto start = Clock::now();
     Meter lab(fs::absolute(argv[0]).parent_path(), std::stoul(argv[4]), std::stoul(argv[5]), argv[6], argv[7],
-              api == "dxr", api == "legacy", timing, std::stoul(argv[8]), std::stoul(argv[9]),
+              rays, legacy, timing, std::stoul(argv[8]), std::stoul(argv[9]),
               std::stoul(argv[10]), std::stoul(argv[11]), argc >= 13 ? argv[12] : "-",
               argc >= 14 ? argv[13] : "-");
     const auto init = Ms(Clock::now() - start).count();
+    if (lab.pipe->tracing() != rays)
+        throw std::runtime_error("Meter did not activate the requested tracing mode");
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    std::cout << "Backend Vulkan\nTechnique " << api << '\n';
+#endif
     std::cout << "Adapter " << lab.pipe->adapter() << "\nTracing " << lab.pipe->tracing() << "\nSetup "
               << init << '\n';
     std::ofstream csv(out / "frames.csv");

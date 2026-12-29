@@ -170,6 +170,16 @@ Keep this backend experimental. Repeat after all shader changes on the same revi
 
 **Next.** Check the low cloud samples at the first mismatch before grading reconstruction again. Exercise real surface replacement and mixed alpha casters. Preserve illumination across raster changes and profile submission waits. This remains an opt-in backend pending those checks, timing, reuse, independent motion review and device coverage.
 
+### Vulkan alpha integration
+
+29 December 2026 · P1.3, P1.4, P1.5, P3.1, P3.5 · Experimental · Base `73787eed` · [Native builds](../examples/vulkan/README.md) · [Device coverage](devices.md#where-it-runs) · [Contribution checks](../AGENTS.md#develop-on-all-three-backends)
+
+**Mixed shadows.** The first `ray-shadows-r12a` control combined custom shaders with per-sample cutouts. The common API rejected it. Kept that rejection and split the [fixture](../engine/device/vulkan/ray-shadow-tests.cpp) into two legal profiles, each with a lit thin strip and an opaque caster. Run the [paired check](#vulkan-studio-and-reconstructed-effects) with `--only ray-shadows`. All 43 hardware pairs in `ray-shadows-r12b` stayed within 1/255 on an RTX 4090, driver 616.92. Both mixed cases traced two triangles and darkened 493 pixels at the tested edge. The host cutout stayed in the map. Vulkan maps all alpha casters. The new mixed software fallback still needs a device run.
+
+**Fixed ticks.** Follow [Measure a Vulkan frame](../engine/sample/README.md#measure-a-vulkan-frame) with `ENGINE_STUDIO_BENCHMARK=ON` and run `node tests/vulkan-benchmark.mjs out/vk-bench out/vk-proof/benchmark-12b --rays`. Raster and ray studios produced the two requested 60 Hz ticks and nonzero query ranges. Disabled queries reported zero. Raster, ray and legacy meter control images matched the timed final image exactly at 321×241. DXR and software switches were rejected. Timestamp wrap, missing parts, invalid order and interval tests passed. These checks cover one offscreen camera. The existing multi-platform benchmark scripts and production timing gates remain separate.
+
+**Reach.** The [feature matrix](features.md) separates the starter from the native experiment. The platform links use plain badges. The project CI badge still reports its own workflow. Develop the three rendering paths together and record capability fallbacks, device coverage and failures for each. The [starter](../examples/starter/README.md) keeps D3D12 and WebGPU as before. No mobile or Linux hardware claim follows from the Windows controls.
+
 ## Protect thin edges after reconstruction
 
 29 December 2026 · Rendering P1.4 and P4.1 · Private benchmark on the [small opening](#blend-sky-under-small-openings) shaders in `e170db0d` · [Public 67% control](../examples/sponza-gi/README.md#check-a-lossless-change)

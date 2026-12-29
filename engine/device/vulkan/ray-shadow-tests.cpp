@@ -10,14 +10,59 @@ namespace render = engine::render;
 namespace fs = std::filesystem;
 
 struct Casters : render::ScenePolicy {
-    void configure(unsigned id, const render::Material&, render::DrawStyle& style) const {
-        style.castsShadow = id == 1;
+    void configure(unsigned id, const render::Material& material, render::DrawStyle& style) const {
+        style.castsShadow = id == 1 || (id == 2 && material.shader >= 0);
         style.moves = id == 1;
     }
 };
 
-void check(const gpu::Config& config, const fs::path& output, unsigned samples, bool combined) {
+void addMixed(render::Scene& scene, bool mapped) {
+    // Both APIs keep this off-camera host cutout in the maps. Only the
+    // ordinary red blocker belongs in the acceleration structure.
+    scene.textures = {{"mask", 2, 1, 1, render::Format::srgb8, {255, 255, 255, 255, 255, 255, 255, 0}}};
+    scene.materials.push_back({.name = "mapped", .cutoff = .5f, .albedo = 0});
+    if (mapped)
+        scene.materials.back().shader = 0;
+    scene.nodes.push_back({"mapped"});
+    auto& mask = scene.nodes.back().local;
+    mask[0].x = .24f;
+    mask[1].y = .27f;
+    mask[3] = {2.025f, .1f, .65f, 1};
+    scene.draws.push_back({2, 2, 0, 6, {-1, -1, 0}, {1, 1, 0}});
+
+    // A stock cutout and a strip over the wall, each on a distinct set of
+    // pixels. Two of four samples cover the mask boundary in column 120.
+    constexpr float scale = 2.5f / 256;
+    scene.materials.push_back(
+        {.name = "mask", .base = {1, 0, 0, 1}, .cutoff = .5f, .albedo = 0, .unlit = true});
+    scene.nodes.push_back({"mask"});
+    auto& visible = scene.nodes.back().local;
+    visible[0].x = 12 * scale;
+    visible[1].y = 24 * scale;
+    visible[3] = {(120.5625f - 192) * scale, 48 * scale, .5f, 1};
+    scene.draws.push_back({3, 3, 0, 6, {-1, -1, 0}, {1, 1, 0}});
+
+    scene.materials.push_back({.name = "strip", .base = {1, 0, 0, 1}, .unlit = true});
+    scene.nodes.push_back({"strip"});
+    scene.thin.resize(scene.vertices.size());
+    for (const auto& corner : {glm::vec2(-1, -1), glm::vec2(1, -1), glm::vec2(1, 1), glm::vec2(-1, 1)}) {
+        const glm::vec3 p{(-112 + corner.x * .09375f) * scale, corner.y * 80 * scale, .5f};
+        scene.vertices.push_back({p, {0, 0, 1}, {0, 0}, {1, 0, 0, 1}, glm::vec4(1)});
+        scene.thin.push_back({.across = {corner.x, 0, 0, .1875f * scale}});
+    }
+    scene.indices.insert(scene.indices.end(), {4, 5, 6, 4, 6, 7});
+    scene.draws.push_back({4, 4, 6, 6, {-1.1f, -.8f, .5f}, {-1.09f, .8f, .5f}});
+}
+
+enum class Profile { stock, light, mixed, mapped };
+
+void check(const gpu::Config& config, const fs::path& output, unsigned samples, Profile profile) {
+    const bool combined = profile == Profile::light;
+    const bool mapped = profile == Profile::mapped;
+    const bool mixed = mapped || profile == Profile::mixed;
     auto scene = gpu::test::receiverAndBlocker();
+    if (mixed)
+        addMixed(scene, mapped);
     auto& card = scene.nodes[1].local;
     card[0] = {.18f, 0, 0, 0};
     card[1] = {0, .27f, 0, 0};
@@ -27,7 +72,11 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
     const gpu::Lighting light{.ambient = glm::vec3(.08f), .direction = {1, .25f, 1}};
     gpu::Effects effects{.extent = 3, .indirect = 0, .reflections = 0};
     const auto options = render::shadows::Options::sun(1, 5);
-    const auto prefix = "ray-shadow-" + std::to_string(samples) + (combined ? "-light-" : "-");
+    const auto prefix = "ray-shadow-" + std::to_string(samples) +
+                        (combined ? "-light-"
+                         : mapped ? "-mapped-"
+                         : mixed  ? "-mixed-"
+                                  : "-");
     gpu::Quality quality{.shadowResolution = 128,
                          .sceneSamples = samples,
                          .photometric = true,
@@ -38,7 +87,22 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
                          .occlusionCulling = false,
                          .sunCache = false};
     effects.rayShadows = {.enabled = true, .lamps = 0, .rays = 8};
-    if (combined) {
+    // Host shaders and stock per-sample cutouts are separate raster profiles.
+    // Both must keep thin geometry and the traced opaque blocker.
+    if (mapped) {
+        quality.shaders = {"ray_surface"};
+    } else if (mixed) {
+        auto plain = scene;
+        plain.thin.clear();
+        gpu::Pipeline ordinary(plain, config, quality);
+        ordinary.setShadowPages(options);
+        effects.rayShadows.enabled = false;
+        effects.shadows = false;
+        ordinary.draw(view, light, effects, casters);
+        ordinary.capture(output / (prefix + "plain.png"));
+        quality.sampleCutouts = true;
+        effects.rayShadows.enabled = true;
+    } else if (combined) {
         // Both views need the solid host caster in the acceleration structure.
         // One reads probes and AO before the ray mask in the light list.
         // The other reads baked vertices in a tinted host camera program.
@@ -119,6 +183,11 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
         return;
     }
     draw("held", true);
+    if (mixed) {
+        effects.rayShadows.enabled = false;
+        draw("disabled", false);
+        return;
+    }
     effects.rayShadows.rays = 0;
     try {
         pipeline.draw(view, light, effects, casters);
@@ -151,9 +220,11 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
 int main(int argc, char** argv) try {
     const auto config = gpu::test::captureConfig(argc, argv);
     for (unsigned samples : {1u, 4u}) {
-        check(config, argv[2], samples, false);
-        check(config, argv[2], samples, true);
+        check(config, argv[2], samples, Profile::stock);
+        check(config, argv[2], samples, Profile::light);
     }
+    check(config, argv[2], 4, Profile::mixed);
+    check(config, argv[2], 4, Profile::mapped);
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Ray shadow test failed. %s\n", error.what());
