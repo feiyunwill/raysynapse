@@ -167,9 +167,17 @@ void snapshotField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     uint base=uint(-frame.bounce.w);
     uint src=diffuseData[base+27u]+fieldStride*(diffuseData[base+1u]+group.x);
     uint dst=fieldSnapshot(base)+fieldSnapshotStride*group.x;
-    [unroll] for(uint j=0u;j<256u;j+=64u)
-        diffuseData[dst+j+lane]=diffuseData[src+j+lane];
-    if(lane<12u) diffuseData[dst+256u+lane]=diffuseData[src+(lane==11u?526u:256u+lane)];
+    if(fieldReuseHits(base)) {
+        // Leave the 256 plane words available for hit records. Ignore any
+        // earlier key on the first pass, even after an interrupted refill.
+        if(lane<10u) diffuseData[dst+lane]=diffuseData[diffuseData[base+23u]+32u]==0u?0u:diffuseData[src+lane];
+        if(lane==10u) diffuseData[dst+266u]=diffuseData[src+266u]|fieldHitLayout;
+        if(lane==11u) diffuseData[dst+267u]=diffuseData[src+526u];
+    } else {
+        [unroll] for(uint j=0u;j<256u;j+=64u)
+            diffuseData[dst+j+lane]=diffuseData[src+j+lane];
+        if(lane<12u) diffuseData[dst+256u+lane]=diffuseData[src+(lane==11u?526u:256u+lane)];
+    }
 }
 
 #include "field-solid.slang"
@@ -267,7 +275,12 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     float s=fieldSpacing(base,level);
     uint slot=fieldSlot(base,level,cell),key=fieldKey(base,cell);
     // Bits 0 to 15 count the updates and bits 16 to 18 the steps of a new probe.
-    bool known=diffuseData[slot]==key;
+    uint snapshot=fieldSnapshot(base)+fieldSnapshotStride*group.x;
+    bool reuse=fieldHasHits(base);
+    // With no movers their first word is free. Only the next snapshot reads it,
+    // across a dispatch barrier. Leave the panel translation index untouched.
+    if(reuse && group.x==0u && lane==0u) diffuseData[diffuseData[base+23u]+32u]=1u;
+    bool known=diffuseData[reuse?snapshot:slot]==key;
     uint previous=known?diffuseData[slot+1u]:0u;
     uint age=previous&65535u,steps=age<64u?(previous>>16u)&7u:0u;
     float3 moved=known?fieldStep(slot,s):0.,p=(float3(cell)+fieldShift)*s+moved;
@@ -313,7 +326,22 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     d=octahedron((float2(texel)+.5)/16.);
     distance=1.e5;
     light=0.;
-    uint id=fieldTrace(base,p,d,distance,n,back);
+    uint id=miss;
+    n=-d;
+    back=false;
+    bool sunlit=false;
+#ifndef FIELD_QUERY
+    uint offset=1u;
+    bool repeated=false;
+    if(reuse && age>=8u) {
+        uint record=diffuseData[snapshot+10u+ray];
+        repeated=fieldRepeat(base,record,p,d,distance,n,back,id);
+        sunlit=fieldHitSun(record);
+    }
+    if(!repeated) id=fieldTrace(base,p,d,distance,n,back,offset);
+#else
+    id=fieldTrace(base,p,d,distance,n,back);
+#endif
     if(id!=miss && !back) {
         uint at=gridShape(base,id);
         float3 hit=p+d*distance+n*.003;
@@ -321,8 +349,12 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
         uint sky=diffuseData[base+23u]+4u;
         float3 distant=gridRGB(sky)+gridRGB(sky+4u)*n.x+gridRGB(sky+8u)*n.y+gridRGB(sky+12u)*n.z;
         float3 arriving=field.bounce+field.sky*(max(distant,0.)*frame.reserved[0].w+frame.ambientExposure.rgb);
-        if(any(frame.radiance.rgb>0.)&&dot(n,frame.direction.xyz)>0.&&
-           reachesLight(base,miss,hit,frame.direction.xyz,1.e5))
+#ifndef FIELD_QUERY
+        if(!repeated)
+#endif
+            sunlit=any(frame.radiance.rgb>0.)&&dot(n,frame.direction.xyz)>0.&&
+                   reachesLight(base,miss,hit,frame.direction.xyz,1.e5);
+        if(sunlit)
             arriving+=frame.radiance.rgb*(dot(n,frame.direction.xyz)*inversePi) UNDER_CLOUDS(diffuseData[base+10u],hit);
         arriving+=pointIrradiance(base,miss,hit,n,float4(frame.pointPosition.xyz,0.),float4(frame.pointIntensity.xyz,.001),0u);
         [loop] for(uint j=0u;j<diffuseData[base+7u];++j) {
@@ -337,7 +369,15 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     uint2 normal=uint2(octahedral(dot(n,d)>0.?-n:n)*255.+.5);
     // An animated mesh moves on before the probe looks again, so fieldSees must not take it for a wall.
     bool animated=id!=miss && diffuseData[gridShape(base,id)+30u]>=diffuseData[diffuseData[base+23u]+27u];
-    diffuseData[slot+10u+ray]=id==miss?fieldOpenSky:(f32tof16(distance)|(animated?fieldAnimated:0u)|(normal.x<<16u)|(normal.y<<24u));
+    // Never rewrite a mature plane during this solve, even if an incomplete
+    // walk needed a retry. The old position stays visible until the barrier.
+    if(!reuse || age<8u) {
+        diffuseData[slot+10u+ray]=id==miss?fieldOpenSky:(f32tof16(distance)|(animated?fieldAnimated:0u)|(normal.x<<16u)|(normal.y<<24u));
+#ifndef FIELD_QUERY
+        if(reuse)
+            diffuseData[snapshot+10u+ray]=fieldHitPack(id,offset,sunlit);
+#endif
+    }
     diffuseData[slot+267u+ray]=fieldPack(light);
     }
     fieldEmitted[lane]=0.;

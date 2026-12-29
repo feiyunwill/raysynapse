@@ -3,6 +3,20 @@
 // tools/light-shape runs this file on the CPU against the exact answer.
 #pragma once
 static const float3 fieldGrey=float3(.2126,.7152,.0722);
+// A first hit in a fresh probe sweep. The low 20 bits hold the word
+// offset from a mesh root (0 miss, 1 retrace, 2 box), then 11 shape bits
+// and one bit for the sun. A partial walk cannot certify even a miss.
+static const uint fieldMiss=65535u;
+uint fieldHitOffset(uint shape,uint offset,bool incomplete) {
+    if(incomplete || offset>=1048576u || (shape!=fieldMiss && shape>=2048u)) return 1u;
+    return offset;
+}
+uint fieldHitPack(uint shape,uint offset,bool sunlit) {
+    return offset|((shape&2047u)<<20u)|(sunlit?0x80000000u:0u);
+}
+uint fieldHitWord(uint record) { return record&1048575u; }
+uint fieldHitShape(uint record) { return (record>>20u)&2047u; }
+bool fieldHitSun(uint record) { return (record&0x80000000u)!=0u; }
 // Triangle winding already accounts for mirroring (bit 0). A two-sided
 // sheet blocks the ray from either side without enclosing the probe.
 bool fieldBack(uint flags,float3 d,inout float3 normal) {

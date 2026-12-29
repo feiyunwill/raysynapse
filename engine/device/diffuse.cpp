@@ -686,6 +686,11 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
         const bool resting = fieldStill > 400;
         words[start + 31] = replace ? packet.nextFieldEpoch : fieldEpoch;
         packet.diffuseOffset = start;
+        // All the passes of this draw see one scene and one sun.
+        if (schedule.reuseHits(first, effects.probeTracing == ProbeTracing::software, words[info + 31])) {
+            words[start + packet.bounceFlags] |= packet.bounceHits;
+            words[info + 32] = 0; // The empty mover list holds the pass marker for this draw only.
+        }
         packet.diffuseField = schedule.passes;
         packet.lampMoved = fieldMoved > 0;
         packet.diffuseWide = false;

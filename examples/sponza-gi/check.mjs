@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
+import { timingSummary } from './timing.mjs';
 
 const usage = 'node examples/sponza-gi/check.mjs PLAYER INPUT.pack CAPTURE_DIR';
 
@@ -172,6 +173,8 @@ function check(args) {
   if (images.length === 3) result.contactVsProbes = compare(images[1], images[2], 'Traced contact');
   if (report.routeHz !== undefined)
     result.route = Object.fromEntries(captures.map(shot => [shot.file, gradeRoute(dir, report, shot)]));
+  if (report.timings)
+    result.gpuMs = Object.fromEntries(captures.map(shot => [shot.file, timingSummary(shot)]));
   console.log(JSON.stringify(result, null, 2));
 }
 

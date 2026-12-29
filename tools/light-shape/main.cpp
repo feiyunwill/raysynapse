@@ -14,7 +14,7 @@ int main() {
         float limit;
     } cases[lights] = {{"even light", .003f}, {"half a sky", .02f}, {"a tilted opening", .05f}, {"ground under a sky", .02f}, {"two openings", .25f}};
     constexpr unsigned faces = 2 * lights * normals + 12;
-    std::vector<Vector<float, 4>> results(faces + 29);
+    std::vector<Vector<float, 4>> results(faces + 32);
     GlobalParams_0 buffers{{results.data(), results.size()}};
     ComputeVaryingInput groups{{0, 0, 0}, {lights, normals, 1}};
     shapeSample(&groups, nullptr, &buffers);
@@ -98,6 +98,10 @@ int main() {
     const auto &fresh = results[faces + 27], &stale = results[faces + 28];
     failures += !(fresh.x == 1 && fresh.y == .84375f && fresh.z == .5f && fresh.w == .15625f);
     failures += !(stale.x == 0 && stale.y == 0 && stale.z == 0 && stale.w == 1);
+    const auto &last = results[faces + 29], &box = results[faces + 30], &retry = results[faces + 31];
+    failures += !(last.x == 1048575 && last.y == 2047 && last.z == 1 && last.w == 1);
+    failures += !(box.x == 2 && box.y == 9 && box.z == 0 && box.w == 0);
+    failures += !(retry.x == 1 && retry.y == 1 && retry.z == 1 && retry.w == 1);
     if (!failures) std::puts("light-shape: passed");
     return failures != 0;
 }

@@ -107,6 +107,14 @@ void shapeSample(uint3 id:SV_DispatchThreadID) {
                             fieldReflectionTrust(2u<<8u),fieldReflectionTrust(3u<<8u));
         results[680]=float4(fieldReflectionTrust(4u<<8u),fieldReflectionTrust(7u<<8u),
                             fieldReflectionTrust(8u<<8u),fieldReflectionTrust(0xfffff0ffu));
+        // The largest hit uses every bit. A box still carries its shape in shade.
+        uint last=fieldHitPack(2047u,fieldHitOffset(2047u,1048575u,false),true);
+        uint box=fieldHitPack(9u,2u,false);
+        results[681]=float4(fieldHitWord(last),fieldHitShape(last),fieldHitSun(last)?1.:0.,last==0xffffffffu?1.:0.);
+        results[682]=float4(fieldHitWord(box),fieldHitShape(box),fieldHitSun(box)?1.:0.,fieldHitOffset(fieldMiss,0u,false));
+        // Oversized mesh, excess shape, incomplete sky ray and exhausted mesh walk.
+        results[683]=float4(fieldHitOffset(0u,1048576u,false),fieldHitOffset(2048u,8u,false),
+                            fieldHitOffset(fieldMiss,0u,true),fieldHitOffset(9u,1u,false));
     }
     // The same world normal after either winding. Test the front, back,
     // a tangent and a ray just across the tangent for all four flag pairs.

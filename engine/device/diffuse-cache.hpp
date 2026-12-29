@@ -101,6 +101,12 @@ struct ProbeSchedule {
     unsigned level = 0, passes = 1;
     unsigned refill = 0; // Leading draws left after this one submits.
     unsigned levels = 1;
+
+    // Hit records occupy all four snapshot levels during a fresh software solve.
+    // Even one mover can replace a plane that another workgroup is reading.
+    bool reuseHits(bool first, bool software, unsigned movers) const {
+        return first && software && !movers && level == 0 && levels == 4 && passes == 32;
+    }
 };
 
 inline ProbeSchedule probeSchedule(unsigned update, unsigned settle, bool replace, bool haste, unsigned refill,

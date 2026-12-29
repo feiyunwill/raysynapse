@@ -130,6 +130,14 @@ uint fieldSlot(uint base,uint level,int3 cell) {
 // words a probe reads from another probe. Shape follows the offset here.
 static const uint fieldSnapshotStride=268u;
 uint fieldSnapshot(uint base) { return GRID[GRID[base+23u]+28u]; }
+bool fieldReuseHits(uint base) { return (GRID[base+10u]&64u)!=0u; }
+// Never interpret a plain snapshot of planes as mesh offsets. The step
+// uses only the low 30 bits. The snapshot writes the marker before capture.
+static const uint fieldHitLayout=0x80000000u;
+bool fieldHasHits(uint base) {
+    if(!fieldReuseHits(base)) return false;
+    return (GRID[fieldSnapshot(base)+266u]&fieldHitLayout)!=0u;
+}
 #endif
 // A probe in or next to a surface stands up to 0.45 of a spacing away from its corner.
 float3 fieldStep(uint slot,float s) {
@@ -419,7 +427,13 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
                 float3 probe=(float3(cell)+fieldShift)*s+fieldStep(slot,s),to=probe-p;
                 float w=.5+.5*dot(normalize(to),n);
                 w=w*w+.05;
-                float3 visibility=fieldSees(slot,probe,seen,p,n);
+                uint planes=slot;
+#ifdef DIFFUSE_FIELD
+                // During the initial solve a complete set of planes is immutable.
+                // New probes still write theirs but failed the age test above.
+                if(fieldHasHits(base)) planes=fieldSlot(base,level,cell);
+#endif
+                float3 visibility=fieldSees(planes,probe,seen,p,n);
 #ifdef DIFFUSE_CAPTURE
                 w*=visibility.x;
 #endif

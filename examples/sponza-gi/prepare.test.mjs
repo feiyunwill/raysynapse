@@ -7,8 +7,25 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { getBounds, NodeIO } from '@gltf-transform/core';
 import { PNG } from 'pngjs';
+import { timingSummary } from './timing.mjs';
 
 const script = fileURLToPath(new URL('./prepare.mjs', import.meta.url));
+
+test('Sponza timings separate the first draw from the walk and the warmed still', () => {
+  const serializedGpuMs = [{ light: 1, total: 3 }, { light: 2, total: 5 }];
+  const still = timingSummary({ serializedGpuMs });
+  assert.deepEqual(Object.keys(still), ['still']);
+  assert.equal(still.still.total.median, 4);
+  const routeGpuMs = [{ light: 150, total: 154 }];
+  for (let t = 100; t > 0; t--) routeGpuMs.push({ light: t, total: t + 5 });
+  const result = timingSummary({ serializedGpuMs, routeGpuMs });
+  assert.deepEqual(result.still, still.still);
+  assert.deepEqual(result.firstDraw, { light: 150, total: 154 });
+  assert.equal(result.remainingWalk.frames, 100);
+  assert.deepEqual(result.remainingWalk.light, { mean: 50.5, median: 50.5, p95: 95, p99: 99, worst: 100 });
+  assert.equal(result.remainingWalk.total.worst, 105);
+  assert.equal(routeGpuMs[1].light, 100);
+});
 
 test('Sponza preparation keeps shared coordinates, colour and data maps without the exterior samples', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'sponza-gi-'));

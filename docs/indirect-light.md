@@ -61,7 +61,7 @@ Use `fx.diffuseSamples` of 4, 8 or 16. Start with 8. Low and probes use fixed co
 
 ### Light a level with probes
 
-Restage the grid shaders together, including [`diffuse-snapshot`](progress.md#give-every-probe-the-same-previous-light). Set `fx.diffuseLight = engine::gpu::DiffuseLight::probes;` and `fx.indirect = 1;`. In [District](../examples/district/README.md) set `DISTRICT=probes` for warm light across the street.
+Restage [`diffuse-snapshot` and `diffuse-field` together](progress.md#reuse-first-hits-while-starting-probes). Set `fx.diffuseLight = engine::gpu::DiffuseLight::probes;` and `fx.indirect = 1;`. In [District](../examples/district/README.md) set `DISTRICT=probes` for warm light across the street.
 
 In the [light room](../examples/light-room/README.md) press **6** twice for probes and **Space** to slide the block. Watch the wall. A covered probe can move outside the box and retrace its rays. Press **6** again for [traced contact](ambient-occlusion.md#contact-shadows-for-probes).
 

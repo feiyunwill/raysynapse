@@ -569,6 +569,9 @@ void probeFieldCuts() {
     for (unsigned passes : {10u, 32u}) {
         const auto settle = probeSchedule(0, passes, true, false, 9);
         require(settle.levels == 4 && settle.passes == passes && !settle.refill, "A full settle supersedes pending work");
+        require(settle.reuseHits(true, true, 0) == (passes == 32), "Only the full initial solve can reuse ray hits");
+        require(!settle.reuseHits(false, true, 0) && !settle.reuseHits(true, false, 0) && !settle.reuseHits(true, true, 1),
+                "Never reuse hits after a jump, with hardware queries or when a mover can refresh a mature plane");
     }
     const auto lighting = probeSchedule(3, 0, false, true, 0);
     require(lighting.levels == 4 && lighting.passes == 1 && !lighting.refill, "A light change still visits all four levels");

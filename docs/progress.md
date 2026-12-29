@@ -92,6 +92,22 @@ All 14 receiver counts match the earlier verdict on both backends. Main at `77e0
 
 All eight body misses match main at `9c4f4c49`. Pixels over three codes on Windows and WebGPU were 10/12 at rest, 8/7 sharp, 32/40 moving, 35/40 on CPU, 1/1 for star-CPU and 12/9 for lit-fine. Lit-star reached 0.22% against 0.16% for detail levels, both peaking at 5.8. Rising baked light had nine affected blocks against six for the sun. The limit allows two more.
 
+## Reuse first hits while starting probes
+
+29 December 2026 · P4.1 · [Replay](../examples/sponza-gi/README.md#replay-a-light-change) · [Earlier field snapshot](#give-every-probe-the-same-previous-light) · [First contact](#keep-contact-on-the-first-frame)
+
+On [Intel Sponza](../examples/sponza-gi/CREDITS.md) starting probes at `7466e2a0` took much longer than updating them. All 32 passes see the same geometry and sun. Spreading them over visible frames would expose probes before the first eight directions per block arrive. [DDGI](https://jcgt.org/published/0010/02/01/paper-lowres.pdf) separates placement from convergence. [GI-1.0](https://gpuopen.com/download/GPUOpen2022_GI1_0.pdf) and [Lumen](https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-technical-details-in-unreal-engine) reuse surface information. Here the safe interval is shorter than a frame.
+
+Each probe traces 256 directions. After one sweep, neighbouring probes can read its completed visibility planes without a copy. Their former space in the snapshot holds the surface ID, triangle offset and sun visibility. Intersect the same triangle again at full precision and solve the reflected light on every pass. Moving a probe restarts its sweep. Incomplete walks and offsets too large for 20 bits retrace. A hardware request, a moving blocker in the update list, a camera jump or an ordinary update keeps the original walk. Keep the two shaders together. The pass marker uses an empty mover entry so it cannot impersonate a moving lamp panel.
+
+The [checker](../examples/sponza-gi/README.md#replay-a-light-change) separates `firstDraw` from `remainingWalk` and `still`. On a GeForce RTX 4090, D3D12 software rays at 1920 × 1080 with texture colour, filtered normals and temporal AA, three paired runs alternated order against `a64a1b4b`. Its device and player sources match `7466e2a0`. The timing harness kept the timed atrium view and shortened the saved tick list to 0–2 in both players. The full walk uses the same first draw. Median first-draw lighting fell from 143.896 to 75.142 ms with probes, 139.682 to 75.033 ms with contact. This still misses a 60 Hz frame. Create the field during loading.
+
+After 96 warmup frames, three sets of 48 serialized GPU intervals gave median total times of 4.018 to 4.007 ms off, 5.842 to 5.828 ms for probes and 8.080 to 8.044 ms with contact. The last two p95 times rose from 7.125 to 7.287 and 9.516 to 9.924 ms. No steady speedup claimed. Active probe storage stayed at 64,694,784 bytes. These intervals exclude presentation and the readback.
+
+At 960 × 540 all 4,317,184 probe words matched after draws 0, 1 and 16. The 354-tick walk matched at all 34 saved ticks in each mode. The classic room matched the earlier native and Chromium WebGPU captures at one and four samples. The closed house stayed dark. Hardware probe queries activated in the native room and switched back to software. Independent live motion review, game budgets, startup during play and lower-end hardware remain open.
+
+**Sampling trial held.** A [filter-aware](https://arxiv.org/abs/2310.15364) order for the 16 light-point directions cut the repeated floor pattern by 90% in the WebGPU room. In the 960 × 540 walk it left a dark patch on the cloth for ticks 259–265. At (688, 251) the 8 × 8 patch had 31 pixels at four luma codes or less on 259, previously zero. Keep the original order. Check recovery without contact before changing the pattern again.
+
 ## Keep contact on the first frame
 
 29 December 2026 · P4.1 · [Replay](../examples/sponza-gi/README.md#replay-a-light-change) · [Probe recovery](#renew-a-reflection-after-sunrise)

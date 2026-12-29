@@ -6,7 +6,7 @@
 #else
 #define GRID lightSet
 #endif
-static const uint miss=65535u;
+static const uint miss=fieldMiss;
 // The tree of an animated mesh holds its rest pose. Seen from its own surface that is wrong.
 #ifdef FIELD_ONLY
 #define POSED(at) (GRID[(at)+30u]>=GRID[GRID[base+23u]+27u])
@@ -125,7 +125,7 @@ bool reachesLight(uint base,uint self,float3 p,float3 d,float distance) {
 // Test just one selected instance. The software tree and inline queries use the same
 // analytic exit for a closed box and the same winding and inverse transpose for triangles.
 bool fieldInstance(uint base,uint id,float3 p,float3 d,inout float distance,inout uint visits,
-                   inout float3 normal,inout bool back,inout uint hit) {
+                   inout float3 normal,inout bool back,inout uint hit,inout uint offset) {
     uint at=gridShape(base,id),root=GRID[at+31u];
     if(POSED(at)) return true;
 #ifdef FIELD_QUERY
@@ -142,6 +142,7 @@ bool fieldInstance(uint base,uint id,float3 p,float3 d,inout float distance,inou
             if(within && gone>=distance) return true;
             distance=within?gone:max(t,0.);
             hit=id;
+            offset=2u;
             back=within;
             uint k=within?(leave.x<=min(leave.y,leave.z)?0u:(leave.y<=leave.z?1u:2u)):
                           (entry.x>=max(entry.y,entry.z)?0u:(entry.y>=entry.z?1u:2u));
@@ -155,6 +156,7 @@ bool fieldInstance(uint base,uint id,float3 p,float3 d,inout float distance,inou
     if(tri==65534u) return false;
     if(tri!=0u) {
         hit=id;
+        offset=tri-root;
         normal=normalize(b.world(cross(gridRGB(tri+3u),gridRGB(tri+6u))));
         back=fieldBack(GRID[at+26u],d,normal);
     }
@@ -162,7 +164,8 @@ bool fieldInstance(uint base,uint id,float3 p,float3 d,inout float distance,inou
 }
 // A back hit starts inside a box or meets a one-sided triangle from behind.
 // On a two-sided triangle the normal faces the ray origin.
-uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 normal,out bool back) {
+uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 normal,out bool back,out uint offset) {
+    offset=0u;
     normal=-d;
     back=false;
     uint hit=miss,visits=0u;
@@ -186,7 +189,7 @@ uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 norm
             // Closed boxes have analytic entry and exit, independent of source winding.
             float guard=max(.0001,limit*.00001);
             float exact=min(distance,limit+guard);
-            if(fieldInstance(base,winner,p,d,exact,visits,normal,back,hit) &&
+            if(fieldInstance(base,winner,p,d,exact,visits,normal,back,hit,offset) &&
                hit!=miss && abs(exact-limit)<=guard) {
                 distance=exact;
                 return hit;
@@ -216,7 +219,7 @@ uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 norm
         }
     }
     // Retry ambiguous hits with the ordinary software traversal and its visit limit.
-    visits=0u;
+    visits=offset=0u;
 #endif
     float3 worldInv=inverseDirection(d);
     uint top=GRID[base+9u],end=GRID[base+4u];
@@ -226,10 +229,47 @@ uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 norm
         bool overlap=intersectsNode(top,p,worldInv,distance);
         top=overlap?top+8u:next;
         if(!overlap || leaf==0u) continue;
-        if(!fieldInstance(base,leaf-1u,p,d,distance,visits,normal,back,hit)) break;
+        if(!fieldInstance(base,leaf-1u,p,d,distance,visits,normal,back,hit,offset)) {
+            offset=1u;
+            break;
+        }
     }
+    offset=fieldHitOffset(hit,offset,top<end);
     return hit;
 }
+uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 normal,out bool back) {
+    uint ignored;
+    return fieldTrace(base,p,d,distance,normal,back,ignored);
+}
+#if defined(DIFFUSE_FIELD) && !defined(FIELD_QUERY)
+// The tree and ray are identical across the passes of this draw. Recompute
+// the exact intersection instead of using the rounded visibility plane.
+bool fieldRepeat(uint base,uint record,float3 p,float3 d,inout float distance,out float3 n,out bool back,out uint id) {
+    uint offset=fieldHitWord(record);
+    n=-d;
+    back=false;
+    id=miss;
+    if(offset==0u) return true;
+    if(offset==1u) return false;
+    uint shape=fieldHitShape(record);
+    if(shape>=GRID[base]) return false;
+    uint at=gridShape(base,shape),root=GRID[at+31u];
+    if(offset==2u) {
+        uint visits=0u,unused=0u;
+        fieldInstance(base,shape,p,d,distance,visits,n,back,id,unused);
+        return id!=miss;
+    }
+    if(root<=2u || offset<8u) return false;
+    if(root+offset+9u>GRID[root+3u]) return false;
+    uint tri=root+offset;
+    SurfaceBound b=gridBound(at+28u);
+    if(!triangleHit(tri,b.local(p-gridRGB(at)),b.local(d),0.,distance)) return false;
+    id=shape;
+    n=normalize(b.world(cross(gridRGB(tri+3u),gridRGB(tri+6u))));
+    back=fieldBack(GRID[at+26u],d,n);
+    return true;
+}
+#endif
 #undef GRID
 #undef POSED
 #undef LEAVE
