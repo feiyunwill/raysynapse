@@ -6,12 +6,15 @@
 #include "geometry.hpp"
 #include "lobes.hpp"
 #include "skinning.hpp"
+#include "slot.hpp"
 #include "targets.hpp"
 #include "timing.hpp"
 #include "volumes.hpp"
 #include "../../render/bindings.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
@@ -732,6 +735,32 @@ void fixedSkin(render::Skinning::Output destination, size_t weightBytes = 64) {
     context.diagnostics();
 }
 
+void slotReach() {
+    Context context({.software = true});
+    const UINT64 reach = context.reach(D3D12_HEAP_TYPE_UPLOAD);
+    require(reach > 0, "software upload buffers carry constant reach");
+
+    Slot slot;
+    const std::array<std::byte, 256> block256{};
+    const std::array<std::byte, 768> block768{};
+
+    slot.serial = context.submit(slot.begin(context, block256, {}));
+    context.wait(slot.serial);
+    require(slot.upload != nullptr && slot.upload->GetDesc().Width >= block256.size() + reach,
+            "initial slot upload buffer covers data and constant reach");
+
+    slot.serial = context.submit(slot.begin(context, block768, {}));
+    context.wait(slot.serial);
+    require(slot.upload != nullptr && slot.upload->GetDesc().Width >= block768.size() + reach,
+            "grown slot upload buffer covers data and constant reach");
+    const ID3D12Resource* const grown = slot.upload.Get();
+
+    slot.serial = context.submit(slot.begin(context, block768, {}));
+    context.wait(slot.serial);
+    require(slot.upload.Get() == grown,
+            "slot upload buffer is reused for the same size");
+}
+
 void volumeSolids() {
     const UINT allOne = UINT(D3D12_FORMAT_SUPPORT1_TEXTURE3D) | UINT(D3D12_FORMAT_SUPPORT1_SHADER_LOAD) |
                         UINT(D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE) |
@@ -788,6 +817,62 @@ void volumeSolids() {
     context.diagnostics();
 }
 
+void sceneColourResizeRetry() {
+    Context context({.software = true});
+    Descriptors srvs, rtvs;
+    srvs.create(*context.gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                SceneColour::VIEWS + SceneColour::SEEING);
+    rtvs.create(*context.gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+                FRAME_COUNT + SceneColour::TARGETS + SceneColour::SEEING);
+    Display display;
+    display.resize(context, rtvs, 64, 64);
+    SceneColour colour;
+    colour.seeing = true;
+    colour.srv = 0;
+    colour.rtv = FRAME_COUNT;
+    colour.allocate(context, 64, 64);
+    colour.views(context, srvs);
+    colour.targets(context, rtvs);
+
+    const auto* const liveDisplay = &display.surface(0);
+    const auto* const liveColour = colour.image.Get();
+    const auto* const liveDistance = colour.distance.Get();
+
+    const UINT oversized = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION + 1;
+    require(!colour.fits(oversized, oversized), "oversized resize needs a larger scene-colour copy");
+    bool failed = false;
+    try {
+        auto next = colour.prepare(context, oversized, oversized);
+        display.resize(context, rtvs, oversized, oversized);
+        context.drain();
+        colour.adopt(std::move(next));
+    } catch (const std::runtime_error&) {
+        failed = true;
+    }
+    require(failed, "staged scene-colour allocation failure aborts before display resize");
+    const auto unchanged = display.surface(0).GetDesc();
+    require(&display.surface(0) == liveDisplay && unchanged.Width == 64u && unchanged.Height == 64u,
+            "failed scene-colour staging leaves the live display surface and dimensions intact");
+    require(colour.image.Get() == liveColour && colour.distance.Get() == liveDistance &&
+                colour.width == 64u && colour.height == 64u && colour.fits(64, 64),
+            "failed scene-colour staging leaves the live transmission images intact");
+
+    require(!colour.fits(128, 96), "larger retry still needs to grow scene-colour");
+    auto next = colour.prepare(context, 128, 96);
+    require(bool(next) && next.width == 128u && next.height == 96u, "retry prepares the replacement copy");
+    display.resize(context, rtvs, 128, 96);
+    context.drain();
+    colour.adopt(std::move(next));
+    colour.views(context, srvs);
+    colour.targets(context, rtvs);
+    const auto grown = display.surface(0).GetDesc();
+    require(grown.Width == 128u && grown.Height == 96u, "retry resizes the display surface");
+    require(colour.image.Get() != liveColour && colour.distance.Get() != liveDistance &&
+                colour.width == 128u && colour.height == 96u && colour.fits(128, 96),
+            "retry adopts and rebinds the grown scene-colour images");
+    context.diagnostics();
+}
+
 void messages() {
     render::Log log;
     log.show(render::LogLevel::detail);
@@ -827,6 +912,7 @@ int main() {
         memory();
         targetDetail();
         sceneColour();
+        sceneColourResizeRetry();
         sceneUpload();
         bakedLamps();
         deferredImage();
@@ -836,6 +922,7 @@ int main() {
         fixedSkin(render::Skinning::Output::scene);
         fixedSkin(render::Skinning::Output::scene, 32);
         fixedSkin(render::Skinning::Output::scene, 48);
+        slotReach();
         volumeSolids();
         messages();
         ahead();

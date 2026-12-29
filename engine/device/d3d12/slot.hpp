@@ -90,7 +90,7 @@ struct Slot {
             context.wait(serial);
         // A scene edit can add draws. The wait above covers the buffer being replaced.
         const UINT64 bytes = sizeof(frame) + instances.size_bytes();
-        if (!upload || upload->GetDesc().Width < bytes)
+        if (!upload || upload->GetDesc().Width < bytes + context.reach(D3D12_HEAP_TYPE_UPLOAD))
             replaceMapped(context, upload, uploadMapping, upload ? std::bit_ceil(bytes) : bytes,
                           L"View and draw instances");
         else if (!uploadMapping)

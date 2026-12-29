@@ -652,9 +652,15 @@ class VolumePass {
         if (!s.solids)
             return false;
         s.solidsFormat = format;
-        s.sums = context.buffer(5 * 8 * 4, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, L"Flame sums", D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-        s.flames = context.buffer(10 * 16, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, L"Flame light", D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-        s.sparks = context.buffer(detail::volumeSparkBytes, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, L"Sparks", D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        s.sums = context.tryBuffer(5 * 8 * 4, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, L"Flame sums", D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        if (!s.sums)
+            return false;
+        s.flames = context.tryBuffer(10 * 16, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, L"Flame light", D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        if (!s.flames)
+            return false;
+        s.sparks = context.tryBuffer(detail::volumeSparkBytes, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, L"Sparks", D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        if (!s.sparks)
+            return false;
         s.cells = n;
         auto& gpu = *context.gpu.Get();
         const UINT base = job.slot * PER_SLOT;
