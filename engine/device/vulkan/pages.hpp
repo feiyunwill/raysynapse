@@ -5,6 +5,7 @@
 namespace engine::gpu::vk {
 // Retain a layer per page across frames. The shared CPU scheduler selects
 // the changed layers and the static and moving caster lists for each.
+class ClusterPass;
 class Pages {
   public:
     Pages(Context&, const Config&, const Quality&, const Geometry&);
@@ -14,7 +15,7 @@ class Pages {
     void prepare(std::span<const uint32_t>, std::span<const render::shadows::Update>);
     [[nodiscard]] bool changed() const;
     void encode(VkCommandBuffer, const render::FramePacket<1>&, const detail::Constants&, const Geometry&,
-                bool lobes);
+                bool lobes, ClusterPass* picks);
 
   private:
     struct State;

@@ -360,6 +360,15 @@ const char* detail::geometryObstacle(const Quality& quality, const render::Scene
         return "Its shaders are not staged. Call engine_stage_virtual_geometry";
     if (quality.bakedLight && !std::filesystem::exists(shaders / "baked-cluster-scene-vs.wgsl"))
         return "Its shaders for Quality::bakedLight are not staged. Call engine_stage_baked_light after engine_stage_virtual_geometry";
+#elif defined(ENGINE_EXPERIMENTAL_VULKAN)
+    for (const char* name : {"cluster-records", "cluster-groups", "cluster-later", "cluster-step",
+                             "cluster-plan", "cluster-again", "cluster-retry", "cluster-bins",
+                             "cluster-indices", "cluster-draws", "cluster-scene-vs", "cluster-page-vs",
+                             "depth-pyramid", "depth-pyramid4", "depth-pyramid-reduce"})
+        if (!std::filesystem::exists(shaders / (std::string(name) + ".spv")))
+            return "Its shaders are not staged. Call engine_stage_virtual_geometry";
+    if (quality.bakedLight && !std::filesystem::exists(shaders / "baked-cluster-scene-vs.spv"))
+        return "Its shaders for Quality::bakedLight are not staged. Call engine_stage_baked_light after engine_stage_virtual_geometry";
 #else
     if (!std::filesystem::exists(shaders / "cluster-records.dxil") ||
         !std::filesystem::exists(shaders / "cluster-layer-vs.dxil"))

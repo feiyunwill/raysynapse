@@ -35,9 +35,6 @@ void check(const gpu::Config& config, const fs::path& output, gpu::PageFilter fi
                             .virtualGeometry = 0,
                             .occlusionCulling = false,
                             .pageFilter = filter,
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
-                            .rayShadows = true,
-#endif
                             .sunCache = false});
     std::printf("Fitted sun pages on %s\n", pipeline.adapter().c_str());
     auto options = render::shadows::Options::sun(1, 5);
@@ -66,16 +63,17 @@ void check(const gpu::Config& config, const fs::path& output, gpu::PageFilter fi
     if (draw("off").updates)
         throw std::runtime_error("Disabled shadows redrew a page");
     effects.shadows = true;
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
     effects.rayShadows.enabled = true;
-#endif
+    try {
+        pipeline.draw(view, light, effects, casters);
+        throw std::runtime_error("Unreserved ray shadows accepted");
+    } catch (const std::invalid_argument& error) {
+        if (!std::string_view(error.what()).contains("Quality::rayShadows"))
+            throw;
+    }
+    effects.rayShadows.enabled = false;
     if (draw("on").draws != 2 || !draw("cached").hits)
         throw std::runtime_error("Expected a complete first page and a cache hit");
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
-    if (pipeline.rayShadows().drawn || pipeline.rayShadows().reason.empty())
-        throw std::runtime_error("Expected a reported raster fallback for optional ray shadows");
-    effects.rayShadows.enabled = false;
-#endif
     // A first change separates the layers. A second must restore the fixed
     // depth and draw just the mover over it.
     scene.nodes[1].local[3].x = -.1f;

@@ -597,6 +597,28 @@ function lightPoints(load) {
   }
 }
 
+function clusters(load) {
+  for (const samples of [1, 4]) {
+    const get = name => load(`clusters-${samples}-${name}`);
+    const fine = get('fine'), coarse = get('coarse'), ordinary = get('ordinary'), moved = get('moved');
+    compare(fine, get('restored'), 0);
+    compare(fine, get('repeat'), 0);
+    const channel = (frame, x, y, primary) => {
+      const i = 4 * (y * frame.width + x);
+      const rgb = frame.data.subarray(i, i + 3);
+      if (rgb.some((n, k) => k === primary ? n < 100 : n > 4))
+        throw new Error(`${frame.path} failed cluster cut at (${x},${y}), RGB ${[...rgb]}`);
+    };
+    // Two levels and the fallback have different tints and silhouettes.
+    channel(fine, 124, 70, 0);
+    channel(coarse, 192, 128, 1);
+    channel(coarse, 124, 70, -1);
+    channel(ordinary, 192, 128, 2);
+    channel(moved, 124, 70, -1);
+    channel(moved, 304, 70, 0);
+  }
+}
+
 function indirect(load) {
   // At z=0 the centres of the panels project onto x=122 and x=262.
   // The proxy rectangles never appear in the visible geometry.
@@ -963,6 +985,90 @@ function pages(load) {
   if (edges < 20) throw new Error(`${hard.path} hard filtering affected only ${edges} pixels`);
 }
 
+function rayShadows(load, software) {
+  // Perspective projection on the receiver. The sun is (1,.25,1) and the
+  // caster moves from +.4 to -.4, .65 in front of this plane.
+  function shadow(image, x, shaded) {
+    const u = Math.floor(image.width / 2 + x * image.height / 3);
+    const v = Math.floor(image.height / 2 + .0625 * image.height / 3);
+    const i = 4 * (v * image.width + u);
+    const [r, g, b] = image.data.subarray(i, i + 3);
+    if (Math.abs(r - g) > 4 || Math.abs(b - g) > 4 || (shaded ? g > 105 || g < 30 : g < 125))
+      throw new Error(`${image.path} expected ${shaded ? 'shadow' : 'light'} at (${u},${v}), got ${r},${g},${b}`);
+  }
+  for (const samples of [1, 4]) {
+    const get = (name, ...args) => load(`ray-shadow-${samples}-${name}`, ...args);
+    const maps = get('maps');
+    shadow(get('off'), -.25, false);
+    shadow(maps, -.25, true);
+    compare(maps, get('fallback'), 0);
+    if (software) {
+      compare(maps, get('unsupported'), 0);
+      continue;
+    }
+    const on = get('on'), moved = get('moved');
+    for (const image of [on, get('resized', 307, 209), get('reference')]) {
+      shadow(image, -.25, true);
+      shadow(image, -1.05, false);
+    }
+    shadow(moved, -1.05, true);
+    shadow(moved, -.25, false);
+    for (const name of ['held', 'rejected', 'restored', 'recovered']) compare(on, get(name), 0);
+    compare(maps, get('disabled'), 0);
+    let edges = 0;
+    for (let y = 96; y < 169; ++y) for (let x = 138; x < 203; ++x) {
+      const i = 4 * (y * on.width + x) + 1;
+      if (Math.abs(on.data[i] - maps.data[i]) > 4) ++edges;
+    }
+    if (edges < 20) throw new Error(`${on.path} ray shadows changed only ${edges} pixels around the shadow`);
+  }
+}
+
+function rayTransport(load, software) {
+  // At z=0 the visible width is 3 times the aspect ratio. The blocker lies
+  // .65 m closer to the camera. Its left half is opaque, its right half clear.
+  function read(image, x, y = -.0625) {
+    const u = Math.floor(image.width / 2 + x * image.height / 3);
+    const v = Math.floor(image.height / 2 - y * image.height / 3);
+    const i = 4 * (v * image.width + u);
+    return image.data.subarray(i, i + 3);
+  }
+  function shadow(image, centre, active) {
+    const left = read(image, centre - .14 - .65);
+    const right = read(image, centre + .14 - .65);
+    if (right[1] < 115 || Math.abs(right[0] - right[1]) > 4 || Math.abs(left[0] - left[1]) > 4 ||
+        (active ? left[1] < 25 || left[1] > 100 || right[1] - left[1] < 30 : left[1] < 115))
+      throw new Error(`${image.path} unexpected alpha-tested shadow, left ${left} right ${right}`);
+  }
+  for (const samples of [1, 4]) {
+    const get = (name, ...args) => load(`ray-transport-${samples}-${name}`, ...args);
+    const automatic = get('auto');
+    shadow(automatic, .62, true);
+    if (software) {
+      compare(automatic, get('fallback'), 0);
+      continue;
+    }
+    const off = get('off'), on = get('on'), clear = get('unmasked');
+    shadow(off, .62, false);
+    shadow(on, .62, true);
+    shadow(get('resized', 307, 209), .62, true);
+    shadow(get('moved'), -.1, true);
+    compare(on, automatic, 0);
+    compare(off, clear, 0);
+    for (const name of ['held', 'rejected', 'restored', 'recovered']) compare(on, get(name), 0);
+    // Reflection rays hit the underside of the red card at x=.36*(1+.65/3).
+    // Both primary lines of sight here miss the card, and its shadow mask is disabled.
+    const mirror = get('reflection'), bounce = get('bounce');
+    const before = read(clear, .36, .08), after = read(mirror, .36, .08);
+    if (after[0] - before[0] < 8 || after[0] - after[1] < 8 || Math.abs(after[1] - before[1]) > 4)
+      throw new Error(`${mirror.path} expected red reflection, got ${before} to ${after}`);
+    let red = 0;
+    for (let i = 0; i < bounce.data.length; i += 4)
+      if (bounce.data[i] - clear.data[i] > 4 && bounce.data[i] > bounce.data[i + 1] + 4) ++red;
+    if (red < 100) throw new Error(`${bounce.path} indirect light reached only ${red} receiver pixels`);
+  }
+}
+
 function sky(load) {
   const get = name => load('sky-' + name, 288, 192);
   const panorama = get('panorama'), off = get('off'), turned = get('turned');
@@ -1091,6 +1197,7 @@ function check(folder) {
   if (existsSync(join(folder, 'temporal-native-start.png'))) temporal(load);
   if (existsSync(join(folder, 'outline-1-off.png'))) outline(load);
   if (existsSync(join(folder, 'baked-off.png'))) baked(load);
+  if (existsSync(join(folder, 'clusters-1-fine.png'))) clusters(load);
   if (existsSync(join(folder, 'indirect-1-empty.png'))) indirect(load);
   if (existsSync(join(folder, 'diffuse-off.png'))) diffuse(load);
   if (existsSync(join(folder, 'points-1-off.png'))) lightPoints(load);
@@ -1111,6 +1218,10 @@ function check(folder) {
   if (existsSync(join(folder, 'pipeline-stock-off.png'))) pipeline(load);
   if (existsSync(join(folder, 'state-initial.png'))) state(folder, load);
   if (existsSync(join(folder, 'page-off.png'))) pages(load);
+  if (existsSync(join(folder, 'ray-shadow-1-off.png')))
+    rayShadows(load, existsSync(join(folder, 'ray-shadow-1-unsupported.png')));
+  if (existsSync(join(folder, 'ray-transport-1-auto.png')))
+    rayTransport(load, existsSync(join(folder, 'ray-transport-1-fallback.png')));
   if (existsSync(join(folder, 'sky-panorama.png'))) sky(load);
   if (existsSync(join(folder, 'open-sky-1-off.png'))) openSky(load, false);
   if (existsSync(join(folder, 'clear-sky-1-off.png'))) openSky(load, true);

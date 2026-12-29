@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "geometry.hpp"
+#include "../pipeline.hpp"
+
+namespace engine::gpu::vk {
+// One set of lists serves all the turns in a submission. Each view retains
+// its own depth, pose and counters between submissions.
+class ClusterPass {
+    struct State;
+    std::unique_ptr<State> state;
+    Context& context;
+    std::filesystem::path directory;
+    friend class ClusterDraw;
+
+  public:
+    static const char* obstacle(const Context&, const Quality&, const render::Scene&,
+                                const std::filesystem::path&);
+    ClusterPass(Context&, const Config&, const Quality&);
+    ~ClusterPass();
+    clusters::Store store;
+    const char* reserve(unsigned view, glm::uvec2 pixels, uint64_t triangles, size_t objects, bool& widened);
+    unsigned holds(size_t objects, unsigned share);
+    [[nodiscard]] const clusters::Room& room() const;
+    [[nodiscard]] uint64_t bytes() const;
+    [[nodiscard]] const clusters::Counts& counts(unsigned slot);
+    [[nodiscard]] std::span<const clusters::Counts> finished() const;
+
+    void feed();
+    void prepare(unsigned view, const clusters::Lists&, const Geometry&, const glm::mat4& vp, uint64_t plain,
+                 unsigned samples, bool reversed, bool cut, bool test);
+    void shadow(VkCommandBuffer, size_t change);
+    void page(size_t change, bool movers);
+    void camera(VkCommandBuffer);
+    [[nodiscard]] bool again() const;
+    void recover(VkCommandBuffer, const Image& depth);
+    void submitted() noexcept;
+};
+
+// The ordinary material still supplies set 1. Set 3 reads the collected
+// clusters. Create a vertex pipeline only when the material actually draws.
+class ClusterDraw {
+    struct State;
+    std::unique_ptr<State> state;
+
+  public:
+    ClusterDraw();
+    ~ClusterDraw();
+    void configure(Graphics, VkDescriptorSetLayout frame, const Quality&, std::string stock, std::string host,
+                   bool page = false);
+    // Draw the representatives of clustered objects. The caller still
+    // draws the returned list with its ordinary instance and vertex streams.
+    std::span<const unsigned> draw(VkCommandBuffer, ClusterPass&, const Geometry&,
+                                   std::span<const VkDescriptorSet> materials, std::span<const unsigned> ids,
+                                   bool layer = false);
+};
+} // namespace engine::gpu::vk

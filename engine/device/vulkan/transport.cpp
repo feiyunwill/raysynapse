@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "transport-passes.hpp"
+#include "ray-shadow-pass.hpp"
+#include "ray-transport.hpp"
 #include "capture.hpp"
+#include "clusters.hpp"
 #include "pages.hpp"
 #include "visibility.hpp"
 #include "thin.hpp"
@@ -25,8 +28,6 @@ namespace {
 // an effect that would change the picture. Geometry and visibility have their
 // existing, observable fallback paths in Pipeline.
 void checkVulkan(const render::Scene& scene, const Quality& q) {
-    if (q.tracing == Tracing::required)
-        unavailable("required ray queries");
     if (q.upscale)
         unavailable("vendor upscaling");
 #ifndef ENGINE_MATERIAL_MAPS
@@ -36,6 +37,20 @@ void checkVulkan(const render::Scene& scene, const Quality& q) {
     render::checkPoser(scene, q.skinning);
     detail::checkShaders(scene, q.shaders.size());
     detail::checkBaked(scene, q.bakedLight);
+}
+
+bool tracePrograms(const Quality& q, const std::filesystem::path& directory) {
+    if (q.tracing == Tracing::raster)
+        return false;
+    const std::string prefix = q.atmosphere ? "atmosphere-" : q.photometric ? "physical-" : "";
+    const auto camera = prefix + (q.differentialMotion ? "motion-ray-ps.spv" : "ray-ps.spv");
+    if (std::filesystem::exists(directory / camera) &&
+        (!q.sampleCutouts || std::filesystem::exists(directory / (prefix + "coverage-ray-ps.spv"))))
+        return true;
+    if (q.tracing == Tracing::required)
+        throw std::runtime_error("Required Vulkan ray transport shaders are missing. Call "
+                                 "engine_stage_ray_transport for the target");
+    return false;
 }
 
 std::vector<uint8_t> hudModes(const vk::TextureSet& textures) {
@@ -53,13 +68,16 @@ struct Pipeline::Impl {
     Config config;
     Quality quality;
     vk::ThinGeometry thin;
-    std::string cullingFallback;
+    std::string cullingFallback, clusterFallback;
+    std::unique_ptr<vk::ClusterPass> picks;
+    std::vector<uint8_t> moving;
     // The host may release its environment at constructor return. Keep the two
     // atlases available to build another raster profile or a replacement scene.
     std::optional<materials::Environment> environment, probe;
     std::optional<materials::SkyPicture> sky;
     std::optional<render::atmosphere::Atlas> atmosphere;
     std::unique_ptr<vk::Geometry> geometry;
+    std::unique_ptr<vk::RayTransport> trace;
     std::unique_ptr<vk::Pages> pages;
     std::unique_ptr<vk::HostResolve> extension;
     std::unique_ptr<vk::TransportPasses> passes;
@@ -70,13 +88,24 @@ struct Pipeline::Impl {
     DeviceLimits limits;
 
     Impl(render::Scene& source, const Config& cfg, const Quality& options)
-        : context(cfg), scene(source), config(cfg), quality(options), thin(context, scene, quality) {
+        : context(cfg, options.rayShadows || options.tracing != Tracing::raster), scene(source), config(cfg),
+          quality(options), thin(context, scene, quality) {
         config.vulkanSurface = nullptr;
         if (const auto* reason = detail::cullingObstacle(quality, scene, config.shaderDirectory))
             cullingFallback = reason;
         else if (quality.differentialMotion)
             cullingFallback = "Quality::differentialMotion";
         quality.occlusionCulling = cullingFallback.empty();
+        moving = detail::movingShaders(config.shaderDirectory, quality);
+        if (quality.virtualGeometry) {
+            if (const auto* reason =
+                    vk::ClusterPass::obstacle(context, quality, scene, config.shaderDirectory)) {
+                clusterFallback = reason;
+                quality.virtualGeometry = 0;
+            } else {
+                picks = std::make_unique<vk::ClusterPass>(context, config, quality);
+            }
+        }
         if (quality.environment)
             quality.environment = &environment.emplace(*quality.environment);
         if (quality.probeEnvironment)
@@ -97,6 +126,9 @@ struct Pipeline::Impl {
             (void)render::bindLobeMaps(scene);
         }
         geometry = std::make_unique<vk::Geometry>(context, scene, config, quality.bakedLight);
+        if (tracePrograms(quality, config.shaderDirectory))
+            trace = vk::RayTransport::create(context, *geometry, quality);
+        detail::resolveShadowFallback(quality, bool(trace));
         if (quality.lobes)
             geometry->lobes = std::make_shared<vk::LobeMaps>(context, scene, geometry->textures, config);
         if (!quality.hostPictures.empty())
@@ -113,8 +145,8 @@ struct Pipeline::Impl {
         modes = hudModes(geometry->textures);
         if (quality.shadowPages)
             pages = std::make_unique<vk::Pages>(context, config, quality, *geometry);
-        passes =
-            std::make_unique<vk::TransportPasses>(context, config, quality, *geometry, thin, pages.get());
+        passes = std::make_unique<vk::TransportPasses>(context, config, quality, *geometry, thin, pages.get(),
+                                                       trace.get());
     }
 
     ~Impl() {
@@ -134,10 +166,8 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
     : upscaleRequestedSamples(quality.sceneSamples),
       upscalePreparedOffRaster(detail::startRaster(detail::prepareQuality(quality, scene.thin.empty()))),
       impl_([&] {
-          detail::resolveShadowFallback(quality, false);
           checkVulkan(scene, quality);
           detail::checkPicturesRead(config.shaderDirectory, quality);
-          (void)detail::movingShaders(config.shaderDirectory, quality);
           return std::make_unique<Impl>(scene, config, quality);
       }()),
       renderer(scene), width(config.width), height(config.height),
@@ -161,12 +191,18 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
     radialWidths = impl_->thin.draws.radialCoverage;
     stripWidths = impl_->thin.enabled;
     lobedHosts = detail::lobedShaders(config.shaderDirectory, quality);
+    // The device and the public frame planner must use the same fallback.
+    detail::resolveShadowFallback(quality, tracing());
     initShadows(scene, quality);
+    if (tracing())
+        renderer.output().masks.resize(scene.draws.size());
     // Profile replacements outlive the caller's span.
     impl_->quality.reflectionPlanes = planes;
     geometryAsked = quality.virtualGeometry != 0;
-    if (geometryAsked)
-        geometryReason = "Experimental Vulkan uses the ordinary detail levels";
+    geometryReason = impl_->clusterFallback;
+    if (impl_->picks)
+        clusterStore = &impl_->picks->store;
+    renderer.output().motion.configure(impl_->moving, scene.draws.size());
     cullingAsked = impl_->passes->visibility() != nullptr;
     cullingReason = impl_->cullingFallback;
     initializeUpscale(quality, false);
@@ -217,10 +253,10 @@ ProgramState Pipeline::programState() const {
     return {};
 }
 bool Pipeline::tracing() const {
-    return false;
+    return bool(impl_->trace);
 }
 bool Pipeline::raysReady() const {
-    return false;
+    return impl_->passes->raysReady();
 }
 bool Pipeline::cloudsArrive(unsigned target) const {
     const auto* sky = impl_->passes->sky();
@@ -390,18 +426,29 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
                                packet.view.reset && (directView || !impl_->beside),
                                bool(batch) && !(directView && packet.view.reset));
     g.upload(packet.instances);
+    if (impl_->trace)
+        impl_->trace->prepare(g, packet.instances, packet.masks);
     if (impl_->pages)
         impl_->pages->prepare(packet.shadowWords, packet.changes);
     impl_->passes->configureTemporal(frame, slot, packet.temporal, packet.unchangedSurfaces,
                                      packet.accumulate, packet.resetDetail);
-    impl_->passes->render(packet, frame, exposed, effects, g, directView ? &impl_->hud : nullptr,
-                          packet.lightWords, slot, stats, packet.effectCut, packet.shadowWords, packet.debug,
-                          packet.outline,
+    auto* picks = packet.store && packet.picked.active() ? impl_->picks.get() : nullptr;
+    if (picks) {
+        const auto plain =
+            packet.picked.plain(packet.ranges.empty() ? g.draws : packet.ranges, packet.opaque);
+        picks->prepare(slot, packet.picked, g, frame.vp, plain, activeRaster.sceneSamples, reversedDepth,
+                       packet.view.reset, !impl_->quality.screenReflections);
+    } else if (packet.feed) {
+        impl_->picks->feed();
+    }
+    impl_->passes->render(packet, frame, exposed, effects, g, {packet.casters, packet.rayLevels},
+                          directView ? &impl_->hud : nullptr, packet.lightWords, slot, stats,
+                          packet.effectCut, packet.shadowWords, packet.debug, packet.outline,
                           vk::DiffuseWork{packet, impl_->quality.diffuseGrid ? diffuseEnd(diffuseMost)
                                                                              : render::lights::MAX_BYTES},
                           packet.camera, packet.captureFront(), packet.panes, &packet.hidden, packet.mirror,
                           packet.mirrorDraws, vk::VolumeWork{packet.volumes, packet.lamps, &impl_->scene},
-                          impl_->extension.get(), packet.field, packet.weather);
+                          impl_->extension.get(), packet.field, packet.weather, picks);
     if (packet.volumes && !packet.volumes->empty())
         volumeLayer = impl_->passes->volumeLayer();
     const auto* sky = impl_->passes->sky();
@@ -430,9 +477,9 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     activeLayer = PictureLayer(effects.finish.debug);
     if (directView)
         impl_->drawn = true;
-    activeRays = {};
-    if (effects.rayShadows.enabled)
-        activeRays.reason = "Experimental Vulkan uses raster shadows";
+    activeRays = impl_->passes->rayShadows();
+    if (effects.rayShadows.enabled && !impl_->quality.rayShadows)
+        activeRays.reason = "Quality::rayShadows is off";
     return true;
 } catch (const DeviceLost& e) {
     impl_->loss = e.report();
@@ -446,31 +493,27 @@ void Pipeline::capture(const std::filesystem::path& path) const {
     vk::capture(impl_->context, impl_->passes->display(), path);
 }
 
-// Optional passes are never selected by the quality validator above. Keep
-// public state consistent with the ordinary raster path and reject direct
-// requests for resources that have no allocation.
-const char* Pipeline::geometryWaits(unsigned, glm::uvec2, std::uint64_t, std::size_t, bool) {
-    return geometryReason.c_str();
+const char* Pipeline::geometryWaits(unsigned slot, glm::uvec2 pixels, std::uint64_t detail,
+                                    std::size_t objects, bool) {
+    return impl_->picks->reserve(slot, pixels, detail, objects, geometryStale);
 }
 bool Pipeline::geometryBegun() const {
-    return false;
+    return true;
 }
 const clusters::Room& Pipeline::geometryRoom() const {
-    static const clusters::Room empty(0);
-    return empty;
+    return impl_->picks->room();
 }
-unsigned Pipeline::geometryHolds(std::size_t, unsigned) {
-    return 0;
+unsigned Pipeline::geometryHolds(std::size_t objects, unsigned share) {
+    return impl_->picks->holds(objects, share);
 }
 std::uint64_t Pipeline::geometryBytes() const {
-    return 0;
+    return impl_->picks->bytes();
 }
-const clusters::Counts& Pipeline::geometryCounts(unsigned) const {
-    static constexpr clusters::Counts empty{};
-    return empty;
+const clusters::Counts& Pipeline::geometryCounts(unsigned slot) const {
+    return impl_->picks->counts(slot);
 }
 std::span<const clusters::Counts> Pipeline::geometryFinished(unsigned) const {
-    return {};
+    return impl_->picks->finished();
 }
 const char* Pipeline::cullingWaits(unsigned) {
     return impl_->passes->visibility() ? nullptr : impl_->cullingFallback.c_str();

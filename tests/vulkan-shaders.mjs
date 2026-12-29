@@ -5,11 +5,16 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-// SPIR-V 1.3, OpCapability. Keep the optional features in sync with
+// SPIR-V 1.3 except KHR query shaders (1.4). Keep the optional features in sync with
 // vulkan/context.cpp and the checks before shader creation.
 const baseline = new Set([0, 1, 50, 51]); // Matrix, Shader, ImageQuery, DerivativeControl
 const sampleRateShading = 35;
 const storageImageExtendedFormats = 49;
+const rayQueryKHR = 4472;
+const indexedCameras = new Set(['ray-ps.spv', 'physical-ray-ps.spv', 'physical-motion-ray-ps.spv',
+  'atmosphere-ray-ps.spv', 'physical-coverage-ray-ps.spv', 'atmosphere-coverage-ray-ps.spv']);
+// ShaderNonUniform, RuntimeDescriptorArray and SampledImageArrayNonUniformIndexing.
+const indexedCaps = new Set([5301, 5302, 5307]);
 // The cloud renderer reads packed RG32UI rays. Its rebuild compute pass
 // writes a new ray image as well as reading the previous one.
 const cloudCompute = new Set(['open-sky-cloud-march.spv', 'open-sky-cloud-rebuild.spv']);
@@ -21,9 +26,15 @@ function check(file) {
   const module = readFileSync(join(path, file));
   const word = i => module.readUInt32LE(i * 4);
   const length = module.length / 4;
+  const camera = indexedCameras.has(file);
+  const query = camera || file === 'ray-first.spv' || file === 'ray-edge.spv';
+  const indexing = new Set();
+  let descriptorExtension = false;
+  let queryCap = false, queryExtension = false, acceleration = false, trace = false;
   if (length < 5 || !Number.isInteger(length) || word(0) !== 0x07230203 ||
-      word(1) < 0x10000 || word(1) > 0x10300 || !word(3) || word(4))
-    throw new Error('Expected a SPIR-V module through 1.3 for Vulkan 1.1');
+      word(1) < 0x10000 || word(1) > (query ? 0x10400 : 0x10300) || !word(3) || word(4))
+    throw new Error(query ? 'Expected SPIR-V 1.4 for Vulkan ray queries' :
+      'Expected a SPIR-V module through 1.3 for Vulkan 1.1');
   const pressure = file === 'volume-diverge.spv' || file === 'volume-pressure.spv';
   const clouds = cloudCompute.has(file) || cloudFragment.has(file);
   let rayRead = false, rayWrite = false;
@@ -37,6 +48,8 @@ function check(file) {
       if (id === sampleRateShading && (/-coverage-.*-ps\.spv$/.test(file) || file === 'volume-join4.spv'))
         perSample = true;
       else if (id === storageImageExtendedFormats && (pressure || clouds)) extended = true;
+      else if (query && id === rayQueryKHR) queryCap = true;
+      else if (camera && indexedCaps.has(id)) indexing.add(id);
       else if (!baseline.has(id)) throw new Error(`Unsupported OpCapability ${id} at word ${i}`);
       if (id === 1) shader = true;
     }
@@ -45,11 +58,20 @@ function check(file) {
       const end = module.indexOf(0, start);
       if (end < start || end >= (i + count) * 4) throw new Error(`Invalid declaration at word ${i}`);
       const name = module.toString('utf8', start, end);
-      if (op === 10) throw new Error(`Unsupported SPIR-V extension ${name}`);
+      if (op === 10) {
+        if (query && name === 'SPV_KHR_ray_query') queryExtension = true;
+        else if (camera && name === 'SPV_EXT_descriptor_indexing') descriptorExtension = true;
+        else if (!query || name !== 'SPV_KHR_storage_buffer_storage_class')
+          throw new Error(`Unsupported SPIR-V extension ${name}`);
+        i += count;
+        continue;
+      }
       if (name !== 'main' || execution !== undefined)
         throw new Error(`Expected one main entry point, found ${name}`);
       execution = word(i + 1);
     }
+    if (op === 5341) acceleration = true; // OpTypeAccelerationStructureKHR
+    if (op === 4473) trace = true; // OpRayQueryInitializeKHR
     if (op === 25 && pressure) { // OpTypeImage
       if (count < 9) throw new Error(`Invalid OpTypeImage at word ${i}`);
       if (word(i + 7) === 2) { // Storage image. The pressure solver writes one 3D RG32F image.
@@ -79,7 +101,13 @@ function check(file) {
   if (clouds && (!extended || !rayRead || rayWrite !== (file === 'open-sky-cloud-rebuild.spv') ||
       execution !== (cloudCompute.has(file) ? 5 : 4)))
     throw new Error('Expected StorageImageExtendedFormats for the matching 2D RG32UI cloud ray stage');
-  return {perSample, extended};
+  if (query ? (!queryCap || !queryExtension || !acceleration || !trace || execution !== (camera ? 4 : 5) ||
+               word(1) !== 0x10400) : (acceleration || trace))
+    throw new Error('Expected KHR ray queries only in the SPIR-V 1.4 shadow passes and tracing cameras');
+  if (camera && (!descriptorExtension || indexing.size !== indexedCaps.size ||
+      perSample !== file.includes('-coverage-')))
+    throw new Error('Expected indexed sampled textures and coverage matching the tracing camera');
+  return {perSample, extended, query, camera};
 }
 
 try {
@@ -87,10 +115,12 @@ try {
     throw new Error('Use node tests/vulkan-shaders.mjs <staged-shader-directory>');
   const files = readdirSync(path).filter(name => name.endsWith('.spv'));
   if (!files.length) throw new Error(`No .spv files in ${path}`);
-  let samples = 0, formats = 0;
+  let samples = 0, formats = 0, queries = 0, cameras = 0;
   for (const file of files) {
     try {
-      const {perSample, extended} = check(file);
+      const {perSample, extended, query, camera} = check(file);
+      if (camera) ++cameras;
+      if (query) ++queries;
       if (perSample) ++samples;
       if (extended) ++formats;
     } catch (error) {
@@ -98,7 +128,8 @@ try {
     }
   }
   console.log(`Checked ${files.length} SPIR-V modules in ${path}, ${samples} requiring sampleRateShading, ` +
-    `${formats} requiring shaderStorageImageExtendedFormats.`);
+    `${formats} requiring shaderStorageImageExtendedFormats, ${queries} requiring VK_KHR_ray_query, ` +
+    `${cameras} requiring sampled texture descriptor indexing.`);
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

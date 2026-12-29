@@ -489,9 +489,17 @@ endfunction()
 # camera program with shadow pages, of those staged before and of those that follow. See docs/ray-traced-shadows.md.
 function(engine_stage_ray_shadows target)
     get_property(staged TARGET ${target} PROPERTY ENGINE_RAY_GROUPS SET)
-    if(NOT EMSCRIPTEN AND NOT ENGINE_EXPERIMENTAL_VULKAN AND NOT staged)
+    if(NOT EMSCRIPTEN AND NOT staged)
         set_property(TARGET ${target} PROPERTY ENGINE_RAY_GROUPS 0)
         engine_stage_shaders(${target} engine-ray-shadow-shaders)
+    endif()
+endfunction()
+
+# Vulkan full tracing uses inline ray queries and indexed texture descriptors.
+# Direct3D already stages these programs with the corresponding camera groups.
+function(engine_stage_ray_transport target)
+    if(TARGET engine-ray-transport-shaders OR TARGET RaySynapse::engine-ray-transport-shaders)
+        engine_stage_shaders(${target} engine-ray-transport-shaders)
     endif()
 endfunction()
 

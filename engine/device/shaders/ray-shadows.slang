@@ -3,7 +3,7 @@
 // FIRST sends one ray from every pixel to a point of each light, a different one for each of 16 neighbours.
 // EDGE sends more where neighbours disagree, from different places of the pixel to different points of the light.
 // The last smooths what is left of the pattern, as wide as the shadow is soft there, and writes the shade where
-// contact-shadows.slang would. ray-shadows.hpp has the constants. Direct3D 12 only.
+// contact-shadows.slang would. ray-shadows.hpp has the constants.
 struct RayLight {
     float4 place; // To the sun, or the lamp from the eye. w: 1 for a lamp.
     float4 shape; // Radius over the distance for the sun, radius of a lamp, its range, its slot from 1.
@@ -15,15 +15,15 @@ struct RayFrame {
     float4 settle;
     RayLight lights[5];
 };
-ConstantBuffer<RayFrame> rays : register(b0);
+[[vk::binding(0,0)]] ConstantBuffer<RayFrame> rays : register(b0);
 // Two words a pixel: how much of each light arrives, and how soft the edge is. Then the depth of every pixel.
-RWStructuredBuffer<uint> work : register(u1);
+[[vk::binding(2,0)]] RWStructuredBuffer<uint> work : register(u1);
 #ifdef COPY
 #ifdef FOUR_SAMPLES
-Texture2DMS<float> depthImage : register(t0);
+[[vk::binding(1,0)]] Texture2DMS<float> depthImage : register(t0);
 #define DEPTH(p) depthImage.Load(p,0)
 #else
-Texture2D<float> depthImage : register(t0);
+[[vk::binding(1,0)]] Texture2D<float> depthImage : register(t0);
 #define DEPTH(p) depthImage.Load(int3(p,0))
 #endif
 [shader("compute")][numthreads(8,8,1)]
@@ -32,8 +32,8 @@ void rayPass(uint3 id:SV_DispatchThreadID) {
     work[(2u*rays.layout.z+id.y)*rays.layout.y+id.x]=asuint(DEPTH(int2(id.xy)));
 }
 #else
-RaytracingAccelerationStructure casters : register(t1);
-RWStructuredBuffer<uint> shade : register(u0);
+[[vk::binding(3,0)]] RaytracingAccelerationStructure casters : register(t1);
+[[vk::binding(4,0)]] RWStructuredBuffer<uint> shade : register(u0);
 #ifdef CUTOUTS
 struct Corner { float3 p,n; float2 uv; float4 t,c; };
 struct Cut { uint first,map; float least; uint packed; }; // One for each object. Its triangles, its texture and the least alpha that stops light.
@@ -119,7 +119,13 @@ float trace(RayDesc ray,uint flags) {
     while(q.Proceed())
         if(stops(q.CandidateInstanceIndex(),q.CandidatePrimitiveIndex(),q.CandidateTriangleBarycentrics())) q.CommitNonOpaqueTriangleHit();
 #else
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    // The KHR path builds triangles only. SkipAABBs would additionally
+    // require rayTraversalPrimitiveCulling from the ray pipeline extension.
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
+#else
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
+#endif
     q.TraceRayInline(casters,flags,1,ray);
     while(q.Proceed()) {}
 #endif

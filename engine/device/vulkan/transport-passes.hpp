@@ -13,12 +13,15 @@ class HostResolve;
 class OpenSkyPass;
 struct ThinGeometry;
 class Visibility;
+class ClusterPass;
+struct RayInputs;
+class RayTransport;
 // One light map for the current submission. Each camera keeps a separate
 // pair of histories. Wait, then upload the instances before calling render.
 class TransportPasses {
   public:
     TransportPasses(Context&, const Config&, const Quality&, const Geometry&, ThinGeometry&,
-                    Pages* pages = nullptr);
+                    Pages* pages = nullptr, RayTransport* trace = nullptr);
     ~TransportPasses();
 
     void resize(VkExtent2D);
@@ -42,12 +45,15 @@ class TransportPasses {
     [[nodiscard]] const OpenSkyPass* sky() const noexcept;
     [[nodiscard]] uint64_t weatherBytes() const noexcept;
     [[nodiscard]] uint64_t volumeBytes() const noexcept;
+    [[nodiscard]] bool raysReady() const;
+    [[nodiscard]] RayShadowState rayShadows() const;
     [[nodiscard]] bool contactShadows() const;
     [[nodiscard]] unsigned contactLamps() const;
     [[nodiscard]] Visibility* visibility() const;
     void render(const render::FramePacket<1>& packet, const detail::Constants& constants,
                 const Lighting& light, const Effects& effects, const Geometry& geometry,
-                const Hud* hud = nullptr, std::span<const uint32_t> lightWords = {}, unsigned view = 0,
+                const RayInputs& rayInputs, const Hud* hud = nullptr,
+                std::span<const uint32_t> lightWords = {}, unsigned view = 0,
                 FrameStats::Totals* stats = nullptr, bool effectCut = false,
                 std::span<const uint32_t> shadowWords = {}, const detail::DebugWork& debug = {},
                 const detail::OutlineWork& outline = {}, const DiffuseWork& bounce = {},
@@ -55,7 +61,8 @@ class TransportPasses {
                 std::span<const unsigned> panes = {}, hidden::Plan* plan = nullptr,
                 const detail::Mirror& mirror = {}, std::span<const unsigned> mirrorDraws = {},
                 const VolumeWork& volumes = {}, HostResolve* extension = nullptr,
-                const FieldFrame& field = {}, const detail::WeatherWork& weather = {});
+                const FieldFrame& field = {}, const detail::WeatherWork& weather = {},
+                ClusterPass* picks = nullptr);
     void present(const Hud&, glm::vec4 clear, const Geometry&);
     [[nodiscard]] const Image& display() const;
 

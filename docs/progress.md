@@ -108,6 +108,16 @@ The D3D12 weather controls caught an unsupported orthographic camera with revers
 
 In `open-sky-r7b` a camera that always evaluated lightning turned clear surfaces white. The native shader now checks the live cloud table, including on the first frame after disabling the sky. In `sky-r7c` the 256 and 257 pixel views exposed a discarded window history. Keep the sky sequence when the window changes size. The shared cloud planner handles changed dimensions. The isolated `sky-r7d` retest passed all 30 visual controls and exact recovery. Compared to D3D12, 1,318 of 2,601,984 pixels exceeded 2/255, worst 10, across the held, turn, cut and high cloud frames at both sample counts. Preserve those inputs and check the first differing cloud samples. Run a fresh staged comparison after the next shader build. Combined storms, hardware Linux and Android, benchmark and independent motion review remain open.
 
+### Vulkan clusters and ray queries
+
+29 December 2026 · P3.1, P3.5 · Experimental · Base `5fcb1682` · [Clusters](../engine/device/vulkan/clusters-tests.cpp) · [Ray shadows](../engine/device/vulkan/ray-shadow-tests.cpp) · [Ray transport](../engine/device/vulkan/ray-transport-tests.cpp)
+
+Build `engine-vulkan-clusters`, `engine-vulkan-ray-shadows`, `engine-vulkan-ray-transport` and `engine-vulkan-pages` on both devices. Invoke the small command separately with `--only clusters`, `--only ray-shadows`, `--only ray-transport` and `--only pages`. The two ray checks are explicit so a device without ray queries can run the rest. On a CPU Vulkan implementation run them with `--software` to require the unsupported path instead.
+
+On the Windows RTX 4090, the 12 cluster, 24 shadow, 24 transport and 11 page pairs matched exactly under `out/vk-proof/*-r8a`. The cluster control distinguishes a red square, a green coarse triangle and the ordinary blue mesh by both silhouette and colour. It also checks residency, sun pages and asynchronous counters. The first D3D12 shadow control asked for ray shadows without reserving them. Corrected it to require that rejection before enabling the reserved feature. Checked visibility masks, movement, 1× and 4×, automatic and required transport, reflections and recovery. The staged set included 318 SPIR-V files. Eight declared ray queries and six of those also indexed textures. Repeat after restoring the original D3D12 source expression for hit vertices.
+
+The weather rerun stayed within 1/255. The sky rerun again left 1,318 pixels above 2/255. D3D12 held and turn frames also varied between runs. Capture the cloud clock and first ready frame before comparing the two devices. The cut and high cloud differences are reproducible. Other GPUs, mobile memory limits, large dynamic acceleration structures, independent motion review, GPU costs and host reuse remain unqualified.
+
 ## Check the support for a small skylight
 
 29 December 2026 · Rendering P4.1 · Base `8bf1b9c5` · [Previous test](#check-a-skylight-above-the-horizon) · [Repeat the aisle camera](../examples/sponza-gi/README.md#compare-hardware-and-software)

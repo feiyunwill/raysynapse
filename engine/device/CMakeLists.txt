@@ -16,14 +16,15 @@ endif()
 if(ENGINE_EXPERIMENTAL_VULKAN)
     find_package(Vulkan 1.1 REQUIRED)
     target_sources(engine-device PRIVATE vulkan/context.cpp vulkan/resources.cpp vulkan/graphics.cpp
-        vulkan/geometry.cpp vulkan/cull.cpp vulkan/hud.cpp vulkan/capture.cpp vulkan/device.cpp
+        vulkan/geometry.cpp vulkan/clusters.cpp vulkan/cull.cpp vulkan/hud.cpp vulkan/capture.cpp vulkan/device.cpp
         vulkan/transport.cpp vulkan/transport-passes.cpp vulkan/pages.cpp vulkan/output.cpp vulkan/focus.cpp
         vulkan/deform.cpp vulkan/occlusion.cpp vulkan/debug-draw.cpp vulkan/outline.cpp vulkan/diffuse.cpp
         vulkan/pass-timing.cpp vulkan/reflection.cpp vulkan/visibility.cpp vulkan/light-points.cpp
         vulkan/fog-pass.cpp vulkan/volumes.cpp vulkan/thin.cpp vulkan/pictures.cpp vulkan/material.cpp
         vulkan/terrain.cpp vulkan/lobes.cpp vulkan/scatter.cpp vulkan/field.cpp
         vulkan/weather-pass.cpp vulkan/weather-drops.cpp
-        vulkan/open-sky.cpp vulkan/cloud-layer.cpp vulkan/sky-graph.cpp)
+        vulkan/open-sky.cpp vulkan/cloud-layer.cpp vulkan/sky-graph.cpp
+        vulkan/ray-device.cpp vulkan/ray-scene.cpp vulkan/ray-shadow-pass.cpp vulkan/ray-transport.cpp)
     target_compile_definitions(engine-device PUBLIC ENGINE_EXPERIMENTAL_VULKAN=1)
     target_link_libraries(engine-device PUBLIC Vulkan::Vulkan)
     if(MSVC)
@@ -149,6 +150,28 @@ endforeach()
 if(NOT groupedBindings)
     engine_shader(ray "${dir}" ray-ps "${advanced}" psScene fragment -DRAY=1)
     list(APPEND passes "${ray}")
+elseif(ENGINE_EXPERIMENTAL_VULKAN)
+    # Standalone Vulkan group. Builds and players that never request full
+    # tracing do not need descriptor indexing or any of the ray cameras.
+    set(rayCameras)
+    foreach(camera IN ITEMS ray physical-ray physical-motion-ray atmosphere-ray physical-coverage-ray atmosphere-coverage-ray)
+        set(options -DRAY=1)
+        if(NOT camera STREQUAL "ray")
+            list(APPEND options -DPHOTOMETRIC=1)
+        endif()
+        if(camera MATCHES "^atmosphere-")
+            list(APPEND options -DATMOSPHERE=1)
+        endif()
+        if(camera MATCHES "-motion-")
+            list(APPEND options -DDIFFERENTIAL_MOTION=1)
+        elseif(camera MATCHES "-coverage-")
+            list(APPEND options -DSAMPLE_CUTOUTS=1)
+        endif()
+        engine_shader(ps "${dir}" ${camera}-ps "${advanced}" psScene fragment ${options})
+        list(APPEND rayCameras "${ps}")
+    endforeach()
+    add_custom_target(engine-ray-transport-shaders DEPENDS ${rayCameras})
+    set_property(TARGET engine-ray-transport-shaders PROPERTY FILES "${rayCameras}")
 endif()
 # Keep the stock shaders unchanged. Only the native photometric scene
 # needs a separate vertex program to control clip-space contraction.
@@ -573,11 +596,15 @@ engine_shader(contactFour "${dir}" contact-shadows4 "${contact}" contactPass com
 set(contacts "${contactClear}" "${contactClearFour}" "${contactOne}" "${contactFour}")
 add_custom_target(engine-contact-shadow-shaders DEPENDS ${contacts})
 set_property(TARGET engine-contact-shadow-shaders PROPERTY FILES "${contacts}")
-# Ray-traced shadows, on Direct3D 12 alone. Staged only by engine_stage_ray_shadows.
+# Ray-traced shadows. Only staged by engine_stage_ray_shadows. The Vulkan
+# query path uses triangles with opaque coverage and retains maps for cutouts.
 set(rayPrograms)
-if(NOT groupedBindings)
+if(NOT groupedBindings OR ENGINE_EXPERIMENTAL_VULKAN)
     foreach(program IN ITEMS "depth COPY" "depth4 COPY FOUR_SAMPLES" "first FIRST" "first-cut FIRST CUTOUTS" "edge EDGE"
                              "edge-cut EDGE CUTOUTS" "smooth SMOOTH")
+        if(ENGINE_EXPERIMENTAL_VULKAN AND program MATCHES "CUTOUTS")
+            continue()
+        endif()
         separate_arguments(program)
         list(POP_FRONT program name)
         list(TRANSFORM program PREPEND -D)
@@ -852,6 +879,13 @@ if(BUILD_TESTING AND (WIN32 OR ENGINE_EXPERIMENTAL_VULKAN))
     _engine_compare_pipeline(light-points light-points)
     engine_stage_ambient_occlusion(engine-vulkan-light-points)
     engine_stage_diffuse_grid(engine-vulkan-light-points)
+    _engine_compare_pipeline(ray-transport ray-transport)
+    engine_stage_ray_transport(engine-vulkan-ray-transport)
+    engine_stage_photometric_cutouts(engine-vulkan-ray-transport)
+    _engine_compare_pipeline(ray-shadows ray-shadow)
+    engine_stage_ray_shadows(engine-vulkan-ray-shadows)
+    _engine_compare_pipeline(clusters clusters)
+    engine_stage_virtual_geometry(engine-vulkan-clusters)
     _engine_compare_pipeline(hidden hidden)
     engine_stage_occlusion_culling(engine-vulkan-hidden)
     _engine_compare_pipeline(planar planar)

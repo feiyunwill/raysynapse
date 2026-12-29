@@ -131,7 +131,7 @@ void Context::createInstance(const Config& config) {
     VkApplicationInfo app{};
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app.pEngineName = "RaySynapse";
-    app.apiVersion = VK_API_VERSION_1_1;
+    app.apiVersion = rays.version();
     const char* validation = "VK_LAYER_KHRONOS_validation";
     VkInstanceCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -258,13 +258,23 @@ void Context::createDevice(const Config& config) {
         info.enabledExtensionCount = 1;
         info.ppEnabledExtensionNames = &extension;
     }
+    RayRequest query;
+    auto requestedDevice = info;
+    bool enabled = query.enable(rays, physical, requestedDevice);
     VkDevice made{};
-    verify(vkCreateDevice(physical, &info, nullptr, &made), "vkCreateDevice");
+    auto result = vkCreateDevice(physical, &requestedDevice, nullptr, &made);
+    if (enabled && (result == VK_ERROR_FEATURE_NOT_PRESENT || result == VK_ERROR_EXTENSION_NOT_PRESENT)) {
+        enabled = false;
+        result = vkCreateDevice(physical, &info, nullptr, &made);
+    }
+    verify(result, "vkCreateDevice");
     device = made;
+    rayQueries = enabled && rays.connect(device);
     vkGetDeviceQueue(device, family, 0, &queue);
 }
 
-Context::Context(const Config& config) : requested{config.width, config.height}, vsync(config.vsync) {
+Context::Context(const Config& config, bool requestRays) : requested{config.width, config.height}, vsync(config.vsync) {
+    rays.requested = requestRays;
     try {
         if (config.trackMemory) memory.emplace();
         createInstance(config);

@@ -45,14 +45,22 @@ struct MemoryTypes {
     }
 
     VkDeviceMemory allocate(VkDevice device, uint32_t type, VkDeviceSize size, VkImage image = {},
-                            VkBuffer buffer = {}) const {
+                            VkBuffer buffer = {}, VkBufferUsageFlags usage = 0) const {
         const auto heap = available.memoryTypes[type].heapIndex;
         if (size > limit || size > available.memoryHeaps[heap].size)
             throw std::invalid_argument("Resource exceeds Vulkan allocation or heap limit");
         const VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
                                                       nullptr, image, buffer};
-        const VkMemoryAllocateInfo info{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-                                        image || buffer ? &dedicated : nullptr, size, type};
+        const void* chain = image || buffer ? &dedicated : nullptr;
+#if ENGINE_VULKAN_RAY_QUERY
+        const VkMemoryAllocateFlagsInfo addresses{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, chain,
+                                                   VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0};
+        if (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT)
+            chain = &addresses;
+#else
+        (void)usage;
+#endif
+        const VkMemoryAllocateInfo info{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, chain, size, type};
         VkDeviceMemory memory{};
         check(vkAllocateMemory(device, &info, nullptr, &memory), "allocate Vulkan resource memory");
         return memory;
@@ -131,7 +139,7 @@ Buffer::Buffer(Context& context, VkDeviceSize bytes, VkBufferUsageFlags usage, P
             preferred |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
     }
     const auto type = types.select(requirements.memoryTypeBits, required, preferred);
-    memory = types.allocate(device, type, requirements.size, {}, buffer);
+    memory = types.allocate(device, type, requirements.size, {}, buffer, usage);
     const bool transfer = !(usage & ~(VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT));
     charge.add(context, requirements.size,
                transfer ? render::MemoryKind::transfer : render::MemoryKind::buffer,

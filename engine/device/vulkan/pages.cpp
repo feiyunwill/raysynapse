@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "pages.hpp"
+#include "clusters.hpp"
 #include "material.hpp"
 #include "../../render/encode.hpp"
 
@@ -87,6 +88,7 @@ struct Pages::State {
     Pool pool;
     Pass clear, load;
     MaterialPass programs;
+    ClusterDraw collected;
     struct Layer {
         View view;
         Framebuffer target;
@@ -154,14 +156,14 @@ struct Pages::State {
         layout = materialLayout(device, bindings, geometry);
         const auto vs = shader(device, config.shaderDirectory / "page-vs.spv");
         const auto ps = shader(device, config.shaderDirectory / "page-ps.spv");
-        programs.build(device,
-                       {.pass = clear,
-                        .layout = layout,
-                        .vs = vs,
-                        .ps = ps,
-                        .compare = VK_COMPARE_OP_GREATER,
-                        .depthOnly = true},
-                       quality, config.shaderDirectory, "page", "page-ps");
+        const Graphics page{.pass = clear,
+                            .layout = layout,
+                            .vs = vs,
+                            .ps = ps,
+                            .compare = VK_COMPARE_OP_GREATER,
+                            .depthOnly = true};
+        programs.build(device, page, quality, config.shaderDirectory, "page", "page-ps");
+        collected.configure(page, bindings, quality, "page-ps", "page-ps", true);
         const auto cmd = ctx.begin();
         change(cmd, active, 0, count, VK_IMAGE_LAYOUT_UNDEFINED, read);
         if (still.image)
@@ -200,7 +202,7 @@ bool Pages::changed() const {
     return !state->changes.empty();
 }
 void Pages::encode(VkCommandBuffer cmd, const render::FramePacket<1>&, const detail::Constants& frame,
-                   const Geometry& geometry, bool lobes) {
+                   const Geometry& geometry, bool lobes, ClusterPass* picks) {
     auto& p = *state;
     if (p.changes.empty())
         return;
@@ -216,6 +218,9 @@ void Pages::encode(VkCommandBuffer cmd, const render::FramePacket<1>&, const det
     const auto& materials = geometry.current();
     for (const auto& page : p.changes) {
         const auto slot = page.slot;
+        const auto changeIndex = size_t(&page - p.changes.data());
+        if (picks)
+            picks->shadow(cmd, changeIndex);
         VkImageLayout layout = read;
         const uint32_t offset = uint32_t((&page - p.changes.data()) * sizeof(detail::PageFrame));
         const auto draw = [&](std::span<const unsigned> ids, bool clear) {
@@ -233,6 +238,10 @@ void Pages::encode(VkCommandBuffer cmd, const render::FramePacket<1>&, const det
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, 0, 1, &p.set, 1, &offset);
             const auto ranges =
                 page.ranges.empty() ? std::span<const render::Draw>(geometry.draws) : page.ranges;
+            if (picks) {
+                picks->page(changeIndex, !clear);
+                ids = p.collected.draw(cmd, *picks, geometry, materials, ids);
+            }
             render::encodeInstances(
                 ranges, ids, geometry.runs,
                 [&](unsigned, unsigned material) {

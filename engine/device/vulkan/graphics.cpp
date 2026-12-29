@@ -132,11 +132,13 @@ Program graphics(VkDevice d, const Graphics& g) {
                                                     {14, sizeof(VkBool32), sizeof(uint32_t)}};
     const uint32_t values[] = {VK_TRUE, g.cameraParts};
     const VkSpecializationInfo emitter{1, entries, sizeof(values[0]), values};
+    constexpr VkSpecializationMapEntry layerEntry{15, 0, sizeof(VkBool32)};
+    const VkSpecializationInfo layer{1, &layerEntry, sizeof(values[0]), values};
     const VkSpecializationInfo camera{g.emitter ? 2u : 1u, entries + (g.emitter ? 0 : 1), sizeof(values),
                                       values};
     const VkPipelineShaderStageCreateInfo shaders[] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, g.vs,
-         "main", g.emitter ? &emitter : nullptr},
+         "main", g.clusterLayer ? &layer : g.emitter ? &emitter : nullptr},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, g.ps,
          "main",
          g.cameraParts ? &camera

@@ -1,10 +1,25 @@
 // Inline queries reuse the resident raster geometry and each material's SRV triple.
-RaytracingAccelerationStructure hierarchy : register(t6);
+[[vk::binding(0,2)]] RaytracingAccelerationStructure hierarchy : register(t6);
 struct HitVertex {float3 p,n; float2 uv; float4 t,c;};
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+// The resident vertex is 64 bytes, with n at byte 12. A std430 float3
+// would instead align n to byte 16. Fetch the four consecutive float4s.
+[[vk::binding(1,2)]] StructuredBuffer<float4> vertexData;
+HitVertex hitVertex(uint index) {
+    uint i=index*4;
+    float4 a=vertexData[i],b=vertexData[i+1];
+    return {a.xyz,float3(a.w,b.xy),b.zw,vertexData[i+2],vertexData[i+3]};
+}
+// Vulkan's BLAS contain triangles only. Skipping procedural primitives
+// explicitly would additionally require rayTraversalPrimitiveCulling.
+#define QUERY_FLAGS 0
+#else
 StructuredBuffer<HitVertex> vertices : register(t7);
-StructuredBuffer<uint> indices : register(t8);
-StructuredBuffer<uint2> offsets : register(t9);
-Texture2D<float4> maps[] : register(t10);
+#define QUERY_FLAGS RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES
+#endif
+[[vk::binding(2,2)]] StructuredBuffer<uint> indices : register(t8);
+[[vk::binding(3,2)]] StructuredBuffer<uint2> offsets : register(t9);
+[[vk::binding(4,2)]] Texture2D<float4> maps[] : register(t10);
 
 float2 sequence(float2 pixel) {
     uint i=uint(pixel.x)+uint(pixel.y)*16384;
@@ -20,7 +35,11 @@ float3 sampleDirection(float3 axis,float2 u,float radius) {
 }
 HitVertex hitAt(uint id,uint tri,float2 b) {
     uint first=offsets[id].x+3*tri;
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    HitVertex x=hitVertex(indices[first]), y=hitVertex(indices[first+1]), z=hitVertex(indices[first+2]);
+#else
     HitVertex x=vertices[indices[first]], y=vertices[indices[first+1]], z=vertices[indices[first+2]];
+#endif
     float a=1-b.x-b.y;
     HitVertex h;
     h.p=a*x.p+b.x*y.p+b.y*z.p;
@@ -40,7 +59,7 @@ bool covered(uint id,uint tri,float2 b) {
 float visibility(float3 p,float3 d,float distance) {
     if(frame.filterData.w<0||distance<.0002) return 1;
     RayDesc ray={p,.0001,d,distance};
-    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+    RayQuery<QUERY_FLAGS | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(hierarchy,0,1,ray);
     while(q.Proceed()) {
         if(covered(q.CandidateInstanceID(),q.CandidatePrimitiveIndex(),q.CandidateTriangleBarycentrics()))
@@ -52,7 +71,7 @@ float visibility(float3 p,float3 d,float distance) {
 float3 incoming(float3 p,float3 d,float distance,float rough) {
     if(distance<=.0001) return 0;
     RayDesc ray={p,.0001,d,distance};
-    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    RayQuery<QUERY_FLAGS> q;
     q.TraceRayInline(hierarchy,0,2,ray);
     while(q.Proceed()) {
         if(covered(q.CandidateInstanceID(),q.CandidatePrimitiveIndex(),q.CandidateTriangleBarycentrics()))
@@ -90,6 +109,8 @@ float3 incoming(float3 p,float3 d,float distance,float rough) {
             *brdf(base,width,metal,n,-d,unit(local),obj.detail.z,0)/max(.001,dot(local,local));
     return light;
 }
+
+#undef QUERY_FLAGS
 
 float3 indirectRay(float3 p,float3 n,float2 seed) {
     float3 sum=0;

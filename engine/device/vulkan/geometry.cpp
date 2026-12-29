@@ -57,8 +57,8 @@ Geometry::Geometry(Context& context, render::Scene& scene, const Config& config,
             buffer.write(bytes.data(), bytes.size());
         return buffer;
     };
-    vertices = upload(scene.vertices, vertexUsage);
-    indices = upload(scene.indices, indexUsage);
+    vertices = upload(scene.vertices, vertexUsage | RayDevice::input(context.rayQueries));
+    indices = upload(scene.indices, indexUsage | RayDevice::input(context.rayQueries));
     if (bakedLight) {
         const auto stream = render::detail::bakedRange(scene, 0, scene.vertices.size());
         bakedBytes = stream.size() * sizeof(render::BakedLight);
@@ -188,8 +188,8 @@ SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& scene, 
         buffer = Buffer(ctx, capacity, usage);
         storage.grew = true;
     };
-    grow(next->vertices, old.vertices, next->vertexBytes, vertexUsage);
-    grow(next->indices, old.indices, next->indexBytes, indexUsage);
+    grow(next->vertices, old.vertices, next->vertexBytes, vertexUsage | RayDevice::input(ctx.rayQueries));
+    grow(next->indices, old.indices, next->indexBytes, indexUsage | RayDevice::input(ctx.rayQueries));
     grow(next->baked, old.baked, next->bakedBytes, vertexUsage);
     const auto instanceBytes = next->draws.size() * sizeof(render::Instance);
     if (instanceBytes > old.instances.size) {

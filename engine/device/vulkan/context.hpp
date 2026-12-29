@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "ray-device.hpp"
 #include "../../render/memory.hpp"
 #include <cstdint>
 #include <stdexcept>
@@ -25,7 +26,7 @@ inline void check(VkResult result, const char* action) {
 // preceding submission. Wait explicitly before reusing its resources on the CPU.
 class Context final {
   public:
-    explicit Context(const Config& config);
+    explicit Context(const Config& config, bool requestRays = false);
     ~Context();
     Context(const Context&) = delete;
     Context& operator=(const Context&) = delete;
@@ -39,6 +40,8 @@ class Context final {
     std::uint32_t family = 0;
     VkPhysicalDeviceProperties properties{};
     VkPhysicalDeviceFeatures features{}; // Exactly the features enabled at device creation.
+    RayDevice rays;
+    bool rayQueries = false;
     std::uint64_t presented = 0; // Images accepted by vkQueuePresentKHR, excluding skipped and out-of-date frames.
 
     [[nodiscard]] VkCommandBuffer begin();

@@ -14,7 +14,14 @@ function(engine_shader output directory name source entry stage)
         # Share the explicit sets and pipeline constants of the WEB profile. Slang's HLSL
         # semantics subtract the draw base. Our indices include firstInstance and firstVertex.
         set(format spv)
-        set(flags -profile spirv_1_3 -DWEB=1 -DENGINE_EXPERIMENTAL_VULKAN=1
+        set(profile spirv_1_3)
+        if(entry STREQUAL "rayPass" AND ("-DFIRST=1" IN_LIST ARGN OR "-DEDGE=1" IN_LIST ARGN))
+            # Only these two optional compute programs use VK_KHR_ray_query.
+            set(profile spirv_1_4+spvRayQueryKHR)
+        elseif(entry STREQUAL "psScene" AND "-DRAY=1" IN_LIST ARGN)
+            set(profile spirv_1_4+spvRayQueryKHR+spvShaderNonUniformEXT)
+        endif()
+        set(flags -profile ${profile} -DWEB=1 -DENGINE_EXPERIMENTAL_VULKAN=1
             -DSV_InstanceID=SV_VulkanInstanceID -DSV_VertexID=SV_VulkanVertexID)
     else()
         set(format dxil)
@@ -73,7 +80,8 @@ function(engine_shader output directory name source entry stage)
     endif()
     # Ray-traced shadows take time in every pixel even while they are off, so only the cameras of a target that
     # stages them read rays. See engine_stage_ray_shadows. The bare program of a stock camera comes along.
-    if(NOT EMSCRIPTEN AND NOT ENGINE_EXPERIMENTAL_VULKAN AND entry STREQUAL "psScene" AND "-DPHOTOMETRIC=1" IN_LIST ARGN AND "-DCENTER_PAGES=1" IN_LIST ARGN AND
+    if(NOT EMSCRIPTEN AND (NOT ENGINE_EXPERIMENTAL_VULKAN OR name STREQUAL "physical-center-pages-ps") AND
+       entry STREQUAL "psScene" AND "-DPHOTOMETRIC=1" IN_LIST ARGN AND "-DCENTER_PAGES=1" IN_LIST ARGN AND
        NOT "-DBARE_CAMERA=1" IN_LIST ARGN AND NOT "-DSURFACE_ONLY=1" IN_LIST ARGN AND NOT "-DRAY_SHADOWS=1" IN_LIST ARGN AND
        NOT "-DUPSCALE_CAMERA=1" IN_LIST ARGN AND
        NOT "-DSKY=1" IN_LIST ARGN AND NOT "-DWEATHER=1" IN_LIST ARGN) # These come last, for the cameras with rays too.

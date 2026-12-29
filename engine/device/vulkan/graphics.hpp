@@ -83,6 +83,7 @@ struct Graphics {
     uint32_t cameraParts = 0; // Zero leaves the fragment shader's default mask unchanged.
     bool thin = false, splitCoverage = false;
     bool additive = false, cloud = false, cloudMotion = false;
+    bool clusterLayer = false; // Vertex specialization 15 for PictureLayer::clusters.
     bool scatterSurface = false; // Also keep incident diffuse light and pigment.
 };
 Program graphics(VkDevice device, const Graphics& g);

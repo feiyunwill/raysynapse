@@ -9,10 +9,14 @@ import {parseArgs} from 'node:util';
 const profiles = ['compare', 'pipeline', 'state', 'pages', 'sky', 'open-sky', 'output', 'deformation', 'occlusion',
   'streaming', 'temporal', 'debug', 'outline', 'baked', 'diffuse', 'reflections', 'hidden', 'planar',
   'light-points', 'fog', 'volumes', 'thin', 'material', 'terrain', 'lobes', 'scatter', 'behind',
-  'field', 'graph', 'weather', 'indirect'];
+  'field', 'graph', 'weather', 'indirect', 'clusters'];
+// Hardware checks are explicit. With --software they require the unsupported fallback.
+const rayProfiles = ['ray-shadows', 'ray-transport'];
+const selectable = [...profiles, ...rayProfiles];
 const usage = `node tests/vulkan-run.mjs <vulkan-device-dir> <new-output-dir> [--d3d12 <device-dir>]
   [--only <profile>] [--window] [--timing] [--software] [--json]
 Profiles include ${profiles.join(', ')}.
+Use --only for the separate ray profiles ${rayProfiles.join(', ')}.
 Supply directories containing engine-vulkan-* and shaders/. Build the selected targets first.
 The window check needs Windows. The D3D12 reference is optional. No builds or downloads.
 Use --software for an offscreen Vulkan CPU diagnostic. Use --timing to check Vulkan profiler counters.`;
@@ -35,10 +39,12 @@ function main() {
     json: {type: 'boolean'}, help: {type: 'boolean', short: 'h'},
   }});
   if (values.help) return console.log(usage);
-  if (positionals.length !== 2 || (values.only !== undefined && !profiles.includes(values.only)))
+  if (positionals.length !== 2 || (values.only !== undefined && !selectable.includes(values.only)))
     throw new Error(usage);
   const [device, output] = positionals.map(p => resolve(p));
   const names = values.only ? [values.only] : profiles;
+  if (values.software && values.d3d12 !== undefined && rayProfiles.includes(values.only))
+    throw new Error('Run ray fallback checks with --software alone. Hardware captures require different controls.');
   const builds = [['vulkan', device]];
   if (values.d3d12 !== undefined) {
     if (process.platform !== 'win32' || !values.d3d12)
