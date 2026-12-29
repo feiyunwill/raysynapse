@@ -2,6 +2,14 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Keep the working set within the page budget
+
+29 December 2026 · Windows x64, MSVC 14.51, C++23, /O2 · Control `f9334ce2`
+
+The [residency probe](../tools/staging/residency-costs.cpp) submitted 3,414,510 demands in 2,081 selections. Elapsed time including the driver and checks went from 309.479 to 173.061 ms in one paired run. The stable request case took 64.749 and 21.093 ms respectively. Both runs issued 23,493 tickets and produced the same decision checksum `5a93af9d419d4550` including slot assignments. This is a CPU fixture with synthetic completions, cancellations and failures. It does not measure storage or GPU latency.
+
+The planner uses a heap for large candidate sets and remembers the next request to issue. It reuses index nodes when replacing pages. A rejected selection leaves the prior plan usable. The replay still checks its original packet checksum.
+
 ## Sparse mesh replacement and pipeline cache copies
 
 29 December 2026 · Windows x64, MSVC 14.51, C++23, /O2 · Control `22faed0e`
