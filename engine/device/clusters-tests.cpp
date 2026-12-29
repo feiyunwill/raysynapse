@@ -275,6 +275,7 @@ struct Streamed {
     // Like Direct3D 12: all buffers are made before a frame looks at the copies, and memory can be short.
     std::optional<std::uint64_t> memory;
     unsigned longer = 0; // How often a turn asked for a longer pool.
+    std::size_t joints = 0; // Of the bodies in view.
     Streamed(unsigned models, unsigned pages, std::uint64_t budget) : store(budget, 4) {
         for (unsigned m = 0; m < models; ++m) {
             auto made = std::make_shared<Data>();
@@ -316,6 +317,7 @@ struct Streamed {
                 asked[head.page + which.second] = want;
             }
         store.asked(asked, view);
+        store.hold(joints);
         if (memory) {
             pool.resize(store.poolBytes() / 4);
             store.turn(bytes, [&](std::uint64_t all) {
@@ -349,6 +351,9 @@ struct Streamed {
         }
         store.copies.clear();
         drawn = set.meshes;
+        for (unsigned m = 0; m < drawn.size(); ++m)
+            if (!store.has(m))
+                drawn[m] = nullptr;
         expect(store.poolBytes() <= store.mostBytes() && store.used() <= store.poolBytes(), "the pool stays inside its budget");
         for (unsigned m = 0; m < set.meshes.size(); ++m)
             for (unsigned p = 0; store.has(m) && p < set.meshes[m]->head.pages; ++p) {
@@ -677,29 +682,17 @@ void portions() {
     expect(store.streams() && store.has(0) && store.settled(0) && !store.owes() && !store.has(1), "a pool that is too small does not wait");
 }
 
-// Where no view draws a body from clusters, as in a browser, it costs nothing.
-void left() {
+// Bodies alone wait for a view with enough of them, so a scene does not start the programs for them.
+void alone() {
     render::clusters::Set set;
-    set.meshes = {bodyMesh(1000, 7), bodyMesh(1000, 7)};
+    expect(!stands(set), "a scene without clusters starts nothing");
+    set.meshes = {bodyMesh(1000, 7), nullptr};
     Store store(4 * 5000, 16);
-    store.follow(set, false);
-    store.turn(PACE);
-    expect(!store.has(0) && store.bodiesAlone() && !store.poolBytes() && !store.owes() && store.copies.empty() && !store.missing(), "bodies alone take nothing");
-    const bool usual = std::exchange(Worth::chooses, false);
-    expect(!draws(set), "and start nothing");
-    set.meshes.push_back(mesh(1000));
-    expect(draws(set), "a mesh that stands still does");
-    store.follow(set, false);
-    store.turn(PACE);
-    expect(store.has(2) && !store.has(0) && !store.bodiesAlone() && store.used() == 4 * 1000 && !store.missing(), "beside it they still take no page");
-    Worth::chooses = true;
-    set.meshes.pop_back();
-    expect(draws(set), "where a view chooses, bodies alone do as well");
-    Worth::chooses = usual;
-    store.follow(set, true);
-    expect(store.has(0) && store.has(1) && !store.has(2) && store.owes(), "and come in later");
-    store.follow(set, false);
-    expect(!store.has(0) && !store.used() && !store.owes(), "or leave again");
+    store.follow(set);
+    expect(!stands(set) && store.bodiesAlone() && store.has(0), "nor do bodies alone");
+    set.meshes[1] = mesh(1000);
+    store.follow(set);
+    expect(stands(set) && !store.bodiesAlone(), "a mesh that stands still does");
 }
 
 // The joints of a mesh lie behind the page list, and leave with it.
@@ -1416,6 +1409,265 @@ void watch() {
         (void)silent.drew({});
     expect(silent.watch.again({}, AIMED).size() == 1, "a page whose answer never came draws again");
 }
+// A device that has to ask before anything grows, like a browser. It answers a few frames later.
+struct Asked {
+    Fit answer = Fit::yes; // To what is asked now.
+    unsigned asks = 0;
+    std::uint64_t tree = 0, pool = 0; // The last yes.
+    void of(Store& store) {
+        store.fits = [this](std::uint64_t treeBytes, std::uint64_t poolBytes) {
+            ++asks;
+            if (answer == Fit::yes)
+                tree = treeBytes, pool = poolBytes;
+            return answer;
+        };
+    }
+    // Whether the store is as long as the device allowed.
+    [[nodiscard]] bool holds(const Store& store) const { return store.treeBytes() <= tree && store.poolBytes() <= pool; }
+};
+
+// What a device can know before the first frame. A stage names no draws in the scene.
+void crowded() {
+    render::Scene scene;
+    const auto dense = [](unsigned words, unsigned triangles) {
+        auto made = std::make_shared<Data>(*mesh(words));
+        made->head.triangles = triangles;
+        return made;
+    };
+    scene.clusters.meshes = {dense(2800000, 80000), nullptr, dense(70000, 9000)};
+    for (const unsigned triangles : {80000u, 1u, 9000u, 80000u, 12u, 500000u, 80000u})
+        scene.draws.push_back({.indexCount = 3 * triangles});
+    Store store(64ull << 20, 16);
+    expect(!crowd(scene, store).objects, "nothing counts before its clusters are there");
+    store.follow(scene.clusters);
+    const auto all = crowd(scene, store);
+    expect(scene.clusters.draws.empty() && all.objects == 6 && all.detail == 3 * store.triangles(0) + store.triangles(2),
+           "every object as large as a mesh with clusters counts with its 1.5 places, and nothing else");
+    // Too short lists would leave out whole models when a wall in front of them goes away.
+    const auto first = Growth().before(0, all.objects, all.detail, {960, 540});
+    expect(first > Room::LEAST && first == Growth().before(0, 6, 3 * store.triangles(0) + store.triangles(2), {960, 540}),
+           "the first lists are as long as those of a frame that sees all of it");
+    scene.draws.clear();
+    expect(!crowd(scene, store).objects && !crowd({}, store).detail, "an empty scene asks for the shortest lists");
+}
+
+void askedHeader() {
+    render::clusters::Set set;
+    set.meshes = {mesh(1000)};
+    Store store(64ull << 20, 16);
+    Asked device;
+    device.of(store);
+    store.follow(set);
+    store.copies.clear();
+    // The pool has room but header 64 would overwrite the records of the first model.
+    set.meshes.resize(65);
+    set.meshes[64] = mesh(100);
+    device.answer = Fit::later;
+    store.follow(set);
+    expect(store.has(0) && !store.has(64) && store.coming() == 1 && store.copies.empty(), "a model waits for its header");
+    device.answer = Fit::no;
+    store.follow(set);
+    expect(store.has(0) && !store.has(64) && store.missing() == 1 && store.copies.empty(), "no header leaves the first model alone");
+    set.meshes[1] = mesh(100);
+    device.answer = Fit::yes;
+    store.follow(set);
+    expect(store.has(0) && store.has(1) && store.has(64) && !store.missing() && device.holds(store), "a scene edit can bring all three in");
+}
+
+void asked() {
+    render::clusters::Set set;
+    set.meshes = {mesh(200000), mesh(1000, 2)};
+    Store store(64ull << 20, 16);
+    Asked device;
+    device.of(store);
+    const auto follow = [&] {
+        store.follow(set);
+        store.turn(PACE);
+        const bool copies = !store.copies.empty();
+        store.copies.clear();
+        return copies;
+    };
+    follow();
+    expect(store.has(0) && store.has(1) && !store.coming() && !store.missing() && device.holds(store), "with a yes everything moves in");
+    // More than half of what is there, so that the pool has to grow.
+    const auto tree = store.treeBytes(), pool = store.poolBytes();
+    device.answer = Fit::later;
+    set.meshes.push_back(mesh(400000));
+    expect(!follow() && store.has(0) && store.has(1) && !store.has(2) && store.coming() == 1 && !store.missing() && !store.streams() &&
+               store.treeBytes() == tree && store.poolBytes() == pool && device.holds(store),
+           "a new model waits for the answer, and the others go on");
+    auto asks = device.asks;
+    follow();
+    expect(device.asks > asks && store.coming() == 1, "the next frame asks again");
+    device.answer = Fit::yes;
+    expect(follow() && store.has(2) && !store.coming() && !store.missing() && store.used() == 4 * 602000 && device.holds(store), "and has it after a yes");
+    asks = device.asks;
+    follow();
+    expect(device.asks == asks, "nothing asks for what is there");
+    // Later, and then no, while a second one asks.
+    device.answer = Fit::later;
+    set.meshes.push_back(mesh(900000));
+    follow();
+    set.meshes.push_back(mesh(900000, 3));
+    follow();
+    expect(store.coming() == 2 && !store.missing(), "both wait");
+    set.meshes.push_back(mesh(20000));
+    follow();
+    expect(store.has(5) && store.coming() == 2, "a small one that has room does not wait with them");
+    device.answer = Fit::no;
+    set.meshes.push_back(mesh(20000));
+    follow();
+    expect(!store.coming() && store.missing() == 2 && !store.has(3) && !store.has(4) && store.has(0) && store.has(2) && store.has(5) && store.has(6) && device.holds(store),
+           "a no leaves out those that have no room");
+    asks = device.asks;
+    follow();
+    expect(device.asks == asks && store.missing() == 2, "and nobody asks again until models come or go");
+    // One leaves. There is room for the other after a yes.
+    device.answer = Fit::yes;
+    const auto changes = store.changes();
+    set.meshes[3] = nullptr;
+    follow();
+    expect(store.changes() == changes + 1 && !store.missing() && store.has(4) && !store.has(3), "then it does");
+    // One that leaves before the answer.
+    device.answer = Fit::later;
+    set.meshes[3] = mesh(3000000);
+    follow();
+    expect(store.coming() == 1, "a large one waits");
+    set.meshes[3] = nullptr;
+    asks = device.asks;
+    follow();
+    expect(!store.coming() && !store.missing() && device.asks == asks && !store.has(3) && store.has(4), "a model that left waits for nothing");
+    // The joints in view.
+    Lists lists;
+    const std::vector<glm::mat4> pose(7, glm::mat4(1));
+    set.meshes = {bodyMesh(1000, 7)};
+    follow();
+    const auto why = [&] {
+        store.hold(7);
+        lists.begin(1, 1, store.joints());
+        const char* const said = lists.pose(store, 0, {.mesh = 0, .joints = true}, pose, true);
+        return std::string(said ? said : "");
+    };
+    expect(!store.joints() && why() == COMING && !store.joints(), "a body without room for its joints waits");
+    device.answer = Fit::no;
+    expect(why() == SHORT, "or says why it cannot");
+    device.answer = Fit::yes;
+    expect(why().empty() && store.joints() >= 7 && device.holds(store), "and has them after a yes");
+}
+
+// A model whose simplest piece has room while the rest of it waits for the answer.
+void askedWhole() {
+    Streamed test(3, 30, 64ull << 20);
+    Asked device;
+    device.of(test.store);
+    std::array<std::shared_ptr<const Data>, 2> later{std::exchange(test.set.meshes[1], nullptr), std::exchange(test.set.meshes[2], nullptr)};
+    test.frame({});
+    const auto first = test.store.used();
+    const auto bytes = [](const Data& data) { return 4ull * data.words.size(); };
+    expect(first == bytes(*test.set.meshes[0]) && first + bytes(*later[0]) > test.store.poolBytes() && test.store.poolBytes() > first + 4 * 15000, "there is room for a piece");
+    device.answer = Fit::later;
+    test.set.meshes[1] = later[0];
+    for (int i = 0; i < 3; ++i)
+        test.frame({});
+    expect(!test.store.has(1) && test.store.coming() == 1 && !test.store.streams() && test.store.used() == first, "it waits as a whole, so nobody sees it coarse");
+    device.answer = Fit::yes;
+    test.frame({});
+    const auto both = first + bytes(*later[0]);
+    expect(test.store.has(1) && !test.store.coming() && !test.store.streams() && test.store.used() == both, "and comes as a whole, so no view has to ask for pieces");
+    device.answer = Fit::no;
+    test.set.meshes[2] = later[1];
+    test.frame({});
+    expect(!test.store.has(2) && test.store.missing() == 1 && !test.store.coming() && !test.store.streams() && test.store.used() == both, "after a no it keeps its simpler versions, and the others stay whole");
+    device.answer = Fit::yes; // A change may bring the memory.
+    test.set.meshes.push_back(mesh(100));
+    test.frame({});
+    expect(!test.store.coming() && !test.store.streams() && test.store.used() == both + bytes(*later[1]) + 400, "and in the end all of it is there");
+
+    // Two of them while the answer is on its way, then a no, then there is memory again.
+    Streamed two(3, 30, 64ull << 20);
+    Asked other;
+    other.of(two.store);
+    later = {std::exchange(two.set.meshes[1], nullptr), std::exchange(two.set.meshes[2], nullptr)};
+    two.frame({});
+    const auto alone = two.store.used();
+    other.answer = Fit::later;
+    for (unsigned m = 0; m < 2; ++m) {
+        two.set.meshes[1 + m] = later[m];
+        two.frame({});
+    }
+    expect(!two.store.has(1) && !two.store.has(2) && two.store.coming() == 2 && !two.store.streams() && two.store.used() == alone, "both wait as a whole");
+    other.answer = Fit::no;
+    two.frame({});
+    expect(!two.store.coming() && two.store.missing() == 2 && !two.store.streams() && two.store.used() == alone, "after a no nobody waits, and none shows pieces of itself");
+    std::map<std::pair<unsigned, unsigned>, unsigned> every;
+    for (unsigned m = 0; m < 3; ++m)
+        for (unsigned p = 0; p < 30; ++p)
+            every[{m, p}] = 1000 - p;
+    for (int i = 0; i < 20; ++i)
+        two.frame(every); // It goes on without the memory.
+    expect(!two.store.coming() && other.holds(two.store) && two.store.has(0), "and what there is goes on");
+    other.answer = Fit::yes;
+    two.set.meshes.push_back(mesh(100)); // Only a model that comes or goes makes a browser ask again.
+    two.frame(every);
+    expect(two.store.has(1) && two.store.has(2) && !two.store.coming() && !two.store.missing() && !two.store.streams() &&
+               two.store.used() == alone + bytes(*later[0]) + bytes(*later[1]) + 400,
+           "and neither stays coarse once there is memory");
+}
+
+// Pieces that come and go while the pool may not grow yet, or not at all.
+void askedStreams() {
+    constexpr unsigned PAGES = 1 + 4 + 16 + 64;
+    std::map<std::pair<unsigned, unsigned>, unsigned> every;
+    for (unsigned m = 0; m < 3; ++m)
+        for (unsigned p = 0; p < PAGES; ++p)
+            every[{m, p}] = 1000 + PAGES - p;
+    Streamed test(3, PAGES, 64ull << 20);
+    for (unsigned m = 0; m < 3; ++m)
+        test.apart(m, std::make_shared<Slow>());
+    Asked device;
+    device.of(test.store);
+    test.frame({});
+    device.answer = Fit::later;
+    std::map<std::pair<unsigned, unsigned>, unsigned> near, nearer; // The last model takes all of the room, then another one shows more.
+    for (unsigned p = 0; p < PAGES; ++p)
+        near[{2, p}] = 100, nearer[{2, p}] = 100, nearer[{0, p}] = 9000;
+    for (int i = 0; i < 60; ++i)
+        test.frame(near);
+    std::vector<unsigned> held;
+    for (unsigned p = 0; p < PAGES; ++p)
+        if (test.at(2, p) != NONE)
+            held.push_back(p);
+    expect(held.size() > 10 && held.size() < PAGES && test.store.waiting() && device.holds(test.store), "what has no room waits");
+    const auto stays = [&] { return std::ranges::all_of(held, [&](unsigned p) { return test.at(2, p) != NONE; }); };
+    for (int i = 0; i < 60; ++i)
+        test.frame(nearer);
+    expect(stays() && test.at(0, 1) == NONE, "nothing leaves while the room is on its way");
+    device.answer = Fit::no;
+    for (int i = 0; i < 60; ++i)
+        test.frame(nearer);
+    expect(!stays() && test.at(0, 1) != NONE && test.store.waiting() && test.store.has(0) && test.store.has(1) && test.store.has(2) && device.holds(test.store),
+           "without memory for more what shows least leaves");
+    // Any answer in any frame, while models come and go.
+    std::mt19937 random{9};
+    for (int i = 0; i < 600; ++i) {
+        device.answer = Fit(random() % 3);
+        if (i % 40 == 20)
+            test.set.meshes[i / 40 % 3] = nullptr;
+        if (i % 40 == 30)
+            test.set.meshes[i / 40 % 3] = Streamed(1, PAGES - random() % 40, 1).set.meshes[0];
+        test.joints = random() % 3000;
+        test.frame(every, random() % (1 << 20));
+        expect(device.holds(test.store), "the store never takes more than the device has");
+    }
+    device.answer = Fit::yes;
+    test.set.meshes.push_back(mesh(100));
+    for (int i = 0; i < 200; ++i)
+        test.frame(every);
+    unsigned all = 1;
+    for (unsigned m = 0; m < 3; ++m)
+        all += test.set.meshes[m] ? test.set.meshes[m]->head.pages : 0;
+    expect(test.there() == all && !test.store.waiting() && !test.store.missing() && !test.store.coming(), "and in the end all of it is there");
+}
 } // namespace
 
 int main() {
@@ -1425,7 +1677,12 @@ int main() {
     streaming();
     lists();
     portions();
-    left();
+    alone();
+    crowded();
+    asked();
+    askedHeader();
+    askedWhole();
+    askedStreams();
     names();
     bodies();
     posed();

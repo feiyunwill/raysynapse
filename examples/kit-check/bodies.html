@@ -41,6 +41,7 @@ window.ready = (async () => {
         for (let drawn = 2; drawn === 2;) {
             drawn = mod._drawBodies(shot);
             if (!drawn || window.errors.length) throw Error(window.errors.join('\n') || 'The bodies did not draw');
+            window.frameDrawn?.(document.querySelector('#view')); // refused.mjs looks at every frame.
             await gpu.queue.onSubmittedWorkDone();
             await new Promise(done => requestAnimationFrame(done));
         }
@@ -60,7 +61,8 @@ window.ready = (async () => {
         for (const from of query.get('world')?.split(',') ?? []) await put(from, '/world', from.split('/').at(-1));
         const checked = drawn => { if (!drawn || window.errors.length) throw Error(window.errors.join('\n') || 'The bodies did not draw'); };
         window.costGroup = (count, distance) => checked(mod._costGroup(count, distance));
-        window.costOpen = (draws, file, baked) => checked(mod._costOpen(draws, file, baked));
+        window.costOpen = (draws, file, baked, game = false) => checked(mod._costOpen(draws, file, baked, game));
+        window.costTurn = away => mod._costTurn(away);
         window.costState = () => mod.UTF8ToString(mod._costState());
         const MOST = 1024;
         const stamps = gpu.createQuerySet({type: 'timestamp', count: MOST});
@@ -91,7 +93,8 @@ window.ready = (async () => {
             submit(timed ? [...(first ? [stamp(0)] : []), ...commands, stamp(1)] : commands);
             first = false;
         };
-        // Milliseconds of the processor and of the graphics card, and of the passes with one name together.
+        // Milliseconds of the processor and of the graphics card, those of the passes with one name together, and those
+        // until the page has the answer of the card.
         window.costFrame = async () => {
             first = timed = true;
             passes = [];
@@ -103,10 +106,11 @@ window.ready = (async () => {
             commands.copyBufferToBuffer(found, 0, read, 0, 16 + 16 * passes.length);
             submit([commands.finish()]);
             await read.mapAsync(GPUMapMode.READ);
+            const answered = performance.now();
             const ticks = new BigUint64Array(read.getMappedRange()).slice(0, 2 + 2 * passes.length), parts = {};
             read.unmap();
             for (const [i, name] of passes.entries()) parts[name] = (parts[name] ?? 0) + Number(ticks[3 + 2 * i] - ticks[2 + 2 * i]) / 1e6;
-            return [sent - start, Number(ticks[1] - ticks[0]) / 1e6, parts];
+            return [sent - start, Number(ticks[1] - ticks[0]) / 1e6, parts, answered - start];
         };
         // Work of some milliseconds between two frames that are timed. A card with little to do lowers its clock,
         // and the faster way to draw would then be timed on a slower card.

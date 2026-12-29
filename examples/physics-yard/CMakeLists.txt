@@ -41,7 +41,7 @@ cmake_language(DEFER CALL engine_stage_diffuse_grid physics-yard) # Light that b
 # The crash test dummy, made and imported by the build.
 find_program(YARD_NODE node REQUIRED NO_CMAKE_FIND_ROOT_PATH)
 set(files "${content}/dummy.rig" "${content}/fonts/NotoSans.ttf")
-# A browser draws characters from their simpler versions, so clusters would only make the download larger.
+# With so few dummies a browser draws their simpler versions, and clusters would only make the download larger.
 set(dummy_options "")
 if(EMSCRIPTEN)
     set(dummy_options --no-virtual-geometry)

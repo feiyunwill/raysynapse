@@ -2,9 +2,11 @@
 // What the compute passes of a frame share: layouts with one group, programs that can compile in the background
 // and small results that come back a few frames later.
 
+#include "asked.hpp"
 #include "own.hpp"
 #include <webgpu/webgpu_cpp.h>
 
+#include <array>
 #include <cstring>
 #include <functional>
 #include <initializer_list>
@@ -120,33 +122,50 @@ class Readback {
     void create(const Device& device) {
         gpu = device;
         inbox = std::make_shared<Inbox>();
+        inbox->idle = {5, 4, 3, 2, 1, 0};
     }
+    // Before the first frame: whether there is memory for what the frames on their way read.
+    [[nodiscard]] Fit reserve(std::uint64_t more = 0) {
+        auto all = Fit::yes;
+        for (unsigned i = 0; i < buffers.size(); ++i)
+            if (const auto one = ready(i, more); one != Fit::yes && all != Fit::no)
+                all = one;
+        return all;
+    }
+    // Gives back what reserve() took, before the first frame has used it.
+    void release() {
+        for (auto& buffer : buffers)
+            buffer.release(gpu);
+    }
+    void retry() {
+        for (auto& buffer : buffers)
+            buffer.retry();
+        refused = false;
+    }
+    // Whether the browser said no to a longer one, so that frames go without.
+    [[nodiscard]] bool isShort() const { return refused; }
     // What came back since the last call, oldest first.
     [[nodiscard]] std::vector<Reading> take() { return std::exchange(inbox->readings, {}); }
-    // The buffer of this frame. When the page is behind there is none, and the frame goes without.
+    // The buffer of this frame. When the page is behind or the browser has none yet, the frame goes without.
     [[nodiscard]] wgpu::Buffer room(std::uint64_t more = 0) {
-        if (pending)
-            return pending;
-        if (inbox->idle.empty()) {
-            if (inbox->made == 6)
-                return {};
-            inbox->idle.emplace_back();
-            ++inbox->made;
+        auto& idle = inbox->idle;
+        for (auto i = idle.size(); pending == NONE && i--;) {
+            const auto fit = ready(idle[i], more);
+            refused |= fit == Fit::no;
+            if (fit == Fit::yes) {
+                pending = idle[i];
+                idle.erase(idle.begin() + std::ptrdiff_t(i));
+            }
         }
-        pending = inbox->idle.back();
-        inbox->idle.pop_back();
-        if (!pending || pending.GetSize() < sizeof(T) + more) {
-            const wgpu::BufferDescriptor desc{.label = "Readback", .usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead, .size = sizeof(T) + more};
-            gpu.replace(pending, gpu.CreateBuffer(&desc));
-        }
-        return pending;
+        return pending == NONE ? wgpu::Buffer() : wgpu::Buffer(buffers[pending]);
     }
     void submitted(const Tag& tag, std::uint64_t more = 0) {
-        const auto buffer = std::exchange(pending, {});
-        if (!buffer)
+        if (pending == NONE)
             return;
+        const auto at = std::exchange(pending, NONE);
+        const wgpu::Buffer& buffer = buffers[at];
         buffer.MapAsync(wgpu::MapMode::Read, 0, sizeof(T) + more, wgpu::CallbackMode::AllowSpontaneous,
-                        [box = inbox, buffer, tag, more](wgpu::MapAsyncStatus status, wgpu::StringView) {
+                        [box = inbox, buffer, tag, more, at](wgpu::MapAsyncStatus status, wgpu::StringView) {
                             if (status == wgpu::MapAsyncStatus::Success) {
                                 Reading reading{tag, {}, {}};
                                 const auto* from = static_cast<const std::byte*>(buffer.GetConstMappedRange(0, sizeof(T) + more));
@@ -158,19 +177,27 @@ class Readback {
                             }
                             if (buffer.GetMapState() == wgpu::BufferMapState::Mapped)
                                 buffer.Unmap();
-                            box->idle.push_back(buffer);
+                            box->idle.push_back(at);
                         });
     }
 
   private:
+    static constexpr unsigned NONE = ~0u;
     struct Inbox { // Outlives this while a map is on its way.
         std::vector<Reading> readings;
-        std::vector<wgpu::Buffer> idle;
-        unsigned made = 0;
+        std::vector<unsigned> idle; // Which of the buffers no frame reads.
     };
+    Fit ready(unsigned i, std::uint64_t more) {
+        const auto fit = buffers[i].fits(gpu, "Readback", sizeof(T) + more, wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead);
+        if (fit == Fit::yes)
+            buffers[i].take(gpu);
+        return fit;
+    }
     Device gpu;
     std::shared_ptr<Inbox> inbox;
-    wgpu::Buffer pending;
+    std::array<AskedBuffer, 6> buffers;
+    unsigned pending = NONE;
+    bool refused = false;
 };
 
 } // namespace engine::webgpu

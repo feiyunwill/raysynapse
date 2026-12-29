@@ -277,7 +277,7 @@ Headers: `engine/device/pipeline.hpp`, `engine/device/pictures.hpp`, `engine/dev
 - `std::uint64_t used = 0`
 - `std::uint64_t working = 0` — Bytes of its other buffers.
 - `unsigned missing = 0` — Meshes that found no room. Their draws keep the ordinary triangles.
-- `unsigned waiting = 0` — Pieces that the picture looked for and that are not there yet. Coarser ones draw.
+- `unsigned waiting = 0` — Pieces that the picture looked for and that are not there yet, and models that a browser has no answer for. Coarser ones draw.
 - `unsigned failed = 0` — Those of them that a .pages file did not give. They are tried again.
 - `std::string error` — Why the last one failed, or empty.
 - `unsigned draws = 0` — Draws of the last view that it stood for, the camera's alone.

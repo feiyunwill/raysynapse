@@ -3358,7 +3358,8 @@ export interface GeometryState {
    */
   readonly missing: number;
   /**
-   * Pieces that the picture looked for and that are not there yet. Coarser ones draw.
+   * Pieces that the picture looked for and that are not there yet, and models that a browser has no
+   * answer for. Coarser ones draw.
    * @defaultValue 0
    */
   readonly waiting: number;

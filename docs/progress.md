@@ -2,6 +2,30 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## The browser rule for animated models
+
+29 December 2026 · [How a view chooses](engineering/virtual-characters.md#clusters-or-simpler-versions) · [Body checks](../examples/kit-check/README.md)
+
+After the full checks below we tried the automatic choice for animated models in a browser. The sample took every third shot and all the cluster views, with 161 new pictures in the browser and 157 on Direct3D 12. The other 116 and 105 were unchanged detail-level or full-triangle references from the first run. Both passed the enforced checks. The new window and render target differed from every triangle by at most 0.6 codes per block. The browser compiled 54 programs for the near view and 30 for a small body alone, the same as with clusters off.
+
+**Turning to 24 bodies at 3 m.** Of three turns each, the median peak time in the browser script was 3.70 ms with the rule and 2.60 ms with detail levels. The first turn used clusters from frame 100, the others from frame 11. The worst wait for a browser answer was 29.20 ms with the rule and 74.90 ms with levels. On Direct3D 12 the median peak on the processor was 5.85 ms against 4.11 ms. This measures a turn separately from steady drawing.
+
+**Steady drawing.** The browser now uses the rule by default. In one run at 1920 × 1080 on the RTX 4090, all eleven rows met the limit of 3% slower than detail levels. We compared the means of two GPU medians per row, reversing the order in the second half. The largest slowdown was 2.09% for one body at 2 m in town. For 24 at 3 m in town the rule took 2.31 ms in both halves. Detail levels took 3.48 and 3.41 ms, and every triangle took 3.72 and 3.71 ms. The rule saved 37.82% against every triangle, above the 25% goal. The town without bodies varied from 1.06 to 1.21 ms with the rule, so its apparent gain is uncertain.
+
+## Draw on when a browser refuses a buffer
+
+29 December 2026 · [Virtual geometry](virtual-geometry.md) · [Occlusion culling](culling.md) · [How to test a refusal](../examples/kit-check/README.md#a-browser-without-the-memory)
+
+The browser can return a buffer before it knows whether the memory is there. The renderer waits for the answer and keeps drawing. A new model that cannot fit as a whole keeps its detail levels. A view without room to test for hidden objects draws all of them. The store tests cover a mesh that fits in the pool but lacks a header in the table, both while the answer is pending and after a refusal.
+
+**RTX 4090, Chromium 160.0.8195.19 and Direct3D 12.** Refusing the first readback kept the browser on detail levels for 40 frames. The reason named the readback and the browser reported no error. With enough memory each player submitted 8,574 draws for the crowd. No block of 8 by 8 pixels differed by more than two codes from the crowd present at the start. In the views after a wall went away, a cut or an addition, each of the 50 models kept at least 99.6% of its pixels. Both players passed the 89 cluster pictures and 72 pairs with culling on and off. The first native batch stopped at the limit for the shared card before writing its state file. The state checks cover only the last 34 native pictures and all browser pictures.
+
+The body checks passed on 277 browser and 262 native pictures. Six stricter pixel limits were missed on each player. At most 40 pixels per picture differed by more than three codes, by up to 88 in the shot without temporal smoothing. On both players `lit-star` missed two further limits. Compared with every triangle, 0.22% of blocks differed by more than two codes with clusters and 0.16% with detail levels. Rising baked light had nine outlying blocks against six under the rising sun, one over the allowance.
+
+**Refusals.** We refused a readback for one animated model, the buffer for the growing crowd and a list for occlusion culling. Each reported the reason, kept drawing and recovered in a fresh pipeline. Losing the device with an answer pending stopped drawing. These were selected requests, not a sweep or real memory exhaustion. After a cut and 64 frames, 12 runs per scene with enough memory differed by at most one code. The most pixels that differed in a pair were 1 for the still view, 2 for the crowd, 0 for the near body and 2 as more joined. The check allows twice those counts.
+
+The old player used a refused depth buffer and lost the first frame. Removing the rule that a new model must fit as a whole first escaped detection. The same fault was already in the reference while the browser decided. Checking that reference against detail levels caught it in frame 11. Of the blocks, 3.53% differed by more than 16 codes against a limit of 0.1%. With the rule, none did.
+
 ## Package large players without holding the archive in memory
 
 28 December 2026 · [Package a starter project](../examples/starter/README.md)

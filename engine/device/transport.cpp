@@ -460,8 +460,12 @@ void Pipeline::prepareHidden(Packet& packet, const Effects& effects) {
     plan.begin(cullingRuns ? scene.draws.size() : 0);
     if (!cullingRuns)
         return;
+    const auto slot = packet.target == UINT32_MAX ? 0 : 1 + packet.target;
+    if (cullingViews.size() <= slot)
+        cullingViews.resize(slot + 1);
+    auto& view = cullingViews[slot];
     cullingReason.clear();
-    if (const auto* const wait = cullingWaits())
+    if (const auto* const wait = cullingWaits(slot))
         cullingReason = wait; // For memory, because its programs are there.
     else if (effects.finish.debug == Finish::layers)
         cullingReason = "Finish::layers counts every surface";
@@ -478,10 +482,7 @@ void Pipeline::prepareHidden(Packet& packet, const Effects& effects) {
                 plan.add(id, packet.viewBounds[id], triangles);
         }
     }
-    const auto slot = packet.target == UINT32_MAX ? 0 : 1 + packet.target;
-    if (cullingViews.size() <= slot)
-        cullingViews.resize(slot + 1);
-    auto& view = cullingViews[slot];
+    view.reason = cullingReason;
     view.tested = plan.active();
     if (view.tested && !view.pace.tests(cullingCounts(slot), std::uint64_t(packet.temporal.width) * packet.temporal.height, packet.store && packet.picked.active() ? hidden::COST_BESIDE_CLUSTERS : hidden::COST))
         plan.begin(0);
@@ -583,10 +584,10 @@ void Pipeline::preparePose(Packet& packet, const Effects& effects) {
 
 CullingState Pipeline::occlusionCulling(unsigned target) const {
     CullingState out;
-    out.reason = cullingReason;
-    if (!cullingRuns || !cullingReason.empty())
-        return out;
     const auto slot = target == UINT32_MAX ? 0 : 1 + target;
+    out.reason = cullingRuns && slot < cullingViews.size() ? cullingViews[slot].reason : cullingReason;
+    if (!cullingRuns || !out.reason.empty())
+        return out;
     out.technique = CullingTechnique::occlusion;
     out.bytes = cullingBytes();
     if (slot < cullingViews.size() && cullingViews[slot].tested) {
@@ -600,6 +601,7 @@ void Pipeline::prepareGeometry(Packet& packet, const Effects& effects, bool refl
     using clusters::Worth;
     packet.store = packet.feed = nullptr;
     packet.picked.begin(0, 0);
+    geometryComing = 0;
     geometryCasts = false;
     if (packet.target == UINT32_MAX)
         geometryShadows = {};
@@ -607,7 +609,7 @@ void Pipeline::prepareGeometry(Packet& packet, const Effects& effects, bool refl
         return;
     const auto& scene = renderer.source();
     const auto& meshes = scene.clusters.meshes;
-    clusterStore->follow(scene.clusters, Worth::chooses);
+    clusterStore->follow(scene.clusters);
     if (scene.clusters.empty()) {
         geometryWait = UNDRAWN; // For models that come later. Until then virtualGeometry() says there are none.
         return;
@@ -642,7 +644,7 @@ void Pipeline::prepareGeometry(Packet& packet, const Effects& effects, bool refl
     ready &= !early || geometryBegun();
     const bool coming = wants && !must && !worth.posed && !ready, draws = wants && !coming;
     const bool idle = alone && !draws; // The programs and their buffers can wait for a view that gains from them.
-    if (draws) {
+    if (draws || (coming && clusterStore->fits)) { // Who has to ask for the room asks early.
         std::ranges::sort(posedDraws); // Whoever finds no room then does not change with the camera.
         std::size_t joints = 0;
         const glm::mat4* last = nullptr;
@@ -665,15 +667,14 @@ void Pipeline::prepareGeometry(Packet& packet, const Effects& effects, bool refl
         geometryWait = "Finish::layers counts the detail levels";
     const bool levels = geometryWait;
     if (!alone) { // What detail levels drew into the shadow pages stays there until something in a page changes.
-        const auto absent = std::exchange(geometryAbsent, levels ? UINT32_MAX : clusterStore->missing());
+        const auto absent = std::exchange(geometryAbsent, levels ? UINT32_MAX : clusterStore->missing() + clusterStore->coming());
         geometryStale |= absent > geometryAbsent;
     }
     worth.hurries &= coming;
     // A body that streams would show coarse pieces first at a later change, so it changes at once.
     const bool first = !std::exchange(worth.posed, draws && !levels) && !packet.view.reset && !clusterStore->streams();
     geometryCasts = draws && !levels && !first;
-    const char* const few = Worth::chooses ? FEW : BROWSER;
-    const char* const whole = !wants ? few : coming ? COMING : first ? FEW : nullptr; // Why no body in view draws from clusters.
+    const char* const whole = !wants ? FEW : coming ? COMING : first ? FEW : nullptr; // Why no body in view draws from clusters.
     geometryBodies[slot] = alone || (seen && !must) ? whole : nullptr;
     if (levels)
         return;
@@ -695,7 +696,7 @@ void Pipeline::prepareGeometry(Packet& packet, const Effects& effects, bool refl
             if (choice.mesh == clusters::NONE)
                 keep(choice.refused);
             else if (!clusterStore->has(choice.mesh))
-                keep(!Worth::chooses && meshes[choice.mesh]->body ? BROWSER : "Its clusters found no room");
+                keep(clusterStore->coming() ? clusters::COMING : "Its clusters found no room");
             else if (!draws && clusterStore->data(choice.mesh).body)
                 keep(whole);
         }
@@ -733,20 +734,23 @@ GeometryState Pipeline::virtualGeometry(unsigned target) const {
     const char* wait = !clusterStore ? nullptr : renderer.source().clusters.empty() ? "No model in the scene has clusters" : geometryWait;
     out.technique = clusterStore && !wait ? GeometryTechnique::clusters : GeometryTechnique::levels;
     out.reason = wait ? wait : geometryReason;
-    if (!clusterStore || wait)
+    if (!clusterStore || wait) {
+        out.waiting = geometryComing;
         return out;
+    }
     out.working = geometryBytes();
     out.capacity = clusterStore->poolBytes();
     out.used = clusterStore->used();
     out.missing = clusterStore->missing();
-    out.waiting = clusterStore->waiting();
+    out.waiting = clusterStore->waiting() + clusterStore->coming();
     out.failed = clusterStore->failed();
     if (out.failed)
         out.error = clusterStore->error();
     const auto slot = target == UINT32_MAX ? 0 : 1 + target;
     out.draws = slot < geometryDraws.size() ? geometryDraws[slot] : 0;
     if (slot < geometryKept.size() && geometryKept[slot].draws)
-        out.reason = std::to_string(geometryKept[slot].draws) + (geometryKept[slot].draws == 1 ? " draw" : " draws") + " from triangles: " + geometryKept[slot].why;
+        out.reason = std::to_string(geometryKept[slot].draws) + (geometryKept[slot].draws == 1 ? " draw" : " draws") + " from triangles: " + geometryKept[slot].why +
+                     (geometryReason.empty() ? "" : ". " + geometryReason);
     if (!slot && geometryShadows.draws)
         out.reason += (out.reason.empty() ? "" : ". ") + std::to_string(geometryShadows.draws) +
                       (geometryShadows.draws == 1 ? " shadow" : " shadows") + " from triangles: " + geometryShadows.why;

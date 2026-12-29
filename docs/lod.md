@@ -18,7 +18,7 @@ stage.detail(0);    // Always draw every triangle.
 
 ### Animated models on a stage
 
-They have simpler versions too, and there is nothing to turn on. The importer bends every joint in a few poses and measures there how far each version strays, so that it still fits when an arm bends. Where many detailed bodies are in view on Windows, [virtual geometry](virtual-geometry.md#animated-models) draws them and their shadows.
+They have simpler versions too, and there is nothing to turn on. The importer bends every joint in a few poses and measures there how far each version strays, so that it still fits when an arm bends. Where many detailed bodies are in view, [virtual geometry](virtual-geometry.md#animated-models) draws them and their shadows.
 
 ### Your own mesh
 
@@ -118,7 +118,7 @@ A named policy is held by reference and must outlive the call. A temporary is mo
 
 - **On a stage.** The versions share the model's vertices. Their indices take about as much memory as the model's own. A stage without room for them in `Budget::indexBytes` loads the model without them.
 - **Animated copies.** Every copy has its own indices, so every copy pays for its versions. Only the vertices of the version that is drawn are posed. Import an older file again to get this. The file of a detailed one grows by a fifth to a third, and by up to two thirds without textures, because it also holds pieces for [virtual geometry](virtual-geometry.md#animated-models). Its import takes about [two and a half times as long](engineering/virtual-characters.md#the-importer-the-reader-and-the-detail-levels).
-- **A smaller download.** `--no-virtual-geometry` leaves out the pieces, which characters do not use in a browser. `--no-detail-levels` leaves out the simpler versions too, for a model that is always near.
+- **A smaller download.** `--no-virtual-geometry` leaves out the pieces, which a web game with only [a few detailed characters](virtual-geometry.md#cost) does not need. `--no-detail-levels` leaves out the simpler versions too, for a model that is always near.
 - **Memory.** Extra mesh levels cost storage. In exchange distant objects draw less geometry.
 - **Draws.** Every placement adds one draw per level and section toward the 65,536 draw limit.
 - **CPU.** Hidden levels still cost CPU work per frame. Create the chain while loading, not during play.

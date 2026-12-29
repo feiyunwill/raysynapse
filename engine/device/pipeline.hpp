@@ -746,7 +746,7 @@ struct GeometryState {
     std::uint64_t capacity = 0, used = 0; // Bytes for clusters on the graphics card.
     std::uint64_t working = 0;      // Bytes of its other buffers.
     unsigned missing = 0;           // Meshes that found no room. Their draws keep the ordinary triangles.
-    unsigned waiting = 0;           // Pieces that the picture looked for and that are not there yet. Coarser ones draw.
+    unsigned waiting = 0;           // Pieces that the picture looked for and that are not there yet, and models that a browser has no answer for. Coarser ones draw.
     unsigned failed = 0;            // Those of them that a .pages file did not give. They are tried again.
     std::string error;              // Why the last one failed, or empty.
     unsigned draws = 0;             // Draws of the last view that it stood for, the camera's alone.
@@ -1495,9 +1495,9 @@ class Pipeline final {
     std::string geometryReason;              // Why it does not draw.
     static constexpr const char* UNDRAWN = "No frame has drawn the models with clusters yet";
     static constexpr const char* FEW = "So few triangles of animated models draw faster from simpler versions";
-    static constexpr const char* BROWSER = "In a browser animated models draw from simpler versions";
     static constexpr const char* COMING = "The clusters of animated models are on their way to the graphics card";
     const char* geometryWait = UNDRAWN;      // Why it did not draw the last frame.
+    unsigned geometryComing = 0;             // Models that wait until the browser has said whether there is memory for them.
     unsigned geometryAbsent = 0;             // Meshes with clusters that detail levels drew in the last frame.
     bool geometryStale = false;              // Fewer than before, so shadow pages still hold levels of some.
     void prepareGeometry(Packet&, const Effects&, bool reflecting);
@@ -1507,9 +1507,10 @@ class Pipeline final {
     struct CullingView {
         hidden::Pace pace;
         bool tested = false; // The last frame had objects to test.
+        std::string reason;  // Why the last frame could not.
     };
     std::vector<CullingView> cullingViews; // The window and then each target.
-    const char* cullingWaits(); // Why its programs cannot draw yet, or what memory it waits for, or null.
+    const char* cullingWaits(unsigned slot); // Why its programs cannot draw a view yet, or what memory it waits for, or null.
     void prepareHidden(Packet&, const Effects&);
     void preparePose(Packet&, const Effects&);
     const char* posesAll(const Packet&, const Effects&) const; // What reads the vertices of every body, or null.
@@ -1803,7 +1804,7 @@ class Pipeline final {
         output.choices.resize(clusterStore ? active.source().draws.size() : 0);
         output.baked = bakedLight ? &bakedDraws : nullptr;
         if (cullingAsked && !cullingRuns) {
-            const auto* const wait = cullingWaits();
+            const auto* const wait = cullingWaits(0);
             cullingRuns = !wait;
             cullingReason = wait ? wait : "";
         }

@@ -19,6 +19,7 @@ struct Look {
     bool runs = true, reversed = true;
     unsigned samples = 1;
     bool temporal = false, mirror = false, clusters = false, target = false, baked = false;
+    bool drag = false; // The window gets larger in each of eight frames.
 };
 constexpr std::array looks{
     Look{.name = "plain"},
@@ -29,6 +30,7 @@ constexpr std::array looks{
     Look{.name = "clusters", .clusters = true}, // Beside models that have clusters.
     Look{.name = "target", .target = true},     // In a render target, beside a window that looks elsewhere.
     Look{.name = "baked", .baked = true},       // With light that each vertex brings along.
+    Look{.name = "drag", .drag = true},
 };
 struct Moment {
     const char* name;
@@ -44,6 +46,7 @@ struct Check {
         bool on;
         int from, to;
         std::string state = "null";
+        int without = 0; // Frames that did not test although they should.
     };
     std::vector<Shot> shots;
     std::filesystem::path shaders, models;
@@ -160,6 +163,11 @@ struct Check {
                                .width = width, .height = height, .time = .5f + float(i) / 60,
                                .sampling = look.temporal ? render::Sampling::temporal : render::Sampling::single};
         view.cut = i == 0 || i == 30;
+        if (look.drag && i > 14 && i < 24) {
+            const unsigned more = i < 23 ? 16 * unsigned(i - 14) : 0;
+            view.width += more, view.height += more, view.camera.aspect = float(view.width) / float(view.height);
+            pipeline->resize(view.width, view.height);
+        }
         if (!look.target)
             return pipeline->draw(view, l, e, place->policy());
         const gpu::RenderTarget shape{.width = width, .height = height, .clearHint = {0, 0, 0, 1}};
@@ -193,13 +201,15 @@ struct Check {
         if (s.from == 0 && drawn == 0)
             make(*s.look, s.on);
         frame(*s.look, s.from + drawn++);
+        s.without += s.on && pipeline->occlusionCulling(s.look->target ? 0 : UINT32_MAX).technique != gpu::CullingTechnique::occlusion;
         if (s.from + drawn <= s.to)
             return true;
         drawn = 0;
         const auto state = pipeline->occlusionCulling(s.look->target ? 0 : UINT32_MAX);
         std::ostringstream text;
         text << R"({"technique":")" << (state.technique == gpu::CullingTechnique::occlusion ? "occlusion" : "view") << R"(","reason":")" << state.reason
-             << R"(","tested":)" << state.tested << R"(,"hidden":)" << state.hidden << R"(,"triangles":)" << state.triangles << R"(,"bytes":)" << state.bytes << '}';
+             << R"(","tested":)" << state.tested << R"(,"hidden":)" << state.hidden << R"(,"triangles":)" << state.triangles << R"(,"bytes":)" << state.bytes
+             << R"(,"without":)" << s.without << R"(,"clusters":")" << (s.look->clusters ? pipeline->virtualGeometry(s.look->target ? 0 : UINT32_MAX).reason : "") << R"("})";
         s.state = text.str();
         return false;
     }

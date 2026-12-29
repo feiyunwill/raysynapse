@@ -114,11 +114,55 @@ struct Pipeline::Impl final : MapScene {
         createFarthest(later);
         picks.create(gpu, [&](const char* name) { return shader(shaderDirectory, name); }, later);
     }
-    // Why Quality::occlusionCulling cannot draw yet, or null.
-    const char* cullingWaits() {
-        return farthest.arrived() && hiding.arrived() ? nullptr : "The browser is still compiling its shaders";
+    // What a view tested when culling had no memory for it, why, and how many draws the scene had then.
+    struct Uncovered {
+        const char* why = nullptr;
+        glm::uvec2 pixels{0};
+        std::size_t tested = 0;
+        unsigned words = 0;
+        std::size_t draws = 0;
+    };
+    std::array<Uncovered, webgpu::HiddenPass::SLOTS> uncovered; // The window, then each render target.
+    // Why Quality::occlusionCulling cannot draw a view yet, or null.
+    const char* cullingWaits(unsigned slot) {
+        if (!farthest.arrived() || !hiding.arrived())
+            return "The browser is still compiling its shaders";
+        auto& view = uncovered[slot];
+        if (view.why && scene.draws.size() < view.draws) // That may leave more memory.
+            farthest.retry(), hiding.retry(), view.draws = scene.draws.size();
+        if (view.why)
+            (void)covers(slot, view.pixels, view.tested, view.words);
+        return view.why;
     }
-    // Start the programs when the first model with clusters arrives. The browser compiles them in the
+    // Whether culling has the memory for a view that tests so many objects. Until then every object draws.
+    bool covers(unsigned slot, glm::uvec2 pixels, std::size_t tested, unsigned words) {
+        auto& view = uncovered[slot];
+        const auto depth = farthest.reserve(slot, pixels), lists = hiding.reserve(tested, words), fit = std::max(depth, lists);
+        view = {fit == webgpu::Fit::yes     ? nullptr
+                : fit == webgpu::Fit::later ? "The memory for occlusion culling is on its way"
+                                            : webgpu::shortOfCulling(depth == webgpu::Fit::no ? webgpu::Refused::depth : hiding.refused()),
+                pixels, tested, words, view.why ? view.draws : scene.draws.size()};
+        return fit == webgpu::Fit::yes;
+    }
+    // A scene edit can leave more memory. Clear a refusal before the store tries to grow, or before the lists if it does not.
+    void retryClusters() {
+        if (picks.changed(*clusterStore))
+            picks.retry(), farthest.retry();
+    }
+    // The first requests for clusters, as large as a view of the whole scene needs them. The first frame would ask for the same,
+    // but behind the programs, and no answer comes while the browser compiles those.
+    void askEarly(glm::uvec2 window, TemporalScale scale) {
+        clusterStore->follow(scene.clusters);
+        if (clusterStore->bodiesAlone()) // These wait for a view that gains from clusters.
+            return;
+        const auto all = clusters::crowd(scene, *clusterStore);
+        const auto view = detail::temporalViewport(scale, window.x, window.y);
+        picks.open(gpu), farthest.open(gpu);
+        retryClusters();
+        (void)picks.reserve(*clusterStore, all.detail, all.objects, {view.width, view.height});
+        (void)farthest.reserve(0, {view.width, view.height});
+    }
+    // Start the programs when a view first draws from clusters. The browser compiles them in the
     // background, and detail levels draw until it is done. Returns why they cannot draw yet, or null.
     const char* wakeClusters() {
         if (clustersReady)
@@ -715,11 +759,17 @@ struct Pipeline::Impl final : MapScene {
                 clusterReason = obstacle;
             } else {
                 clusterStore.emplace((std::min)(std::uint64_t(quality.virtualGeometry) << 20, picks.most()), clusters::ENTRIES);
+                clusterStore->fits = [this](std::uint64_t treeBytes, std::uint64_t poolBytes) {
+                    retryClusters();
+                    return picks.stock(queue, treeBytes, poolBytes);
+                };
                 clusterFrame = std::make_unique<clusters::Constants>();
-                // A scene that has none yet does not wait for the programs. See wakeClusters.
-                clustersAwake = clusters::draws(scene.clusters);
-                if (clustersAwake)
+                // A scene that draws none yet does not wait for the programs. See wakeClusters.
+                clustersAwake = clusters::stands(scene.clusters);
+                if (clustersAwake) {
+                    askEarly({cfg.width, cfg.height}, quality.temporalScale);
                     createPicks(false);
+                }
                 enableCollected(cfg.shaderDirectory, clustersAwake);
             }
         }
@@ -3068,17 +3118,23 @@ fn gone(p: vec3<f32>) -> f32 {
             if (opened)
                 volumes.around(encoder, smoke, openSky->shares(), webgpu::OpenSkyPart::EVERYWHERE);
         }
-        const bool picking = packet.store && packet.picked.active(), culling = packet.hidden.active();
+        const glm::uvec2 pixels{packet.temporal.width, packet.temporal.height};
+        const bool picking = packet.store && packet.picked.active();
+        bool culling = packet.hidden.active();
+        if (culling && !covers(outputSlot, pixels, packet.hidden.boxes.size(), packet.hidden.words())) {
+            packet.hidden.begin(scene.draws.size()); // Every object draws.
+            culling = false;
+        }
         // Draw every object, for a view without lists of its own.
         const auto leave = [&] {
             collected.now.leave();
             packet.hidden.enter(hidden::NONE);
         };
         leave();
-        const glm::uvec2 pixels{packet.temporal.width, packet.temporal.height};
         pyramid::Seen seen;
+        const bool looks = (picking || culling) && farthest.reserve(outputSlot, pixels) == webgpu::Fit::yes;
         if (picking || culling)
-            seen = farthest.begin(queue, outputSlot, pixels, reverse, uniforms.vp, packet.view.reset);
+            seen = farthest.begin(queue, outputSlot, pixels, reverse, uniforms.vp, packet.view.reset, looks);
         showing = {};
         if (hiding.ready())
             hiding.collect();
@@ -3095,7 +3151,7 @@ fn gone(p: vec3<f32>) -> f32 {
                     if (const auto view = clusters::Lists::page(i, movers); view < clusters::VIEWS)
                         all.views[view] = {packet.changes[i].matrix, glm::vec2(float(packet.shadowWords.front()))};
             const auto plain = packet.picked.plain(packet.ranges.empty() ? scene.draws : packet.ranges, packet.opaque);
-            if (picks.begin(queue, outputSlot, *packet.store, packet.picked, plain, all, pixels, camera.samples, reverse, seen, farthest.texels(outputSlot), instances))
+            if (picks.begin(queue, outputSlot, *packet.store, packet.picked, plain, all, pixels, camera.samples, reverse, seen, farthest.texels(outputSlot), looks, instances))
                 bindCollected(picks.drawnClusters(), picks.words(), picks.triangles(), picks.arguments());
         } else if (packet.feed) {
             picks.feed(queue, *packet.feed);
@@ -4408,12 +4464,29 @@ bool Pipeline::switchRaster() {
 }
 const clusters::Counts& Pipeline::geometryCounts(unsigned slot) const { return impl_->picks.last(slot); }
 std::span<const clusters::Counts> Pipeline::geometryFinished(unsigned) const { return impl_->picks.finished(); }
-const char* Pipeline::geometryWaits(unsigned, glm::uvec2, std::uint64_t, std::size_t, bool) { return impl_->wakeClusters(); }
-bool Pipeline::geometryBegun() const { return true; } // Its buffers come with its programs.
+const char* Pipeline::geometryWaits(unsigned slot, glm::uvec2 pixels, std::uint64_t detail, std::size_t objects, bool) {
+    auto& my = *impl_;
+    const auto* const compiles = my.wakeClusters();
+    my.retryClusters();
+    // Asks for the memory while the programs compile. A view that had a depth pyramid can do without one of its new size.
+    auto fit = my.picks.reserve(*my.clusterStore, detail, objects, pixels);
+    const auto depth = my.farthest.reserve(slot, pixels);
+    if (!my.farthest.has(slot))
+        fit = std::max(fit, depth);
+    geometryStale |= my.picks.widened();
+    const char* const refused = my.picks.isShort()          ? webgpu::shortOfClusters(my.picks.refused())
+                                : depth == clusters::Fit::no ? webgpu::shortOfClusters(webgpu::Refused::depth)
+                                                             : nullptr;
+    geometryReason = refused ? refused : "";
+    if (fit == clusters::Fit::later)
+        geometryComing = unsigned(std::ranges::count_if(renderer.source().clusters.meshes, [](const auto& mesh) { return bool(mesh); }));
+    return compiles ? compiles : fit == clusters::Fit::later ? clusters::COMING : fit == clusters::Fit::no ? refused : nullptr;
+}
+bool Pipeline::geometryBegun() const { return true; } // Its buffers come together.
 const clusters::Room& Pipeline::geometryRoom() const { return impl_->picks.lists(); }
-unsigned Pipeline::geometryHolds(std::size_t, unsigned) { return impl_->picks.queue(); }
+unsigned Pipeline::geometryHolds(std::size_t objects, unsigned share) { return impl_->picks.holds(objects, share); }
 std::uint64_t Pipeline::geometryBytes() const { return impl_->picks.bytes() + impl_->farthest.bytes(); }
-const char* Pipeline::cullingWaits() { return impl_->cullingWaits(); }
+const char* Pipeline::cullingWaits(unsigned slot) { return impl_->cullingWaits(slot); }
 std::span<const unsigned> Pipeline::cullingCounts(unsigned slot) const { return impl_->hiding.last(slot); }
 std::uint64_t Pipeline::cullingBytes() const { return impl_->hiding.bytes() + impl_->farthest.bytes(); }
 SceneStorage Pipeline::store(const render::SceneEdit& change) {
