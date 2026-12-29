@@ -53,6 +53,16 @@ Against the matched 1080p Lumen still, mean absolute RGB8 differences were 8.124
 
 **Neural experiment only.** A private 113-parameter luminance filter trained on one 540p RaySynapse pair. It ran on the GPU after reconstruction and stayed out of history. It brought the compact error against native from 2.638 to 1.909 and against Lumen to 8.386. The fine conventional path reached 1.637 against native. The filter added 0.073 ms and about 18 MB to the compact view. In a separate dense trial it helped moving Sponza, but stopped reversals over four codes rose from 303 to 620 and error in a second moving room increased from 0.633 to 0.688. Spatial gates and correction history failed to resolve both. Keep weights out of the player. Test motion and depth before the output pass against the same conventional controls.
 
+## Rebuild a live skin on a replacement device
+
+29 December 2026 · [Reproduce the check](../engine/device/d3d12/README.md#request-a-controlled-loss) · [Storage choices](skinning.md#share-weights)
+
+Release D3D12 with the debug layer on RTX 4090, driver 616.92. The 640 × 360 offscreen probe compared separate and direct output. On 299,598 vertices, the skin buffers fell from 57,522,816 bytes to 33,554,976 with direct output and 48-byte weights. A separate 349,530-vertex fixture with four weights fell from 67,109,760 to 33,554,880. These are buffer sizes. Peaks include the control, staging and other graphics resources. Fixed skins now size their vertex and palette rows exactly. Editable skins retain space for growth.
+
+Two healthy recreations passed for each of the 32, 48 and 64 byte formats. With 48-byte weights, two application-local removals and a separate twelve-recreation check also passed. All runs checked the first restored image, edits, pose, accumulated history and retry after a refused read. No unexpected validation errors or warnings appeared. Four streaming cycles passed. This covers explicit application reconstruction, including an unsubmitted edit at removal. A physical fault, in-flight device failure, arbitrary application state and an hour of continuous gameplay remain unqualified.
+
+**Handle growth remains open.** Across 27 shutdowns the process handle count rose from 250 to 302. A separate minimal Windows program reproduced two additional handles per iteration by creating and releasing a D3D12 device and one direct queue on the same adapter. Device creation alone held steady. With and without validation, the extra handles referred to the same named section and mutex. The application cannot safely close handles owned by other components. Repeat this control on other systems before assigning the cause or claiming leak-free recovery.
+
 ## Share rigid meshes and skin data
 
 28 December 2026 · [Meshes](meshes.md#repeat-an-imported-assembly) · [Skinning](skinning.md#share-weights) · [Animation](skin-ranges.md)
