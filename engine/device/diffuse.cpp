@@ -641,6 +641,9 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
                                                     probeView.refill, next.light.turn);
         if (leads)
             detail::advanceProbeLight(next.light, schedule, settle || replace);
+        // Bits 8–11 count potentially stale directions after this draw.
+        // Follower views use the count from the last submitted leader.
+        words[start + packet.bounceFlags] |= unsigned(next.light.pendingSun) << 8;
         words[start + 1] = fieldCount * schedule.level;
         packet.diffuseCells = fieldCount * schedule.levels;
         words[start + 5] = packet.diffuseCells; // Only the updated levels need a snapshot.

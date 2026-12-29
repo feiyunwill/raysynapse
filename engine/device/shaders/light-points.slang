@@ -128,9 +128,9 @@ float pointSkyTransmission(uint base,float3 p,float3 n,float3 axis,float mean,fl
 // A nearby hit could itself be the source of the reflection. Check only
 // the visible depth along the mean direction and take at most half away.
 // Start at the actual depth sample so the projection follows camera jitter.
-float pointBounceTransmission(float3 p,float3 n,float2 pixel,float3 axis,float narrow,float reach) {
+float pointBounceTransmission(float3 p,float3 n,float2 pixel,float3 axis,float narrow,float reach,float trust) {
     float3 d=axis/max(length(axis),1.e-9);
-    float confidence=smoothstep(.25,.65,narrow)*smoothstep(0.,.25,dot(d,n));
+    float confidence=trust*smoothstep(.25,.65,narrow)*smoothstep(0.,.25,dot(d,n));
     if(confidence<.001 || reach<=.02) return 1.;
     float3 forward=occlusion.forward.xyz;
     float depth=dot(p,forward),along=dot(d,forward);
@@ -163,7 +163,8 @@ void pointPass(uint3 group:SV_DispatchThreadID) {
     FieldLight light=fieldLight(base,p,place.n,toEye(place.p),point);
     uint at=pointWord(id);
     float3 lobe=float3(dot(point.x.rgb,fieldGrey),dot(point.y.rgb,fieldGrey),dot(point.z.rgb,fieldGrey));
-    float bounce=pointBounceTransmission(place.p,place.n,float2(place.pixel)+.5,lobe,point.shape.x,point.reach);
+    float trust=fieldReflectionTrust(pointData[base+10u]);
+    float bounce=pointBounceTransmission(place.p,place.n,float2(place.pixel)+.5,lobe,point.shape.x,point.reach,trust);
     float sky=pointSkyTransmission(base,p,place.n,float3(point.x.w,point.y.w,point.z.w),point.mean.w,point.shape.y,point.reach);
     // As with the range fit, fade the single direction out for sampled lamps.
     float4 mask=float4(lerp(bounce,1.,smoothstep(0.,.0625,point.shape.z)).xxx,sky);

@@ -39,6 +39,11 @@ float fieldSkyRim(float tilt,float width,float narrow,float reach,float spacing)
 float fieldRimTransmission(float confidence,float relativeDistance) {
     return 1.-.875*confidence*(1.-smoothstep(.25,.5,relativeDistance));
 }
+// After a solar power increase the first few updated directions need not
+// represent the whole reflection. Ramp back in once a majority is fresh.
+float fieldReflectionTrust(uint flags) {
+    return 1.-smoothstep(0.,4.,float((flags>>8u)&15u));
+}
 // The view sees a surface short of the sample by gap, and above the
 // receiving plane by height. Reject a distant foreground or the plane itself.
 float fieldScreenBlocker(float gap,float height,float bias,float reach,float stepFraction) {

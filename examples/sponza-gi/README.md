@@ -111,6 +111,8 @@ node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/walk"
 
 Each mode starts cold after the still. The camera walks forward and back over two probe cells. The sun goes out on tick 161 and returns on 193. The camera cuts on 225. The sun turns at constant power on 258. Near vertical it turns sideways. Elsewhere it swaps sides at the same elevation. Keep the default single sample to isolate GI. Repeat with `--taa --filter-normals --contact` in a fresh directory to check history and contact shadows.
 
+In the second run, compare `contact-194.png` and `contact-197.png` with `contact-224.png`. Inspect the 8 × 8 pixels starting at (520, 64) from the top left. The arch should brighten as the sun returns, without briefly getting darker than the surrounding stone. Compare the same frames for probes and off. This checks [how quickly light returns](../../docs/progress.md#renew-a-reflection-after-sunrise). A held frame cannot tell you if the final brightness is right.
+
 The route runs for 354 ticks at a fixed 30 Hz simulation step and saves 34 PNGs per mode. Stay within 2,073,600 pixels. For a short walk, move `--target` farther away. The checker compares matching poses and light settings. For example, `265vs353` measures the eighth frame after the turn against a later frame. These differences measure recovery. With `--timings` each entry of `routeGpuMs` gives serialized lighting and total GPU milliseconds for one tick before any screenshot readback. This excludes capture cost and does not measure live frame pacing.
 
 ## Check a stationary camera

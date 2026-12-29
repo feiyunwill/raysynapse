@@ -103,6 +103,10 @@ void shapeSample(uint3 id:SV_DispatchThreadID) {
         // A local blocker, the receiver itself, a foreground and a gap behind the sample.
         results[678]=float4(fieldScreenBlocker(.08,.1,.01,1.,.25),fieldScreenBlocker(.08,0.,.01,1.,.25),
                             fieldScreenBlocker(.3,.1,.01,1.,.25),fieldScreenBlocker(-.1,.1,.01,1.,.25));
+        results[679]=float4(fieldReflectionTrust(0u),fieldReflectionTrust(1u<<8u),
+                            fieldReflectionTrust(2u<<8u),fieldReflectionTrust(3u<<8u));
+        results[680]=float4(fieldReflectionTrust(4u<<8u),fieldReflectionTrust(7u<<8u),
+                            fieldReflectionTrust(8u<<8u),fieldReflectionTrust(0xfffff0ffu));
     }
     // The same world normal after either winding. Test the front, back,
     // a tangent and a ray just across the tangent for all four flag pairs.

@@ -71,6 +71,20 @@ All 14 receiver counts match the earlier verdict on both backends. Main at `77e0
 
 All eight body misses match main at `9c4f4c49`. Pixels over three codes on Windows and WebGPU were 10/12 at rest, 8/7 sharp, 32/40 moving, 35/40 on CPU, 1/1 for star-CPU and 12/9 for lit-fine. Lit-star reached 0.22% against 0.16% for detail levels, both peaking at 5.8. Rising baked light had nine affected blocks against six for the sun. The limit allows two more.
 
+## Renew a reflection after sunrise
+
+29 December 2026 · P4.1 · [Replay the walk](../examples/sponza-gi/README.md#replay-a-light-change) · [Earlier visibility test](#check-a-skylight-from-the-surface)
+
+When the sun returned in [Intel Sponza](../examples/sponza-gi/CREDITS.md), a shaded arch stayed too dark for four ticks. Disabling the check along the mean reflected direction recovered the arch but lost the improvement on the right wall. [Majercik et al.](https://jcgt.org/published/0010/02/01/paper-lowres.pdf) adapt probe hysteresis to lighting changes. [Kajiya](https://github.com/EmbarkStudios/kajiya/blob/main/docs/gi-overview.md) checks old lighting against new samples. [Epic](https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-global-illumination-and-reflections-in-unreal-engine) explains the cost of faster updates. Here the existing update already visits every level. Count full passes after a large rise in both sunlight and total power. Wait for a majority of the eight angular phases before using the direction again. Fade the depth check back in through pass eight. This adds no rays, passes or buffers. Older bounces can still lag.
+
+On the 960 × 540 walk with TAA, filtered normals, mips and contact, compare display luma against tick 224 in the 8 × 8 patch at (520, 64). Over ticks 193–224 the mean absolute difference fell from 4.30 to 3.54 codes for probes and 4.22 to 3.44 for contact against `db16f561`. Peak extra error relative to `123cabc1` fell from 5.56 to 0.25 and 5.63 to 0.42 respectively, below the two-code limit. These are recovery measurements. All 21 settled linear planes at seven cameras matched `db16f561`.
+
+Independent review of every tick from 192 through 257 found no new visible pulse. The six other patches gained less than .004 codes of error each. Elsewhere two isolated pixels got worse briefly. The worst additional error over any other 8 × 8 window outside the arch region was .54 codes rounded up. All off frames, the cut through tick 257 and the other standard samples outside the recovery interval were unchanged. The extra capture changed only the readback list. Its report needed a stray leading comma removed from each route array before parsing. All nine overlapping ticks matched the normal player exactly.
+
+GeForce RTX 4090, Direct3D 12, 1920 × 1080, software traversal, three alternating pairs with 96 warmup frames and 48 serialized GPU intervals each. Median total GPU time went from 4.02 to 4.01 ms off, 5.83 to 5.81 with probes and 7.97 to 7.93 with contact. Both GI medians stayed within 5%. Probe p95 went from 7.32 to 7.09 ms but p99 rose from 7.67 to 7.95. Contact p95 went from 10.25 to 10.02 ms and p99 from 10.81 to 10.34. No speedup established. Probe storage remained 64,694,784 bytes. These intervals exclude presentation and startup.
+
+All 14 room captures per API matched the previous build. Inline queries ran in the native room. Chromium WebGPU used the software tree on the same GPU. Front, doorway and yard comparisons against per-pixel evaluation passed with one and four samples. The large atrium still fell back to software when requesting DXR. At the banner edge (608, 93), tick 195 brightened by 43 luma codes off, 169 with probes and 170 with contact. This is a step at the edge, with only a three-code reversal on the next contact frame. The off control includes ambient light and TAA. Check foreground coverage before attributing the difference to transport. Browser motion in Sponza and live pacing remain open.
+
 ## Check a skylight from the surface
 
 29 December 2026 · P4.1 · [Replay](../examples/sponza-gi/README.md#check-the-vault) · [Earlier review](#light-both-sides-of-a-sheet)

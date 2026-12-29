@@ -491,7 +491,29 @@ void probeSunTurn() {
     next.observe(up, 1, 40, false, false);
     require(!next.haste && !next.turn, "A dim source cannot trigger the burst");
     next.observe(side, 1, 40, false, true);
-    require(next.haste == 24, "Late clouds still renew the field");
+    require(next.haste == 24 && !next.pendingSun, "Late clouds alone do not reset reflection confidence");
+    ProbeLight dim;
+    dim.observe(up, 0, 4, true, false);
+    auto rising = dim;
+    rising.observe(up, 40, 44, false, false);
+    require(!dim.pendingSun && rising.pendingSun == 8, "An unsubmitted power step cannot change the active view");
+    auto restart = rising;
+    advanceProbeLight(restart, probeSchedule(0, 0, true, true, 0), true);
+    require(!restart.pendingSun, "Replacement discards the old directions");
+    advanceProbeLight(rising, probeSchedule(1, 0, false, true, 9), false);
+    require(rising.pendingSun == 8, "Four passes on the nearest level cannot clear a stale far direction");
+    for (unsigned i = 0; i < 10; ++i) {
+        rising.observe(up, 40, 44, false, false);
+        advanceProbeLight(rising, probeSchedule(i, 0, false, true, 0), false);
+        require(rising.pendingSun == (i < 8 ? 7 - i : 0), "One fresh angular phase per full update");
+    }
+    rising.observe(up, 100, 104, false, false);
+    advanceProbeLight(rising, {.passes = 2, .levels = 4}, false);
+    require(rising.pendingSun == 6, "A new solar step counts full passes from the start");
+    rising.observe(up, 0, 4, false, false);
+    require(!rising.pendingSun, "A power drop cancels the previous rise");
+    rising.observe(up, 0, 44, false, false);
+    require(rising.haste && !rising.pendingSun, "Ambient power alone does not arm a solar step");
     light.observe(side, 40, 44, false, false);
     const auto refill = probeSchedule(2, 0, false, false, 5, light.turn);
     advanceProbeLight(light, refill, false);
