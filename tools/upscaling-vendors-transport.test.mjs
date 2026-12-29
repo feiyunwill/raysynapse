@@ -394,11 +394,27 @@ test('D3D12 vendor transport, shutdown order, refusal harness and workflow stay 
 
   // Context destroys vendorOwner last; Display stops vendors before releasing the swap chain.
   const classContext = contextHeader.slice(contextHeader.indexOf('class Context {'));
-  assert.match(classContext, /^class Context \{\s*(?:\/\/[^\n]*\n\s*)*std::unique_ptr<upscale::vendor::TransportOwner> vendorOwner;/);
+  assert.match(classContext, /^class Context \{\s*(?:\/\/[^\n]*\n\s*)*std::unique_ptr<VendorSession> vendorOwner;/);
+  for (const source of [contextSource, displaySource])
+    assert.doesNotMatch(source, /transport-owner\.hpp|TransportOwner::/, 'standalone hosts must link without vendor transport');
+  assert.match(transport, /\.startVendors = d3d12::PipelineVendors::start/);
+  assert.ok(contextSource.indexOf('vendorOwner = choice.startVendors(') > 0 &&
+            contextSource.indexOf('vendorOwner = choice.startVendors(') < contextSource.indexOf('CreateDXGIFactory2('));
   assert.match(displaySource, /Display::~Display\(\)\s*\{[^}]*->stopVendors\(\)/);
-  assert.match(contextSource, /if \(!bytes && !live\) continue;/);
+  assert.match(transport, /if \(!bytes && !live\) continue;/);
 
-  // Refusal harness and CI refusals matrix cover all 10 vendor scenes without contaminating the starter.
+  // The higher private commit guard is only for the software effects fixture.
+  assert.match(refusals, /Bounds bounds\(software && scene=="vendor-effects"\)/);
+  assert.match(refusals, /defaultPrivateLimit = 448 \* mib/);
+  assert.match(refusals, /privateLimit\(softwareEffects \? effectsPrivateLimit : defaultPrivateLimit\)/);
+  assert.match(refusals, /nativeLimit = 512 \* mib, combinedLimit = 960 \* mib/);
+  assert.match(refusals, /memory\.bytes <= nativeLimit && fixture\.trace\.memoryPeak <= combinedLimit/);
+  // Both effects fixtures use a window, even when no swap-chain proxy attaches.
+  assert.match(refusals, /effects\.lastPass = readback;/);
+  assert.match(refusals, /if \(readback\) readback->arm\(\);\s*pipeline->draw\(/);
+  assert.match(refusals, /Steady vendor-effects frame grew GPU memory[\s\S]*?player\.draw\(false, &capture\)[\s\S]*?requireNonBlankPicture\(capture\.save\(/);
+
+  // Refusal harness and CI matrix cover the vendor scenes without changing the starter.
   assert.match(refusals, /#define NOMINMAX/);
   assert.match(refusals, /anyPreparing\|=pipeline->upscaleState\(i\)\.preparing/);
   assert.match(refusals, /AMD-only path unexpectedly attached a swap-chain proxy/);

@@ -47,6 +47,41 @@
 namespace engine::gpu {
 namespace d3d12 {
 namespace {
+struct PipelineVendors final : VendorSession {
+    upscale::vendor::TransportOwner owner;
+    mutable std::array<UINT64, 2> vendorPeaks{};
+
+    PipelineVendors(const VendorUpscaling& config, bool started) : owner(config, started) {}
+    static std::unique_ptr<VendorSession> start(const VendorUpscaling& config, bool prepare, bool started) {
+        if (prepare && (!config.nvidiaRuntime.empty() || !config.amdRuntime.empty()))
+            return std::make_unique<PipelineVendors>(config, started);
+        upscale::vendor::TransportOwner::validate(config);
+        return {};
+    }
+    void bind(ID3D12Device& device) override { owner.bind(device); }
+    void attach(IDXGISwapChain3*& chain) override { owner.attach(chain); }
+    void presented() override { owner.presented(); }
+    void stop() noexcept override { owner.stop(); }
+    upscale::vendor::TransportOwner& transport() override { return owner; }
+    void memory(render::MemoryReport& report) const override {
+        const auto add = [](UINT64 a, UINT64 b) { return b > UINT64_MAX - a ? UINT64_MAX : a + b; };
+        for (unsigned index = 0; index < 2; ++index) {
+            const bool nvidia = index == 0;
+            if (!owner.requested(nvidia)) continue;
+            const auto bytes = owner.bytes(nvidia);
+            const bool live = nvidia ? owner.dlss() != nullptr : owner.amd() != nullptr;
+            if (!bytes && !live) continue;
+            vendorPeaks[index] = std::max(vendorPeaks[index], bytes);
+            report.uses.push_back({std::string(nvidia ? "DLSS vendor history" : "AMD vendor history") +
+                                   (bytes ? "" : " (not known)"), render::MemoryKind::texture,
+                                   bytes, vendorPeaks[index], 1});
+            report.bytes = add(report.bytes, bytes);
+            report.peak = add(report.peak, vendorPeaks[index]);
+        }
+        std::ranges::stable_sort(report.uses, std::ranges::greater{}, &render::MemoryUse::bytes);
+    }
+};
+
 constexpr auto READ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr auto DRAWING = D3D12_RESOURCE_STATE_RENDER_TARGET;
 constexpr auto PRESENTING = D3D12_RESOURCE_STATE_PRESENT;
@@ -1231,7 +1266,8 @@ struct Pipeline::Impl {
     Impl(render::Scene& scene, const Config& config, Quality& quality)
         : context({.validate = config.debug, .validateShaders = config.debugShaders, .mark = config.markPasses, .software = config.softwareAdapter, .follow = config.trackMemory,
                    .preference = config.preferLowPower ? DXGI_GPU_PREFERENCE_MINIMUM_POWER : DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-                   .vendorUpscaling = &config.vendorUpscaling, .prepareVendors = quality.upscale.has_value()}),
+                   .vendorUpscaling = &config.vendorUpscaling, .prepareVendors = quality.upscale.has_value(),
+                   .startVendors = d3d12::PipelineVendors::start}),
           scene(scene), skin(scene) {
         using namespace d3d12;
         moving = detail::movingShaders(config.shaderDirectory, quality);

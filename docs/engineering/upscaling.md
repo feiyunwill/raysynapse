@@ -38,7 +38,9 @@ In the diagnostic control with exact arithmetic and 8-bit weights, the thin line
 | `disocclusion-quality`: 0.211 colour steps RMS, 99.614% of pixels within two steps; its quality limits pass | Outside |
 | `hairline-pan-ultra-performance`: 0.407 colour steps RMS, in frames 10 and 14 to 24 | Outside |
 
-**Open:** the browser shows the first difference at the same strength, 0.214, so its cause is shared by both ports. The second appears on Windows only. Its lines lie slightly further from their ideal place than AMD’s, 0.0737 against 0.0691 with a limit of 0.0705. The other quality limits of that sequence pass. Neither case has been drawn on a graphics card.
+**Open:** the browser shows the first difference at the same strength, 0.214, so its cause is shared by both ports. The second appears on Windows only. Its lines lie slightly further from their ideal place than AMD’s, 0.0737 against 0.0691 with a limit of 0.0705. The other quality limits of that sequence pass.
+
+On 29 December 2026 both programs replayed the same inputs on a GeForce RTX 4090. All 15 sequences met the pixel parity limits, including both software adapter misses. The quality check failed on `moving-quality` alone. Its brightness error was 0.000456 against 0.000429 for AMD’s signed 3.1.6 runtime and a limit of 0.000437.
 
 ## Scenes on Windows
 
@@ -220,6 +222,8 @@ After the first run failed, we added a second reference because four samples can
 
 A third full run used NVIDIA’s default presets from an ordinary desktop process at 1920 × 1080. DLSS met the native 4× comparison in 2 of 12 sequences: the still scene and moving Ultra Performance. It met the fixed-time comparison in 9 of 12. DLAA missed on the worst 1% of pixels, and the target feed and particles missed on the change between frames. The debug layer reported no messages and every DLSS process closed. Median GPU frame time was 1.062 ms for native 4×, 0.651 ms for FSR Quality and 0.865 ms for DLSS Quality at 1440p. At 4K it was 2.493, 1.270 and 1.636 ms. Off again kept 7,471,104 bytes more than native against the 1 MiB allowance. The overall result remains a failure.
 
+These results cover one graphics card and driver. Other cards and drivers still need testing. It also remains to be seen how DLSS holds up in a real game and what a person notices watching the same motion beside built-in FSR at normal speed and size.
+
 | Reference and frame | FSR Quality RMS | DLSS K RMS | DLSS F RMS |
 |---|---:|---:|---:|
 | Native 4×, 12 | 0.925 | 1.144 | 0.876 |
@@ -235,7 +239,9 @@ With preset F, Off used 258,605,056 bytes against 249,036,800 native. The signed
 
 ### Software adapter and vendor effects
 
-The Windows job reported a denied allocation at the 448 MiB private commit cap when the software adapter reported device removal. A separate diagnostic recorded the peak instead of denying that allocation. Both simulated providers submitted eight frames without removal. Private commit reached 831.22 MiB, which fails the existing cap. The AMD-only fixture then tried to capture a window with the offscreen capture API. The software check remains open.
+Windows denied an allocation at the 448 MiB private commit cap and the software adapter reported device removal. With room to finish eight frames per simulated provider, private commit peaked at 831.22 MiB and then 851.66 MiB on the repeat. Only the software `vendor-effects` scene now allows 896 MiB. The native resource limit stays at 512 MiB and the sampled combined limit at 960 MiB.
+
+Both providers draw to a window. Only DLSS attaches a swap-chain proxy, so using the proxy to detect a window sent AMD to the offscreen capture API. The check now reads each window before presentation on a ninth frame, after the three steady frames. Both pictures were nonblank. Neither provider allocated a GPU resource during the steady frames or reported a debug-layer error. Private commit peaked at 859.85 MiB.
 
 ## Measurements still needed
 
@@ -248,7 +254,7 @@ These are gaps, not zeros or passing results. Keep their `TODO-MEASURE` markers 
 | TODO-MEASURE switches | Mode and technique on Windows; size, sample-profile and target edits on both; report stalls and retained-picture state |
 | TODO-MEASURE memory | Logical and allocated bytes, retiring resources and driver estimates; narrow and forced-wide storage, refused allocation recovery |
 | TODO-MEASURE download | Complete renderer Wasm gzip delta against the same-toolchain absent-feature baseline; final C++ package after format-2 loader support, including its compiled overhead |
-| TODO-MEASURE picture quality | Resolve the remaining `disocclusion-quality` difference; the same for `hairline-pan-ultra-performance` on Windows. Both on a graphics card |
+| TODO-MEASURE picture quality | Resolve the remaining `disocclusion-quality` difference and the Windows software adapter miss in `hairline-pan-ultra-performance`. Check the `moving-quality` brightness miss on hardware |
 | TODO-MEASURE vendor output | Resolve the [DLSS failures](#windows-dlss) and compare AMD’s runtime on supported Windows hardware, including FSR 4 where reported. Force the shared fallback for each |
 
 See [shader download size](#shader-download-size) for the measured npm result and the C++ package.

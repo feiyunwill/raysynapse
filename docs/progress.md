@@ -2,6 +2,14 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Experimental DLSS on Windows
+
+29 December 2026 · [Upscaling](upscaling.md#limits) · [Windows measurements](engineering/upscaling.md#windows-dlss)
+
+DLSS remains off by default. A game can supply NVIDIA’s signed files to try it on Direct3D 12. Built-in FSR remains the normal choice. With NVIDIA’s default presets, DLSS matched or beat FSR in 2 of 12 sequences against native 4×. It did so in 9 of 12 against the finer reference added after the first failure. Native 4× still decides, so the check failed.
+
+At full size, with particles or with a second camera in the HUD, the picture can be less steady. Switching to Off left memory with NVIDIA’s library until shutdown. All 20 desktop runs closed cleanly.
+
 ## Pack browser shaders tighter
 
 29 December 2026. The District download passed its limit of 10 MiB on `main` at `8f0f9a47`. The live copy had 39 KB left. The sun tiles add 6.5 KB to each of its five shaders with shadow pages, 32 KB in all, and the sky test at the surface adds 3 KB to a shader with probes. The limit stays.

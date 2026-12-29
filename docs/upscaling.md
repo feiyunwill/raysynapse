@@ -1,6 +1,6 @@
 # Upscaling
 
-Draw a smaller scene and rebuild it at the screen’s size to save drawing work. Menus and text stay sharp. Choose a mode and see which technique draws. This experimental option is off by default; the game keeps its existing picture until you enable it.
+Draw a smaller scene and rebuild it at the screen’s size to save drawing work. Menus and text stay sharp. Upscaling is off by default. Built-in FSR is the normal choice on Windows and in the browser. DLSS is experimental and requires your game to supply NVIDIA’s signed files.
 
 ## Turn it on
 
@@ -108,11 +108,13 @@ Rebuilding the image takes time and memory, even when the smaller scene costs le
 
 A browser downloads the extra shaders only when your game prepares upscaling. TypeScript fetches those for the cameras your game uses; `./dev package --web` stores them in one small file. See [download sizes](engineering/upscaling.md#shader-download-size).
 
-DLSS can keep shared buffers after you switch to Off. Check `Pipeline::memory()` as well as the per-view state. Compare frame times with Off in your own game. See the [Windows results](engineering/upscaling.md#windows-dlss).
+Check `Pipeline::memory()` as well as the per-view state. Compare frame times with Off in your own game. See the [Windows results](engineering/upscaling.md#windows-dlss).
 
 ## Limits
 
-Windows vendor upscaling is experimental. DLSS missed the [Windows image quality check](engineering/upscaling.md#windows-dlss). Use built-in FSR for play. To try DLSS, use Direct3D 12 with a supported NVIDIA card and driver, signed release files and a game identity. Create the Pipeline before other D3D12 or DXGI use. At most four views can use DLSS. The NVIDIA runtime chooses the preset for each mode. AMD’s signed runtime still needs hardware testing. Browsers cannot load either runtime.
+DLSS is experimental and off by default. It missed the [Windows image quality check](engineering/upscaling.md#windows-dlss). At full size (DLAA), the picture can look less steady than with built-in FSR. So can particles and a second camera shown in the HUD. When you switch to Off, NVIDIA’s library can keep some memory until the game closes.
+
+DLSS needs Direct3D 12, a supported NVIDIA card and driver, signed release files and a game identity. At most four views can use it. NVIDIA’s library chooses the preset for each mode. AMD’s experimental runtime still needs hardware testing. Browsers cannot load either runtime.
 
 Camera motion keeps the same DLSS mode and history. Quality can still differ from native on moving edges. Check `upscaleState().active`, `reason` and `detail` after changing settings.
 

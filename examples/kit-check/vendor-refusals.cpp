@@ -58,15 +58,21 @@ namespace v = gpu::d3d12::upscale::vendor;
 namespace fs = std::filesystem;
 using Microsoft::WRL::ComPtr;
 constexpr unsigned width = 240, height = 144;
-constexpr std::uint64_t mib = 1024 * 1024, nativeLimit = 512 * mib, privateLimit = 448 * mib;
+constexpr std::uint64_t mib = 1024 * 1024, nativeLimit = 512 * mib, combinedLimit = 960 * mib;
+constexpr std::uint64_t defaultPrivateLimit = 448 * mib;
+// WARP peaked at 851.66 MiB of private commit with both effects providers.
+constexpr std::uint64_t effectsPrivateLimit = 896 * mib;
 void require(bool ok, const char* text) { if (!ok) throw std::runtime_error(text); }
 void check(HRESULT result, const char* text) { require(SUCCEEDED(result), text); }
 struct Bounds {
+    const std::uint64_t privateLimit;
     HANDLE job = nullptr;
     HANDLE notifications = nullptr;
     std::jthread watchdog;
-    Bounds() {
-        std::cout << "LIMITS seconds=280 privateCommitMiB=448 nativeResourceMiB=512 combinedMiB=960 frameWaitSeconds=5; driver transients are sampled, not hard capped\n";
+    explicit Bounds(bool softwareEffects) : privateLimit(softwareEffects ? effectsPrivateLimit : defaultPrivateLimit) {
+        std::cout << "LIMITS seconds=280 privateCommitMiB=" << privateLimit / mib
+                  << " nativeResourceMiB=" << nativeLimit / mib << " combinedMiB=" << combinedLimit / mib
+                  << " frameWaitSeconds=5; driver transients are sampled, not hard capped\n";
         job = CreateJobObjectW(nullptr, nullptr);
         require(job != nullptr, "memoryRefused: cannot create process memory job");
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
@@ -508,7 +514,7 @@ struct Player {
         pipeline->setTargets(descriptions); targets=count;
         for (unsigned i=0;i<count;++i) pipeline->setUpscale(i,{.mode=gpu::UpscaleMode::quality});
     }
-    gpu::UpscaleState draw(bool cut=false) {
+    gpu::UpscaleState draw(bool cut=false, upscale_host::WindowCapture* readback=nullptr) {
         (void)place.update(1/60.f); (void)place.sync(*pipeline);
         const float turn = effectsScene ? .05f * float(frame) : 0.f;
         const glm::vec3 eye(.8f + .4f * std::sin(turn), 1.5f, 4.f * std::cos(turn)), aim(0,.8f,0);
@@ -518,6 +524,7 @@ struct Player {
         gpu::Lighting lighting; lighting.direction=glm::normalize(glm::vec3(.45f,.62f,.35f));
         lighting.radiance={3.4f,3.1f,2.7f}; lighting.ambient={0,0,0}; lighting.clear={.42f,.48f,.58f,1};
         gpu::Effects effects; effects.extent=40; effects.indirect=effects.bounceRadius=0; effects.samples=1;
+        effects.lastPass = readback;
         if (effectsScene) {
             const double elapsed = double(frame) / 60.;
             effects.reflections = 1.f;
@@ -550,12 +557,13 @@ struct Player {
             ++fixture.trace.attempt; fixture.trace.inside=true;
             try {
                 for (unsigned i=0;i<targets;++i) pipeline->renderTo(i,input,lighting,effects,place.policy());
+                if (readback) readback->arm();
                 pipeline->draw(input,lighting,effects,place.policy());
             } catch (...) { fixture.trace.inside=false; throw; }
             fixture.trace.inside=false; state=pipeline->upscaleState();
             const auto memory=pipeline->memory();
             fixture.trace.memoryPeak=std::max(fixture.trace.memoryPeak,memory.program+std::max(memory.bytes,memory.used.value_or(0)));
-            require(memory.bytes <= nativeLimit && fixture.trace.memoryPeak <= privateLimit+nativeLimit,"memoryRefused: sampled transport memory ceiling");
+            require(memory.bytes <= nativeLimit && fixture.trace.memoryPeak <= combinedLimit,"memoryRefused: sampled transport memory ceiling");
             bool anyPreparing=state.preparing;
             for (unsigned i=0;i<targets;++i) anyPreparing|=pipeline->upscaleState(i).preparing;
             if (!anyPreparing) break;
@@ -664,7 +672,7 @@ int vendorRefusals(const fs::path& root, const fs::path& out, std::string_view s
     require(debug || shaders,"Vendor transport checks require --debug");
     constexpr std::array scenes{"vendor-startup","vendor-amd","vendor-prepare","vendor-encode","vendor-lost","vendor-views","vendor-mode","vendor-targets","vendor-off","vendor-missing-file","vendor-wrong-file","vendor-foreign-card","vendor-memory-refused","vendor-effects"};
     require(std::ranges::find(scenes,scene,[](const char* s){ return std::string_view(s); })!=scenes.end(),"Unknown vendor scene");
-    Bounds bounds;
+    Bounds bounds(software && scene=="vendor-effects");
     if (scene=="vendor-missing-file") return upscale_fallbacks::runOne(root/"shaders",out,"missing-file",debug || shaders,software);
     if (scene=="vendor-wrong-file") return upscale_fallbacks::runOne(root/"shaders",out,"wrong-file",debug || shaders,software);
     if (scene=="vendor-foreign-card") return upscale_fallbacks::runOne(root/"shaders",out,"foreign-card",debug || shaders,software);
@@ -724,7 +732,13 @@ int vendorRefusals(const fs::path& root, const fs::path& out, std::string_view s
                                 memJson.find("Upscale cloud constants")!=std::string::npos,
                                 "AMD effects path must allocate mask, snapshot and cloud-mask resources");
                     }
-                    (void)player.capture(out/(nvidia ? "dlss-effects.png" : "amd-effects.png"));
+                    // Both providers present to a window, but only DLSS attaches a proxy.
+                    // Read back before Present on a separate frame so the steady checks count no capture allocations.
+                    upscale_host::WindowCapture capture;
+                    state = player.draw(false, &capture);
+                    require(state.active==expected && !state.heldLastPicture, "Vendor effects did not draw the capture frame");
+                    const auto* picture = nvidia ? "dlss-effects.png" : "amd-effects.png";
+                    upscale_host::requireNonBlankPicture(capture.save(out / picture), picture);
                     std::ofstream(out/(nvidia ? "dlss-memory.json" : "amd-memory.json"))<<memJson<<'\n';
                     require(trace.errors==0,"D3D12 debug layer reported an error or warning in vendor-effects");
                 }

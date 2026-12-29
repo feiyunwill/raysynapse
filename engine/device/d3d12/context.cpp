@@ -1,6 +1,5 @@
 #include "context.hpp"
-#include "upscale/transport-owner.hpp"
-#include "../device.hpp"
+#include "../../render/console.hpp"
 #include "../../render/profile.hpp"
 #include <algorithm>
 #include <bit>
@@ -238,11 +237,8 @@ struct Context::Ahead {
 Context::Context(const Choice& choice) {
     auto& graphics = graphicsStartup();
     std::unique_lock bootstrap(graphics.mutex);
-    if (choice.vendorUpscaling) {
-        upscale::vendor::TransportOwner::validate(*choice.vendorUpscaling);
-        if (choice.prepareVendors && (!choice.vendorUpscaling->nvidiaRuntime.empty() || !choice.vendorUpscaling->amdRuntime.empty()))
-            vendorOwner = std::make_unique<upscale::vendor::TransportOwner>(*choice.vendorUpscaling, graphics.started);
-    }
+    if (choice.startVendors && choice.vendorUpscaling)
+        vendorOwner = choice.startVendors(*choice.vendorUpscaling, choice.prepareVendors, graphics.started);
     struct Startup {
         Context& context;
         bool ready = false;
@@ -623,23 +619,7 @@ render::MemoryReport Context::memory() const {
         const std::lock_guard guard(followed->mutex);
         followed->book.write(report);
     }
-    if (report.tracked && vendorOwner) {
-        const auto add = [](UINT64 a, UINT64 b) { return b > UINT64_MAX - a ? UINT64_MAX : a + b; };
-        for (unsigned index = 0; index < 2; ++index) {
-            const bool nvidia = index == 0;
-            if (!vendorOwner->requested(nvidia)) continue;
-            const auto bytes = vendorOwner->bytes(nvidia);
-            const bool live = nvidia ? vendorOwner->dlss() != nullptr : vendorOwner->amd() != nullptr;
-            if (!bytes && !live) continue;
-            vendorPeaks[index] = std::max(vendorPeaks[index], bytes);
-            report.uses.push_back({std::string(nvidia ? "DLSS vendor history" : "AMD vendor history") +
-                                   (bytes ? "" : " (not known)"), render::MemoryKind::texture,
-                                   bytes, vendorPeaks[index], 1});
-            report.bytes = add(report.bytes, bytes);
-            report.peak = add(report.peak, vendorPeaks[index]);
-        }
-        std::ranges::stable_sort(report.uses, std::ranges::greater{}, &render::MemoryUse::bytes);
-    }
+    if (report.tracked && vendorOwner) vendorOwner->memory(report);
     DXGI_QUERY_VIDEO_MEMORY_INFO usage{};
     if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &usage)) && usage.Budget)
         report.used = usage.CurrentUsage, report.budget = usage.Budget;
