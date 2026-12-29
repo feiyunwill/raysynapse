@@ -6,6 +6,9 @@
 //   vsVeil, psVeil  draw what falls farther away, where there are too many drops to follow each
 // A drop belongs to a stream: drops of one size that fall one above the other through a box that repeats. Everything is a
 // function of time, so nothing is stored, and the drops stay where they are in the world while the camera moves.
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#include "vulkan-half.slang"
+#endif
 #include "rows.slang"
 #include "weather-wind.slang"
 

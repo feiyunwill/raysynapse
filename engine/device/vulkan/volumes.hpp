@@ -22,7 +22,8 @@ class VolumePass {
     ~VolumePass();
     void prepare(const VolumeWork&, const detail::Constants&, const render::Perspective&, const Lighting&,
                  const Effects&, VkExtent2D, const Image& color, const Image& depth, const Buffer& lights,
-                 const Buffer& air, bool fogged);
+                 const Buffer& air, bool fogged, const Buffer* cloudShadow = nullptr,
+                 const Buffer* skyShares = nullptr);
     [[nodiscard]] bool advancing() const noexcept;
     [[nodiscard]] const detail::VolumeFrame& frame() const noexcept;
     [[nodiscard]] uint64_t bytes() const noexcept;

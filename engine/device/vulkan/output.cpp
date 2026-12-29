@@ -179,7 +179,9 @@ struct OutputPass::State {
             meter = computePipeline(d, computeLayout, load("output-meter"));
             adapt = computePipeline(d, computeLayout, load("output-adapt"));
         }
-        const std::string prefix = std::string(quality.atmosphere ? "atmosphere-" : "physical-") +
+        const std::string prefix = std::string(quality.openSky && temporal ? "open-sky-"
+                                               : quality.atmosphere        ? "atmosphere-"
+                                                                           : "physical-") +
                                    (temporal ? "temporal-linear-" : "linear-");
         resolve =
             graphics(d, {.pass = linear,
@@ -193,7 +195,7 @@ struct OutputPass::State {
         show = graphics(d, {.pass = window,
                             .layout = showLayout,
                             .vs = load("output-vs"),
-                            .ps = load("output-ps"),
+                            .ps = load(quality.openSky ? "open-sky-output-ps" : "output-ps"),
                             .mesh = false,
                             .twoSided = true,
                             .depth = false});
@@ -258,11 +260,11 @@ VkRenderPass OutputPass::hudPass() const {
 }
 
 bool OutputPass::prepare(unsigned slot, const Effects& effects, detail::Constants& frame, const Image& color,
-                         const std::array<Image, 2>& history) {
+                         const std::array<Image, 2>& history, bool drops) {
     auto& p = *state;
     p.pyramid = detail::pyramidBloom(effects.finish);
     p.blurred = p.focus && detail::defocuses(effects);
-    if (!p.automatic && !p.pyramid && !p.blurred && !detail::sharpens(effects.finish))
+    if (!drops && !p.automatic && !p.pyramid && !p.blurred && !detail::sharpens(effects.finish))
         return false;
     auto& camera = p.views.at(slot);
     if (!camera)

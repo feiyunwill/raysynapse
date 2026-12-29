@@ -105,6 +105,53 @@ function streaming(load) {
   checkPixel(updated, 56, 40, yellow, 'new square in refreshed monitor');
 }
 
+function openSky(load, clearOnly) {
+  const count = (image, predicate) => {
+    let n = 0;
+    const end = 4 * image.width * Math.floor(image.height / 3);
+    for (let i = 0; i < end; i += 4)
+      if (predicate(image.data[i], image.data[i + 1], image.data[i + 2], i)) ++n;
+    return n;
+  };
+  const illuminated = image => {
+    if (count(image, (r, g, b) => r + g + b > 60) < image.width * image.height / 6)
+      throw new Error(`${image.path} expected daylight above the foreground`);
+    for (const x of [0, image.width - 1]) {
+      const i = 4 * x;
+      if (image.data[i] + image.data[i + 1] + image.data[i + 2] < 30)
+        throw new Error(`${image.path} black sky corner at x=${x}`);
+    }
+  };
+  const changed = (a, b) => {
+    const n = count(a, (r, g, blue, i) => Math.abs(r - b.data[i]) > 4 ||
+      Math.abs(g - b.data[i + 1]) > 4 || Math.abs(blue - b.data[i + 2]) > 4);
+    if (n < 1500) throw new Error(`${a.path} vs ${b.path} only ${n} changed sky pixels`);
+  };
+  for (const samples of [1, 4]) {
+    const get = (name, ...extent) => load(`${clearOnly ? 'clear' : 'open'}-sky-${samples}-${name}`, ...extent);
+    const off = get('off'), day = get('day'), sunset = get('sunset'), noon = get('noon');
+    compare(off, get('disabled'), 0);
+    compare(day, get('rejected'), 0);
+    checkPixel(off, 192, 36, [0, 0, 0, 255], 'sky disabled');
+    for (const image of [day, noon]) {
+      illuminated(image);
+      if (count(image, (r, g, b) => b > r + 10) < 8000)
+        throw new Error(`${image.path} clear daytime sky lacks blue light`);
+      changed(image, sunset);
+    }
+    if (clearOnly) continue;
+    const clouds = get('clouds'), held = get('held'), turn = get('turn'), cut = get('cut');
+    const high = get('high'), clear = get('clear');
+    for (const image of [clouds, held, turn, cut, high, clear, get('small', 255, 173),
+      get('boundary', 256, 128), get('odd', 257, 173)]) illuminated(image);
+    for (const image of [clouds, held, cut, high]) changed(image, clear);
+    changed(turn, held);
+    changed(cut, turn);
+    if (count(clear, (r, g, b) => b > r + 10) < 8000)
+      throw new Error(`${clear.path} clear sky did not recover after the cloud cut`);
+  }
+}
+
 // For this camera the orange blocker projects to 4440 pixels and moves 11.4 pixels right.
 function blocker(image) {
   let count = 0, sum = 0;
@@ -349,6 +396,89 @@ function behind(load) {
   }
 }
 
+function field(load, graph) {
+  const colour = (r, g, b) => [sdr(r), sdr(g), sdr(b), 255];
+  const unchanged = (image, base, y) => {
+    const start = 4 * y * image.width;
+    if (!image.data.subarray(start).equals(base.data.subarray(start)))
+      throw new Error(`${image.path} changed the scene below the program`);
+  };
+  for (const samples of [1, 4]) {
+    const get = (name, ...extent) => load(`${graph ? 'graph' : 'field'}-${samples}-${name}`, ...extent);
+    const bypass = get('bypass'), run = get('run'), reset = get('reset');
+    compare(run, get('paused'), 0);
+    for (const image of [run, reset]) unchanged(image, bypass, 64);
+    const value = graph ? colour(257 / 512, .25 / 4, 1) : colour(.75, .75, .75);
+    for (const image of [run, get('resized', 307, 209)])
+      for (const x of [0, 192, image.width - 1])
+        checkPixel(image, x, 63, value, 'last field element');
+    checkPixel(reset, 192, 32, colour(0, 0, 0), 'zero after reset');
+    if (bypass.data.equals(run.data) || bypass.data.equals(reset.data))
+      throw new Error(`${bypass.path} field did not bypass the program`);
+    if (graph) continue;
+    const resolve = (name, ...extent) => load(`resolve-${samples}-${name}`, ...extent);
+    const off = resolve('off'), on = resolve('on'), changed = resolve('changed');
+    compare(off, bypass, 0);
+    compare(off, resolve('restored'), 0);
+    for (const image of [on, changed]) unchanged(image, off, 64);
+    for (const image of [on, changed, resolve('resized', 307, 209)]) {
+      checkPixel(image, 32, 32, colour(0, 1, 0), 'array layer 1 mip 1');
+      checkPixel(image, 96, 32, colour(.5, 0, .5), 'linear repeat');
+      checkPixel(image, 160, 32, colour(0, 0, 1), 'half-float texture');
+      checkPixel(image, 224, 32, colour(1, 0, 0), 'anisotropic repeat');
+      checkPixel(image, 280, 32, colour(.75, image === on ? .25 : 1, .0625), 'parameters 0, 4 and 8');
+    }
+    for (let y = 0; y < 64; ++y) {
+      const start = 4 * y * on.width, end = start + 4 * 256;
+      if (!on.data.subarray(start, end).equals(changed.data.subarray(start, end)))
+        throw new Error(`${changed.path} parameters affected the texture strip on row ${y}`);
+    }
+  }
+}
+
+function weather(load) {
+  for (const samples of [1, 4]) {
+    const get = (name, ...extent) => load(`weather-${samples}-${name}`, ...extent);
+    const dry = get('dry'), wet = get('wet'), covered = get('covered'), moved = get('moved');
+    compare(dry, get('clear'), 0);
+    compare(covered, get('restored'), 0);
+    // Without sunlight shadows, swapping the roof moves only the dry half.
+    const red = (image, x, y = 210) => image.data[4 * (y * image.width + x)];
+    for (const [image, x] of [[wet, 64], [covered, 64], [moved, 320]])
+      if (Math.abs(red(dry, x) - red(image, x)) > 2)
+        throw new Error(`${image.path} roof did not shelter x=${x}`);
+    if (red(dry, 320) - red(wet, 320) < 8 || red(covered, 320) - red(dry, 320) < 20 ||
+        red(moved, 64) - red(dry, 64) < 20)
+      throw new Error(`${covered.path} wet or snowy ground missing outside the roof`);
+    const mist = get('mist'), dust = get('dust');
+    if (red(mist, 280, 96) - red(dry, 280, 96) < 10 || red(dust, 280, 96) - red(dry, 280, 96) < 10 ||
+        red(dust, 280, 96) - dust.data[4 * (96 * dust.width + 280) + 2] < 15)
+      throw new Error(`${dust.path} expected bright mist and amber airborne dust against the sky`);
+    const air = get('air'), rain = get('rain'), tick = get('tick'), snow = get('flakes');
+    compare(tick, get('rejected'), 0);
+    compare(rain, get('replay'), 0);
+    const changed = (a, b) => {
+      let count = 0;
+      for (let i = 0; i < a.data.length; i += 4)
+        if (Math.abs(a.data[i] - b.data[i]) > 4) ++count;
+      if (count < 100) throw new Error(`${a.path} vs ${b.path} only ${count} visible changes`);
+    };
+    changed(rain, air);
+    changed(tick, rain);
+    changed(snow, rain);
+    if (samples === 1) changed(snow, get('parallel'));
+    else compare(snow, get('parallel-rejected'), 0);
+    const resized = get('resized', 307, 209);
+    let bright = 0, dark = 0;
+    for (let i = 0; i < resized.data.length; i += 4) {
+      if (resized.data[i] > 80) ++bright;
+      if (resized.data[i] < 60) ++dark;
+    }
+    if (bright < 5000 || dark < 5000)
+      throw new Error(`${resized.path} missing ground or sky after resize`);
+  }
+}
+
 function volumes(load) {
   for (const profile of ['1-full', '4-full', '1-reduced']) {
     const get = name => load(`volume-${profile}-${name}`);
@@ -464,6 +594,37 @@ function lightPoints(load) {
           throw new Error(`${image.path} missing dark card or lit receiver`);
       }
     }
+  }
+}
+
+function indirect(load) {
+  // At z=0 the centres of the panels project onto x=122 and x=262.
+  // The proxy rectangles never appear in the visible geometry.
+  for (const profile of ['1', '4', '1-pages', '4-pages']) {
+    const get = name => load(`indirect-${profile}-${name}`);
+    const empty = get('empty'), left = get('left');
+    for (let i = 0; i < empty.data.length; i += 4)
+      if (empty.data[i] > 2 || empty.data[i + 1] > 2 || empty.data[i + 2] > 2)
+        throw new Error(`${empty.path} expected no direct illumination`);
+    for (const name of ['blocked', 'back', 'restored']) compare(empty, get(name), 0);
+    if (profile === '1') {
+      for (const name of ['zero', 'short']) compare(empty, get(name), 0);
+      for (const name of ['retained', 'recovered']) compare(left, get(name), 0);
+    }
+    const panel = (image, onLeft, channel) => {
+      const near = 4 * (128 * image.width + (onLeft ? 122 : 262));
+      const far = 4 * (128 * image.width + (onLeft ? 262 : 122));
+      const value = image.data[near + channel];
+      if (value < 50 || value - image.data[far + channel] < 40 ||
+          value - image.data[near + (channel + 1) % 3] < 35 ||
+          value - image.data[near + (channel + 2) % 3] < 35)
+        throw new Error(`${image.path} missing localized ${'RGB'[channel]} indirect light`);
+      checkPixel(image, 12, 12, [0, 0, 0, 255], 'uncovered sky');
+    };
+    panel(left, true, 0);
+    panel(get('right'), false, 0);
+    panel(get('lamp'), true, 1);
+    panel(get('sun'), true, 2);
   }
 }
 
@@ -930,6 +1091,7 @@ function check(folder) {
   if (existsSync(join(folder, 'temporal-native-start.png'))) temporal(load);
   if (existsSync(join(folder, 'outline-1-off.png'))) outline(load);
   if (existsSync(join(folder, 'baked-off.png'))) baked(load);
+  if (existsSync(join(folder, 'indirect-1-empty.png'))) indirect(load);
   if (existsSync(join(folder, 'diffuse-off.png'))) diffuse(load);
   if (existsSync(join(folder, 'points-1-off.png'))) lightPoints(load);
   if (existsSync(join(folder, 'fog-1-off.png'))) fog(load);
@@ -940,6 +1102,9 @@ function check(folder) {
   if (existsSync(join(folder, 'lobe-1-packed-off.png'))) lobes(load);
   if (existsSync(join(folder, 'scatter-1-stock.png'))) scattering(load);
   if (existsSync(join(folder, 'behind-1-wall.png'))) behind(load);
+  if (existsSync(join(folder, 'field-1-bypass.png'))) field(load, false);
+  if (existsSync(join(folder, 'graph-1-bypass.png'))) field(load, true);
+  if (existsSync(join(folder, 'weather-1-dry.png'))) weather(load);
   if (existsSync(join(folder, 'reflection-1-off.png'))) reflections(load);
   if (existsSync(join(folder, 'planar-1-off.png'))) planar(load);
   if (existsSync(join(folder, 'hidden-1-off-cold.png'))) hidden(load);
@@ -947,6 +1112,8 @@ function check(folder) {
   if (existsSync(join(folder, 'state-initial.png'))) state(folder, load);
   if (existsSync(join(folder, 'page-off.png'))) pages(load);
   if (existsSync(join(folder, 'sky-panorama.png'))) sky(load);
+  if (existsSync(join(folder, 'open-sky-1-off.png'))) openSky(load, false);
+  if (existsSync(join(folder, 'clear-sky-1-off.png'))) openSky(load, true);
   if (existsSync(join(folder, 'output-manual.png'))) outputPass(load);
   if (existsSync(join(folder, 'deform-reference.png'))) deformation(load);
   if (existsSync(join(folder, 'occlusion-ambient-off.png'))) occlusion(load);

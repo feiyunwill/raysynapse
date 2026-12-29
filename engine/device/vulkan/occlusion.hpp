@@ -8,15 +8,15 @@ namespace engine::gpu::vk {
 // The camera normally consumes its previous filtered field. On a cut,
 // traced light points can supply a fresh field before the colour pass.
 class Occlusion {
-    SetLayout bindings;
-    Layout layout;
+    SetLayout bindings, rayBindings;
+    Layout layout, rayLayout;
     Sampler nearest;
     Program horizon, traced, filter;
     Program pointRays, pointSmooth, pointFilter;
     Buffer empty;
 
   public:
-    Occlusion(Context&, const Config&, unsigned samples, bool grid);
+    Occlusion(Context&, const Config&, unsigned samples, bool grid, std::string_view airPrefix = {});
     class Camera {
         detail::OcclusionTrack track;
         detail::OcclusionStep step;
@@ -26,12 +26,13 @@ class Occlusion {
         std::array<Buffer, 2> fields;
         Pool pool;
         std::array<VkDescriptorSet, 2> sets{};
+        VkDescriptorSet rays{};
 
       public:
         void prepare(const Occlusion&, Context&, const render::FrameView&, detail::Constants&, const Effects&,
                      bool cut, bool reverse, const Image& depth, const Image& motion, VkDescriptorSet scene,
                      const Buffer* probes, bool lampMoved, LightPointState atPoints = {},
-                     unsigned firstByte = 0, bool mirror = false);
+                     unsigned firstByte = 0, bool mirror = false, const Buffer* cloudShadow = nullptr);
         void encode(const Occlusion&, VkCommandBuffer, VkExtent2D);
         [[nodiscard]] bool active() const { return step.run; }
         [[nodiscard]] bool current() const { return step.current; }

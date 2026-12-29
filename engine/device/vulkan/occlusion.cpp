@@ -18,10 +18,11 @@ void publish(VkCommandBuffer cmd) {
 }
 } // namespace
 
-Occlusion::Occlusion(Context& ctx, const Config& config, unsigned samples, bool grid)
-    : empty(ctx, 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) {
-    constexpr std::array<unsigned, 4> zero{};
-    empty.write(zero.data(), sizeof(zero));
+Occlusion::Occlusion(Context& ctx, const Config& config, unsigned samples, bool grid,
+                     std::string_view airPrefix)
+    : empty(ctx, grid && !airPrefix.empty() ? 64 : 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) {
+    constexpr std::array<unsigned, 16> zero{};
+    empty.write(zero.data(), size_t(empty.size));
     const auto d = ctx.device;
     bindings = descriptorLayout(d, {{0, uniform, compute},
                                     {1, texture, compute},
@@ -32,14 +33,28 @@ Occlusion::Occlusion(Context& ctx, const Config& config, unsigned samples, bool 
                                     {6, storage, compute},
                                     {7, VK_DESCRIPTOR_TYPE_SAMPLER, compute}});
     layout = pipelineLayout(d, {bindings});
-    const auto program = [&](std::string pass) {
-        const auto name = "ambient-occlusion-" + pass + (samples == 4 ? "4.spv" : ".spv");
-        return computePipeline(d, layout, shader(d, config.shaderDirectory / name));
+    if (grid && !airPrefix.empty()) {
+        // The cloud map and the filter output are never needed by the same
+        // dispatch. Split them to stay within four storage buffers per stage.
+        rayBindings = descriptorLayout(d, {{0, uniform, compute},
+                                           {1, texture, compute},
+                                           {3, storage, compute},
+                                           {4, storage, compute},
+                                           {6, storage, compute},
+                                           {7, VK_DESCRIPTOR_TYPE_SAMPLER, compute},
+                                           {8, storage, compute}});
+        rayLayout = pipelineLayout(d, {rayBindings});
+    }
+    const auto program = [&](std::string pass, bool trace = false) {
+        const auto name = (trace ? std::string(airPrefix) : "") + "ambient-occlusion-" + pass +
+                          (samples == 4 ? "4.spv" : ".spv");
+        return computePipeline(d, trace && rayLayout ? rayLayout.value : layout.value,
+                               shader(d, config.shaderDirectory / name));
     };
     horizon = program("horizon");
     if (grid) {
-        traced = program("traced");
-        pointRays = program("point-rays");
+        traced = program("traced", true);
+        pointRays = program("point-rays", true);
         pointFilter = program("point-filter");
         pointSmooth = computePipeline(
             d, layout, shader(d, config.shaderDirectory / "ambient-occlusion-point-smooth.spv"));
@@ -54,7 +69,7 @@ void Occlusion::Camera::prepare(const Occlusion& programs, Context& ctx, const r
                                 detail::Constants& frame, const Effects& effects, bool cut, bool reverse,
                                 const Image& depth, const Image& motion, VkDescriptorSet scene,
                                 const Buffer* probes, bool lampMoved, LightPointState atPoints,
-                                unsigned firstByte, bool mirror) {
+                                unsigned firstByte, bool mirror, const Buffer* cloudShadow) {
     const auto d = ctx.device;
     // The full-size attachments may contain a reduced scene viewport.
     const auto width = unsigned(view.screen.x), height = unsigned(view.screen.y);
@@ -90,8 +105,18 @@ void Occlusion::Camera::prepare(const Occlusion& programs, Context& ctx, const r
         next.scratch = Buffer(ctx, count * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Buffer::Placement::local);
         for (auto& field : next.fields)
             field = Buffer(ctx, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Buffer::Placement::local);
-        next.pool =
-            descriptorPool(d, 2, {{uniform, 2}, {texture, 4}, {storage, 8}, {VK_DESCRIPTOR_TYPE_SAMPLER, 2}});
+        const unsigned groups = programs.rayBindings ? 3u : 2u;
+        next.pool = descriptorPool(d, groups,
+                                   {{uniform, groups},
+                                    {texture, 2 * groups},
+                                    {storage, 4 * groups},
+                                    {VK_DESCRIPTOR_TYPE_SAMPLER, groups}});
+        if (programs.rayBindings) {
+            next.rays = allocate(d, next.pool, programs.rayBindings);
+            bindBuffer(d, next.rays, 0, uniform, next.uniforms);
+            bindTexture(d, next.rays, 1, depth.view);
+            bindSampler(d, next.rays, 7, programs.nearest);
+        }
         for (unsigned i = 0; i < 2; ++i) {
             const auto set = next.sets[i] = allocate(d, next.pool, programs.bindings);
             bindBuffer(d, set, 0, uniform, next.uniforms);
@@ -126,6 +151,12 @@ void Occlusion::Camera::prepare(const Occlusion& programs, Context& ctx, const r
     // used by the camera, in words. The allocation may have grown this frame.
     bindBuffer(d, sets[step.write], 6, storage, probes ? *probes : programs.empty);
     if (settings.quality == OcclusionQuality::traced) {
+        if (rays) {
+            bindBuffer(d, rays, 3, storage, scratch);
+            bindBuffer(d, rays, 4, storage, fields[1 - step.write]);
+            bindBuffer(d, rays, 6, storage, probes ? *probes : programs.empty);
+            bindBuffer(d, rays, 8, storage, cloudShadow ? *cloudShadow : programs.empty);
+        }
         lens.control.y = lampMoved ? 5.f : 15.f;
         lens.control.z = float(step.frame);
         lens.depth.w = -frame.bounce.w;
@@ -139,16 +170,20 @@ void Occlusion::Camera::encode(const Occlusion& programs, VkCommandBuffer cmd, V
     if (!step.run)
         return;
     const auto x = (extent.width + 7) / 8, y = (extent.height + 7) / 8;
+    const bool cloud = rays && settings.quality == OcclusionQuality::traced;
+    const auto activeLayout = cloud ? programs.rayLayout.value : programs.layout.value;
+    const auto first = cloud ? rays : sets[step.write];
     if (raysAtPoints) {
         const auto blocks = detail::pointLayout(extent.width, extent.height);
-        for (const auto* pass : {&programs.pointRays, &programs.pointSmooth}) {
-            dispatch(cmd, programs.layout, *pass, sets[step.write], (blocks.across + 7) / 8,
-                     (blocks.down + 7) / 8, detail::pointLayers);
-            publish(cmd);
-        }
+        const auto columns = (blocks.across + 7) / 8, rows = (blocks.down + 7) / 8;
+        dispatch(cmd, activeLayout, programs.pointRays, first, columns, rows, detail::pointLayers);
+        publish(cmd);
+        dispatch(cmd, programs.layout, programs.pointSmooth, sets[step.write], columns, rows,
+                 detail::pointLayers);
+        publish(cmd);
     } else {
         const auto& pass = settings.quality == OcclusionQuality::traced ? programs.traced : programs.horizon;
-        dispatch(cmd, programs.layout, pass, sets[step.write], x, y);
+        dispatch(cmd, activeLayout, pass, first, x, y);
         publish(cmd);
     }
     dispatch(cmd, programs.layout, raysAtPoints ? programs.pointFilter : programs.filter, sets[step.write], x,

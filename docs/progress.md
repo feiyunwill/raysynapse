@@ -98,6 +98,16 @@ The 19 scattering controls passed on each backend in `scatter-r6d`. On the moved
 
 Ubuntu 22.04 on WSL with Mesa 22.2.5 llvmpipe and validation 1.4.313 passed all 64 semantic and recovery checks in `linux-checks-6` without validation messages. Against D3D12 the 12 terrain pairs differed by at most two and 16 thin pairs by one. Among 36 painted material pairs 7,382 of 3,538,944 pixels exceeded two, worst ten. This software path disables anisotropy to preserve cutout holes. Retest filtered materials on Linux hardware. Android, sustained timing and independent inspection remain open.
 
+### Vulkan fields, weather and open sky
+
+29 December 2026 · P3.5 · Experimental · Base `8d5466c6` · [Field and graph](../engine/device/vulkan/field-tests.cpp) · [Indirect light](../engine/device/vulkan/indirect-tests.cpp) · [Weather](../engine/device/vulkan/weather-tests.cpp) · [Sky](../engine/device/vulkan/open-sky-tests.cpp)
+
+In both build trees, build `engine-vulkan-field`, `engine-vulkan-graph`, `engine-vulkan-indirect`, `engine-vulkan-weather` and `engine-vulkan-open-sky`. Use the small command once per suffix with `--only` and a fresh destination. The RTX 4090 matched exactly on 20 field and custom resolve pairs plus ten graph pairs. This includes tag checks, resets and GPU output readback. The 36 panel light pairs matched within one step. See `field-r7a`, `graph-r7a` and `indirect-r7a` in `out/vk-proof`.
+
+The D3D12 weather controls caught an unsupported orthographic camera with reversed depth, then a moving roof checked before shelter had settled. Verify the retained picture for the first case, and wait through the specified observations for the second. In `weather-r7a` and `open-sky-r7a`, pipelines compiled before creation of the weather data omitted air on surfaces. Selecting the camera parts from the quality request restored the wet ground, snow and mist. All 32 pairs in `weather-r7b` matched within one channel step. Rain produced 9,012 drops on each backend.
+
+In `open-sky-r7b` a camera that always evaluated lightning turned clear surfaces white. The native shader now checks the live cloud table, including on the first frame after disabling the sky. In `sky-r7c` the 256 and 257 pixel views exposed a discarded window history. Keep the sky sequence when the window changes size. The shared cloud planner handles changed dimensions. The isolated `sky-r7d` retest passed all 30 visual controls and exact recovery. Compared to D3D12, 1,318 of 2,601,984 pixels exceeded 2/255, worst 10, across the held, turn, cut and high cloud frames at both sample counts. Preserve those inputs and check the first differing cloud samples. Run a fresh staged comparison after the next shader build. Combined storms, hardware Linux and Android, benchmark and independent motion review remain open.
+
 ## Check the support for a small skylight
 
 29 December 2026 · Rendering P4.1 · Base `8bf1b9c5` · [Previous test](#check-a-skylight-above-the-horizon) · [Repeat the aisle camera](../examples/sponza-gi/README.md#compare-hardware-and-software)

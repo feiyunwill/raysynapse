@@ -123,7 +123,9 @@ ReflectionPass::ReflectionPass(Context& ctx, const Config& config, const Quality
     const auto* fourClass = resolve ? "reflect-classify-4-history.spv" : "reflect-classify-4.spv";
     const auto* fourTrace = resolve ? "reflect-trace-4-history.spv" : "reflect-trace-4.spv";
     classify = load(tileLayout, four ? fourClass : "reflect-classify.spv");
-    trace = load(traceLayout, four ? fourTrace : "reflect-trace.spv");
+    const auto* traceName = four ? fourTrace : "reflect-trace.spv";
+    const auto wet = quality.weather ? std::string("weather-") + traceName : std::string(traceName);
+    trace = load(traceLayout, wet.c_str());
 }
 
 VkDeviceSize ReflectionPass::mirrorBytes(unsigned width, unsigned height) const noexcept {

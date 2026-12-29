@@ -96,7 +96,8 @@ struct VolumePass::State {
     VkSampleCountFlagBits samples;
     glm::vec3 distant{};
     uint32_t stride, stepStride, viewStride;
-    Buffer constants;
+    Buffer constants, clearSky;
+    const Buffer* shares{};
     Sampler clamp, repeat;
     Pass layerPass, scenePass, marchPass, joinPass;
     Kernel voxels, advect, diverge, pressure, project, fly, measure, settle, follow, illuminate;
@@ -130,11 +131,13 @@ struct VolumePass::State {
         stepStride = align(sizeof(detail::VolumeStep));
         viewStride = align(sizeof(detail::VolumeView));
         stride = viewStride + turns * stepStride;
-        constants = Buffer(ctx, VkDeviceSize(stride) * quality.volumes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+        constants = Buffer(ctx, VkDeviceSize(stride) * quality.volumes,
+                           VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
         clamp = sampler(d, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
         repeat = sampler(d, VK_SAMPLER_ADDRESS_MODE_REPEAT);
-        const auto module = [&](const std::string& name) {
-            return shader(d, config.shaderDirectory / ("volume-" + name + ".spv"));
+        const std::string airPrefix = quality.weather ? "weather-" : quality.openSky ? "sky-" : "";
+        const auto module = [&](const std::string& name, bool inAir = false) {
+            return shader(d, config.shaderDirectory / ((inAir ? airPrefix : "") + "volume-" + name + ".spv"));
         };
         const auto program = [&](Kernel& kernel, const char* name, std::initializer_list<Slot> slots) {
             kernel.make(d, slots);
@@ -167,12 +170,21 @@ struct VolumePass::State {
         std::vector<Slot> lit{{0, uniform, cs},  {3, texture, cs},  {5, storage, cs},
                               {13, uniform, cs}, {14, texture, cs}, {15, filter, cs},
                               {16, storage, cs}, {17, target, cs},  {18, target, cs}};
+        lit.reserve(lit.size() + 5);
+        if (!airPrefix.empty()) {
+            // The light pass reads the stand-alone cloud map, unlike the
+            // camera and ray march that read its copy inside the air table.
+            constexpr std::array<uint32_t, 16> clear{};
+            clearSky = Buffer(ctx, sizeof(clear), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            clearSky.write(clear.data(), sizeof(clear));
+            lit.push_back({19, storage, cs});
+        }
         if (pages) {
-            lit.reserve(lit.size() + 4);
             lit.insert(lit.end(), {{7, storage, cs}, {8, texture, cs}, {9, filter, cs}, {10, filter, cs}});
         }
         illuminate.make(d, lit);
-        illuminate.program = computePipeline(d, illuminate.layout, module(pages ? "light-pages" : "light"));
+        illuminate.program =
+            computePipeline(d, illuminate.layout, module(pages ? "light-pages" : "light", true));
 
         const auto layerTarget = [&](VkFormat format, bool withBend = false) {
             return colorPass(d, VK_FORMAT_UNDEFINED, sampled, format, withBend, VK_SAMPLE_COUNT_1_BIT, false,
@@ -194,7 +206,7 @@ struct VolumePass::State {
             kernel.program = graphics(d, {.pass = pass,
                                           .layout = kernel.layout,
                                           .vs = spark ? sparkVs.value : triangle.value,
-                                          .ps = module(name),
+                                          .ps = module(name, spark || accumulate),
                                           .mesh = false,
                                           .twoSided = true,
                                           .depth = false,
@@ -268,7 +280,7 @@ Region VolumePass::State::create(unsigned index, glm::uvec3 cells) const {
     s.flames = data(10 * 16);
     s.sparks = data(detail::volumeSparkBytes);
     s.pool = descriptorPool(
-        d, 19, {{dynamic, 10}, {uniform, 12}, {texture, 41}, {filter, 12}, {storage, 14}, {target, 12}});
+        d, 19, {{dynamic, 10}, {uniform, 12}, {texture, 41}, {filter, 12}, {storage, 15}, {target, 12}});
     const auto make = [&](const Kernel& kernel, bool stepping = false) {
         const auto set = allocate(d, s.pool, kernel.bindings);
         if (stepping)
@@ -430,8 +442,10 @@ uint64_t VolumePass::bytes() const noexcept {
 void VolumePass::prepare(const VolumeWork& work, const detail::Constants& constants,
                          const render::Perspective& camera, const Lighting& light, const Effects& effects,
                          VkExtent2D extent, const Image& color, const Image& depth, const Buffer& lights,
-                         const Buffer& air, bool fogged) try {
+                         const Buffer& air, bool fogged, const Buffer* cloudShadow,
+                         const Buffer* skyShares) try {
     auto& p = *state;
+    p.shares = skyShares;
     p.gas.jobs.clear();
     p.advancing = false;
     if (!work.plan || work.plan->empty())
@@ -463,6 +477,8 @@ void VolumePass::prepare(const VolumeWork& work, const detail::Constants& consta
         s.pending = s.now ^ (unsigned(job.steps.size()) % 2);
         bindBuffer(p.context.device, s.follow, 15, storage, lights);
         bindBuffer(p.context.device, s.illuminate, 5, storage, lights);
+        if (p.clearSky.buffer)
+            bindBuffer(p.context.device, s.illuminate, 19, storage, cloudShadow ? *cloudShadow : p.clearSky);
         if (job.visible)
             p.bind(s, job, depth, air);
         p.advancing |= !job.steps.empty() || s.fresh;
@@ -576,6 +592,26 @@ void VolumePass::step(VkCommandBuffer cmd) {
 
 void VolumePass::shine(VkCommandBuffer cmd) const {
     const auto& p = *state;
+    if (p.shares) {
+        // The simulation may already have read these uniforms. Insert the
+        // sky's current ambient estimate between simulation and lighting.
+        vkCmdPipelineBarrier(cmd, stage, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 0,
+                             nullptr);
+        for (const auto& job : p.gas.jobs) {
+            if (!job.visible)
+                continue;
+            const VkBufferCopy region{
+                64, VkDeviceSize(job.slot) * p.stride + offsetof(detail::VolumeView, ambient), 12};
+            vkCmdCopyBuffer(cmd, p.shares->buffer, p.constants.buffer, 1, &region);
+        }
+        VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        ready.dstAccessMask = VK_ACCESS_UNIFORM_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             stage | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                 VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+                             0, 1, &ready, 0, nullptr, 0, nullptr);
+    }
     for (const auto& job : p.gas.jobs) {
         if (!job.visible)
             continue;

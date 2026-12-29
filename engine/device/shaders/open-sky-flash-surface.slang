@@ -6,7 +6,8 @@
 
 // Whether a bolt shines. A browser asks for this part in such frames alone. Elsewhere nothing more is read without one.
 bool airFlashes() {
-#ifdef WEB
+// The native Vulkan pipeline is shared between storm and clear frames.
+#if defined(WEB) && !defined(ENGINE_EXPERIMENTAL_VULKAN)
     return holds(PART_FLASH);
 #else
     if((fogVolume[0].x&4u)==0u) return false;

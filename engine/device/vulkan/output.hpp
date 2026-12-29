@@ -16,7 +16,7 @@ class OutputPass {
     void forget(unsigned slot);
     [[nodiscard]] VkRenderPass hudPass() const;
     bool prepare(unsigned slot, const Effects&, detail::Constants&, const Image& color,
-                 const std::array<Image, 2>& history);
+                 const std::array<Image, 2>& history, bool drops = false);
     // Prepare the optional linear foreground target before recording. It
     // is composited after resolve and before the meter and lens effects.
     [[nodiscard]] VkFramebuffer foreground(unsigned slot, VkRenderPass);

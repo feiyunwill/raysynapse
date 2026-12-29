@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "graphics.hpp"
+#include "../transport.hpp"
+
+namespace engine::gpu::vk {
+// Either a custom display resolve or a field with its own resolve. The host
+// supplies the program's resources once, then only per-frame input data.
+class HostResolve {
+  public:
+    HostResolve(Context&, const Config&, const Quality&);
+    ~HostResolve();
+    // Called after the previous submission fence. False selects stock output.
+    bool prepare(const detail::Constants&, glm::vec3 ambient, const ResolveFrame&, const FieldFrame&,
+                 VkImageView color, VkImageView motion, VkImageView history);
+    void encode(VkCommandBuffer);
+    void draw(VkCommandBuffer) const;
+    void submitted();
+    bool poll(uint64_t tag, std::span<glm::vec4> destination);
+
+  private:
+    struct Simulation;
+    Context& context;
+    std::unique_ptr<Simulation> field;
+    std::vector<Image> textures;
+    std::vector<Sampler> samplers;
+    Buffer constants;
+    SetLayout bindings;
+    Layout layout;
+    Pool pool;
+    VkDescriptorSet set{};
+    Program program;
+};
+} // namespace engine::gpu::vk

@@ -6,6 +6,9 @@
 // Lengths are kilometres. Optical depths have no unit. See docs/open-sky.md.
 #ifndef OPEN_SKY_CLOUD_LIGHT
 #define OPEN_SKY_CLOUD_LIGHT
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#include "vulkan-half.slang"
+#endif
 #include "open-sky.slang"
 #include "open-sky-cloud-shape.slang"
 #if defined(SKYLIGHT) || defined(MARCH) || defined(WHOLE) || defined(SHAFTS)

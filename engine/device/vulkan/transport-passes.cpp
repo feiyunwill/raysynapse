@@ -2,6 +2,8 @@
 #include "transport-passes.hpp"
 #include "debug-draw.hpp"
 #include "fog-pass.hpp"
+#include "weather-pass.hpp"
+#include "open-sky.hpp"
 #include "hud.hpp"
 #include "occlusion.hpp"
 #include "light-points.hpp"
@@ -15,6 +17,7 @@
 #include "material.hpp"
 #include "lobes.hpp"
 #include "scatter.hpp"
+#include "field.hpp"
 #include "../fog.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
@@ -140,6 +143,8 @@ struct TransportPasses::State {
     std::unique_ptr<DebugPass> debug;
     std::unique_ptr<OutlinePass> outlines;
     std::unique_ptr<DiffusePass> diffuse;
+    std::unique_ptr<OpenSkyPass> openSky;
+    std::unique_ptr<WeatherPass> weather;
     std::unique_ptr<FogPass> fog;
     std::unique_ptr<VolumePass> volumes;
     std::unique_ptr<ReflectionPass> reflections;
@@ -173,7 +178,7 @@ struct TransportPasses::State {
                bool reserveMirror = false)
             : shape(desc),
               scene(state.context, {desc.width, desc.height}, state.scenePass, state.depthType, state.samples,
-                    state.occlusion || state.depthPass || state.volumes || state.copy),
+                    state.occlusion || state.depthPass || state.volumes || state.copy || state.openSky),
               locks(state.context, perField) {
             auto& ctx = state.context;
             const auto device = ctx.device;
@@ -287,14 +292,17 @@ struct TransportPasses::State {
         seeing = detail::seeingShaders(directory, quality);
         lobedHosts = detail::lobedShaders(directory, quality);
         const bool copies = quality.lobes || !seeing.empty();
-        const bool readDepth = quality.ambientOcclusion || quality.volumes || copies;
+        const bool readDepth = quality.ambientOcclusion || quality.volumes || copies || quality.openSky;
+        const auto airPrefix = quality.openSky ? (quality.weather ? "weather-" : "sky-") : "";
+        if (quality.openSky && split)
+            throw std::invalid_argument("Vulkan open sky requires independentBlend");
         if (copies && split)
             throw std::invalid_argument("Vulkan scene copies require independentBlend");
         if (copies && quality.atmosphere)
             throw std::invalid_argument(
                 "Vulkan scene copies require the photometric camera without an atmosphere atlas");
         scenePass = colorPass(d, depthType, sampled, hdr, true, samples, split, split && lit, readDepth);
-        if (quality.volumes || copies)
+        if (quality.volumes || copies || quality.openSky)
             resumeScene = colorPass(d, depthType, sampled, hdr, true, samples, split, split && lit, readDepth,
                                     false, {.resume = true});
         if (quality.occlusionCulling)
@@ -346,8 +354,8 @@ struct TransportPasses::State {
                     throw std::invalid_argument(
                         "Vulkan page shadows with ambient occlusion need five fragment storage buffers");
                 if (quality.ambientOcclusion)
-                    occlusion =
-                        std::make_unique<Occlusion>(ctx, config, quality.sceneSamples, quality.diffuseGrid);
+                    occlusion = std::make_unique<Occlusion>(ctx, config, quality.sceneSamples,
+                                                            quality.diffuseGrid, airPrefix);
                 sceneSlots.push_back({13, storage, fragment});
             }
             if (pages)
@@ -446,9 +454,17 @@ struct TransportPasses::State {
             scatter = std::make_unique<ScatterPass>(ctx, config, quality, depthType);
         programs(quality);
         if (quality.diffuseGrid)
-            diffuse = std::make_unique<DiffusePass>(ctx, config, constants);
+            diffuse = std::make_unique<DiffusePass>(ctx, config, constants, airPrefix);
         if (quality.volumes)
             volumes = std::make_unique<VolumePass>(ctx, config, quality, pages, constants, sun->a);
+        if (quality.openSky)
+            openSky = std::make_unique<OpenSkyPass>(ctx, config, quality, scenePass, sceneBindings);
+        if (quality.weather || quality.openSky) {
+            if (quality.weather && pages && ctx.properties.limits.maxPerStageDescriptorStorageBuffers < 5)
+                throw std::invalid_argument("Vulkan paged weather needs five compute storage buffers");
+            weather = std::make_unique<WeatherPass>(ctx, config, quality, geometry, scenePass, sceneLayout,
+                                                    constants, sun->a, pages);
+        }
         if (quality.fogTile)
             fog = std::make_unique<FogPass>(ctx, config, quality, scenePass, sceneLayout, constants, sun->a,
                                             pages);
@@ -464,7 +480,12 @@ struct TransportPasses::State {
         const auto d = context.device;
         const auto load = [&](std::string name) { return shader(d, directory / (name + ".spv")); };
         const std::string prefix = atmosphere.view ? "atmosphere-" : lit ? "physical-" : "";
-        const auto surface = (quality.bakedLight ? "baked-" : quality.diffuseGrid ? "grid-" : "") + prefix;
+        const std::string airPrefix = quality.weather ? "weather-" : quality.openSky ? "sky-" : "";
+        const auto surface = airPrefix +
+                             (quality.bakedLight    ? "baked-"
+                              : quality.diffuseGrid ? "grid-"
+                                                    : "") +
+                             prefix;
         const auto camera = std::string(occlusion ? "occlusion-" : "") +
                             (pages ? detail::pageProgram(quality) : "scene") + "-ps";
         const auto sunVS = load("light-vs"), sunPS = load(prefix + "light-ps");
@@ -472,7 +493,9 @@ struct TransportPasses::State {
                                    : quality.differentialMotion    ? "physical-motion-scene-vs"
                                    : quality.directionalRefinement ? "pages-scene-vs"
                                                                    : "scene-vs");
-        const auto cameraPS = load(surface + (quality.differentialMotion ? "motion-scene-ps" : camera));
+        // Host and lobed materials read supplied panels in their existing camera shaders.
+        const auto stock = surface + (quality.indirectSurfaces ? "indirect-" : "");
+        const auto cameraPS = load(stock + (quality.differentialMotion ? "motion-scene-ps" : camera));
         const auto pair = [&](Graphics g) {
             Sides sides;
             const bool sunView = g.pass == sunPass;
@@ -498,10 +521,12 @@ struct TransportPasses::State {
                          .samples = samples,
                          .compare = reversed ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL,
                          .bakedLight = quality.bakedLight};
+        if (quality.openSky || quality.weather)
+            program.cameraParts = detail::PART_ALL | detail::wholeAir(quality.openSky, quality.weather);
         solids = pair(program);
         if (scatter) {
-            const auto ps =
-                load(pages ? "lobes-packed-scatter-center-pages-ps" : "lobes-packed-scatter-scene-ps");
+            const auto ps = load(airPrefix + (pages ? "lobes-packed-scatter-center-pages-ps"
+                                                    : "lobes-packed-scatter-scene-ps"));
             auto skin = program;
             skin.pass = scatter->surfaces;
             skin.scatterSurface = true;
@@ -515,7 +540,8 @@ struct TransportPasses::State {
             support.prepare(d, directory, quality, program, resolveLayout, windowOverlay, reconstructs());
         if (points && quality.diffuseGrid) {
             auto front = program;
-            front.cameraParts = detail::PART_ALL & ~detail::PART_PROBES;
+            front.cameraParts = (program.cameraParts ? program.cameraParts : unsigned(detail::PART_ALL)) &
+                                ~detail::PART_PROBES;
             pointSolids = pair(front);
         }
         if (depthPass) {
@@ -585,7 +611,7 @@ struct TransportPasses::State {
                                .compare = VK_COMPARE_OP_EQUAL});
         }
         const auto vs = load("resolve-vs");
-        const auto ps = load(prefix + (reconstructs() ? "temporal-" : "") +
+        const auto ps = load((quality.openSky ? "open-sky-" : prefix) + (reconstructs() ? "temporal-" : "") +
                              (samples == VK_SAMPLE_COUNT_4_BIT ? "resolve4-ps" : "resolve-ps"));
         resolve = graphics(d, {.pass = outputPass,
                                .layout = resolveLayout,
@@ -713,6 +739,10 @@ void TransportPasses::resize(VkExtent2D extent) {
     p.context.resize(extent.width, extent.height);
     if (p.mapping && p.window)
         p.mapping->forget(0);
+    if (p.weather)
+        p.weather->forget(0);
+    // The window keeps its sky sequence across resizes. CloudWork resizes
+    // the per-view images and decides which histories can still contribute.
     p.window = std::move(next);
 }
 
@@ -744,6 +774,12 @@ void TransportPasses::setTargets(std::span<const RenderTarget> targets, const Ge
     if (p.mapping)
         for (unsigned i = 0; i < p.feeds.cameras.size(); ++i)
             p.mapping->forget(i + 1);
+    if (p.weather)
+        for (unsigned i = 0; i < p.feeds.cameras.size(); ++i)
+            p.weather->forget(i + 1);
+    if (p.openSky)
+        for (unsigned i = 0; i < p.feeds.cameras.size(); ++i)
+            p.openSky->release(i + 1);
     p.feeds = std::move(next);
 }
 
@@ -942,6 +978,14 @@ unsigned TransportPasses::volumeLayer() const noexcept {
     return state->volumes ? state->volumes->frame().layerScale : 1;
 }
 
+const OpenSkyPass* TransportPasses::sky() const noexcept {
+    return state->openSky.get();
+}
+
+uint64_t TransportPasses::weatherBytes() const noexcept {
+    return state->weather ? state->weather->memory() : 0;
+}
+
 uint64_t TransportPasses::volumeBytes() const noexcept {
     return state->volumes ? state->volumes->bytes() : 0;
 }
@@ -954,7 +998,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                              const DiffuseWork& bounce, const render::Perspective& eye, bool captureFront,
                              std::span<const unsigned> panes, hidden::Plan* plan,
                              const detail::Mirror& mirror, std::span<const unsigned> mirrorDraws,
-                             const VolumeWork& volumes) {
+                             const VolumeWork& volumes, HostResolve* extension, const FieldFrame& field,
+                             const detail::WeatherWork& weather) {
     auto& p = *state;
     auto& camera = view ? *p.feeds.cameras.at(view - 1) : *p.window;
     const auto extent = camera.color.extent;
@@ -969,6 +1014,31 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         frame.temporal.x = 0;
     if (p.atmosphere.view)
         detail::configureAtmosphere(frame, effects);
+    auto* opened = p.openSky && effects.openSky.enabled() ? p.openSky.get() : nullptr;
+    SkyMedia media{};
+    if (opened) {
+        const glm::uvec2 pixels{viewport.width, viewport.height};
+        opened->plan(view, effects.openSky, eye,
+                     {.size = pixels,
+                      .jitter = glm::vec2(frame.jitter) * glm::vec2(pixels),
+                      .gain = frame.reserved[1].x,
+                      .dim = effects.environmentScale,
+                      .ambient = light.ambient,
+                      .fog = effects.fog.ambientScale,
+                      .cut = effectCut,
+                      .depth = detail::cloudDepth(frame.vp, eye.eye, eye.forward),
+                      .held = detail::rainInAir(effects.openSky, effects.weather),
+                      .many = p.samples == VK_SAMPLE_COUNT_4_BIT},
+                     camera.scene.a, camera.scene.b, camera.scene.depth);
+        frame.reserved[0].w = effects.environmentScale / opened->scale();
+        media = {&opened->shares(), opened->shadow(), opened->carried(), opened->lightning(),
+                 opened->strike()};
+    }
+    if (p.openSky)
+        bindTexture(p.context.device, p.sceneSet, 6, opened ? opened->atlas() : p.environment.view);
+    const bool pictured =
+        opened && effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
+    const bool cloudy = pictured && opened->marched();
     if (p.pages)
         frame.reserved[2].x = 1; // Enable the page table lookups in shadow-pages.slang.
     if (p.alternate)
@@ -1051,7 +1121,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const VkDeviceSize required = std::max<VkDeviceSize>(contactBytes, pointBytes ? scratch + pointBytes : 0);
     const Buffer* lights = &p.local;
     if (p.diffuse)
-        lights = &p.diffuse->prepare(p.context, bounce, lightWords, required, p.sceneSet);
+        lights = &p.diffuse->prepare(p.context, bounce, lightWords, required, p.sceneSet, media.shadow,
+                                     media.shares, frame.reserved[0].w);
     else
         p.writeLights(lightWords, required);
     if (pointBytes)
@@ -1060,16 +1131,25 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         camera.field.prepare(*p.occlusion, p.context, packet.view, frame, effects, effectCut || !camera.valid,
                              p.reversed, camera.scene.depth, camera.scene.b, p.sceneSet,
                              bounce.rounds ? lights : nullptr, bounce.lampMoved, points, scratch,
-                             mirror.index != UINT32_MAX);
+                             mirror.index != UINT32_MAX, media.shadow);
     if (contactBytes)
         p.contacts->bind(camera.scene.depth, *lights);
-    const bool linear = p.mapping && p.mapping->prepare(view, effects, frame, camera.color, camera.history);
+    if (p.weather)
+        p.weather->prepare(view, weather, effects, light, frame, geometry, *lights, p.sceneSet,
+                           camera.history[camera.write], viewport, media);
+    const bool drops = p.weather && weather.drops.count;
+    const bool linear =
+        p.mapping && p.mapping->prepare(view, effects, frame, camera.color, camera.history, drops);
     const bool fogged = p.fog && camera.medium->prepare(*p.fog, p.context, eye, viewport, light, effects,
                                                         effectCut || !camera.valid, frame.reserved[1].x,
-                                                        *lights, p.sceneSet, p.air);
+                                                        *lights, p.sceneSet, p.air, p.weather.get());
     if (p.volumes)
         p.volumes->prepare(volumes, frame, eye, light, effects, viewport, camera.scene.a, camera.scene.depth,
-                           *lights, fogged ? p.fog->volume() : p.air, fogged);
+                           *lights,
+                           p.weather ? p.weather->volume()
+                           : fogged  ? p.fog->volume()
+                                     : p.air,
+                           fogged || (p.weather && p.weather->bits()), media.shadow, media.shares);
     const bool smoke = p.volumes && p.volumes->frame().any();
     const bool reflecting =
         camera.reflection &&
@@ -1092,8 +1172,9 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         p.outlines->prepare(p.context, outline, frame, geometry, camera.history[camera.write], largest);
     }
     const bool shapes = debug.active() || outline.active() || (foreground && !linear);
-    const VkFramebuffer mapped =
-        foreground && linear ? p.mapping->foreground(view, p.support.linearPass) : VK_NULL_HANDLE;
+    const VkFramebuffer mapped = drops                  ? p.mapping->foreground(view, p.weather->overlay())
+                                 : foreground && linear ? p.mapping->foreground(view, p.support.linearPass)
+                                                        : VK_NULL_HANDLE;
     const auto& overlayTarget = view ? p.feedOverlay : p.windowOverlay;
     if (shapes && !camera.overlayFrame)
         camera.overlayFrame =
@@ -1109,7 +1190,18 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     auto* test = plan && plan->active() ? p.visibility.get() : nullptr;
     if (test)
         test->prepare(*plan, view, frame.vp, viewport, p.reversed, camera.scene.depth);
+    const bool custom =
+        extension && extension->prepare(frame, light.ambient, effects.resolve, field, camera.scene.a.view,
+                                        camera.scene.b.view, camera.history[1 - camera.write].view);
     const auto cmd = p.timing.begin();
+    if (opened) {
+        p.timing.pass("Sky light");
+        opened->encode(cmd);
+    }
+    if (custom) {
+        p.timing.pass("Field and resolve inputs");
+        extension->encode(cmd);
+    }
     if (!camera.valid) {
         p.timing.pass("Clear history");
         clearSampled(cmd, camera.history[1 - camera.write], 0);
@@ -1180,10 +1272,16 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sunLayout, 0, 1, &p.lightSet, 0, nullptr);
     draw(packet.shadows[0], p.sunLayout, p.light, nullptr);
     vkCmdEndRenderPass(cmd);
+    if (p.weather) {
+        p.timing.pass("Weather");
+        p.weather->encode(cmd, geometry);
+    }
     if (fogged) {
         p.timing.pass("Fog");
         camera.medium->encode(*p.fog, cmd);
     }
+    if (opened && effects.measurement != Measurement::illuminance && effects.finish.debug != Finish::layers)
+        opened->farAir(cmd, p.weather->volume(), p.weather->table());
     if (smoke) {
         p.timing.pass("Light on smoke");
         p.volumes->shine(cmd);
@@ -1193,7 +1291,11 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     vkCmdBindVertexBuffers(cmd, 1, 1, &p.numbers.buffer, &first);
     if (geometry.baked.buffer)
         vkCmdBindVertexBuffers(cmd, 2, 1, &geometry.baked.buffer, &first);
-    const auto drawSky = [&] {
+    const auto drawSky = [&](bool mirrored = false) {
+        if (pictured) {
+            opened->draw(cmd, mirrored);
+            return;
+        }
         // Same projection test as parallelProjection() in transport.slang.
         const bool parallel = frame.vp[0].w == 0 && frame.vp[1].w == 0 && frame.vp[2].w == 0;
         if (p.sky && !parallel && effects.measurement != Measurement::illuminance &&
@@ -1224,7 +1326,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sceneLayout, 0, 1,
                                     &p.reflections->mirrorSet, 0, nullptr);
             capture(mirrorDraws);
-            drawSky();
+            drawSky(true);
             endCapture();
         }
         p.timing.pass("Reflection surfaces");
@@ -1325,8 +1427,14 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         vkCmdNextSubpass(cmd, VK_SUBPASS_CONTENTS_INLINE);
     if (fogged)
         p.fog->background(cmd, p.reversed);
-    if (blur || copy) {
+    else if (p.weather && p.weather->misty())
+        p.weather->background(cmd, p.reversed);
+    if (blur || copy || cloudy) {
         vkCmdEndRenderPass(cmd);
+        if (cloudy) {
+            p.timing.pass("Clouds");
+            opened->over(cmd, p.sceneSet);
+        }
         if (blur) {
             p.timing.pass("Subsurface scattering");
             camera.scatter->begin(*p.scatter, cmd);
@@ -1432,10 +1540,14 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         p.mapping->resolve(cmd, view, camera.write, camera.sets[camera.write]);
     else {
         beginPass(cmd, view ? p.feedPass : p.outputPass, camera.frames[camera.write], extent, {}, true, -1.f);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.resolve);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.resolveLayout, 0, 1,
-                                &camera.sets[camera.write], 0, nullptr);
-        vkCmdDraw(cmd, 3, 1, 0, 0);
+        if (custom)
+            extension->draw(cmd);
+        else {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.resolve);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.resolveLayout, 0, 1,
+                                    &camera.sets[camera.write], 0, nullptr);
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+        }
         if (p.split)
             vkCmdNextSubpass(cmd, VK_SUBPASS_CONTENTS_INLINE);
     }
@@ -1456,6 +1568,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             vkCmdEndRenderPass(cmd);
         }
     }
+    if (drops)
+        p.weather->drops(cmd, mapped);
     if (linear) {
         p.mapping->finish(cmd, view, camera.write);
         if (shapes)
@@ -1484,6 +1598,12 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     }
     vkCmdEndRenderPass(cmd);
     p.timing.submit(view ? VK_NULL_HANDLE : camera.color.image, extent);
+    if (opened)
+        opened->submitted();
+    if (p.weather)
+        p.weather->submitted();
+    if (custom)
+        extension->submitted();
     if (geometry.pictures)
         geometry.pictures->submitted();
     if (geometry.terrain)

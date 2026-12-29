@@ -234,6 +234,15 @@ Program graphics(VkDevice d, const Graphics& g) {
             colors[1].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
             colors[1].dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
         }
+    } else if (g.additive || g.cloud) {
+        // Stars and bolts add light. The cloud alpha is transmittance.
+        colors[0].blendEnable = VK_TRUE;
+        colors[0].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        colors[0].dstColorBlendFactor = g.additive ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA;
+        colors[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        colors[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        if (!g.cloudMotion)
+            colors[1].colorWriteMask = 0;
     } else if (g.volumeMarch) {
         // The first alpha is transmittance. Add the projected heat
         // displacement of every layer in the second attachment.

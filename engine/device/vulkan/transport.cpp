@@ -5,6 +5,8 @@
 #include "visibility.hpp"
 #include "thin.hpp"
 #include "lobes.hpp"
+#include "field.hpp"
+#include "open-sky.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
 #include "../../materials/environment.hpp"
@@ -25,16 +27,8 @@ namespace {
 void checkVulkan(const render::Scene& scene, const Quality& q) {
     if (q.tracing == Tracing::required)
         unavailable("required ray queries");
-    if (q.openSky)
-        unavailable("Quality::openSky");
-    if (q.weather)
-        unavailable("Quality::weather");
-    if (q.indirectSurfaces)
-        unavailable("indirect surfaces");
     if (q.upscale)
         unavailable("vendor upscaling");
-    if (q.resolve || q.field.enabled())
-        unavailable("custom resolve or fields");
 #ifndef ENGINE_MATERIAL_MAPS
     if (q.materialMaps)
         throw std::invalid_argument("Build with ENGINE_MATERIAL_MAPS to enable map replacement");
@@ -67,6 +61,7 @@ struct Pipeline::Impl {
     std::optional<render::atmosphere::Atlas> atmosphere;
     std::unique_ptr<vk::Geometry> geometry;
     std::unique_ptr<vk::Pages> pages;
+    std::unique_ptr<vk::HostResolve> extension;
     std::unique_ptr<vk::TransportPasses> passes;
     std::vector<uint8_t> modes;
     Hud hud;
@@ -111,6 +106,10 @@ struct Pipeline::Impl {
         if (quality.skinning || quality.computeBend)
             geometry->deformation =
                 std::make_unique<vk::Deform>(context, config, quality, scene, geometry->skin);
+        if (quality.resolve || quality.field.enabled()) {
+            extension = std::make_unique<vk::HostResolve>(context, config, quality);
+            quality.resolve = nullptr;
+        }
         modes = hudModes(geometry->textures);
         if (quality.shadowPages)
             pages = std::make_unique<vk::Pages>(context, config, quality, *geometry);
@@ -148,6 +147,7 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
     bloomPyramid = quality.bloomPyramid;
     focusReserved = quality.focusBlur;
     outlineSamples = quality.outlineSamples;
+    patchesReserved = quality.indirectSurfaces;
     screenReflections = quality.screenReflections;
     if (quality.diffuseGrid) {
         const auto scratch = std::max(detail::pointLayout(width, height).bytes(),
@@ -222,8 +222,9 @@ bool Pipeline::tracing() const {
 bool Pipeline::raysReady() const {
     return false;
 }
-bool Pipeline::cloudsArrive(unsigned) const {
-    return false;
+bool Pipeline::cloudsArrive(unsigned target) const {
+    const auto* sky = impl_->passes->sky();
+    return sky && sky->arrives(target == UINT32_MAX ? 0 : target + 1);
 }
 void Pipeline::finishVendorFrame() noexcept {}
 
@@ -370,8 +371,13 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     frame.temporal.x = std::min(frame.temporal.x, packet.memory);
     frame.scene.x = float(activeRaster.sceneSamples);
     frame.direction.w = float(packet.shadeOffset);
+    // Supplied rectangles follow the local light records, in words.
+    if (packet.patchOffset)
+        frame.bounce.w = -float(packet.patchOffset);
     if (photometric) {
-        detail::configurePhotometry(frame, effects, impl_->quality.environment != nullptr,
+        detail::configurePhotometry(frame, effects,
+                                    impl_->quality.environment != nullptr ||
+                                        (impl_->quality.openSky && effects.openSky.enabled()),
                                     packet.hasLocalLights(), packet.reconstructSpots, false);
         if (packet.plainSpots)
             frame.reserved[0].x = 2;
@@ -394,9 +400,17 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
                           vk::DiffuseWork{packet, impl_->quality.diffuseGrid ? diffuseEnd(diffuseMost)
                                                                              : render::lights::MAX_BYTES},
                           packet.camera, packet.captureFront(), packet.panes, &packet.hidden, packet.mirror,
-                          packet.mirrorDraws, vk::VolumeWork{packet.volumes, packet.lamps, &impl_->scene});
+                          packet.mirrorDraws, vk::VolumeWork{packet.volumes, packet.lamps, &impl_->scene},
+                          impl_->extension.get(), packet.field, packet.weather);
     if (packet.volumes && !packet.volumes->empty())
         volumeLayer = impl_->passes->volumeLayer();
+    const auto* sky = impl_->passes->sky();
+    const bool opened = activeSky.asked != render::SkyTier::off && sky;
+    activeSky.bytes = sky ? sky->memory() : 0;
+    activeSky.lightAge = sky ? float(sky->age()) : 0.f;
+    activeSky.cloudsComing = opened && sky->waits();
+    cloudsShown = opened && sky->cloudy() ? 60 : cloudsShown - (cloudsShown > 0);
+    activeWeather.bytes = impl_->passes->weatherBytes();
     volumeStorage = impl_->passes->volumeBytes();
     g.skin.committed();
     activeDiffuse = !packet.diffuseOffset ? DiffuseTechnique::off
@@ -499,8 +513,14 @@ bool Pipeline::resizePages(unsigned count, unsigned size, bool optional) {
         throw;
     }
 }
-bool Pipeline::pollField(uint64_t, std::span<glm::vec4>) {
-    unavailable("field readback");
+bool Pipeline::pollField(uint64_t tag, std::span<glm::vec4> destination) try {
+    impl_->require();
+    if (!impl_->extension)
+        throw std::invalid_argument("No field was reserved on the Vulkan pipeline");
+    return impl_->extension->poll(tag, destination);
+} catch (const DeviceLost& e) {
+    impl_->loss = e.report();
+    throw;
 }
 std::uint64_t Pipeline::layTerrain(unsigned material, unsigned slot, const detail::TerrainPack& pack) {
     impl_->require();

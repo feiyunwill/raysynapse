@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "fog-pass.hpp"
 #include "pages.hpp"
+#include "weather-pass.hpp"
 
 namespace engine::gpu::vk {
 namespace {
@@ -22,12 +23,19 @@ void publish(VkCommandBuffer cmd, VkPipelineStageFlags next = stage) {
 FogPass::FogPass(Context& ctx, const Config& config, const Quality& quality, VkRenderPass pass,
                  VkPipelineLayout scene, const Buffer& frame, const Image& normals, const Pages* pages)
     : tile(quality.fogTile), slices(quality.fogSlices), limit(ctx.properties.limits.maxStorageBufferRange),
-      constants(ctx, sizeof(detail::FogFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) {
+      constants(ctx, sizeof(detail::FogFrame),
+                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT) {
     if (quality.environment)
         distant = detail::environmentMean(*quality.environment);
     const auto d = ctx.device;
-    pool = descriptorPool(d, 3, {{uniform, 4}, {texture, 2}, {filter, 2}, {storage, 8}});
-    const auto load = [&](const char* name) { return shader(d, config.shaderDirectory / name); };
+    pool = descriptorPool(d, 3, {{uniform, 4}, {texture, 2}, {filter, 2}, {storage, 9}});
+    const auto load = [&](const char* name) {
+        const auto prefix = std::string_view(name) == "fog-sky-vs.spv" ? ""
+                            : quality.weather                          ? "weather-"
+                            : quality.openSky                          ? "sky-"
+                                                                       : "";
+        return shader(d, config.shaderDirectory / (std::string(prefix) + name));
+    };
     const auto make = [&](Kernel& kernel, const char* name, std::span<const Slot> slots) {
         kernel.bindings = descriptorLayout(d, slots);
         kernel.layout = pipelineLayout(d, {kernel.bindings});
@@ -35,13 +43,10 @@ FogPass::FogPass(Context& ctx, const Config& config, const Quality& quality, VkR
         kernel.set = allocate(d, pool, kernel.bindings);
         bindBuffer(d, kernel.set, 13, uniform, constants);
     };
-    std::vector<Slot> slots{{0, uniform, compute},
-                            {3, texture, compute},
-                            {5, storage, compute},
-                            {13, uniform, compute},
-                            {15, storage, compute}};
+    std::vector<Slot> slots{{0, uniform, compute},  {3, texture, compute},  {5, storage, compute},
+                            {13, uniform, compute}, {15, storage, compute}, {19, storage, compute}};
     if (pages) {
-        slots.reserve(9);
+        slots.reserve(10);
         slots.insert(
             slots.end(),
             {{7, storage, compute}, {8, texture, compute}, {9, filter, compute}, {10, filter, compute}});
@@ -83,12 +88,14 @@ void FogPass::validate(VkExtent2D extent) const {
 
 bool FogPass::Camera::prepare(FogPass& pass, Context& ctx, const render::Perspective& camera,
                               VkExtent2D extent, const Lighting& light, const Effects& effects, bool cut,
-                              float gain, const Buffer& lights, VkDescriptorSet scene, const Buffer& empty) {
+                              float gain, const Buffer& lights, VkDescriptorSet scene, const Buffer& empty,
+                              const WeatherPass* weather) {
     const auto d = ctx.device;
     const auto& fog = effects.fog;
-    if (!fog.enabled() || effects.measurement == Measurement::illuminance ||
-        effects.finish.debug == Finish::layers) {
-        bindBuffer(d, scene, 12, storage, empty);
+    shares = weather ? weather->shares() : nullptr;
+    if ((!fog.enabled() && !(weather && weather->misty())) ||
+        effects.measurement == Measurement::illuminance || effects.finish.debug == Finish::layers) {
+        bindBuffer(d, scene, 12, storage, weather ? weather->volume() : empty);
         pending.valid = false;
         return false;
     }
@@ -103,7 +110,7 @@ bool FogPass::Camera::prepare(FogPass& pass, Context& ctx, const render::Perspec
     if (pass.raw.size < bytes)
         pass.raw = reserve(bytes);
     const auto volumeBytes = detail::airTable(bytes, {}).bytes;
-    if (pass.integrated.size < volumeBytes)
+    if (!weather && pass.integrated.size < volumeBytes)
         pass.integrated = reserve(volumeBytes);
     if (grid != shape) {
         scatter = {};
@@ -117,10 +124,12 @@ bool FogPass::Camera::prepare(FogPass& pass, Context& ctx, const render::Perspec
     const bool history = !reset && stored;
     pending = {true, size, basis, fog, gain};
     pendingFrames = reset ? 0 : frames;
-    const auto values =
+    auto values =
         detail::fogFrame(fog, shape, pass.tile, size, camera, history ? &memory.basis : nullptr,
                          light.ambient + pass.distant * effects.environmentScale,
-                         history ? gain / memory.gain : 1.f, pendingFrames);
+                         history ? gain / memory.gain : 1.f, pendingFrames, weather ? weather->bits() : 0);
+    if (weather)
+        values.weather = weather->medium();
     pass.constants.write(&values, sizeof(values));
     bindBuffer(d, pass.inject.set, 5, storage, lights);
     bindBuffer(d, pass.inject.set, 15, storage, pass.raw);
@@ -130,8 +139,11 @@ bool FogPass::Camera::prepare(FogPass& pass, Context& ctx, const render::Perspec
         bindBuffer(d, pass.temporal.set, 17, storage, scatter[write]);
     }
     bindBuffer(d, pass.integrate.set, 18, storage, scatter[0].buffer ? scatter[write] : pass.raw);
-    bindBuffer(d, pass.integrate.set, 19, storage, pass.integrated);
-    bindBuffer(d, scene, 12, storage, pass.integrated);
+    const auto& volume = weather ? weather->volume() : pass.integrated;
+    // The weather injection variant also reads the air header at 19.
+    bindBuffer(d, pass.inject.set, 19, storage, volume);
+    bindBuffer(d, pass.integrate.set, 19, storage, volume);
+    bindBuffer(d, scene, 12, storage, volume);
     return true;
 }
 
@@ -139,6 +151,9 @@ void FogPass::Camera::encode(const FogPass& pass, VkCommandBuffer cmd) const {
     const auto run = [&](const Kernel& kernel, unsigned slices) {
         dispatch(cmd, kernel.layout, kernel.program, kernel.set, (grid.x + 7) / 8, (grid.y + 7) / 8, slices);
     };
+    if (shares)
+        AirVolume::ambient(cmd, *shares, pass.constants,
+                           {AirVolume::fog, offsetof(detail::FogFrame, ambient), 12}, stage);
     run(pass.inject, grid.z);
     publish(cmd);
     if (scatter[0].buffer) {

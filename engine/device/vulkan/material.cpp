@@ -21,6 +21,10 @@ void MaterialPass::build(VkDevice d, Graphics g, const Quality& quality,
     };
     buildSides(stock, g);
     const bool caster = fragment == "page-ps" || fragment == "light-ps";
+    const std::string air = caster || g.depthOnly ? ""
+                            : quality.weather     ? "weather-"
+                            : quality.openSky     ? "sky-"
+                                                  : "";
     if (quality.lobes && !g.depthOnly && !caster && mapsLayout) {
         lobeLayout = mapsLayout;
         lobes.resize(1 + quality.shaders.size());
@@ -35,7 +39,8 @@ void MaterialPass::build(VkDevice d, Graphics g, const Quality& quality,
         base.layout = lobeLayout;
         const std::string pass = quality.shadowPages ? "center-pages-ps" : "scene-ps";
         const auto pixel = [&](bool packed) {
-            return shader(d, directory / (prefix + (packed ? "lobes-packed-" : "lobes-") + pass + ".spv"));
+            return shader(d,
+                          directory / (air + prefix + (packed ? "lobes-packed-" : "lobes-") + pass + ".spv"));
         };
         auto& choices = lobes.at(slot);
         const auto separate = pixel(false);
@@ -68,7 +73,7 @@ void MaterialPass::build(VkDevice d, Graphics g, const Quality& quality,
         auto pixel = fragment;
         if (name == terrainLayersShader && pixel.starts_with("occlusion-"))
             pixel.erase(0, 10);
-        const auto ps = shader(d, directory / ("material-" + name + "-" + pixel + ".spv"));
+        const auto ps = shader(d, directory / (air + "material-" + name + "-" + pixel + ".spv"));
         host.ps = ps;
         buildSides(hosts.emplace_back(), host);
     }

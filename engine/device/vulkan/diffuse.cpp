@@ -19,24 +19,33 @@ void barrier(VkCommandBuffer cmd, VkPipelineStageFlags src, VkAccessFlags writes
 }
 } // namespace
 
-DiffusePass::DiffusePass(Context& ctx, const Config& config, const Buffer& constants) {
+DiffusePass::DiffusePass(Context& ctx, const Config& config, const Buffer& constants,
+                         std::string_view airPrefix) {
     const auto d = ctx.device;
-    bindings = descriptorLayout(d, {{0, uniform, compute}, {1, storage, compute}});
+    const Slot slots[]{{0, uniform, compute}, {1, storage, compute}, {2, storage, compute}};
+    bindings = descriptorLayout(d, std::span(slots).first(airPrefix.empty() ? 2 : 3));
+    if (!airPrefix.empty()) {
+        constexpr std::array<uint32_t, 16> empty{};
+        clearSky = Buffer(ctx, sizeof(empty), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        clearSky.write(empty.data(), sizeof(empty));
+    }
     layout = pipelineLayout(d, {bindings});
     constexpr std::array names{"diffuse-seed", "diffuse-step",  "diffuse-return",  "diffuse-filter",
                                "diffuse-wide", "diffuse-field", "diffuse-snapshot"};
     static_assert(names.size() == count);
     for (unsigned i = 0; i < count; ++i) {
-        const auto path = config.shaderDirectory / (std::string(names[i]) + ".spv");
+        const auto prefix = i == seed || i == wide || i == field ? airPrefix : std::string_view{};
+        const auto path = config.shaderDirectory / (std::string(prefix) + names[i] + ".spv");
         kernels[i] = computePipeline(d, layout, shader(d, path));
     }
-    pool = descriptorPool(d, 1, {{uniform, 1}, {storage, 1}});
+    pool = descriptorPool(d, 1, {{uniform, 1}, {storage, 2}});
     set = allocate(d, pool, bindings);
     bindBuffer(d, set, 0, uniform, constants);
 }
 
 const Buffer& DiffusePass::prepare(Context& ctx, const DiffuseWork& work, std::span<const uint32_t> words,
-                                   VkDeviceSize required, VkDescriptorSet scene) {
+                                   VkDeviceSize required, VkDescriptorSet scene, const Buffer* cloudShadow,
+                                   const Buffer* skyShares, float skyScale) {
     constexpr std::array<uint32_t, 4> none{};
     if (words.empty())
         words = none;
@@ -78,11 +87,30 @@ const Buffer& DiffusePass::prepare(Context& ctx, const DiffuseWork& work, std::s
         copies[regions++] = {cursor, destination, length};
         cursor += length;
     };
+    shares = nullptr;
     stage(prefix, 0, required);
     if (work.offset) {
         stage(words.subspan(work.offset), work.grid, work.scratch);
         stage(work.triangles, work.destination, work.grid);
+        // The CPU words stay contiguous in staging, even though the GPU
+        // header follows the persistent probe trees. Keep the CPU copy dry.
+        if (cloudShadow && clearSky.buffer) {
+            if (work.flagsWord >= words.size())
+                throw std::invalid_argument("Invalid Vulkan probe cloud offset");
+            const uint32_t flags = words[work.flagsWord] | work.cloudMask;
+            upload.write(&flags, sizeof(flags), sizeof(flags) * work.flagsWord);
+        }
+        if (skyShares && work.distantWord) {
+            if (work.distantWord < work.offset || work.distantWord + 16ull > words.size() ||
+                work.scaleWord >= words.size() || skyShares->size < 64)
+                throw std::invalid_argument("Invalid Vulkan probe sky offset");
+            upload.write(&skyScale, sizeof(skyScale), sizeof(skyScale) * work.scaleWord);
+            shares = skyShares;
+            distant = work.grid + 4ull * (work.distantWord - work.offset);
+        }
     }
+    if (clearSky.buffer)
+        bindBuffer(ctx.device, set, 2, storage, cloudShadow ? *cloudShadow : clearSky);
     bindBuffer(ctx.device, set, 1, storage, *next);
     bindBuffer(ctx.device, scene, 5, storage, *next);
     return *next;
@@ -104,6 +132,11 @@ void DiffusePass::uploadLights(VkCommandBuffer cmd) const {
         barrier(cmd, transfer, VK_ACCESS_TRANSFER_WRITE_BIT, transfer, VK_ACCESS_TRANSFER_WRITE_BIT);
     }
     vkCmdCopyBuffer(cmd, upload.buffer, next->buffer, regions, copies.data());
+    if (shares) {
+        barrier(cmd, transfer, VK_ACCESS_TRANSFER_WRITE_BIT, transfer, VK_ACCESS_TRANSFER_WRITE_BIT);
+        const VkBufferCopy ambient{0, distant, 64};
+        vkCmdCopyBuffer(cmd, shares->buffer, next->buffer, 1, &ambient);
+    }
     barrier(cmd, transfer, VK_ACCESS_TRANSFER_WRITE_BIT, shaders, shaderAccess);
 }
 

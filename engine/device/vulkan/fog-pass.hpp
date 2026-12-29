@@ -7,6 +7,7 @@
 
 namespace engine::gpu::vk {
 class Pages;
+class WeatherPass;
 // The scene samples the integrated volume at binding 12. The current view's
 // samples and that volume can be shared because submissions are serialized.
 class FogPass {
@@ -20,13 +21,14 @@ class FogPass {
       public:
         bool prepare(FogPass&, Context&, const render::Perspective&, VkExtent2D, const Lighting&,
                      const Effects&, bool cut, float gain, const Buffer& lights, VkDescriptorSet scene,
-                     const Buffer& empty);
+                     const Buffer& empty, const WeatherPass* weather = nullptr);
         void encode(const FogPass&, VkCommandBuffer) const;
         void submitted() noexcept;
 
       private:
         std::array<Buffer, 2> scatter;
         detail::FogMemory memory, pending;
+        const Buffer* shares{};
         glm::uvec3 grid{};
         uint64_t frames = 0, pendingFrames = 0;
         unsigned write = 0;

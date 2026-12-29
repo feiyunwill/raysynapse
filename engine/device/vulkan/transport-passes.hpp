@@ -9,6 +9,8 @@
 
 namespace engine::gpu::vk {
 class Pages;
+class HostResolve;
+class OpenSkyPass;
 struct ThinGeometry;
 class Visibility;
 // One light map for the current submission. Each camera keeps a separate
@@ -37,6 +39,8 @@ class TransportPasses {
     [[nodiscard]] uint64_t pointBytes() const;
     [[nodiscard]] ScatterMode scatterMode() const noexcept;
     [[nodiscard]] unsigned volumeLayer() const noexcept;
+    [[nodiscard]] const OpenSkyPass* sky() const noexcept;
+    [[nodiscard]] uint64_t weatherBytes() const noexcept;
     [[nodiscard]] uint64_t volumeBytes() const noexcept;
     [[nodiscard]] bool contactShadows() const;
     [[nodiscard]] unsigned contactLamps() const;
@@ -50,7 +54,8 @@ class TransportPasses {
                 const render::Perspective& eye = {}, bool captureFront = false,
                 std::span<const unsigned> panes = {}, hidden::Plan* plan = nullptr,
                 const detail::Mirror& mirror = {}, std::span<const unsigned> mirrorDraws = {},
-                const VolumeWork& volumes = {});
+                const VolumeWork& volumes = {}, HostResolve* extension = nullptr,
+                const FieldFrame& field = {}, const detail::WeatherWork& weather = {});
     void present(const Hud&, glm::vec4 clear, const Geometry&);
     [[nodiscard]] const Image& display() const;
 
