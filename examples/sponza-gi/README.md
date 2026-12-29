@@ -83,6 +83,17 @@ Compare `off.png` and `probes.png` at the same exposure. Look for bounced light 
 
 In the same `arcade/probes.png`, look at the stone arch immediately right of the hanging fabric, near pixel (560, 150) from the top left. The wall should stay in shade even where the nearby floor sees sunlight. Also inspect the folds at (269, 648). A bright patch on the fabric can reveal light coming from beyond the curtain. Keep the camera, frame count and filtering fixed for the [comparison](../../docs/progress.md#keep-reflections-behind-folds).
 
+### Look across the folds
+
+Inspect the red fabric in the upper left of `arcade/probes.png`. Compare its dark recesses with the folds on the other side of the aisle. Those reflect sunlight from the floor. Keep the same settings for each off and on pair.
+
+```powershell
+& $player "$d/sponza.pack" "$d/opposite" --eye 6.85 1.6 -4.1 --target -0.6 2.05 0.4 --sun -0.12 1 0.20 --ambient 2.1 --energy 29 --width 1280 --height 720 --fov 58.512001 --warmup 96 --texture-mips --filter-normals --contact
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/opposite"
+```
+
+Open `opposite/probes.png` and `opposite/contact.png`. Inspect the creases in the center and the stone above them. Check for [lost detail, light leaks and dark seams](../../docs/progress.md#light-both-sides-of-a-sheet). Use a fresh directory for each run.
+
 ## Replay a light change
 
 From the same directory as the still test, run

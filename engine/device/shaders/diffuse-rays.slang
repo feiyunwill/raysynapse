@@ -154,12 +154,12 @@ bool fieldInstance(uint base,uint id,float3 p,float3 d,inout float distance,inou
     if(tri!=0u) {
         hit=id;
         normal=normalize(b.world(cross(gridRGB(tri+3u),gridRGB(tri+6u))));
-        back=dot(normal,d)>0.;
+        back=fieldBack(GRID[at+26u],d,normal);
     }
     return true;
 }
-// The closest surface with its outward normal. Back is set when the ray meets a surface from
-// behind, or starts inside a closed box.
+// A back hit starts inside a box or meets a one-sided triangle from behind.
+// On a two-sided triangle the normal faces the ray origin.
 uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 normal,out bool back) {
     normal=-d;
     back=false;
@@ -202,11 +202,11 @@ uint fieldTrace(uint base,float3 p,float3 d,inout float distance,out float3 norm
                 float3 v=fieldVertices[4u*index.z].xyz-a;
                 // Match diffuseCorners on mirrored draws, then apply the inverse transpose.
                 float3 face=gridBound(at+28u).world(cross(u,v));
-                if(GRID[at+26u]!=0u) face=-face;
+                if((GRID[at+26u]&1u)!=0u) face=-face;
                 float area=dot(face,face);
                 if(area>0. && isfinite(area)) {
                     normal=face*rsqrt(area);
-                    back=dot(normal,d)>0.;
+                    back=fieldBack(GRID[at+26u],d,normal);
                     distance=limit;
                     return winner;
                 }

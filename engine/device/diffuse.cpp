@@ -449,6 +449,10 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
                 simple = false;
         }
         store(at, {center, kind});
+        // Probe triangles use the chart slot for winding (bit 0) and sidedness
+        // (bit 1). Include sidedness in the field hash for either traversal.
+        if (effects.diffuseLight == DiffuseLight::probes)
+            words[at + 26] = unsigned(meshSources[id].mirrored) | (scene.materials[draw.material].doubleSided ? 2u : 0u);
         store(at + 16, {detail::diffuseReflectance(scene, scene.materials[draw.material], vec3(instance.base),
                                                   instance.surface.y, instance.detail.w > 0, diffuseTextureMips), 0});
         const bool dark = !chosen(id).bounces || packet.diffuseSet.dark(id) || (!open.empty() && chosen(id).glow > 0 && !detail::DiffuseSet::walled(open, chosen(id)));
@@ -708,7 +712,6 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
                 const auto at = start + header + stride * id;
                 words[at + 24] = draw.firstIndex;
                 words[at + 25] = draw.indexCount / 3;
-                words[at + 26] = unsigned(meshSources[id].mirrored);
                 words[at + 27] = unsigned(scene.vertices.size());
                 masks[source] = 1;
             }

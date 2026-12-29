@@ -3,6 +3,15 @@
 // tools/light-shape runs this file on the CPU against the exact answer.
 #pragma once
 static const float3 fieldGrey=float3(.2126,.7152,.0722);
+// Triangle winding already accounts for mirroring (bit 0). A two-sided
+// sheet blocks the ray from either side without enclosing the probe.
+bool fieldBack(uint flags,float3 d,inout float3 normal) {
+    if(dot(normal,d)>0.) {
+        if((flags&2u)==0u) return true;
+        normal=-normal;
+    }
+    return false;
+}
 // Test the segment from a receiver towards a narrow opening, in units of the probe spacing.
 // Reach half a cell diagonal. Count a hit plane only if the two ends lie on opposite sides
 // and the receiver sees its front. Soften both tests for the 8-bit octahedral normal and
@@ -32,6 +41,38 @@ float fieldNearHit(float depth,float reach,float height,bool moving) {
 float fieldThrough(float nearby,float agreement) {
     // At an edge require more than three quarters of the bilinear footprint.
     return 1.-smoothstep(.75,1.,nearby)*smoothstep(0.,1.,agreement);
+}
+// Reuse the same support interval for the second look and for coarse refill.
+float fieldRefill(float weight) {
+    return 1.-smoothstep(.04,.16,weight);
+}
+// What a place gets that no probe sees, as in a gap narrower than their spacing: a share of the light
+// around it. In a slot of 0.5 m between tall blocks a wall gets 4 to 12% of the light outside from 1 m in.
+static const float fieldUnseen=.1;
+// Fade uncertain light once, even when several levels see the same wall.
+// The last level has no coarser donor to screen. Keep its ordinary fallback.
+float fieldRemaining(float through,float weights,float blocked,float fade,bool more) {
+    float mask=more?fade*fieldRefill(weights)*smoothstep(.002,.03,blocked)*blocked/max(weights+blocked,1.e-9):0.;
+    return min(through,lerp(1.,fieldUnseen,mask));
+}
+// Keep the distance and the vote together. A far hit at the edge of a
+// footprint must not dilute the depth of the blockers.
+float2 fieldBlocker(float w,float depth,float reach,float crossing) {
+    float radius=.01+.2*depth;
+    float vote=w*smoothstep(radius,2.*radius,crossing)*(1.-smoothstep(.25*reach,.5*reach+.00001,depth));
+    return float2(vote,vote*depth);
+}
+// Require most of the footprint to cross an obstruction. The closer the
+// sampled depths are to the receiver, the less certain the obstruction.
+float fieldCrossing(float blocked,float depth,float reach) {
+    return 1.-smoothstep(.75,1.,blocked)*saturate(1.-depth/max(blocked*reach,.0001));
+}
+// Approximate Chiang et al., Taming the Shadow Terminator, eqs. 1 and 2,
+// with integrated reflected light instead of a single incident direction.
+// A normal map cannot turn a light behind the face into a bright highlight.
+float3 fieldHorizon(float3 face,float3 mapped,float cosine) {
+    float3 g=saturate(face/max(1.e-8,mapped*cosine));
+    return mapped*(g*(1.+g-g*g));
 }
 // Fit one inverse range to the directional part of reflected light. Both
 // slopes use the same solid angles. Only the second weights each return by

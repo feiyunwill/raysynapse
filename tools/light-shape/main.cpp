@@ -13,7 +13,8 @@ int main() {
         const char* name;
         float limit;
     } cases[lights] = {{"even light", .003f}, {"half a sky", .02f}, {"a tilted opening", .05f}, {"ground under a sky", .02f}, {"two openings", .25f}};
-    std::vector<Vector<float, 4>> results(2 * lights * normals + 12);
+    constexpr unsigned faces = 2 * lights * normals + 12;
+    std::vector<Vector<float, 4>> results(faces + 23);
     GlobalParams_0 buffers{{results.data(), results.size()}};
     ComputeVaryingInput groups{{0, 0, 0}, {lights, normals, 1}};
     shapeSample(&groups, nullptr, &buffers);
@@ -65,6 +66,29 @@ int main() {
     failures += !(limits.x == 1 && limits.y == 1 && limits.z == .5f && limits.w == 1);
     const auto &lift = results[2 * lights * normals + 11];
     failures += !(lift.x == 1 && lift.y == 1 && lift.z == .5f && lift.w == 0);
+    for (unsigned flags = 0; flags < 4; ++flags) {
+        for (unsigned ray = 0; ray < 4; ++ray) {
+            const auto &face = results[faces + 4 * flags + ray];
+            const bool rear = ray == 1 || ray == 3, sheet = flags == 2 || flags == 3;
+            const float sign = rear && sheet ? -1.f : 1.f;
+            if (face.x != -.6f * sign || face.y != .8f * sign || face.z != 0 || face.w != float(rear && !sheet)) {
+                std::printf("light-shape: flags %u ray %u gave normal (%g, %g, %g), back %g\n",
+                            flags, ray, face.x, face.y, face.z, face.w);
+                ++failures;
+            }
+        }
+    }
+    const auto &crossing = results[faces + 16], &fill = results[faces + 17];
+    failures += !(crossing.x == 1 && crossing.y == .25f && crossing.z == 1 && crossing.w == 1);
+    failures += !(fill.x == 1 && fill.y == 1 && fill.z == 0 && fill.w == 0);
+    const auto &horizon = results[faces + 18], &plain = results[faces + 19];
+    failures += !(horizon.x == 0 && horizon.y == .625f && horizon.z == 1 && horizon.w == 1);
+    failures += !(plain.x == 1 && plain.y == .5f && plain.z == 0 && plain.w == 0);
+    const auto &wall = results[faces + 20];
+    failures += !(wall.x == wall.y && wall.x > .1f && wall.x < .11f && wall.z == 0 && wall.w == 0);
+    const auto &levels = results[faces + 21], &border = results[faces + 22];
+    failures += !(std::abs(levels.x - .1f) < 1.e-6f && levels.y == levels.x && levels.z == 1 && levels.w == 1);
+    failures += !(border.x == 1 && border.y == 1 && std::abs(border.z - .55f) < 1.e-6f && border.w > border.z && border.w < 1);
     if (!failures) std::puts("light-shape: passed");
     return failures != 0;
 }

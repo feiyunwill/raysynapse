@@ -75,6 +75,32 @@ void shapeSample(uint3 id:SV_DispatchThreadID) {
                             fieldRangeGain(3.*across,up,1.,1.,1.),fieldRangeGain(across,0.,0.,0.,0.));
         // A lift can turn away from the receiver close to a probe.
         results[651]=float4(fieldThrough(1.,-1.),fieldThrough(1.,0.),fieldThrough(1.,.5),fieldThrough(1.,1.001));
+        // A partial footprint, a nearby blocker, the receiver and a coincident probe.
+        results[668]=float4(fieldCrossing(.75,.25,1.),fieldCrossing(1.,.25,1.),
+                            fieldCrossing(1.,1.,1.),fieldCrossing(1.,1.,0.));
+        results[669]=float4(fieldRefill(0.),fieldRefill(.04),fieldRefill(.16),fieldRefill(1.));
+        // No visible light, half coverage, full coverage and a projected ratio of one.
+        results[670]=float4(fieldHorizon(float3(0.,.5,1.),1.,1.),fieldHorizon(.5,1.,.5).x);
+        float3 plain=float3(1.,.5,0.);
+        results[671]=float4(fieldHorizon(plain,plain,1.),fieldHorizon(0.,0.,0.).x);
+        float2 wall=fieldBlocker(.99,.1,1.,.9);
+        float2 farHit=wall+fieldBlocker(.01,100.,1.,.9);
+        results[672]=float4(fieldCrossing(wall.x,wall.y,1.),fieldCrossing(farHit.x,farHit.y,1.),
+                            fieldBlocker(1.,.1,1.,0.));
+        float weak=fieldRemaining(1.,0.,1.,1.,true);
+        results[673]=float4(weak,fieldRemaining(weak,0.,1.,1.,true),
+                            fieldRemaining(1.,0.,1.,1.,false),fieldRemaining(1.,.16,1.,1.,true));
+        results[674]=float4(fieldRemaining(1.,0.,0.,1.,true),fieldRemaining(1.,0.,1.,0.,true),
+                            fieldRemaining(1.,0.,1.,.5,true),fieldRemaining(1.,.02,.02,1.,true));
+    }
+    // The same world normal after either winding. Test the front, back,
+    // a tangent and a ray just across the tangent for all four flag pairs.
+    if(id.x<4u && id.y<4u) {
+        float3 face=float3(-.6,.8,0.);
+        float3 d=float3(0.,id.y==0u?-1.:1.,0.);
+        if(id.y>=2u) d=float3(0.,id.y==2u?0.:1.e-7,1.);
+        bool back=fieldBack(id.x,d,face);
+        results[652u+4u*id.x+id.y]=float4(face,back?1.:0.);
     }
     uint at=2u*(64u*id.x+id.y);
     results[at]=float4(got.rgb,narrow);
