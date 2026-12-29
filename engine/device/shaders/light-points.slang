@@ -108,7 +108,9 @@ float4 localRecord(uint at) { return asfloat(uint4(pointData[at],pointData[at+1u
 #include "diffuse-grid.slang"
 // Use the camera traversal rules. A rest pose is not an occluder here.
 #define FIELD_ONLY 1
+#define POINT_SKY 1
 #include "diffuse-rays.slang"
+#undef POINT_SKY
 #undef FIELD_ONLY
 // A point influences pixels up to four pixels away. Under jitter a
 // silhouette can cross an isolated sample at the edge of that footprint.
@@ -179,7 +181,10 @@ float pointSkyTransmission(uint base,Place place,float3 axis,float mean,float na
         }
     }
     // A close-enough hit suffices for the aperture. Keep nearest hits for the rim.
-    uint id=firstSurface(base,miss,p+.006*n,d,distance,false,192u,aperture>=.001?fieldSkyReach*reach:-1.);
+    float3 unused;
+    bool ignored;
+    uint id=pointTrace(base,miss,p+.006*n,d,distance,aperture>=.001?256u:192u,
+                       false,false,unused,ignored,aperture>=.001?reach:0.);
     // The closest hit found so far is an upper bound on the true distance.
     // A missed closer hit can only attenuate more. An unconfirmed query
     // keeps the original distance and contributes zero new shadow.

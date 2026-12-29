@@ -44,7 +44,9 @@ The output directory must be new. report.json records the actual technique per v
   --warmup N         Draw 0..400 frames per mode before capture (32)
   --route            Also capture a fixed 30 Hz walk, sun switch, cut and turn (up to 1920x1080 pixels)
   --contact          Also capture probes plus traced ambient occlusion in contact.png
-  --taa              Use native temporal anti-aliasing for every mode
+  --taa              Use temporal anti-aliasing for every mode (native by default)
+  --render-percent N With --taa, render at 50, 67 or 100 percent per axis (100)
+  --output-history   With --taa, limit reconstruction history to output size
   --filter-normals   Sample the normal map across the pixel footprint
   --texture-mips     Use the coarsest albedo and metallic mips for indirect hits
   --lamps            Keep the original emissive bulbs (exceeds the probe light budget)
@@ -62,6 +64,8 @@ struct Options {
     unsigned width = 1280, height = 720, warmup = 32, timings = 0;
     bool taa = false, filterNormals = false, route = false, filmic = false;
     bool luminanceShoulder = false;
+    unsigned renderPercent = 100;
+    bool outputHistory = false;
     vec3 walk{0};
     bool contact = false, mips = false, lamps = false, dxr = false, debug = false, json = false;
 };
@@ -121,6 +125,12 @@ Options options(int argc, char** argv) {
             o.contact = true;
         else if (flag == "--taa")
             o.taa = true;
+        else if (flag == "--render-percent") {
+            o.renderPercent = number(50u, 100u);
+            if (o.renderPercent != 50 && o.renderPercent != 67 && o.renderPercent != 100)
+                throw std::invalid_argument("--render-percent expects 50, 67 or 100");
+        } else if (flag == "--output-history")
+            o.outputHistory = true;
         else if (flag == "--filter-normals")
             o.filterNormals = true;
         else if (flag == "--texture-mips")
@@ -140,6 +150,8 @@ Options options(int argc, char** argv) {
         throw std::invalid_argument("--eye and --target must differ in X or Z");
     if (glm::length(o.sun) < .001f)
         throw std::invalid_argument("Provide a nonzero --sun direction");
+    if (!o.taa && (o.renderPercent != 100 || o.outputHistory))
+        throw std::invalid_argument("Reduced resolution and --output-history require --taa");
     if (o.route) {
         if (o.width * o.height > 1920u * 1080u)
             throw std::invalid_argument("--route accepts up to 2,073,600 pixels. Reduce --width or --height");
@@ -189,6 +201,21 @@ void sceneJson(std::ostream& out, const render::Scene& scene) {
 }
 
 #ifdef _WIN32
+gpu::TemporalScale scale(const Options& o) {
+    using Scale = gpu::TemporalScale;
+    if (!o.taa) return Scale::off;
+    if (o.renderPercent == 50) return Scale::percent50;
+    return o.renderPercent == 67 ? Scale::percent67 : Scale::native;
+}
+
+bool matches(const Options& o, const gpu::TemporalState& state) {
+    using AA = gpu::TemporalTechnique;
+    const auto extent = [&](unsigned pixels) { return (pixels * o.renderPercent + 99) / 100; };
+    return (state.technique != AA::single) == o.taa && state.scale == scale(o) &&
+           (!o.outputHistory || state.technique == AA::shared) &&
+           state.width == extent(o.width) && state.height == extent(o.height);
+}
+
 const char* sampling(gpu::TemporalTechnique t) {
     using AA = gpu::TemporalTechnique;
     return t == AA::stock ? "stock" : t == AA::shared ? "shared" :
@@ -225,8 +252,7 @@ void route(std::ostream& report, const fs::path& still, gpu::Pipeline& pipeline,
         const auto state = pipeline.temporalState();
         if (pipeline.diffuseLight() != active || pipeline.diffuseLimited() != limited ||
             pipeline.occlusionTraced() != traced || pipeline.compiling() ||
-            (state.technique != gpu::TemporalTechnique::single) != o.taa ||
-            state.width != o.width || state.height != o.height)
+            !matches(o, state))
             throw std::runtime_error("Technique changed during " + still.filename().string() +
                                      " route at tick " + std::to_string(tick));
 #ifdef ENGINE_STUDIO_BENCHMARK
@@ -288,13 +314,15 @@ void capture(std::ostream& report, const fs::path& output, const fs::path& shade
                              .offscreenClear = light.clear,
                              .repeatable = true};
     gpu::Quality quality{.shadowResolution = 2048, .photometric = true, .shadowPages = 4, .pageSize = 1024};
-    quality.temporalScale = o.taa ? gpu::TemporalScale::native : gpu::TemporalScale::off;
+    quality.temporalScale = scale(o);
+    if (o.outputHistory) quality.temporalHistory = gpu::TemporalHistory::output;
     quality.sunCascades = 4;
     quality.sunDistance = 48;
     quality.ambientOcclusion = o.contact;
     quality.diffuseGrid = true;
     quality.diffuseTextureMips = o.mips;
     report << ",\"textureMips\":" << o.mips << ",\"taa\":" << o.taa << ",\"filterNormals\":" << o.filterNormals;
+    report << ",\"renderPercent\":" << o.renderPercent << ",\"outputHistory\":" << o.outputHistory;
     if (o.route)
         report << ",\"routeHz\":30";
     quality.diffuseDraws = 2048;
@@ -356,8 +384,7 @@ void capture(std::ostream& report, const fs::path& output, const fs::path& shade
             throw std::runtime_error("Unexpected traced occlusion for " + std::string(name));
 
         const auto state = pipeline.temporalState();
-        using AA = gpu::TemporalTechnique;
-        if ((state.technique != AA::single) != o.taa || state.width != o.width || state.height != o.height)
+        if (!matches(o, state))
             throw std::runtime_error("Unexpected sampling technique or viewport for " + std::string(name));
         pipeline.capture(output / name);
         const auto* technique = hardware ? "hardwareProbes" : probes ? "probes" : "off";
@@ -368,6 +395,7 @@ void capture(std::ostream& report, const fs::path& output, const fs::path& shade
                       << (contact ? " + traced occlusion" : "") << '\n';
         report << "{\"file\":" << std::quoted(name) << ",\"diffuseLight\":" << std::quoted(technique)
                << ",\"sampling\":" << std::quoted(sampling(state.technique))
+               << ",\"sceneWidth\":" << state.width << ",\"sceneHeight\":" << state.height
                << ",\"diffuseLimited\":" << limited << ",\"diffuseBytes\":" << pipeline.diffuseBytes()
                << ",\"lightPoints\":{\"probes\":" << points.probes << ",\"occlusion\":" << points.occlusion
                << "},\"occlusionTraced\":" << pipeline.occlusionTraced()
@@ -380,8 +408,10 @@ void capture(std::ostream& report, const fs::path& output, const fs::path& shade
             for (unsigned i = 0; i < o.timings; ++i) {
                 pipeline.draw(view, light, effects);
                 const auto t = pipeline.benchmarkSample();
+                const auto timed = pipeline.temporalState();
                 if (pipeline.diffuseLight() != active || pipeline.occlusionTraced() != contact ||
-                    pipeline.diffuseLimited() != limited)
+                    pipeline.diffuseLimited() != limited || !matches(o, timed) ||
+                    timed.technique != state.technique)
                     throw std::runtime_error("Technique changed during timing of " + std::string(name));
                 if (i)
                     report << ',';

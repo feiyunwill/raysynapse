@@ -69,12 +69,26 @@ uint meshIntersection(uint root,float3 o,float3 v,float leave,inout float distan
 
 #if defined(CONTACT_QUERY) || (defined(AT_POINTS) && defined(HORIZON) && !defined(WEB) && !defined(RAYSYNAPSE_EXPERIMENTAL_PANEL_GI) && !defined(FIELD_QUERY) && !defined(DIFFUSE_QUERY))
 #define FLAT_CONTACT 1
+#endif
+#if defined(FLAT_CONTACT) || defined(POINT_SKY)
+// The attenuation of an aperture shadow is flat to the near distance
+// and zero by the far one. A late blocker has lower confidence. As the
+// budget runs out, allow less and less additional shadow. Keep every
+// earlier hit at its original strength. A return value of true means
+// even a closer hit cannot darken the ray further. Only for visibility,
+// never use this upper bound as a geometric distance.
+bool skyVisibility(float reach,uint index,float trial,inout float distance) {
+    float fade=saturate((float(index)-191.)/64.);
+    float bound=reach*lerp(fieldSkyReach,fieldSkyCorner,fade);
+    distance=min(distance,max(trial,bound));
+    return distance<=bound;
+}
 // An 8x8 block of points can enter dozens of meshes at different times. Walk
 // just one node per lane per iteration. Entering a mesh saves one return address,
 // so neighbouring lanes can continue through the top tree while this one descends.
 // Reuse the same box and triangle tests, order, visit budget and incomplete-hit rules.
 uint pointTrace(uint base,uint self,float3 p,float3 d,inout float distance,uint budget,
-                bool surface,bool anyHit,out float3 normal,out bool back) {
+                bool surface,bool anyHit,out float3 normal,out bool back,float skyReach=0.) {
     normal=-d; back=false;
     float3 worldInv=inverseDirection(d);
     float3 o=p,v=d,inv=worldInv;
@@ -112,6 +126,8 @@ uint pointTrace(uint base,uint self,float3 p,float3 d,inout float distance,uint 
                             float3 local=0.;
                             local[k]=(dir[k]>0.)==within?1.:-1.;
                             normal=normalize(b.world(local));
+                        } else if(skyReach>0.) {
+                            if(skyVisibility(skyReach,visits,max(t,0.),distance)) return id;
                         } else distance=max(t,0.);
                         hit=id;winning=0u;
                     }
@@ -120,7 +136,11 @@ uint pointTrace(uint base,uint self,float3 p,float3 d,inout float distance,uint 
                 node=next;
                 [loop] for(uint j=0u;j<leaf;++j) {
                     uint tri=first+9u*j;
-                    if(triangleHit(tri,o,v,leave,distance)) {
+                    float trial=distance;
+                    if(triangleHit(tri,o,v,leave,trial)) {
+                        if(skyReach>0.) {
+                            if(skyVisibility(skyReach,visits,trial,distance)) return instance;
+                        } else distance=trial;
                         if(anyHit) return instance;
                         nearest=tri;
                     }
@@ -151,7 +171,7 @@ uint pointTrace(uint base,uint self,float3 p,float3 d,inout float distance,uint 
 // A light point can stop sooner. On exhaustion return the reserved
 // incomplete result even if the walk has found a hit so far.
 // A distance fade can stop once all nearer hits give the same answer.
-// Only the nested software walk used for sky rays takes this shortcut.
+// Keep the nested software walk as a reference for the flat version.
 // Leave stopAt negative when a caller needs the actual closest hit.
 uint firstSurface(uint base,uint self,float3 p,float3 d,inout float distance,bool anyHit=false,uint cap=1024u,float stopAt=-1.) {
     if(!(distance>.0001)) return miss;

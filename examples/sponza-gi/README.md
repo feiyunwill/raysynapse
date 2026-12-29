@@ -76,6 +76,19 @@ With the current shaders, `--contact --dxr` also lets traced contact reuse the h
 
 Repeat the reverse view with `--taa` and a fresh output directory. This uses the renderer's native-resolution jitter and history. Add `--filter-normals` to sample normal detail over the pixel footprint. Try both together by appending `--taa --filter-normals`. The same switches apply to every image in a run. Look at `sampling` for the active technique in each mode. The settled native view can report `supersampled`. The [still review](../../docs/progress.md#inspect-sponza-curtain-detail) keeps these results separate from the single-frame GI measurements.
 
+## Measure reconstruction cost
+
+Use the Windows build with `SPONZA_TIMESTAMPS=ON`. Keep the camera, output dimensions and exposure fixed. Give every run a fresh directory.
+
+```powershell
+& $player "$d/sponza.pack" "$d/scaled" --eye 5.85 1.52 .1 --target -6.75 2.98 0 --sun .165 1 .34 --ambient 3.6 --energy 42 --width 1920 --height 1080 --warmup 128 --timings 160 --contact --texture-mips --filter-normals --dxr --luminance-shoulder --contrast 1.25 --taa --render-percent 67
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/scaled"
+```
+
+In each capture, check `sceneWidth` and `sceneHeight` for the actual scene viewport. At 67% expect 1287 × 724 inside a 1920 × 1080 output. Each axis rounds up independently. Check `sampling` for the active history. The automatic setting normally gives `supersampled` here. Add `--output-history` to test the smaller `shared` history. It can soften the weave and the stone letters. Reduced rendering and the history switch require `--taa`. The benchmark stops on a mismatched viewport or history request.
+
+Try 50 for a lower resolution. Use 100 or omit `--render-percent` for native and omit `--output-history` to restore automatic history. Add `--route` to inspect camera motion and the sun switch. [Compare the measured costs](../../docs/progress.md#compare-reconstruction-costs) separately for these cases. On devices without compatible DXR, check for `probes` in place of `hardwareProbes`.
+
 ## Compare nearby reflections
 
 Use this view across the aisle to see reflected light on the stone and in the curtain folds. Run the same command with the previous player and a different output directory.

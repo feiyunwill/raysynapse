@@ -123,6 +123,14 @@ function check(args) {
   invoke([pack, dir], /fresh output directory/);
   invoke([pack, dir, '--width', '4097'], /--width expects/);
   invoke([pack, dir, '--warmup', '401'], /--warmup expects/);
+  if (report.renderPercent !== undefined) {
+    invoke([pack, dir, '--taa', '--render-percent', '68'], /--render-percent expects/);
+    invoke([pack, dir, '--render-percent', '67'], /require --taa/);
+    invoke([pack, dir, '--output-history'], /require --taa/);
+    assert([50, 67, 100].includes(report.renderPercent));
+    assert.equal(typeof report.outputHistory, 'boolean');
+    assert(report.taa || (report.renderPercent === 100 && !report.outputHistory));
+  }
   invoke([pack, dir, '--timings', '241'], /--timings expects/);
   invoke([pack, dir, '--exposure', 'NaN'], /--exposure expects/);
   for (const value of ['0.49', '2.01', 'NaN'])
@@ -154,6 +162,12 @@ function check(args) {
   const names = ['off.png', 'probes.png', 'contact.png'];
   const images = captures.map((shot, i) => {
     assert.equal(shot.file, names[i]);
+    if (report.renderPercent !== undefined) {
+      assert.equal(shot.sceneWidth, Math.ceil(width * report.renderPercent / 100));
+      assert.equal(shot.sceneHeight, Math.ceil(height * report.renderPercent / 100));
+      if (report.outputHistory) assert.equal(shot.sampling, 'shared');
+      if (report.renderPercent < 100) assert(['shared', 'supersampled'].includes(shot.sampling));
+    }
     if (report.taa) assert(['stock', 'shared', 'supersampled'].includes(shot.sampling));
     else if (report.taa !== undefined) assert.equal(shot.sampling, 'single');
     if (i === 0) assert.equal(shot.diffuseLight, 'off');
