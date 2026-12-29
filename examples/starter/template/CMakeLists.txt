@@ -221,6 +221,30 @@ string(SHA256 model_part_names "${model_parts}")
 file(GLOB fonts CONFIGURE_DEPENDS "fonts/*")
 # Compile into the build tree. Never change the working player at configure time.
 set(stage "${CMAKE_BINARY_DIR}/imports")
+# Only player.model and player.actions affect model sidecars. Stamp them so non-player
+# game.json edits skip model re-imports via Ninja restat while still validating game.json.
+# Fall back directly to game.json with older or stub tools that lack --player-key.
+set(model_game_dep "${CMAKE_CURRENT_SOURCE_DIR}/game.json")
+if(EXISTS "${importer}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${importer}")
+    file(STRINGS "${importer}" _has_player_key REGEX "--player-key" LIMIT_COUNT 1)
+    if(_has_player_key)
+        set(player_key "${stage}/player-key.sha256")
+        set(player_key_deps "${CMAKE_CURRENT_SOURCE_DIR}/game.json" "${importer}")
+        foreach(_game_dep IN ITEMS
+            "${engine}/examples/starter/game-schema.mjs"
+            "${engine}/examples/starter/errors.mjs")
+            if(EXISTS "${_game_dep}")
+                list(APPEND player_key_deps "${_game_dep}")
+            endif()
+        endforeach()
+        add_custom_command(OUTPUT "${player_key}"
+            COMMAND "${NODE_EXECUTABLE}" "${importer}" --player-key "${CMAKE_CURRENT_SOURCE_DIR}" "${player_key}"
+            DEPENDS ${player_key_deps}
+            COMMENT "Checking player settings in game.json" VERBATIM)
+        set(model_game_dep "${player_key}")
+    endif()
+endif()
 set(packs)
 set(files "${content}/models/list.txt" "${content}/models/scene.txt")
 set(names "")
@@ -247,7 +271,7 @@ foreach(model IN LISTS models)
     # game.json names the player and the clips its actions need. A missing clip stops here.
     add_custom_command(OUTPUT "${stage}/${pack}"
         COMMAND "${NODE_EXECUTABLE}" "${importer}" "${source}" "${stage}/${pack}" --project "${CMAKE_CURRENT_SOURCE_DIR}" --textures "${GAME_TEXTURES}" ${model_options}
-        DEPENDS "${source}" ${parts} "${stage}/${pack}.sha256" "${importer}" ${import_writers} "${CMAKE_CURRENT_SOURCE_DIR}/game.json"
+        DEPENDS "${source}" ${parts} "${stage}/${pack}.sha256" "${importer}" ${import_writers} "${model_game_dep}"
         COMMENT "Importing models/${model}" VERBATIM)
     list(APPEND packs "${stage}/${pack}")
     list(APPEND files "${content}/models/${pack}")
