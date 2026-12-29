@@ -2,6 +2,35 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Trace the selected meshes
+
+29 December 2026 · P4.1 · [Replay](../examples/sponza-gi/README.md#compare-hardware-and-software) · [Earlier DXR](#trace-the-probe-field-with-dxr) · [Probe motion](#reuse-geometry-when-a-probe-step-rounds-away)
+
+In [Intel Sponza with Curtains](../examples/sponza-gi/CREDITS.md), asking for DXR used to return software probes. The full 5,744,328 triangles exceeded the budget. The probe field actually chose 435,147 opaque triangles across 417 draws, including 298 simpler meshes. Build from those exact spans and read back hits from the same 1,305,441 indices. Keep software as the default. Check [limits and fallback](../engine/device/README.md#hardware-traversal-for-probes).
+
+[DDGI](https://jcgt.org/published/0008/02/01/paper-lowres.pdf#page=6) combines irradiance with distance moments. [Production DDGI](https://jcgt.org/published/0010/02/01/paper-lowres.pdf#page=8) uses back faces to control leaks. Keep winding and primitive order. [Epic](https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-technical-details-in-unreal-engine#hardwareraytracing) describes self-intersection when tracing a proxy. [RTXGI](https://github.com/NVIDIAGameWorks/RTXGI-DDGI/blob/main/docs/Integration.md#tracing-probe-rays-for-a-ddgivolume) leaves scene intersection to the host. The [DXR specification](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html) makes primitive indices local to a geometry. A different selection cannot reuse an old index mapping.
+
+The D3D12 software contact pass now saves one return address when entering a mesh. Lanes can advance through either tree in the same loop. [Aila and Laine](https://research.nvidia.com/sites/default/files/publications/aila2009hpg_paper.pdf#page=3) describe the cost of uneven traversal. [Hapala et al.](https://www.sci.utah.edu/~wald/Publications/2011/StackFree/sccg2011.pdf) preserve test order without a full stack. [Cycles](https://github.com/blender/blender/blob/main/intern/cycles/kernel/bvh/traversal.h) and [Embree](https://github.com/RenderKit/embree/blob/master/kernels/geometry/instance_intersector.cpp) restore ray state at instance boundaries. Keep the existing skip links, per-leaf triangle loop and incomplete-hit rules. Register pressure may differ by device. No occupancy measurement here.
+
+In the classic room, switch a rigid sphere between two indexed levels, restore the first, use the original, hide the sphere and restore the first level. On D3D12 the six draws used hardware, software, hardware, software, software and hardware. All six matched forced software pixel for pixel. Removal changed 895 pixels by at least eight codes. A dark footprint remained on the first hidden frame in both. Starting with original meshes also fell back on the switch to a compact level and recovered on return. The 1× and 4× room checks exercised cuts with both light points and per-pixel evaluation.
+
+### Measure the aisle
+
+Release, Slang 2026.24, Windows D3D12, RTX 4090, driver 616.92. Start at `cb571e2c`. Use the reverse camera above with TAA, 1920 × 1080, 128 warmup and 128 measured frames per mode. Alternate A B B A A B. Check the actual technique on both lit views. Exclude capture and startup. Pooled median and p95 of serialized GPU milliseconds across 384 frames follow.
+
+| Run | Ambient | Probes | Probes with traced contact |
+| --- | ---: | ---: | ---: |
+| Software | 4.03 / 4.62 | 5.86 / 7.29 | 7.72 / 9.36 |
+| Prefer hardware, active | 3.95 / 4.52 | 3.81 / 4.43 | 5.68 / 6.72 |
+
+The probe pass fell from 2.12–2.17 to 0.153–0.154 ms across run medians. Contact totals ranged from 7.68–7.76 to 5.65–5.72 ms. The diffuse allocation estimate increased by 39,583,744 bytes. The ambient view skips the depth prepass here. Forcing it measured 4.03 to 2.59 ms with unchanged lit costs, so subtracting ambient would misrepresent GI. Keep the existing automatic choice pending other scenes.
+
+In a separate software comparison the contact change alone reduced median total from 7.92 to 7.66 ms and p95 from 10.10 to 9.41. Compacting secondary samples in shared memory raised the median from 7.76 to 8.47. Reject that trial. At 960 × 540 with 32 warmup frames, `--debug --route --timings 3`, 104 of 105 captures matched the prior software path byte for byte. One blue code changed at (279,149) on contact tick 225. The [CPU test](../tools/light-shape/contact.slang) covers partial walks, exact budgets, sibling returns and 1,156 differential surface queries. In Chromium 160 on the same adapter all 144 room images matched, including 1× and 4× MSAA.
+
+Across the same 105 captures hardware and software matched on ambient. Mean absolute RGB8 differences were 0.0064 for probes and 0.0062 with contact. At contact tick 49 the red curtain differed by 43 codes at (895,349). An independent still review found no broad silhouette shift. Scattered pinholes and an overly dark rear recess remain. Check motion at full speed before qualification.
+
+For comparison, a matched Unreal Engine 5.9 hardware Lumen view measured 2.91 ms GPU busy time at 1080p. The engines use different counters and scheduling. Across the four matched 960 × 540 poses at ticks 160, 96, 353 and 192, enabling the filmic finish with contrast 1.25 in software reduced mean absolute RGB8 distance from 17.50 to 7.45. At 1.08 it was 9.71 with more readable dark folds. These are display differences. Keep the same curve when testing transport. Unreal warmed up each pose separately. The walk retained history. Materials, shadow filtering and exposure calibration also differ. Neither parity nor game timing is established.
+
 ## Experimental DLSS on Windows
 
 29 December 2026 · [Upscaling](upscaling.md#limits) · [Windows measurements](engineering/upscaling.md#windows-dlss)

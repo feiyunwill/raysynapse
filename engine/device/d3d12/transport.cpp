@@ -3035,7 +3035,7 @@ struct Pipeline::Impl {
         const bool reuseField = packet.diffuseField && packet.diffuseReuse && diffuse.hasField();
         const auto technique = packet.diffuseOffset && !reuseField
                                    ? diffuse.prepare(context, shaderDirectory, airName, geometry, scene, skin.firstDraw(),
-                                                     effects.diffuseLight, !packet.probeMasks.empty())
+                                                     effects.diffuseLight, !packet.probeMasks.empty(), packet.probeRanges)
                                    : DiffuseTechnique::off;
         // The extra resolve constants and the borrowed frame inputs share
         // this slot's fence. Only the programmed paths need a second block.

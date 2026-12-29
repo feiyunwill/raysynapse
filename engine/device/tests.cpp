@@ -819,6 +819,45 @@ void diffuseEdits() {
         return diffuseUse(scene, diffuseSource(scene, id, detail, tolerance), scene.draws[id]);
     };
     const auto whole = of(1, {}, 0), beside = of(1, {simple}, .1f), apart = of(1, {}, .2f);
+    const auto probe = [&](unsigned id, const DiffuseDetail& detail, float tolerance) {
+        const auto mesh = diffuseSource(scene, id, detail, tolerance);
+        return ProbeRange{id, unsigned(mesh.indices.size()), mesh.first, mesh.apart};
+    };
+    const auto level = probe(1, {}, .2f), style = probe(1, {simple}, .1f);
+    std::vector<std::uint32_t> packed;
+    const ProbeRange mixed[]{probe(0, {}, 0), level, probe(2, {}, 0)};
+    require(packProbeIndices(scene, mixed, packed) && packed == std::vector<std::uint32_t>{0, 1, 2, 5, 6, 9, 10, 11, 12},
+            "Probe hit indices preserve the selected levels and primitive order");
+    require(level != style && packProbeIndices(scene, {&style, 1}, packed) && packed == std::vector<std::uint32_t>{5, 7, 9},
+            "A different mesh selection invalidates the probe hierarchy");
+    const ProbeRange duplicate[]{style, level};
+    require(!packProbeIndices(scene, duplicate, packed), "Each probe instance needs one mesh");
+    for (const ProbeRange invalid : {ProbeRange{1, 3, UINT64_MAX, true}, ProbeRange{1, 4, 0, false},
+                                     ProbeRange{1, PROBE_INDEX_LIMIT + 3, 0, true}, ProbeRange{3, 3, 0, false}})
+        require(!packProbeIndices(scene, {&invalid, 1}, packed), "Reject an invalid probe span");
+    scene.levelIndices[2] = 20;
+    require(!packProbeIndices(scene, mixed, packed), "A missing probe vertex rejects the entire selection");
+    scene.levelIndices[2] = 9;
+    const ProbeRange newLevel[]{mixed[0], style, mixed[2]};
+    const ProbeRange differentStream[]{mixed[0], {1, 3, 0, false}, mixed[2]};
+    require(sameProbeSelection(mixed, mixed) && !sameProbeSelection(mixed, newLevel) &&
+                !sameProbeSelection(mixed, differentStream) && !sameProbeSelection(mixed, {}) &&
+                !sameProbeSelection(mixed, std::span(mixed).first(2)),
+            "A changed LOD, index stream or blocker set must fall back instead of tracing stale geometry");
+    scene.deform.firstDraw = 2;
+    require(!packProbeIndices(scene, mixed, packed), "Deforming blockers cannot enter a rigid probe hierarchy");
+    scene.deform.firstDraw = UINT32_MAX;
+    {
+        render::Scene large;
+        large.draws.resize(2);
+        large.vertices.resize(3);
+        large.levelIndices.resize(PROBE_INDEX_LIMIT);
+        const ProbeRange fits[]{{0, PROBE_INDEX_LIMIT - 3, 0, true}, {1, 3, 0, true}};
+        const ProbeRange over[]{{0, PROBE_INDEX_LIMIT, 0, true}, {1, 3, 0, true}};
+        require(packProbeIndices(large, fits, packed) && packed.size() == PROBE_INDEX_LIMIT,
+                "The full rigid probe triangle budget fits across draws");
+        require(!packProbeIndices(large, over, packed), "One extra triangle rejects all draws even if each range fits");
+    }
     require(whole.firstVertex == 5 && whole.lastVertex == 9 && whole.list.first == 3 && whole.list.count == 6 && !whole.apart, "The mesh itself");
     require(beside.list.first == 9 && beside.list.count == 3 && beside.whole.first == 3 && !beside.apart, "A simpler version among the triangles of the scene");
     require(apart.apart && !apart.list.count && apart.whole.count == 6 && apart.lastVertex == 9, "One in the list of its own");

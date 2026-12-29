@@ -49,6 +49,21 @@ Repeat the aisle command with a fresh directory and `--texture-mips`. This opts 
 & $player "$d/sponza.pack" "$d/reverse" --eye 5.85 1.52 0.1 --target -6.75 2.98 0 --sun 0.165 1 0.34 --ambient 3.6 --energy 42 --width 1920 --height 1080 --warmup 96 --contact --texture-mips
 ```
 
+## Compare hardware and software
+
+Use the same pack and build for both views. The timestamp build accepts these commands. Omit `--timings 128` on a normal build.
+
+```powershell
+$view = '--eye 5.85 1.52 .1 --target -6.75 2.98 0 --sun .165 1 .34 --ambient 3.6 --energy 42 --contact --texture-mips --filter-normals --taa --width 1920 --height 1080 --warmup 128 --timings 128'.Split(' ')
+& $player "$d/sponza.pack" "$d/software" @view
+& $player "$d/sponza.pack" "$d/hardware" @view --dxr
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/hardware"
+```
+
+In the second report look for `hardwareProbes` on both lit captures. `probes` means the software path ran. Check [the DXR limits](../../engine/device/README.md#hardware-traversal-for-probes) and rebuild the player with its shaders if needed. The first images to compare are `off.png` in both directories. Then inspect curtain edges in the lit pair. See the [timings and differences](../../docs/progress.md#trace-the-selected-meshes).
+
+For a display comparison add `--filmic --contrast 1.25` to **both** commands with fresh directories. This changes every image, including the control. Try `1.08` for more readable dark folds. These switches expose the renderer's existing finish controls. Contrast is display-linear about 0.18 and accepts 0.5 to 2. The defaults remain `filmic` false and `contrast` 1 in the report. Keep both fixed when measuring a lighting change.
+
 ## Inspect the fabric
 
 Repeat the reverse view with `--taa` and a fresh output directory. This uses the renderer's native-resolution jitter and history. Add `--filter-normals` to sample normal detail over the pixel footprint. Try both together by appending `--taa --filter-normals`. The same switches apply to every image in a run. Look at `sampling` for the active technique in each mode. The settled native view can report `supersampled`. The [still review](../../docs/progress.md#inspect-sponza-curtain-detail) keeps these results separate from the single-frame GI measurements.

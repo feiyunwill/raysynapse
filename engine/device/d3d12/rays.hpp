@@ -22,7 +22,12 @@ class Rays {
     // Account for build scratch, the resident hierarchy and the caller's staging ring.
     // An over-budget hierarchy returns false before allocating GPU memory.
     bool tryCreate(Context& context, const Geometry& geometry, std::span<const RayPolicy> policy,
-                   UINT64 limit, UINT64& peak);
+                   UINT64 limit, UINT64& peak, std::span<const render::Draw> draws = {},
+                   std::span<const std::uint32_t> indices = {});
+    // Bind exactly the stream used to build the bottom level structures.
+    [[nodiscard]] GpuAddress indexAddress(const Geometry& geometry) const {
+        return selectedIndices ? selectedIndices->GetGPUVirtualAddress() : geometry.ibv.BufferLocation;
+    }
     // Update per-draw visibility without losing offscreen hierarchy membership.
     void setMasks(std::span<const std::uint8_t> masks);
     // Returns true if this list rebuilds the scene hierarchy.
@@ -39,7 +44,7 @@ class Rays {
         UINT64 offset;
     };
     std::vector<Refit> refits;
-    Resource meshes, sceneTree, scratch, refitScratch;
+    Resource meshes, sceneTree, scratch, refitScratch, selectedIndices;
     std::vector<D3D12_RAYTRACING_INSTANCE_DESC> descriptors;
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS top{};
     bool initialized = false, masksChanged = false;
