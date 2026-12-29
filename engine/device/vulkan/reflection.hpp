@@ -22,7 +22,10 @@ class ReflectionPass {
         ~Camera();
         [[nodiscard]] bool hasMirror() const noexcept { return bool(mirror); }
         bool prepare(ReflectionPass&, const render::Perspective&, const Effects&, detail::Constants&,
-                     bool cut, bool accumulating, VkExtent2D viewport, unsigned write, const detail::Mirror&);
+                     bool cut, bool accumulating, VkExtent2D viewport, unsigned write, const detail::Mirror&,
+                     VkImageView history);
+        [[nodiscard]] VkImageView reflected() const noexcept { return result.view; }
+        [[nodiscard]] bool reusesHistory() const noexcept { return usable; }
         void beginMirror(const ReflectionPass&, VkCommandBuffer, const detail::Mirror&) const;
         void encode(const ReflectionPass&, VkCommandBuffer, unsigned write, VkExtent2D viewport) const;
         void submitted() noexcept;

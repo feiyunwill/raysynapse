@@ -6,6 +6,7 @@ namespace engine::gpu::vk {
 class WeatherDrops {
   public:
     WeatherDrops(Context&, const Config&, const Buffer& frame, const Image& normals, const Pages*);
+    void replacePages(const Pages&);
     void prepare(Context&, const detail::DropPlan&, const Buffer& lights, const Buffer& air,
                  const Image& history);
     void encode(VkCommandBuffer, VkFramebuffer, const Buffer* shares) const;

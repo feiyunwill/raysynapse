@@ -258,8 +258,17 @@ Program graphics(VkDevice d, const Graphics& g) {
         motion.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     } else if (g.dual && g.blended)
         colors[1].colorWriteMask = 0;
+    const bool coverage = g.upscale && g.blended;
+    if (coverage) {
+        auto& mask = colors[2];
+        mask.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT;
+        mask.srcColorBlendFactor = mask.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        mask.colorBlendOp = VK_BLEND_OP_MAX;
+    }
+    if (g.resolveOnly)
+        colors[1].colorWriteMask = 0;
     VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    blend.attachmentCount = g.depthOnly ? 0 : g.scatterSurface ? 4 : g.dual ? 2 : 1;
+    blend.attachmentCount = g.depthOnly ? 0 : g.scatterSurface ? 4 : coverage ? 3 : g.dual ? 2 : 1;
     blend.pAttachments = colors.data();
     constexpr VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
                                          VK_DYNAMIC_STATE_STENCIL_REFERENCE};

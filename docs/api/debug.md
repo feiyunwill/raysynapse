@@ -20,7 +20,7 @@ Headers: `engine/render/profile.hpp`, `engine/render/profile-panel.hpp`, `engine
 - `inline void engine::gpu::addCommands(render::Console& console, ConsoleParts parts)` — Adds `graphics`, `memory`, `capture` and `lose-device`, and what the parts allow.
 - `enum class engine::gpu::CaptureTool { none, renderDoc, pix }` — A program that records all that the graphics card is asked to do, to look at it later step by step.
 - `constexpr const char* engine::gpu::captureToolName(CaptureTool tool) noexcept`
-- `CaptureTool engine::gpu::prepareCapture()` — Gets PIX ready if it is installed. RenderDoc needs no call: start the game from it.
+- `CaptureTool engine::gpu::prepareCapture()` — Direct3D can start PIX before the first Pipeline or Device.
 - `CaptureTool engine::gpu::captureTool() noexcept`
 - `CaptureAnswer engine::gpu::captureFrames(const std::filesystem::path& file, unsigned frames = 1)` — Records the next frames that the window shows.
 - `CaptureAnswer engine::gpu::beginCapture(const std::filesystem::path& file)` — Records all that is drawn between the two, for a program without a window.

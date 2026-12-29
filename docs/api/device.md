@@ -42,9 +42,9 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 - `std::filesystem::path shaderDirectory` — Directory containing staged .dxil (Windows) or .wgsl (Web) or .spv (experimental Vulkan) shaders.
 - `void* window = nullptr` — A borrowed HWND on Windows. Null selects offscreen rendering.
 - `std::string canvas = "#view"` — CSS selector for the WebGPU canvas on the web.
-- `bool debug = false` — Enable the Khronos validation layer on Vulkan or Windows Graphics Tools on D3D12. An error throws.
-- `bool debugShaders = false` — With `debug`: also check what shaders read and write.
-- `bool markPasses = false` — Windows only: mark the passes of a frame on the graphics card, so that DeviceLost can name the one in which it stopped.
+- `bool debug = false` — Enable the Khronos validation layer on Vulkan or Windows Graphics Tools on D3D12.
+- `bool debugShaders = false` — Also request GPU-assisted shader validation. Vulkan needs VK_EXT_validation_features.
+- `bool markPasses = false` — On with validation.
 - `bool trackMemory = false` — Keep a list of what lies in graphics memory, by name, for Pipeline::memory().
 - `bool softwareAdapter = false` — Request WARP on D3D12 or an explicit CPU Vulkan adapter for diagnostics.
 - `glm::vec4 offscreenClear = Lighting{}.clear` — Offscreen clear hint in scene units.

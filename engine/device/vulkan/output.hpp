@@ -27,10 +27,13 @@ class OutputPass {
     [[nodiscard]] VkRenderPass hudPass() const;
     void enableHdr(const std::filesystem::path&, VkRenderPass);
     bool prepare(unsigned slot, const Effects&, detail::Constants&, const Image& color,
-                 const std::array<Image, 2>& history, bool drops, const HdrOutput*);
+                 const std::array<Image, 2>& history, bool drops, const HdrOutput*,
+                 unsigned write, VkImageView feedback);
     // Prepare the optional linear foreground target before recording. It
     // is composited after resolve and before the meter and lens effects.
     [[nodiscard]] VkFramebuffer foreground(unsigned slot, VkRenderPass);
+    [[nodiscard]] VkRenderPass linearPass() const;
+    [[nodiscard]] VkDescriptorSet beginLinear(VkCommandBuffer, unsigned slot, unsigned write);
     void resolve(VkCommandBuffer, unsigned slot, unsigned write, VkDescriptorSet source);
     // Leaves the final display pass open for the caller's HUD.
     void finish(VkCommandBuffer, unsigned slot, unsigned write, const HdrOutput*);

@@ -106,6 +106,29 @@ void check(const gpu::Config& config, const fs::path& output, gpu::PageFilter fi
     draw("resized");
     resize(config.width, config.height);
     draw("recovered");
+
+    // Change only the page size. The window keeps sampling the already
+    // rendered feed. Move the blocker so a silent redraw is also visible.
+    const gpu::RenderTarget feed{144, 96};
+    pipeline.setTargets({&feed, 1});
+    auto monitor = view;
+    monitor.width = feed.width;
+    monitor.height = feed.height;
+    monitor.camera.aspect = float(feed.width) / float(feed.height);
+    gpu::Hud hud;
+    hud.target(0, {8, 8, 144, 96});
+    pipeline.setHud(hud);
+    scene.nodes[1].local[3].x = -.8f;
+    scene.updateWorld();
+    pipeline.renderTo(0, monitor, light, effects, casters);
+    scene.nodes[1].local[3].x = .4f;
+    draw("feed");
+    pipeline.selectRaster(pipeline.rasterProfile(), 1, 5, 256);
+    if (!draw("feed-smaller").updates)
+        throw std::runtime_error("Smaller pages did not update");
+    pipeline.selectRaster(pipeline.rasterProfile(), 1, 5, 512);
+    if (!draw("feed-restored").updates)
+        throw std::runtime_error("Restored pages did not update");
 }
 } // namespace
 

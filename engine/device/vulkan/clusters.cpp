@@ -411,10 +411,6 @@ const char* ClusterPass::obstacle(const Context& ctx, const Quality& quality, co
                                   const std::filesystem::path& directory) {
     if (const auto* reason = detail::geometryObstacle(quality, scene, directory))
         return reason;
-    if (quality.lobes)
-        return "Vulkan clusters do not yet draw Quality::lobes";
-    if (!detail::seeingShaders(directory, quality).empty())
-        return "Vulkan clusters do not yet draw materials reading the scene behind them";
     const auto& limits = ctx.properties.limits;
     if (limits.maxBoundDescriptorSets < 4 || limits.maxUniformBufferRange < sizeof(clusters::Constants) ||
         limits.maxPerStageDescriptorStorageBuffers < 8 || limits.maxDescriptorSetStorageBuffers < 8 ||
@@ -540,18 +536,26 @@ struct ClusterDraw::State {
     std::string stock, host, air;
     bool page{};
     std::vector<std::string> shaders;
-    Layout layout;
-    std::vector<std::array<Program, 4>> programs;
+    // Set 2 holds either the host's resources or the lobe maps. The independent
+    // and packed shaders share that layout, but not the same pipeline.
+    enum Variant { ordinary, independent, packed };
+    std::array<Layout, 2> layouts;
+    std::vector<std::array<std::array<Program, 4>, 3>> programs;
 
     Program& pipeline(VkDevice device, const std::filesystem::path& directory, const Geometry& geometry,
-                      VkDescriptorSetLayout corners, int id, bool two, bool layer) {
-        auto& program = programs.at(id < 0 ? 0u : unsigned(id) + 1)[unsigned(two) + 2 * unsigned(layer)];
+                      VkDescriptorSetLayout corners, int id, bool two, bool layer, Variant variant) {
+        auto& program =
+            programs.at(id < 0 ? 0u : unsigned(id) + 1)[variant][unsigned(two) + 2 * unsigned(layer)];
+        const bool mapped = !page && variant != ordinary;
+        auto& layout = layouts[mapped];
         if (program)
             return program;
         if (!layout) {
             SetLayout empty;
             VkDescriptorSetLayout extra = VK_NULL_HANDLE;
-            if (geometry.terrain)
+            if (mapped)
+                extra = geometry.lobes->layout;
+            else if (geometry.terrain)
                 extra = geometry.terrain->layout;
             else if (geometry.pictures)
                 extra = geometry.pictures->layout;
@@ -568,6 +572,7 @@ struct ClusterDraw::State {
         const auto stage = page ? "cluster-page" : "cluster-scene";
         std::string vertex = std::string(stage) + "-vs";
         auto pixel = stock;
+        std::string prefix;
         if (id >= 0) {
             const auto& name = shaders.at(size_t(id));
             if (detail::movesVertices(directory, name))
@@ -575,8 +580,13 @@ struct ClusterDraw::State {
             auto stem = host;
             if (name == terrainLayersShader && stem.starts_with("occlusion-"))
                 stem.erase(0, 10);
-            pixel = air + "material-" + name + "-" + stem;
+            prefix = "material-" + name + "-";
+            pixel = air + prefix + stem;
         }
+        // Cluster selection requires shadow pages. The scatter MRT already
+        // names its packed pixel program, and the caster uses no map set.
+        if (variant != ordinary && !g.scatterSurface)
+            pixel = page ? "lobes-page-ps" : MaterialPass::lobeCamera(air, prefix, variant == packed, true);
         const auto path = (g.bakedLight ? "baked-" : "") + vertex + ".spv";
         const auto vertexShader = shader(device, directory / path);
         Module fragment;
@@ -613,7 +623,7 @@ void ClusterDraw::configure(Graphics profile, VkDescriptorSetLayout frame, const
 
 std::span<const unsigned> ClusterDraw::draw(VkCommandBuffer cmd, ClusterPass& picks, const Geometry& geometry,
                                             std::span<const VkDescriptorSet> materials,
-                                            std::span<const unsigned> ids, bool layer) {
+                                            std::span<const unsigned> ids, Selection selection) {
     auto& p = *picks.state;
     if (!p.current.any())
         return ids;
@@ -631,15 +641,26 @@ std::span<const unsigned> ClusterDraw::draw(VkCommandBuffer cmd, ClusterPass& pi
         }
         const auto material = geometry.draws.at(id).material;
         const auto& m = geometry.source.materials.at(material);
-        const auto& program = state->pipeline(p.context.device, picks.directory, geometry, p.corners,
-                                              m.shader, m.doubleSided, layer && !state->profile.depthOnly);
+        const bool lobed = selection.lobes && selection.programs.usesLobes(m);
+        const bool mapped = state->profile.scatterSurface || (lobed && selection.programs.lobeLayout);
+        const auto variant = mapped && geometry.lobes->packed ? State::packed
+                             : lobed                          ? State::independent
+                                                              : State::ordinary;
+        const auto& program =
+            state->pipeline(p.context.device, picks.directory, geometry, p.corners, m.shader, m.doubleSided,
+                            selection.layer && !state->profile.depthOnly, variant);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, program);
         const auto bind = [&](unsigned at, VkDescriptorSet set) {
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, state->layout, at, 1, &set, 0,
-                                    nullptr);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, state->layouts[mapped], at, 1, &set,
+                                    0, nullptr);
         };
+        if (selection.copy)
+            bind(0, selection.copy->set(lobed && m.lobes.transmission > 0,
+                                        detail::seesBehind(selection.seeing, m.shader)));
         bind(1, materials[material]);
-        if (m.shader >= 0 && geometry.terrain)
+        if (mapped)
+            bind(2, geometry.lobes->sets.at(material));
+        else if (m.shader >= 0 && geometry.terrain)
             bind(2, geometry.terrain->set(material));
         else if (m.shader >= 0 && geometry.pictures)
             bind(2, geometry.pictures->set);

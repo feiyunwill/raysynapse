@@ -79,6 +79,10 @@ std::uint64_t measured(const gpu::Pipeline& pipeline) {
 void editAndLose(render::Scene& scene, const gpu::Config& config, const fs::path& output) {
     gpu::Pipeline pipeline(scene, config, {.shadowResolution = 128, .photometric = true});
     std::printf("State on %s\n", pipeline.adapter().c_str());
+    if (const auto room = pipeline.localMemoryHeadroom())
+        std::printf("Local heap headroom %llu bytes\n", static_cast<unsigned long long>(*room));
+    else
+        std::puts("No local heap budget reported");
     draw(pipeline, output, "initial");
     const render::SceneEdit::Range invalid{1, 1};
     reject<std::invalid_argument>(

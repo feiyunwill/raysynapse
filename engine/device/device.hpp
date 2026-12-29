@@ -62,13 +62,16 @@ struct Config {
     std::filesystem::path shaderDirectory;  // Directory containing staged .dxil (Windows) or .wgsl (Web) or .spv (experimental Vulkan) shaders.
     void* window = nullptr; // A borrowed HWND on Windows. Null selects offscreen rendering.
     std::string canvas = "#view";           // CSS selector for the WebGPU canvas on the web.
-    // Enable the Khronos validation layer on Vulkan or Windows Graphics Tools on D3D12. What it finds goes to the
-    // active render::Log, or to the standard error output. An error throws. In a debugger it stops at the call.
+    // Enable the Khronos validation layer on Vulkan or Windows Graphics Tools on D3D12.
+    // Warnings and errors go to the active render::Log or stderr. Vulkan raises errors
+    // at a safe recording or submission boundary, never inside a validation callback.
     bool debug = false;
-    // With `debug`: also check what shaders read and write. Very slow.
+    // Also request GPU-assisted shader validation. Implies debug. Very slow.
+    // Vulkan needs VK_EXT_validation_features. Check the layer log for coverage.
     bool debugShaders = false;
-    // Windows only: mark the passes of a frame on the graphics card, so that DeviceLost can name the one in
-    // which it stopped. Costs two small writes for each pass. On with `debug`. See docs/graphics-failures.md.
+    // On with validation. D3D12 records GPU progress. Vulkan labels passes where
+    // VK_EXT_debug_utils is present and includes the submitted pass list in device
+    // loss reports without guessing GPU progress. See docs/graphics-failures.md.
     bool markPasses = false;
     // Keep a list of what lies in graphics memory, by name, for Pipeline::memory(). See docs/memory.md.
     bool trackMemory = false;

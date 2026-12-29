@@ -240,7 +240,7 @@ void Pages::encode(VkCommandBuffer cmd, const render::FramePacket<1>&, const det
                 page.ranges.empty() ? std::span<const render::Draw>(geometry.draws) : page.ranges;
             if (picks) {
                 picks->page(changeIndex, !clear);
-                ids = p.collected.draw(cmd, *picks, geometry, materials, ids);
+                ids = p.collected.draw(cmd, *picks, geometry, materials, ids, {p.programs, lobes});
             }
             render::encodeInstances(
                 ranges, ids, geometry.runs,

@@ -35,6 +35,14 @@ Set `config.debug = true`, or start a Windows build with `--debug`. Windows then
 
 A browser always checks. Its errors go to the same log.
 
+### Experimental Vulkan
+
+Use `config.markPasses = true` to keep up to 256 named passes from a submission. Vulkan emits labels when `VK_EXT_debug_utils` is available. See `report().waiting` for context on a device loss. The list describes submitted work. It cannot identify the command that stopped the GPU.
+
+Set `config.debug = true` to enable `VK_LAYER_KHRONOS_validation`. Warnings and errors go to the renderer log. Errors also surface as exceptions at a command or fence boundary. The optional `config.debugShaders` requests GPU-assisted validation and enables debug. Install the validation layer and check the log for actual coverage. Disable the option when measuring frame time. If instance creation fails, check the layer and extensions or turn validation off.
+
+The [capture API](../engine/device/capture-tool.hpp) detects an existing RenderDoc session. Start the player under RenderDoc before calling `captureFrames`. Check `captureTool()` for `CaptureTool::renderDoc` first. The Vulkan device does not load a capture tool. Use `beginCapture` and `endCapture` around an offscreen workload. See the [diagnostic controls](../engine/device/vulkan/diagnostic-tests.cpp) for the path without a tool.
+
 ### Try it
 
 `pipeline->loseDevice()` ends the graphics device as a failing driver would, without harm. In [Physics Yard](../examples/physics-yard/README.md), open the console with **F1** and type `lose-device`. Do this once in your own game, to see what a player would see.

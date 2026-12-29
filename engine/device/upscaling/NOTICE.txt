@@ -5,8 +5,8 @@ https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/7539ae8b
 
 The engine/device/shaders/upscaling/algorithm-*.slang and fsr31-*.slang
 files and engine/device/upscaling/fsr31.hpp adapt AMD's FSR 3.1 and SPD
-code. The compiled fsr31-*.wgsl and fsr31-*.dxil programs derive from
-those files. Changes retain FP32 arithmetic, split the SPD reduction,
+code. The compiled fsr31-*.wgsl, fsr31-*.dxil and fsr31-*.spv programs
+derive from those files. Changes retain FP32 arithmetic, split the SPD reduction,
 provide portable bindings and storage formats, and integrate the renderer's
 input and output conventions. This notice accompanies compiled programs
 because shader compilation removes their source comments.

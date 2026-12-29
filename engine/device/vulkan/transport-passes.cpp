@@ -137,7 +137,7 @@ struct TransportPasses::State {
     VkDescriptorSet lightSet{}, sceneSet{}, skySet{};
     using Sides = MaterialPass;
     Sides light, solids, blends;
-    ClusterDraw gathered, gatheredDepth, gatheredCut, gatheredPoints;
+    ClusterDraw gathered, gatheredDepth, gatheredCut, gatheredPoints, gatheredScatter;
     std::optional<Sides> cutouts, integrated, alternate, invalidated, layers, maskedLayers;
     std::optional<Sides> depth, holes, pointSolids;
     Program resolve, sky;
@@ -155,6 +155,14 @@ struct TransportPasses::State {
     std::unique_ptr<FogPass> fog;
     std::unique_ptr<VolumePass> volumes;
     std::unique_ptr<ReflectionPass> reflections;
+    struct UpscaleRecipe {
+        Quality quality;
+        Graphics base;
+        std::string vertex, pixel, host;
+    };
+    std::optional<UpscaleRecipe> upscaleRecipe;
+    bool temporalFallback = false;
+    std::unique_ptr<UpscaleCamera> scaled;
     ViewProfile profile;
     DetailPair fallbackLocks;
     VkDeviceSize lastDetail = 0;
@@ -180,6 +188,8 @@ struct TransportPasses::State {
         Framebuffer overlayFrame;
         Pool pool;
         std::array<VkDescriptorSet, 2> sets{};
+        std::unique_ptr<UpscalePart> upscale;
+        bool enlarged = false;
         unsigned write = 0;
         bool valid = false;
 
@@ -187,7 +197,8 @@ struct TransportPasses::State {
                bool reserveMirror = false)
             : shape(desc),
               scene(state.context, {desc.width, desc.height}, state.scenePass, state.depthType, state.samples,
-                    state.occlusion || state.depthPass || state.volumes || state.copy || state.openSky),
+                    state.occlusion || state.depthPass || state.volumes || state.copy || state.openSky ||
+                        state.upscaleRecipe.has_value()),
               locks(state.context, perField) {
             auto& ctx = state.context;
             const auto device = ctx.device;
@@ -303,7 +314,8 @@ struct TransportPasses::State {
         seeing = detail::seeingShaders(directory, quality);
         lobedHosts = detail::lobedShaders(directory, quality);
         const bool copies = quality.lobes || !seeing.empty();
-        const bool readDepth = quality.ambientOcclusion || quality.volumes || copies || quality.openSky;
+        const bool readDepth = quality.ambientOcclusion || quality.volumes || copies || quality.openSky ||
+                               (quality.upscale && samples == VK_SAMPLE_COUNT_1_BIT);
         const auto airPrefix = quality.openSky ? (quality.weather ? "weather-" : "sky-") : "";
         if (quality.openSky && split)
             throw std::invalid_argument("Vulkan open sky requires independentBlend");
@@ -351,7 +363,9 @@ struct TransportPasses::State {
                                        {2, texture, fragment},
                                        {3, texture, fragment},
                                        {4, filter, fragment}};
-        if (ctx.features.fragmentStoresAndAtomics && profile.temporalScale != TemporalScale::off) {
+        temporalFallback = lit && quality.upscale.has_value();
+        if (ctx.features.fragmentStoresAndAtomics &&
+            (temporalFallback || profile.temporalScale != TemporalScale::off)) {
             // The same resolve program handles single samples and views too large for locks.
             // The two unused descriptors must still name valid storage in those cases.
             fallbackLocks = DetailPair(ctx, 16);
@@ -511,15 +525,16 @@ struct TransportPasses::State {
                              : pages ? detail::pageProgram(quality)
                                      : "scene") +
                             "-ps";
-        const auto cameraVS = load(quality.bakedLight              ? "baked-scene-vs"
-                                   : quality.differentialMotion    ? "physical-motion-scene-vs"
-                                   : quality.directionalRefinement ? "pages-scene-vs"
-                                                                   : "scene-vs");
+        const auto vertex = quality.bakedLight              ? "baked-scene-vs"
+                            : quality.differentialMotion    ? "physical-motion-scene-vs"
+                            : quality.directionalRefinement ? "pages-scene-vs"
+                                                            : "scene-vs";
+        const auto cameraVS = load(vertex);
         // Host and lobed materials read supplied panels in their existing camera shaders.
         const auto stock = surface + (quality.indirectSurfaces ? "indirect-" : "");
-        const auto cameraPS =
-            load((rays && rays->available() ? "rays-" : "") + stock +
-                 (quality.differentialMotion ? (trace ? "motion-ray-ps" : "motion-scene-ps") : camera));
+        const auto pixel = (rays && rays->available() ? "rays-" : "") + stock +
+                           (quality.differentialMotion ? (trace ? "motion-ray-ps" : "motion-scene-ps") : camera);
+        const auto cameraPS = load(pixel);
         const auto pair = [&](Graphics g) {
             Sides sides;
             const bool sunView = g.pass == sunPass;
@@ -551,15 +566,23 @@ struct TransportPasses::State {
         if (quality.openSky || quality.weather)
             program.cameraParts = detail::PART_ALL | detail::wholeAir(quality.openSky, quality.weather);
         solids = pair(program);
-        gathered.configure(program, sceneBindings, quality, stock + camera, camera);
+        if (quality.upscale && samples == VK_SAMPLE_COUNT_1_BIT) {
+            // No optional program is loaded until a view requests FSR.
+            auto base = program;
+            base.vs = base.ps = VK_NULL_HANDLE;
+            upscaleRecipe.emplace(UpscaleRecipe{quality, base, vertex, pixel, camera});
+        }
+        gathered.configure(program, sceneBindings, quality, pixel, camera);
         if (scatter) {
-            const auto ps = load(airPrefix + (pages ? "lobes-packed-scatter-center-pages-ps"
-                                                    : "lobes-packed-scatter-scene-ps"));
+            const auto scatteringCamera = airPrefix + (pages ? "lobes-packed-scatter-center-pages-ps"
+                                                             : "lobes-packed-scatter-scene-ps");
+            const auto ps = load(scatteringCamera);
             auto skin = program;
             skin.pass = scatter->surfaces;
             skin.scatterSurface = true;
             skin.layout = lobeLayout;
             skin.ps = ps;
+            gatheredScatter.configure(skin, sceneBindings, quality, scatteringCamera, {});
             scatterSurface[0] = graphics(d, skin);
             skin.twoSided = true;
             scatterSurface[1] = graphics(d, skin);
@@ -571,7 +594,7 @@ struct TransportPasses::State {
             front.cameraParts = (program.cameraParts ? program.cameraParts : unsigned(detail::PART_ALL)) &
                                 ~detail::PART_PROBES;
             pointSolids = pair(front);
-            gatheredPoints.configure(front, sceneBindings, quality, stock + camera, camera);
+            gatheredPoints.configure(front, sceneBindings, quality, pixel, camera);
         }
         if (depthPass) {
             auto first = program;
@@ -682,7 +705,7 @@ struct TransportPasses::State {
         std::vector<Budget> result(targets.size());
         // Give every camera a chance at compact locks before spending any
         // surplus on the more expensive surface samples in target order.
-        if (reconstructs() && views.temporalScale != TemporalScale::off) {
+        if (reconstructs() && (temporalFallback || views.temporalScale != TemporalScale::off)) {
             for (const auto tier : {TemporalHistory::output, views.temporalHistory}) {
                 for (size_t i = 0; i < targets.size(); ++i) {
                     available += result[i].locks * 2;
@@ -754,6 +777,20 @@ TransportPasses::TransportPasses(Context& context, const Config& config, const Q
 }
 
 TransportPasses::~TransportPasses() = default;
+
+void TransportPasses::replacePages(Pages& pages) {
+    auto& p = *state;
+    if (!p.pages)
+        throw std::logic_error("Cannot resize unreserved Vulkan shadow pages");
+    pages.bind(p.sceneSet);
+    if (p.fog)
+        p.fog->replacePages(pages);
+    if (p.volumes)
+        p.volumes->replacePages(pages);
+    if (p.weather)
+        p.weather->replacePages(pages);
+    p.pages = &pages;
+}
 
 void TransportPasses::retainLights(const TransportPasses& previous) noexcept {
     if (state->diffuse && previous.state->diffuse)
@@ -905,7 +942,7 @@ void TransportPasses::configureViews(const ViewProfile& profile) {
 
 bool TransportPasses::prepareDetail(unsigned target) {
     auto& p = *state;
-    if (!p.reconstructs() || p.profile.temporalScale == TemporalScale::off)
+    if (!p.reconstructs() || (!p.temporalFallback && p.profile.temporalScale == TemporalScale::off))
         return false;
     if (target != UINT32_MAX)
         return target < p.feeds.cameras.size() && p.feeds.cameras[target]->locks.bytes() != 0;
@@ -921,6 +958,61 @@ bool TransportPasses::prepareDetail(unsigned target) {
         camera.valid = false;
     }
     return true;
+}
+
+bool TransportPasses::supportsUpscale() const noexcept {
+    return !state->split && state->depthType == VK_FORMAT_D32_SFLOAT;
+}
+
+uint64_t TransportPasses::prepareUpscale(unsigned slot, upscaling::Extent render,
+                                           upscaling::Extent displaySize, UpscaleFormatTier tier,
+                                           uint64_t budgetBytes) {
+    auto& p = *state;
+    auto& camera = slot ? *p.feeds.cameras.at(slot - 1) : *p.window;
+    const bool fsr = tier != UpscaleFormatTier::none;
+    if (!p.lit || !p.upscaleRecipe || !render.width || !render.height ||
+        displaySize.width != camera.shape.width || displaySize.height != camera.shape.height ||
+        render.width > displaySize.width || render.height > displaySize.height)
+        throw std::invalid_argument("Vulkan upscaling requires a current single-sample photometric view");
+    if (fsr && (p.split || p.depthType != VK_FORMAT_D32_SFLOAT || !upscaling::fsrSize(render, displaySize)))
+        throw std::invalid_argument("Vulkan FSR requires independentBlend, D32 depth and a supported render size");
+    const bool reflections = fsr && camera.reflection != nullptr;
+    const auto required = fsr ? upscaling::memory(render, displaySize, tier, reflections).totalBytes : 0;
+    if (required > budgetBytes)
+        throw OutOfMemory("Vulkan upscaling exceeds this view's budget");
+    if (camera.upscale && camera.upscale->matches(render, displaySize, tier, reflections))
+        return camera.upscale->bytes();
+    p.context.wait();
+    // The single submission has retired. Release the old history before
+    // charging the replacement, including when falling back to spatial.
+    camera.upscale.reset();
+    if (fsr && !p.scaled) {
+        const auto& recipe = *p.upscaleRecipe;
+        p.scaled = std::make_unique<UpscaleCamera>(
+            p.context, p.directory, recipe.quality, recipe.base, recipe.vertex, recipe.pixel,
+            recipe.host, p.holes ? p.depthPass.value : VK_NULL_HANDLE);
+    }
+    camera.upscale = std::make_unique<UpscalePart>(
+        p.context, p.directory, p.constants, camera.scene.a, camera.scene.b, camera.scene.depth,
+        slot ? p.feedPass : p.outputPass, p.mapping ? p.mapping->linearPass() : VK_NULL_HANDLE,
+        p.scaled.get(), render, displaySize, tier, reflections);
+    return camera.upscale->bytes();
+}
+
+void TransportPasses::releaseUpscale(unsigned slot) {
+    auto& p = *state;
+    auto& camera = slot ? *p.feeds.cameras.at(slot - 1) : *p.window;
+    if (camera.upscale) {
+        p.context.wait();
+        camera.upscale.reset();
+    }
+}
+
+uint64_t TransportPasses::upscaleBytes(unsigned slot) const noexcept {
+    const auto& p = *state;
+    const auto* camera = !slot ? p.window.get()
+                         : slot <= p.feeds.cameras.size() ? p.feeds.cameras[slot - 1].get() : nullptr;
+    return camera && camera->upscale ? camera->upscale->bytes() : 0;
 }
 
 void TransportPasses::configureTemporal(detail::Constants& frame, unsigned slot,
@@ -1082,19 +1174,32 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                              std::span<const unsigned> panes, hidden::Plan* plan,
                              const detail::Mirror& mirror, std::span<const unsigned> mirrorDraws,
                              const VolumeWork& volumes, HostResolve* extension, const FieldFrame& field,
-                             const detail::WeatherWork& weather, ClusterPass* picks) {
+                             const detail::WeatherWork& weather, ClusterPass* picks,
+                             const UpscaleFrame* scale, const TemporalState* temporalView) {
     auto& p = *state;
     auto& camera = view ? *p.feeds.cameras.at(view - 1) : *p.window;
     const auto extent = camera.color.extent;
-    const bool temporal = constants.finishBloom.w >= 4;
+    auto* upscale = scale ? camera.upscale.get() : nullptr;
+    if (scale && !upscale)
+        throw std::logic_error("Prepare the Vulkan upscaling bridge before drawing");
+    const bool fsr = upscale && upscale->active();
+    const bool temporal = !upscale && constants.finishBloom.w >= 4;
     const auto size = detail::temporalViewport(temporal ? p.profile.temporalScale : TemporalScale::off,
                                                extent.width, extent.height);
-    const VkExtent2D viewport{size.width, size.height};
+    const auto viewport = upscale ? upscale->viewport()
+                        : temporal && temporalView ? VkExtent2D{temporalView->width, temporalView->height}
+                                                   : VkExtent2D{size.width, size.height};
+    if (!viewport.width || !viewport.height || viewport.width > extent.width || viewport.height > extent.height)
+        throw std::invalid_argument("Vulkan render viewport exceeds its camera");
     if (packet.view.screen.x != float(viewport.width) || packet.view.screen.y != float(viewport.height))
         throw std::invalid_argument("Prepare the Vulkan frame at the current camera size");
     auto frame = constants;
-    if (!camera.valid)
+    if (!camera.valid || camera.enlarged != bool(upscale))
         frame.temporal.x = 0;
+    if (fsr) {
+        frame.spare[0].x = scale->bias;
+        frame.spare[0].y = 1.f;
+    }
     if (p.atmosphere.view)
         detail::configureAtmosphere(frame, effects);
     auto* opened = p.openSky && effects.openSky.enabled() ? p.openSky.get() : nullptr;
@@ -1230,8 +1335,9 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const bool drops = p.weather && weather.drops.count;
     const auto* high = camera.high.get();
     const float white = high ? high->white : 0.f;
-    const bool linear =
-        p.mapping && p.mapping->prepare(view, effects, frame, camera.color, camera.history, drops, high);
+    const auto& feedback = fsr ? upscale->feedback() : camera.history[camera.write];
+    const bool linear = p.mapping && p.mapping->prepare(view, effects, frame, camera.color, camera.history,
+                                                       drops, high, camera.write, feedback.view);
     const bool fogged = p.fog && camera.medium->prepare(*p.fog, p.context, eye, viewport, light, effects,
                                                         effectCut || !camera.valid, frame.reserved[1].x,
                                                         *lights, p.sceneSet, p.air, p.weather.get());
@@ -1243,17 +1349,20 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                                      : p.air,
                            fogged || (p.weather && p.weather->bits()), media.shadow, media.shares);
     const bool smoke = p.volumes && p.volumes->frame().any();
+    const auto previous = fsr ? upscale->previous() : VK_NULL_HANDLE;
+    const bool reflectionCut = effectCut || !camera.valid || (fsr && (!previous || packet.view.reset)) ||
+                               camera.enlarged != bool(upscale);
     const bool reflecting =
         camera.reflection &&
-        camera.reflection->prepare(*p.reflections, eye, effects, frame, effectCut || !camera.valid,
+        camera.reflection->prepare(*p.reflections, eye, effects, frame, reflectionCut,
                                    packet.view.sampling == render::Sampling::temporal, viewport, camera.write,
-                                   mirror);
+                                   mirror, previous ? previous : camera.history[1 - camera.write].view);
     if (copy)
         camera.copy->prepare(*p.copy, viewport, camera.write, reflecting);
     if (debug.active()) {
         if (!p.debug)
             throw std::invalid_argument("Effects::debugDraw requires Quality::debugDraw");
-        p.debug->prepare(p.context, debug, camera.history[camera.write].view, white);
+        p.debug->prepare(p.context, debug, feedback.view, white);
     }
     if (outline.active()) {
         if (!p.outlines)
@@ -1261,8 +1370,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         glm::uvec2 largest(p.window->shape.width, p.window->shape.height);
         for (const auto& feed : p.feeds.cameras)
             largest = glm::max(largest, glm::uvec2(feed->shape.width, feed->shape.height));
-        p.outlines->prepare(p.context, outline, frame, geometry, camera.history[camera.write], largest,
-                            white);
+        p.outlines->prepare(p.context, outline, frame, geometry, feedback, largest, white);
     }
     const bool last = !view && effects.lastPass;
     // The host gets one colour target, including when ordinary resolve
@@ -1349,13 +1457,16 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         if constexpr (std::is_same_v<std::remove_cvref_t<decltype(programs)>, MaterialPass>) {
             if (clustered) {
                 auto* selected = &programs == &p.solids                          ? &p.gathered
+                                 : &programs == &p.scatterSurface                ? &p.gatheredScatter
                                  : p.pointSolids && &programs == &*p.pointSolids ? &p.gatheredPoints
                                  : p.depth && &programs == &*p.depth             ? &p.gatheredDepth
                                  : p.holes && &programs == &*p.holes             ? &p.gatheredCut
                                                                                  : nullptr;
                 if (selected)
-                    ids = selected->draw(cmd, *picks, geometry, materials, ids,
-                                         effects.finish.debug == int(PictureLayer::clusters));
+                    ids =
+                        selected->draw(cmd, *picks, geometry, materials, ids,
+                                       {programs, lobes, effects.finish.debug == int(PictureLayer::clusters),
+                                        copied ? camera.copy.get() : nullptr, p.seeing});
             }
         }
         FrameStats::encode(
@@ -1434,7 +1545,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (reflecting) {
         const auto capture = [&](std::span<const unsigned> ids) {
             detail::drawOpaque(
-                ids, cutOut, p.solids, p.cutouts,
+                ids, cutOut, fsr ? p.scaled->solids : p.solids, p.cutouts,
                 [&](auto part, const State::Sides& pair) { draw(part, p.sceneLayout, pair, nullptr); },
                 effects.jointFiltering ? &p.integrated.value() : nullptr);
         };
@@ -1480,7 +1591,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         // There is no matching per-sample depth-only shader for those holes.
         auto* solid = &p.depth.value();
         detail::drawOpaque(
-            opaque, cutOut, p.holes ? &p.holes.value() : nullptr, std::optional<State::Sides*>{},
+            opaque, cutOut, p.holes ? (fsr ? &p.scaled->holes : &p.holes.value()) : nullptr,
+            std::optional<State::Sides*>{},
             [&](auto ids, const State::Sides* pair) {
                 if (pair)
                     draw(ids, p.sceneLayout, *pair, nullptr);
@@ -1535,6 +1647,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     detail::drawOpaque(
         opaque, cutOut,
         inspect         ? p.layers.value()
+        : fsr           ? (points.probes ? p.scaled->pointSolids.value() : p.scaled->solids)
         : points.probes ? p.pointSolids.value()
                         : p.solids,
         inspect ? p.maskedLayers : p.cutouts,
@@ -1600,13 +1713,22 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             draw(p.heldGlass, p.sceneLayout, p.solids, stats ? &stats->opaque : nullptr);
         }
     }
+    if (fsr) {
+        vkCmdEndRenderPass(cmd);
+        upscale->beginMasks(cmd, reflecting ? camera.reflection->reflected() : VK_NULL_HANDLE,
+                             reflecting && camera.reflection->reusesHistory());
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sceneLayout, 0, 1, &p.sceneSet, 0, nullptr);
+    }
     const auto transparent = [&](std::span<const unsigned> ids) {
         if (ids.empty())
             return;
         p.timing.pass("Transparent");
         if (!p.split && p.invalidated) {
             detail::splitEmitters(ids, std::span(packet.instances), [&](auto part, bool emitter) {
-                blended(part, emitter ? *p.invalidated : p.blends);
+                if (fsr)
+                    blended(part, emitter ? p.scaled->emitters : p.scaled->blends);
+                else
+                    blended(part, emitter ? *p.invalidated : p.blends);
             });
         } else {
             blended(ids, p.blends);
@@ -1664,7 +1786,13 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         p.timing.pass("Ambient occlusion");
         camera.field.encode(*p.occlusion, cmd, viewport);
     }
-    if (linear)
+    if (fsr) {
+        p.timing.pass("FSR 3.1");
+        upscale->encode(cmd, *scale, frame, eye, p.reversed, packet.view.reset || !camera.valid);
+    }
+    if (upscale)
+        p.timing.pass(fsr ? render::ProfileName("Upscale finish") : render::ProfileName("Spatial upscale"));
+    else if (linear)
         p.timing.pass("Resolve and output");
     else if (temporal)
         p.timing.pass("Temporal resolve");
@@ -1679,11 +1807,16 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &memory, 0, nullptr, 0, nullptr);
     }
-    if (linear)
+    if (linear && upscale) {
+        upscale->finish(cmd, p.mapping->beginLinear(cmd, view, camera.write));
+        vkCmdEndRenderPass(cmd);
+    } else if (linear)
         p.mapping->resolve(cmd, view, camera.write, camera.sets[camera.write]);
     else {
         beginPass(cmd, view ? p.feedPass : p.outputPass, camera.frames[camera.write], extent, {}, true, -1.f);
-        if (custom)
+        if (upscale)
+            upscale->finish(cmd);
+        else if (custom)
             extension->draw(cmd);
         else {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.resolve);
@@ -1758,6 +1891,11 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     }
     vkCmdEndRenderPass(cmd);
     p.timing.submit(view ? VK_NULL_HANDLE : display().image, extent);
+    if (upscale)
+        upscale->submitted();
+    else if (camera.upscale)
+        camera.upscale->reset();
+    camera.enlarged = upscale != nullptr;
     if (p.trace)
         p.trace->submitted();
     if (p.rays)

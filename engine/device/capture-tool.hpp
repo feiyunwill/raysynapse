@@ -17,9 +17,9 @@ struct CaptureAnswer {
     explicit operator bool() const noexcept { return tool != CaptureTool::none; }
 };
 
-#ifdef _WIN32
-// Gets PIX ready if it is installed. Call it before the first Pipeline or Device. RenderDoc needs no call: start
-// the game from it. Returns the tool that can record from now on.
+#if defined(_WIN32) || defined(ENGINE_EXPERIMENTAL_VULKAN)
+// Direct3D can start PIX before the first Pipeline or Device. For RenderDoc,
+// launch the game through the tool. Vulkan only uses an existing RenderDoc session.
 CaptureTool prepareCapture();
 [[nodiscard]] CaptureTool captureTool() noexcept;
 // Records the next frames that the window shows. The file is ready a few frames later.

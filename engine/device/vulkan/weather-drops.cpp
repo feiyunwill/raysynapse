@@ -97,6 +97,11 @@ WeatherDrops::WeatherDrops(Context& ctx, const Config& config, const Buffer& fra
     veil = draw("veil");
 }
 
+void WeatherDrops::replacePages(const Pages& pages) {
+    pages.bind(drops.set);
+    pages.bind(distant.set);
+}
+
 void WeatherDrops::prepare(Context& ctx, const detail::DropPlan& plan, const Buffer& lights,
                            const Buffer& air, const Image& history) {
     count = plan.count;

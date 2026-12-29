@@ -46,7 +46,7 @@ Geometry::Geometry(Context& context, render::Scene& scene, const Geometry* previ
                                   {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT}});
 }
 
-Geometry::Geometry(Context& context, render::Scene& scene, const Config& config, bool bakedLight)
+Geometry::Geometry(Context& context, render::Scene& scene, const Config& config, const Quality* quality)
     : Geometry(context, scene, nullptr) {
     textures = TextureSet(context, scene, config);
     // Empty scenes still need valid descriptor ranges and index/vertex bindings.
@@ -57,9 +57,19 @@ Geometry::Geometry(Context& context, render::Scene& scene, const Config& config,
             buffer.write(bytes.data(), bytes.size());
         return buffer;
     };
-    vertices = upload(scene.vertices, vertexUsage | RayDevice::input(context.rayQueries));
+    const auto& limits = context.properties.limits;
+    const bool direct = quality && detail::fitsSkinOutput(quality->skinning,
+                                                          limits.minStorageBufferOffsetAlignment,
+                                                          limits.maxStorageBufferRange);
+    VkBufferUsageFlags usage = vertexUsage | RayDevice::input(context.rayQueries);
+    if (direct)
+        usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    vertices = upload(scene.vertices, usage);
     indices = upload(scene.indices, indexUsage | RayDevice::input(context.rayQueries));
-    if (bakedLight) {
+    if (quality && (quality->skinning || quality->computeBend))
+        deformation = std::make_unique<Deform>(context, config, *quality, scene, skin,
+                                               direct ? &vertices : nullptr);
+    if (quality && quality->bakedLight) {
         const auto stream = render::detail::bakedRange(scene, 0, scene.vertices.size());
         bakedBytes = stream.size() * sizeof(render::BakedLight);
         baked = upload(stream, vertexUsage);
@@ -201,7 +211,10 @@ SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& scene, 
                        (next->baked.buffer ? next->baked.size : old.baked.size);
     storage.grew |=
         next->maps.size() > old.maps.size() || next->textures.images.size() > old.textures.images.size();
-    if (quality.skinning && !edit.levelsOnly) {
+    // Fixed actors keep their buffers, including any previous positions. Only
+    // an editable setup can move or grow its tail, always with separate output.
+    skinEdited = quality.skinning && !edit.levelsOnly;
+    if (skinEdited && !old.deformation->fits(next->skin)) {
         next->deformation = std::make_unique<Deform>(ctx, config, quality, scene, next->skin);
         storage.skinning = next->deformation->skinBytes();
     } else if (old.deformation)
@@ -254,9 +267,11 @@ void SceneUpdate::commit() {
         next->baked = std::move(old.baked);
     if (!next->instances.buffer)
         next->instances = std::move(old.instances);
-    if (!next->deformation)
+    if (!next->deformation) {
         next->deformation = std::move(old.deformation);
-    else if (old.deformation)
+        if (skinEdited)
+            next->deformation->edited();
+    } else if (old.deformation)
         next->deformation->resume(*old.deformation);
 }
 } // namespace engine::gpu::vk

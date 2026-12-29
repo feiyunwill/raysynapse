@@ -2,6 +2,8 @@
 #pragma once
 
 #include "geometry.hpp"
+#include "lobes.hpp"
+#include "material.hpp"
 #include "../pipeline.hpp"
 
 namespace engine::gpu::vk {
@@ -49,10 +51,16 @@ class ClusterDraw {
     ~ClusterDraw();
     void configure(Graphics, VkDescriptorSetLayout frame, const Quality&, std::string stock, std::string host,
                    bool page = false);
+    struct Selection {
+        const MaterialPass& programs;
+        bool lobes, layer = false;
+        const SceneCopy::Camera* copy = nullptr;
+        std::span<const uint8_t> seeing{};
+    };
     // Draw the representatives of clustered objects. The caller still
     // draws the returned list with its ordinary instance and vertex streams.
     std::span<const unsigned> draw(VkCommandBuffer, ClusterPass&, const Geometry&,
                                    std::span<const VkDescriptorSet> materials, std::span<const unsigned> ids,
-                                   bool layer = false);
+                                   Selection);
 };
 } // namespace engine::gpu::vk

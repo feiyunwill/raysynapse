@@ -84,6 +84,8 @@ struct Graphics {
     bool thin = false, splitCoverage = false;
     bool additive = false, cloud = false, cloudMotion = false;
     bool clusterLayer = false; // Vertex specialization 15 for PictureLayer::clusters.
+    bool upscale = false; // Biased camera. Blended draws also write an RG8 coverage mask.
+    bool resolveOnly = false; // Leave the stock temporal history clear.
     bool scatterSurface = false; // Also keep incident diffuse light and pigment.
 };
 Program graphics(VkDevice device, const Graphics& g);

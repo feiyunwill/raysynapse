@@ -78,6 +78,10 @@ FogPass::FogPass(Context& ctx, const Config& config, const Quality& quality, VkR
                        .subpass = split ? 1u : 0u});
 }
 
+void FogPass::replacePages(const Pages& pages) {
+    pages.bind(inject.set);
+}
+
 void FogPass::validate(VkExtent2D extent) const {
     const auto grid = detail::fogGrid(extent.width, extent.height, tile, slices);
     constexpr VkDeviceSize header = detail::fogHeaderWords * sizeof(uint32_t);

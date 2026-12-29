@@ -104,7 +104,12 @@ Focus::Camera::Camera(Context& ctx, const Focus& programs, const Image& picture,
                    {behind.view, front.view});
 }
 
-void Focus::Camera::prepare(const detail::FocusFrame& frame) {
+void Focus::Camera::prepare(const detail::FocusFrame& frame, VkDevice device, unsigned write,
+                            VkImageView feedback) {
+    // FSR and the stock history alternate independently of the focus layers.
+    // Rebind after the fence even when a replaced image reused its old handle.
+    bindTexture(device, halves[write], 2, feedback);
+    bindTexture(device, outputs[write], 4, feedback);
     uniforms.write(&frame, sizeof(frame));
 }
 

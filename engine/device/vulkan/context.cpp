@@ -30,19 +30,22 @@
 #include <utility>
 
 namespace engine::gpu::vk {
-[[noreturn]] void fail(VkResult result, const char* action, const char* adapter) {
+[[noreturn]] void fail(VkResult result, const char* action, const char* adapter,
+                       const Diagnostics* diagnostics) {
     if (result == VK_ERROR_DEVICE_LOST) {
         LostDevice lost;
         lost.adapter = adapter;
         lost.reason = "VK_ERROR_DEVICE_LOST";
         lost.meaning = "the Vulkan device stopped responding";
         lost.message = std::string(action) + " failed. Create a new device to continue";
+        if (diagnostics)
+            diagnostics->describe(lost);
         throw DeviceLost(std::move(lost));
     }
     const char* reason = "check the Vulkan driver and the requested features";
     switch (result) {
     case VK_ERROR_INCOMPATIBLE_DRIVER: reason = "install a Vulkan 1.1 driver"; break;
-    case VK_ERROR_LAYER_NOT_PRESENT: reason = "install VK_LAYER_KHRONOS_validation or disable Config::debug"; break;
+    case VK_ERROR_LAYER_NOT_PRESENT: reason = "install VK_LAYER_KHRONOS_validation or disable debug and debugShaders"; break;
     case VK_ERROR_EXTENSION_NOT_PRESENT: reason = "check the required Vulkan window and device extensions"; break;
     case VK_ERROR_SURFACE_LOST_KHR: reason = "the window surface was lost. Recreate the device on a live window"; break;
     case VK_ERROR_OUT_OF_DEVICE_MEMORY: reason = "out of device memory"; break;
@@ -74,11 +77,11 @@ std::vector<T> enumerate(const char* action, Query query) {
     }
 }
 
-bool canPresent(VkPhysicalDevice physical) {
+bool hasExtension(VkPhysicalDevice physical, std::string_view name) {
     const auto extensions = enumerate<VkExtensionProperties>("vkEnumerateDeviceExtensionProperties",
         [&](auto count, auto data) { return vkEnumerateDeviceExtensionProperties(physical, nullptr, count, data); });
-    return std::ranges::any_of(extensions, [](const auto& entry) {
-        return std::string_view(entry.extensionName) == VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    return std::ranges::any_of(extensions, [name](const auto& entry) {
+        return std::string_view(entry.extensionName) == name;
     });
 }
 
@@ -232,21 +235,31 @@ void Context::createInstance(const Config& config) {
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app.pEngineName = "RaySynapse";
     app.apiVersion = rays.version();
-    const char* validation = "VK_LAYER_KHRONOS_validation";
     VkInstanceCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     info.pApplicationInfo = &app;
+    if (config.debug || config.debugShaders || config.markPasses) {
+        diagnostics = std::make_unique<Diagnostics>();
+        const auto offered = [](const char* layer) {
+            return enumerate<VkExtensionProperties>("vkEnumerateInstanceExtensionProperties",
+                [layer](auto count, auto data) { return vkEnumerateInstanceExtensionProperties(layer, count, data); });
+        };
+        auto extensions = offered(nullptr);
+        if (config.debug || config.debugShaders) {
+            const auto more = offered(Diagnostics::validation);
+            extensions.insert(extensions.end(), more.begin(), more.end());
+        }
+        diagnostics->configure(config.debug, config.debugShaders, extensions, names, info);
+    }
     info.enabledExtensionCount = static_cast<std::uint32_t>(names.size());
     info.ppEnabledExtensionNames = names.data();
-    if (config.debug) {
-        info.enabledLayerCount = 1;
-        info.ppEnabledLayerNames = &validation;
-    }
     // On failure Vulkan can leave its output parameter undefined. Only publish
     // successful creations to release(), including during constructor unwinding.
     VkInstance made{};
     check(vkCreateInstance(&info, nullptr, &made), "vkCreateInstance");
     instance = made;
+    if (diagnostics)
+        diagnostics->open(instance);
     if (config.vulkanSurface) {
         destroySurface = config.vulkanSurface->destroy;
         surface = config.vulkanSurface->create(instance, config.vulkanSurface->user);
@@ -278,7 +291,7 @@ void Context::createDevice(const Config& config) {
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(candidate, &props);
         const int score = preference(props.deviceType, config);
-        if (score <= best || props.apiVersion < VK_API_VERSION_1_1 || (surface && !canPresent(candidate)))
+        if (score <= best || props.apiVersion < VK_API_VERSION_1_1 || (surface && !hasExtension(candidate, VK_KHR_SWAPCHAIN_EXTENSION_NAME)))
             continue;
         std::uint32_t count = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(candidate, &count, nullptr);
@@ -318,6 +331,8 @@ void Context::createDevice(const Config& config) {
     features.sampleRateShading = supported.sampleRateShading;
     features.shaderStorageImageExtendedFormats = supported.shaderStorageImageExtendedFormats;
     features.fragmentStoresAndAtomics = supported.fragmentStoresAndAtomics;
+    if (config.debugShaders)
+        features.vertexPipelineStoresAndAtomics = supported.vertexPipelineStoresAndAtomics;
     features.drawIndirectFirstInstance = supported.drawIndirectFirstInstance;
     features.textureCompressionBC = supported.textureCompressionBC;
     features.textureCompressionASTC_LDR = supported.textureCompressionASTC_LDR;
@@ -352,16 +367,18 @@ void Context::createDevice(const Config& config) {
     queues.queueFamilyIndex = family;
     queues.queueCount = 1;
     queues.pQueuePriorities = &priority;
-    const char* extension = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    const char* extensions[2]{};
+    memoryBudget = hasExtension(physical, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     VkDeviceCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     info.queueCreateInfoCount = 1;
     info.pQueueCreateInfos = &queues;
     info.pEnabledFeatures = &features;
-    if (surface) {
-        info.enabledExtensionCount = 1;
-        info.ppEnabledExtensionNames = &extension;
-    }
+    if (surface)
+        extensions[info.enabledExtensionCount++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    if (memoryBudget)
+        extensions[info.enabledExtensionCount++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+    info.ppEnabledExtensionNames = extensions;
     RayRequest query;
     auto requestedDevice = info;
     bool enabled = query.enable(rays, physical, requestedDevice);
@@ -409,6 +426,8 @@ Context::Context(const Config& config, bool requestRays) : requested{config.widt
             available = acquire;
             rebuild();
         }
+        if (diagnostics)
+            diagnostics->inspect();
     } catch (...) {
         release();
         throw;
@@ -442,8 +461,11 @@ void Context::release() noexcept {
         else
             vkDestroySurfaceKHR(instance, surface, nullptr);
     }
-    if (instance)
+    if (instance) {
+        if (diagnostics)
+            diagnostics->close(instance);
         vkDestroyInstance(instance, nullptr);
+    }
 }
 
 void Context::resize(std::uint32_t width, std::uint32_t height) {
@@ -585,6 +607,8 @@ bool Context::finished() const {
     if (status == VK_NOT_READY)
         return false;
     verify(status, "vkGetFenceStatus");
+    if (diagnostics)
+        diagnostics->inspect();
     return true;
 }
 
@@ -593,12 +617,16 @@ void Context::wait() {
         verify(vkWaitForFences(device, 1, &completed, VK_TRUE, UINT64_MAX), "vkWaitForFences");
         pending = false;
     }
+    if (diagnostics)
+        diagnostics->inspect();
 }
 
 VkCommandBuffer Context::begin() {
     if (acquired != UINT32_MAX)
         throw std::logic_error("Submit the acquired Vulkan image before beginning a new frame");
     wait();
+    if (diagnostics)
+        diagnostics->begin();
     // Discard any recording abandoned before acquisition, for example on a rejected draw.
     recording = false;
     verify(vkResetCommandPool(device, pool, 0), "vkResetCommandPool");
@@ -618,6 +646,8 @@ void Context::present(VkImage src, VkExtent2D extent) {
     if (!src || !extent.width || !extent.height)
         throw std::invalid_argument("Vulkan presentation needs a nonempty source image");
 
+    if (diagnostics)
+        diagnostics->inspect(); // Fail before acquiring a presentation image.
     // A surface may change while rendering. Retry acquisition once. A minimized or
     // rapidly changing window must not hold up the game loop indefinitely.
     for (unsigned attempt = 0;; ++attempt) {
@@ -675,6 +705,8 @@ void Context::submit() {
         throw std::logic_error("Begin Vulkan command recording before submit");
     recording = false;
     verify(vkEndCommandBuffer(commands), "vkEndCommandBuffer");
+    if (diagnostics && acquired == UINT32_MAX)
+        diagnostics->inspect();
     VkSubmitInfo info{};
     info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     info.commandBufferCount = 1;
@@ -688,6 +720,8 @@ void Context::submit() {
         info.pSignalSemaphores = &ready[acquired];
     }
     verify(vkResetFences(device, 1, &completed), "vkResetFences");
+    if (diagnostics)
+        diagnostics->submitted();
     verify(vkQueueSubmit(queue, 1, &info, completed), "vkQueueSubmit");
     pending = true;
     if (acquired != UINT32_MAX) {
@@ -707,5 +741,28 @@ void Context::submit() {
         else
             verify(result, "vkQueuePresentKHR");
     }
+    if (diagnostics && diagnostics->faulted())
+        wait(); // Do not unwind a transient upload while its buffers are in use.
+}
+std::optional<uint64_t> Context::headroom() const noexcept {
+    if (!memoryBudget)
+        return std::nullopt;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT usage{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 heaps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, &usage};
+    vkGetPhysicalDeviceMemoryProperties2(physical, &heaps);
+    // Heaps are not interchangeable. Use the largest local heap, including
+    // shared device-local memory on unified-memory systems. Saturate at zero
+    // when the driver lowers a budget below the process's current usage.
+    std::optional<uint64_t> headroomBytes;
+    VkDeviceSize largest = 0;
+    for (unsigned i = 0; i < heaps.memoryProperties.memoryHeapCount; ++i) {
+        const auto& heap = heaps.memoryProperties.memoryHeaps[i];
+        if ((heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && heap.size > largest && usage.heapBudget[i]) {
+            largest = heap.size;
+            headroomBytes = usage.heapBudget[i] - std::min(usage.heapBudget[i], usage.heapUsage[i]);
+        }
+    }
+    return headroomBytes;
 }
 } // namespace engine::gpu::vk

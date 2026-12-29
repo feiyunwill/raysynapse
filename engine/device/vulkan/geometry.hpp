@@ -34,7 +34,7 @@ struct Geometry {
         return useEdited && !edited.sets.empty() ? edited.sets : original.sets;
     }
 
-    Geometry(Context& context, render::Scene& scene, const Config& config, bool bakedLight = false);
+    Geometry(Context& context, render::Scene& scene, const Config& config, const Quality* quality = nullptr);
     Geometry(Context& context, render::Scene& scene, const Geometry* previous);
     // Material descriptors are immutable for the life of a submission. Changing
     // a map builds a complete replacement before the old sets are retired.
@@ -49,6 +49,7 @@ class SceneUpdate {
     Context& context;
     Geometry& old;
     Buffer uploads;
+    bool skinEdited{};
     std::vector<VkBufferCopy> vertexCopies, indexCopies, bakedCopies;
 
   public:

@@ -34,7 +34,7 @@
 // without changing stores or patching generated code. Keep the binding token
 // shared with fsr31.hpp; the generated-WGSL contract test checks every format.
 // Local tool docs: user-guide/a1-04-interop.md, "Injecting Preludes".
-#if defined(WEB) && !defined(FSR31_WIDE)
+#if defined(WEB) && !defined(ENGINE_EXPERIMENTAL_VULKAN) && !defined(FSR31_WIDE)
 #define FSR31_WGSL_TEXT_(...) #__VA_ARGS__
 #define FSR31_WGSL_TEXT(...) FSR31_WGSL_TEXT_(__VA_ARGS__)
 #define FSR31_DECLARE_NARROW(Name,Binding,Format,Type,Value,Decl) \

@@ -147,9 +147,6 @@ endfunction()
 # Call after camera/material, grid and baked groups so their optional biased
 # camera recipes join this group, without replacing the ordinary staged files.
 function(engine_stage_upscaling target)
-    if(ENGINE_EXPERIMENTAL_VULKAN)
-        message(FATAL_ERROR "Experimental Vulkan has no upscaling adapter yet. Omit engine_stage_upscaling and leave Quality::upscale unset.")
-    endif()
     get_target_property(staged ${target} ENGINE_STAGED_UPSCALING)
     if(staged)
         return()
@@ -266,6 +263,11 @@ function(_engine_upscale_programs target)
         else()
             target_link_options(${target} PRIVATE "-Wl,--undefined=raysynapse_upscaling")
         endif()
+    endif()
+    if(ENGINE_EXPERIMENTAL_VULKAN)
+        # Android packages the generated manifest, independently of TARGET_FILE_DIR.
+        set_property(TARGET ${target} APPEND PROPERTY ENGINE_STAGED_SHADER_FILES "${notice}")
+        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${notice}")
     endif()
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${target}>/licenses"
@@ -875,6 +877,20 @@ endfunction()
 
 function(engine_stage_atmosphere_cutouts target)
     engine_stage_shaders(${target} engine-atmosphere-cutout-shaders ${ARGN})
+endfunction()
+
+# Standalone vk::ParticleBatch, with optional collision and event support.
+function(engine_stage_particles target)
+    if(NOT ENGINE_EXPERIMENTAL_VULKAN)
+        message(FATAL_ERROR "engine_stage_particles requires ENGINE_EXPERIMENTAL_VULKAN")
+    endif()
+    if(ARGC GREATER 1 AND (NOT ARGC EQUAL 2 OR NOT ARGV1 STREQUAL "INTERACTIONS"))
+        message(FATAL_ERROR "Expected engine_stage_particles(target [INTERACTIONS])")
+    endif()
+    engine_stage_shaders(${target} engine-particle-shaders)
+    if(ARGC EQUAL 2)
+        engine_stage_shaders(${target} engine-particle-interaction-shaders)
+    endif()
 endfunction()
 
 function(engine_stage_bend target)

@@ -36,7 +36,7 @@ class Focus {
 
       public:
         Camera(Context&, const Focus&, const Image& picture, const std::array<Image, 2>& history);
-        void prepare(const detail::FocusFrame&);
+        void prepare(const detail::FocusFrame&, VkDevice, unsigned write, VkImageView feedback);
         void encode(VkCommandBuffer, unsigned write) const;
     };
 };

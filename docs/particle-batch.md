@@ -6,6 +6,26 @@ Give the batch particles or a point source, a camera and your render pipeline. I
 
 [Particle Lab](../examples/particle-lab/README.md) runs the batch in the browser.
 
+### Experimental Vulkan
+
+Stage the [Vulkan batch](../engine/device/vulkan/particles.hpp) with `engine_stage_particles(game)`. Add `INTERACTIONS` for contacts. Keep its context alive through submission.
+
+```cpp
+#include <engine/device/vulkan/particles.hpp>
+
+// context is an engine::gpu::vk::Context, shaders the staged directory.
+engine::gpu::vk::ParticleBatch batch(context, shaders, 1024);
+engine::gpu::vk::ParticleInput step;
+step.rate = 120;
+batch.run(step);
+```
+
+| Step | [Working example](../engine/device/vulkan/particle-tests.cpp) |
+| --- | --- |
+| Simulate | Submit up to eight fixed steps outside a render pass. Zero steps updates only the order. |
+| Draw | Call `bind` with an idle descriptor set and two storage buffer bindings. Bind your material and set, call `draw` inside the render pass and submit on the same context. See the [vertex shader](../engine/device/vulkan/particle-test.slang). |
+| Diagnose | Use `readback` for blocking checks. Check compute and storage limits or use [CPU simulation](fx-runtime.md). |
+
 ### WebGPU
 
 Run `make particle-lab-web`. Serve `particles.mjs` and the six `particle*.wgsl` files together over HTTPS or localhost. See the [module](../engine/device/webgpu/particles.mjs) and [host example](../examples/particle-lab/gpu.mjs).

@@ -11,6 +11,15 @@ Layout materialLayout(VkDevice device, VkDescriptorSetLayout frame, const Geomet
                              : pipelineLayout(device, {frame, geometry.materials});
 }
 
+std::string MaterialPass::lobeCamera(const std::string& air, const std::string& prefix, bool packed,
+                                     bool pages) {
+    return air + prefix + (packed ? "lobes-packed-" : "lobes-") + (pages ? "center-pages-ps" : "scene-ps");
+}
+bool MaterialPass::usesLobes(const render::Material& material) const {
+    const auto index = size_t(material.shader + 1);
+    return material.lobes.active() && index < lobes.size() && lobes[index].independent[0];
+}
+
 void MaterialPass::build(VkDevice d, Graphics g, const Quality& quality,
                          const std::filesystem::path& directory, const char* stage,
                          const std::string& fragment, VkPipelineLayout mapsLayout) {
@@ -21,7 +30,8 @@ void MaterialPass::build(VkDevice d, Graphics g, const Quality& quality,
     };
     buildSides(stock, g);
     const bool caster = fragment == "page-ps" || fragment == "light-ps";
-    const std::string air = caster || g.depthOnly ? ""
+    const std::string air = g.upscale ? (g.blended ? "upscale-camera-blend-" : "upscale-camera-")
+                            : caster || g.depthOnly ? ""
                             : quality.weather     ? "weather-"
                             : quality.openSky     ? "sky-"
                                                   : "";
@@ -37,10 +47,9 @@ void MaterialPass::build(VkDevice d, Graphics g, const Quality& quality,
     }
     const auto withMaps = [&](size_t slot, Graphics base, const std::string& prefix) {
         base.layout = lobeLayout;
-        const std::string pass = quality.shadowPages ? "center-pages-ps" : "scene-ps";
         const auto pixel = [&](bool packed) {
             return shader(d,
-                          directory / (air + prefix + (packed ? "lobes-packed-" : "lobes-") + pass + ".spv"));
+                          directory / (lobeCamera(air, prefix, packed, quality.shadowPages != 0) + ".spv"));
         };
         auto& choices = lobes.at(slot);
         const auto separate = pixel(false);
@@ -83,16 +92,14 @@ void MaterialPass::bind(VkCommandBuffer cmd, VkPipelineLayout layout, const Geom
                         unsigned material, bool enableLobes) const {
     const auto& live = geometry.source.materials.at(material);
     const int id = live.shader;
-    if (enableLobes && live.lobes.active() && size_t(id + 1) < lobes.size()) {
+    if (enableLobes && usesLobes(live)) {
         const auto& choices = lobes[size_t(id + 1)];
-        if (choices.independent[0]) {
-            const auto& sides = lobeLayout && geometry.lobes->packed ? choices.packed : choices.independent;
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sides[live.doubleSided]);
-            if (lobeLayout)
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, lobeLayout, 2, 1,
-                                        &geometry.lobes->sets.at(material), 0, nullptr);
-            return;
-        }
+        const auto& sides = lobeLayout && geometry.lobes->packed ? choices.packed : choices.independent;
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sides[live.doubleSided]);
+        if (lobeLayout)
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, lobeLayout, 2, 1,
+                                    &geometry.lobes->sets.at(material), 0, nullptr);
+        return;
     }
     const auto& programs = id < 0 ? stock : hosts.at(size_t(id));
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, programs[live.doubleSided]);

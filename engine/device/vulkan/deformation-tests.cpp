@@ -33,6 +33,102 @@ render::Scene cards() {
     return scene;
 }
 
+// Two actors use the very same weight span, but only the lower edge gets a
+// translated joint. A missing palette offset moves both edges.
+void weights(const gpu::Config& config, const fs::path& output, const std::string& profile, size_t width,
+             bool direct) {
+    using Skin = render::Skinning;
+    auto scene = cards();
+    scene.deform.firstVertex = 4;
+    scene.deform.firstDraw = 1;
+    const auto tail = std::span(scene.vertices).subspan(4);
+    std::array<render::SkinWeights, 2> rows{};
+    for (auto& row : rows) {
+        row.joints = {0, 1, 0, 1, 0, 1, 0, 1};
+        if (width == 32)
+            row.weights = {.5f, .25f, 0, .125f, 0, 0, 0, .125f};
+        else
+            row.weights = {.5f, .125f, 0, .125f, 0, .125f, 0, .125f};
+    }
+    const std::array<render::SkinActor, 2> actors{{
+        {tail.first(2), rows, 2, 4},
+        {tail.last(2), rows, 2, 6},
+    }};
+    const bool fixed = width == 64;
+    Skin setup(scene, actors, fixed ? Skin::Rest::fixedScene : Skin::Rest::scene,
+               direct ? Skin::Output::scene : Skin::Output::separate,
+               fixed ? Skin::Weights::shared : Skin::Weights::compact);
+    if (!setup.sharedWeights() || setup.weightRows() != 2 || setup.weightStride() != width)
+        throw std::runtime_error("Wrong skin influence fixture");
+    scene.poser = &setup;
+    gpu::Pipeline pipeline(
+        scene, config,
+        {.shadowResolution = 128,
+         .photometric = true,
+         .skinning = &setup,
+         .temporalScale = width == 48 ? gpu::TemporalScale::native : gpu::TemporalScale::off});
+    // 256 bytes meets the storage binding alignment of every Vulkan 1.1 device.
+    if (pipeline.directSkinning() != direct)
+        throw std::runtime_error(profile + " skin destination was not selected");
+    const auto view = gpu::test::camera(config);
+    const gpu::Lighting light{.clear = {0, 0, 0, 1}};
+    gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
+    const auto draw = [&](const char* frame) {
+        pipeline.draw(view, light, effects);
+        pipeline.capture(output / ("deform-" + profile + "-" + frame + ".png"));
+    };
+    draw("rest");
+    const auto storage = pipeline.edit({});
+    // Vulkan expands repeated rows once at upload, folding the actor's joint
+    // offset into each influence. DX binds each shared span at its own base.
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    const auto stored = setup.vertices();
+#else
+    const auto stored = setup.weightRows();
+#endif
+    const auto skinBytes =
+        (setup.restRows() + (direct ? 0 : setup.vertices())) * sizeof(render::Vertex) + stored * width;
+    if (storage.skinning != skinBytes || storage.uploaded || storage.grew)
+        throw std::runtime_error(profile + " unexpected skin storage after empty edit");
+    if (direct) {
+        const render::SceneEdit::Range overlap{3, 2};
+        try {
+            (void)pipeline.edit({.vertices = {&overlap, 1}});
+            throw std::runtime_error("Accepted a write into the owned skin tail");
+        } catch (const std::invalid_argument&) {
+        }
+    }
+    if (!setup.writePalette(0, [](std::span<glm::mat4> pose) {
+            pose[0] = pose[1] = glm::mat4(1);
+            pose[1][3].x = 1;
+            return true;
+        }))
+        throw std::runtime_error("Could not move the lower edge");
+    const auto revision = setup.revision();
+    if (setup.writePalette(0,
+                           [](std::span<glm::mat4> pose) {
+                               pose[1][3].x = 0;
+                               return false;
+                           }) ||
+        setup.revision() != revision)
+        throw std::runtime_error("Rejected skin palette changed the actor");
+    draw("moved");
+    if (fixed)
+        return;
+
+    // Change only the rest positions. Prior palette rows alone would show no
+    // motion. A retained pose shows a 24-pixel return trip at the lower edge.
+    effects.finish.layer = gpu::PictureLayer::motion;
+    pipeline.draw(view, light, effects);
+    std::array shape{tail[0], tail[1]};
+    for (auto& v : shape)
+        v.position.x -= .5f;
+    if (!setup.reshape(0, shape))
+        throw std::runtime_error("Could not reshape the lower edge");
+    draw("motion");
+    draw("hold");
+}
+
 void check(const gpu::Config& config, const fs::path& output) {
     const auto view = gpu::test::camera(config);
     const gpu::Lighting light{.clear = {0, 0, 0, 1}};
@@ -51,6 +147,8 @@ void check(const gpu::Config& config, const fs::path& output) {
         for (auto& vertex : std::span(reference.vertices).subspan(4))
             vertex.position = shifted.point(vertex.position);
         gpu::Pipeline pipeline(reference, config, {.shadowResolution = 128, .photometric = true});
+        if (pipeline.directSkinning())
+            throw std::runtime_error("Unexpected GPU skin on a static scene");
         draw(pipeline, "reference");
     }
     auto scene = cards();
@@ -94,6 +192,10 @@ void check(const gpu::Config& config, const fs::path& output) {
             throw std::runtime_error("Could not restart skinned actor");
         draw(pipeline, "skin-reset");
     }
+    weights(config, output, "four", 32, true);
+    weights(config, output, "pairs", 48, true);
+    weights(config, output, "shared", 64, true);
+    weights(config, output, "copy", 32, false);
 }
 } // namespace
 

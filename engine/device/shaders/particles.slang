@@ -1,8 +1,18 @@
 // Bounded particle storage and optional stable far-to-near order.
 // To supply a custom simulation, define PARTICLE_CUSTOM, include this file,
 // then implement spawnProbability, emitParticle and integrate as below.
+#if defined(ENGINE_EXPERIMENTAL_VULKAN) && !defined(PARTICLE_CUSTOM) && !defined(PARTICLE_CUSTOM_FLOW)
+// Mesa 22.2.5 llvmpipe can lose the rate and seed when loading this
+// float4 across divergent branches. Read each scalar at the same offset.
+struct ParticleControl {
+    float x, y, z, w;
+};
+#else
+typealias ParticleControl = float4;
+#endif
 struct ParticleParams {
-    float4 grid, origin, control;
+    float4 grid, origin;
+    ParticleControl control;
     float4 source[6];
     float4 options;
     float4 reserved[6];

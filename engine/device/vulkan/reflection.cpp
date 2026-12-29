@@ -49,6 +49,7 @@ ReflectionPass::ReflectionPass(Context& ctx, const Config& config, const Quality
       samples(quality.sceneSamples == 4 ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT),
       reversed(quality.reversedDepth),
       sampledDepth(quality.ambientOcclusion || quality.volumes || quality.lobes ||
+                   (quality.upscale && quality.sceneSamples == 1) ||
                    !detail::seeingShaders(config.shaderDirectory, quality).empty()),
       mirrored(quality.reflectionTechnique == ReflectionTechnique::automatic &&
                !quality.reflectionPlanes.empty()),
@@ -288,7 +289,7 @@ ReflectionPass::Camera::Camera(Context& ctx, const ReflectionPass& pass, const I
 bool ReflectionPass::Camera::prepare(ReflectionPass& pass, const render::Perspective& camera,
                                      const Effects& effects, detail::Constants& scene, bool cut,
                                      bool accumulating, VkExtent2D viewport, unsigned write,
-                                     const detail::Mirror& plane) {
+                                     const detail::Mirror& plane, VkImageView history) {
     const glm::uvec2 size{result.extent.width, result.extent.height};
     const bool active = effects.reflections > 0 && effects.measurement != Measurement::illuminance &&
                         !effects.finish.inspectsSurface();
@@ -302,6 +303,13 @@ bool ReflectionPass::Camera::prepare(ReflectionPass& pass, const render::Perspec
     if (!active)
         return false;
     usable = source.usable(cut, size);
+    // FSR returns exposed colour and physical receiver depth in its result,
+    // distinct from the ordinary ping-pong history. Rebind both consumers
+    // after the preceding submission has retired, also on the return to stock.
+    bindTexture(pass.device, trace[write], 2, history);
+    const auto initial = previous->first[1 - write];
+    bindTexture(pass.device, initial, 0, history);
+    bindTexture(pass.device, initial, 2, history);
     if (cut)
         pendingFrame = 0;
     auto c = detail::reflectionConstants(source, usable, effects.reflections, effects.screenReflections,

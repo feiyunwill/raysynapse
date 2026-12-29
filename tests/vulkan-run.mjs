@@ -5,16 +5,19 @@ import {spawnSync} from 'node:child_process';
 import {existsSync, mkdirSync, realpathSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 import {parseArgs} from 'node:util';
+import {FailedCheck, runChecks} from './vulkan-checks.mjs';
 
 const profiles = ['compare', 'pipeline', 'state', 'pages', 'sky', 'open-sky', 'output', 'deformation', 'occlusion',
-  'streaming', 'temporal', 'debug', 'outline', 'baked', 'diffuse', 'reflections', 'hidden', 'planar',
+  'streaming', 'temporal', 'upscaling', 'upscale-effects', 'debug', 'outline', 'baked', 'diffuse', 'reflections', 'hidden', 'planar',
   'light-points', 'fog', 'volumes', 'thin', 'material', 'terrain', 'lobes', 'scatter', 'behind',
-  'field', 'graph', 'weather', 'indirect', 'clusters'];
+  'field', 'graph', 'weather', 'indirect', 'clusters', 'upscale-lighting', 'upscale-display'];
 // Hardware checks are explicit. With --software they require the unsupported fallback.
 const rayProfiles = ['ray-shadows', 'ray-transport'];
 const selectable = [...profiles, ...rayProfiles];
 const usage = `node tests/vulkan-run.mjs <vulkan-device-dir> <new-output-dir> [--d3d12 <device-dir>]
-  [--only <profile>] [--window] [--timing] [--software] [--json]
+  [--only <profile>] [--window] [--timing] [--software] [--keep-going] [--json]
+Use --keep-going to finish independent checks after a failed profile.
+Setup errors stop immediately. Any failure exits nonzero. See results.json and the named logs.
 Profiles include ${profiles.join(', ')}.
 Use --only for the separate ray profiles ${rayProfiles.join(', ')}.
 Supply directories containing engine-vulkan-* and shaders/. Build the selected targets first.
@@ -27,15 +30,15 @@ function run(output, id, command, args) {
   const result = spawnSync(command, args, {encoding: 'utf8', windowsHide: true});
   const log = join(output, id + '.log');
   writeFileSync(log, (result.stdout || '') + (result.stderr || ''));
-  if (result.error || result.status !== 0)
-    throw new Error(`${id} failed (${result.error?.message ?? result.signal ?? result.status}). See ${log}`);
+  if (result.error) throw new Error(`${id} could not run. ${result.error.message}. See ${log}`);
+  if (result.status !== 0) throw new FailedCheck(id, log, result);
   return result.stdout.trim();
 }
 
 function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, options: {
     d3d12: {type: 'string'}, only: {type: 'string'}, window: {type: 'boolean'},
-    software: {type: 'boolean'}, timing: {type: 'boolean'},
+    software: {type: 'boolean'}, timing: {type: 'boolean'}, 'keep-going': {type: 'boolean'},
     json: {type: 'boolean'}, help: {type: 'boolean', short: 'h'},
   }});
   if (values.help) return console.log(usage);
@@ -79,31 +82,38 @@ function main() {
   if (existsSync(output)) throw new Error(`Choose a fresh capture folder. Keeping ${output}.`);
   mkdirSync(dirname(output), {recursive: true});
   mkdirSync(output);
-  const checks = [];
-  function record(name, result) {
-    checks.push({name, result});
-    if (!values.json) console.log(name, result);
-  }
-  record('shaders', run(output, 'shaders', process.execPath,
-    [tool('vulkan-shaders.mjs'), join(device, 'shaders')]));
+  const jobs = [{name: 'shaders', setup: true, check: () => run(output, 'shaders', process.execPath,
+    [tool('vulkan-shaders.mjs'), join(device, 'shaders')])}];
   for (const name of names) {
-    const captures = [];
-    for (const [api, dir] of builds) {
-      const folder = join(output, api, name);
-      run(output, api + '-' + name, exe(dir, name),
-        [join(dir, 'shaders'), folder, ...(api === 'vulkan' ? adapter : [])]);
-      captures.push(folder);
-    }
-    const result = run(output, 'check-' + name, process.execPath, [tool('vulkan-images.mjs'), ...captures]);
-    record(name, result.split('\n').at(-1));
+    jobs.push({name, check() {
+      const captures = [];
+      for (const [api, dir] of builds) {
+        const folder = join(output, api, name);
+        run(output, api + '-' + name, exe(dir, name),
+          [join(dir, 'shaders'), folder, ...(api === 'vulkan' ? adapter : [])]);
+        captures.push(folder);
+      }
+      const result = run(output, 'check-' + name, process.execPath, [tool('vulkan-images.mjs'), ...captures]);
+      return result.split('\n').at(-1);
+    }});
   }
-  if (values.timing) record('timing', run(output, 'vulkan-timing', exe(device, 'timing'),
-    [join(device, 'shaders'), join(output, 'vulkan', 'timing'), ...adapter]));
-  if (values.window) record('window', run(output, 'vulkan-window', exe(device, 'window'),
-    [join(device, 'shaders'), join(output, 'vulkan', 'window')]));
-  const summary = JSON.stringify({output, software: Boolean(values.software), builds: Object.fromEntries(builds), checks}, null, 2);
+  if (values.timing) jobs.push({name: 'timing', check: () => run(output, 'vulkan-timing', exe(device, 'timing'),
+    [join(device, 'shaders'), join(output, 'vulkan', 'timing'), ...adapter])});
+  if (values.window) jobs.push({name: 'window', check: () => run(output, 'vulkan-window', exe(device, 'window'),
+    [join(device, 'shaders'), join(output, 'vulkan', 'window')])});
+  const keepGoing = Boolean(values['keep-going']);
+  const results = runChecks(jobs, keepGoing, entry => {
+    if (entry.failure) console.error(entry.result);
+    else if (!values.json) console.log(entry.name, entry.result);
+  });
+  const summary = JSON.stringify({output, software: Boolean(values.software), builds: Object.fromEntries(builds),
+    keepGoing, ...results}, null, 2);
   writeFileSync(join(output, 'results.json'), summary + '\n');
   if (values.json) console.log(summary);
+  if (results.failed) {
+    console.error(`${results.failed} failed, ${results.checks.length}/${results.total} checks run. See ${join(output, 'results.json')}`);
+    process.exitCode = 1;
+  }
 }
 try {
   main();

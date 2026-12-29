@@ -18,6 +18,9 @@ struct MaterialPass {
     Program& operator[](size_t i) { return stock[i]; }
     void build(VkDevice, Graphics, const Quality&, const std::filesystem::path&, const char* stage,
                const std::string& fragment, VkPipelineLayout lobeLayout = VK_NULL_HANDLE);
+    // Keep indirect geometry on the exact same host, caster and map variants.
+    [[nodiscard]] bool usesLobes(const render::Material&) const;
+    static std::string lobeCamera(const std::string& air, const std::string& prefix, bool packed, bool pages);
     void bind(VkCommandBuffer, VkPipelineLayout, const Geometry&, unsigned material,
               bool enableLobes = false) const;
 };

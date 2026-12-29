@@ -47,6 +47,9 @@ struct Buffer {
     Buffer& operator=(Buffer&&) noexcept;
     void write(const void* src, size_t bytes, size_t offset = 0);
     void read(void* dst, size_t bytes, size_t offset = 0) const;
+    [[nodiscard]] bool storageOn(const Context& context) const noexcept {
+        return buffer && device == context.device && storage;
+    }
 
   private:
     VkDevice device{};
@@ -54,6 +57,7 @@ struct Buffer {
     Charge charge;
     std::byte* mapped{};
     VkDeviceSize atom{}; // Zero for coherent memory.
+    bool storage{};
 
     void swap(Buffer&) noexcept;
     [[nodiscard]] VkMappedMemoryRange range(size_t offset, size_t bytes) const;

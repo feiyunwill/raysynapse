@@ -122,6 +122,7 @@ Buffer::Buffer(Context& context, VkDeviceSize bytes, VkBufferUsageFlags usage, P
         throw std::invalid_argument("Invalid Vulkan buffer size or usage");
     size = bytes;
     device = context.device;
+    storage = (usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) != 0;
     VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     info.size = size;
     info.usage = usage;
@@ -173,6 +174,7 @@ void Buffer::swap(Buffer& other) noexcept {
     std::swap(memory, other.memory);
     std::swap(mapped, other.mapped);
     std::swap(atom, other.atom);
+    std::swap(storage, other.storage);
     charge.swap(other.charge);
 }
 Buffer::Buffer(Buffer&& other) noexcept {

@@ -58,5 +58,14 @@ float2 reflectionResponse(float2 pixel,float4 motion,float depthFootprint) {
 
 float2 reflectionMask(float4 position:SV_Position):SV_Target0 {
     float4 motion=sceneMotion.Load(int3(int2(position.xy),0));
+    // Slang emits a 1.4 module for the high-level derivative intrinsics in
+    // this fragment. Keep the same derivatives on Vulkan 1.1.
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    float z=motion.z;
+    float dx=spirv_asm { result:$$float = OpDPdx $z; };
+    float dy=spirv_asm { result:$$float = OpDPdy $z; };
+    return reflectionResponse(position.xy,motion,abs(dx)+abs(dy));
+#else
     return reflectionResponse(position.xy,motion,abs(ddx(motion.z))+abs(ddy(motion.z)));
+#endif
 }

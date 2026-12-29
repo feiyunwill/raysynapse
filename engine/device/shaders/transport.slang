@@ -1069,7 +1069,16 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
 #endif
     [branch] if((holds(PART_SURFACE) && !holds(PART_LAYERS)) || (holds(PART_REFLECT) && frame.occlusion.y==-1.)) {
         Result surface;
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+        // Explicit binary16 spacing keeps the high part exactly representable in
+        // the attachment. A fused PackHalf2x16/UnpackHalf2x16 round trip can lose
+        // the low part when the driver simplifies i.position - coarse to zero.
+        float3 bounded=clamp(i.position,-65000.,65000.);
+        float3 stepSize=max(asfloat(asuint(abs(bounded))&0x7f800000u),1./16384.)/1024.;
+        float3 coarse=round(bounded/stepSize)*stepSize;
+#else
         float3 coarse=f16tof32(f32tof16(clamp(i.position,-65000.,65000.)));
+#endif
         float2 packed=encodeSurface(mirrorNormal(s),mirrorRough(s),transmitting(s));
         // DrawStyle::reflects is off: an empty pixel traces nothing.
         if(!reflects(a)) packed=0.;

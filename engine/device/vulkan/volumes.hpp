@@ -20,6 +20,7 @@ class VolumePass {
     VolumePass(Context&, const Config&, const Quality&, const Pages*, const Buffer& frame,
                const Image& normals);
     ~VolumePass();
+    void replacePages(const Pages&);
     void prepare(const VolumeWork&, const detail::Constants&, const render::Perspective&, const Lighting&,
                  const Effects&, VkExtent2D, const Image& color, const Image& depth, const Buffer& lights,
                  const Buffer& air, bool fogged, const Buffer* cloudShadow = nullptr,

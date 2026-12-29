@@ -16,6 +16,7 @@ class WeatherPass {
     WeatherPass(Context&, const Config&, const Quality&, const Geometry&, VkRenderPass scenePass,
                 VkPipelineLayout sceneLayout, const Buffer& frame, const Image& normals, const Pages*);
     ~WeatherPass();
+    void replacePages(const Pages&);
     void prepare(unsigned slot, const detail::WeatherWork&, const Effects&, const Lighting&,
                  const detail::Constants&, const Geometry&, const Buffer& lights, VkDescriptorSet sceneSet,
                  const Image& historyWrite, VkExtent2D viewport, const SkyMedia& sky = {});

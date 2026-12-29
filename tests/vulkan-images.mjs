@@ -545,6 +545,51 @@ function fog(load) {
   }
 }
 
+function upscaleLighting(load) {
+  function shade(off, on) {
+    // The projected blocker spans x=179 to 227. Measure only the wall.
+    let darker = 0;
+    for (let y = 90; y < 145; ++y)
+      for (let x = 152; x < 178; ++x) {
+        const i = 4 * (y * on.width + x) + 1;
+        if (off.data[i] - on.data[i] > 4) ++darker;
+      }
+    if (darker < 70) throw new Error(`${on.path} only ${darker} receiver pixels darkened`);
+    const control = 4 * (120 * on.width + 90);
+    if (off.data[control] < 100 || Math.abs(on.data[control] - off.data[control]) > 2)
+      throw new Error(`${on.path} altered the distant receiver`);
+  }
+
+  for (const profile of ['forward', 'reverse']) {
+    const get = name => load(`upscale-lighting-${profile}-${name}`);
+    const clear = get('clear'), fogged = get('fog');
+    compare(clear, get('restored'), 2);
+    // Invert the display transform on the clear wall, then predict the
+    // transmitted fraction at the same camera-space distance in absorbing fog.
+    for (const x of [100, 140, 280]) {
+      const i = 4 * (128 * clear.width + x);
+      const mapped = Math.pow((clear.data[i] / 255 + .055) / 1.055, 2.4);
+      const distance = 3 * Math.hypot((x + .5 - clear.width / 2) / clear.height, .5 / clear.height, 1);
+      const expected = sdr(mapped / (1 - mapped) * Math.exp(-.64 * distance));
+      checkPixel(fogged, x, 128, [expected, expected, expected, 255], 'absorbing fog on the receiver');
+    }
+    shade(clear, get('ambient'));
+    const sun = get('sun');
+    shade(sun, get('contact'));
+    shade(sun, get('combined'));
+    const dark = get('dark');
+    for (let i = 0; i < dark.data.length; i += 4)
+      if (Math.max(...dark.data.subarray(i, i + 3)) > 2)
+        throw new Error(`${dark.path} direct lighting or visible emitter`);
+    for (const name of ['probes', 'both', 'pixel', 'trace']) {
+      const image = get(name);
+      const i = 4 * (128 * image.width + 122);
+      if (image.data[i] - image.data[i + 2] < 35)
+        throw new Error(`${image.path} missing warm bounce on the left`);
+    }
+  }
+}
+
 function lightPoints(load) {
   // The card is 2.8 m from the eye. Check the lit receiver beside its inner
   // edge, excluding the silhouette. The old position must clear at once.
@@ -617,6 +662,24 @@ function clusters(load) {
     channel(ordinary, 192, 128, 2);
     channel(moved, 124, 70, -1);
     channel(moved, 304, 70, 0);
+
+    const pane = get('glass'), triangle = get('triangle'), shift = get('shift');
+    compare(pane, get('glass-again'), 0);
+    checkPixel(get('opaque'), 118, 128, [0, 0, 0, 255], 'ordinary opaque material');
+    checkPixel(pane, 118, 128, [0, 0, sdr(.96), 255], 'transmission through the clustered pane');
+    checkPixel(shift, 118, 128, [0, sdr(.96), 0, 255], 'updated wall behind the pane');
+    const distance = x => [sdr(.6 * Math.hypot((x + .5 - 192) / 256, .5 / 256, 1)), sdr(.6 * .5 / 256), 0, 255];
+    checkPixel(pane, 218, 128, distance(218), 'clustered host reading the depth copy');
+    checkPixel(shift, 218, 128, [0, 188, 0, 255], 'displaced cluster uncovered the green wall');
+    checkPixel(triangle, 266, 128, distance(266), 'coarse host depth copy');
+    checkPixel(triangle, 218, 70, [0, 0, 188, 255], 'coarse host silhouette');
+    if (samples === 1) {
+      for (const image of [get('edge'), get('skin')]) {
+        checkPixel(image, 70, 70, [0, 0, 188, 255], 'coarse scattering silhouette');
+        if (image.data[4 * (128 * image.width + 118)] < 80)
+          throw new Error('Missing clustered scattering surface');
+      }
+    }
   }
 }
 
@@ -779,6 +842,46 @@ function hidden(load) {
   }
 }
 
+function upscaleDisplay(load) {
+  const black = [0, 0, 0, 255], white = [188, 188, 188, 255];
+  function marked(image, debug) {
+    const y = Math.floor(image.height / 2);
+    const left = Math.floor(image.width / 2 - image.height / 8);
+    const right = Math.floor(image.width / 2 + image.height / 8);
+    const edge = Math.floor(image.width / 2 + image.height / 4);
+    checkPixel(image, left, y, [128, 0, 0, 255], 'hidden outline fill');
+    checkPixel(image, right, y, [94, 221, 94, 255], 'visible outline fill');
+    // The tested debug line crosses the outline at the centre row. Move
+    // ten pixels down and follow the 3/16 shear of the selected card.
+    const side = edge - 2;
+    checkPixel(image, side + 3, y + 10, [255, 255, 0, 255], 'six display pixel line');
+    checkPixel(image, side + 12, y + 10, black, 'outside the outline');
+    checkPixel(image, edge + 3, y, debug ? [0, 255, 0, 255] : [255, 255, 0, 255], 'line over outline');
+    checkPixel(image, 20, y, debug ? [0, 255, 0, 255] : black, 'tested line outside the silhouette');
+  }
+  for (const profile of ['forward', 'reverse']) {
+    const get = name => load(`upscale-display-${profile}-${name}`);
+    const sharp = get('sharp'), debug = get('debug'), focus = get('focus');
+    for (const image of [sharp, debug, focus]) {
+      checkPixel(image, 160, 128, black, 'black occluder in front of tested line');
+      checkPixel(image, 224, 128, white, 'sharp white receiver');
+    }
+    checkPixel(debug, 20, 128, [0, 255, 0, 255], 'visible tested line');
+    // A black occluder at 2.35 m blurs across a card in focus at 3 m.
+    // Exclude the two pixels nearest the original silhouette.
+    let darker = 0;
+    for (let y = 85; y < 170; ++y)
+      for (let x = 194; x < 200; ++x) {
+        const i = 4 * (y * sharp.width + x);
+        if (sharp.data[i] - focus.data[i] > 4) ++darker;
+      }
+    if (darker < 100) throw new Error(`${focus.path} near blur reached only ${darker} pixels of the card`);
+    marked(get('outline'), false);
+    for (const name of ['combined', 'stock', 'restored']) marked(get(name), true);
+    marked(load(`upscale-display-${profile}-resized`, 307, 209), true);
+  }
+}
+
 function outline(load) {
   let single;
   for (const samples of [1, 4]) {
@@ -849,6 +952,91 @@ function temporal(load) {
           if (Math.abs(hold.data[j] - native.data[j]) > 4) ++changed;
         }
       if (changed < 60) throw new Error(`${hold.path} changed only ${changed} foreground pixels at reduced scale`);
+    }
+  }
+}
+
+function upscaleEffects(load) {
+  for (const profile of ['forward', 'reverse']) {
+    const get = (name, ...args) => load(`upscale-effects-${profile}-${name}`, ...args);
+    const off = get('ambient-off'), on = get('ambient-on'), reset = get('ambient-reset');
+    // Match the flat receiver controls in occlusion(). FSR jitters edges on
+    // different ticks, so test illumination on the same side of the silhouette.
+    let darker = 0, recovered = 0;
+    for (let y = 90; y < 145; ++y)
+      for (let x = 152; x < 178; ++x) {
+        const i = 4 * (y * on.width + x) + 1;
+        if (off.data[i] - on.data[i] > 4) {
+          ++darker;
+          if (reset.data[i] - on.data[i] > 4) ++recovered;
+        }
+      }
+    if (darker < 70 || recovered < 70)
+      throw new Error(`${on.path} only ${darker} receiver pixels darkened and ${recovered} recovered`);
+    const control = 4 * (120 * on.width + 90);
+    for (const frame of [on, reset])
+      if (off.data[control] < 100 || Math.abs(frame.data[control] - off.data[control]) > 2)
+        throw new Error(`${frame.path} altered the distant receiver`);
+
+    // Check where the panel projects and where the previous camera sees it.
+    checkMirror(get('mirror-off'), -1, 0);
+    checkMirror(get('mirror-cold'), -1, 0);
+    checkMirror(get('mirror-warm'), -1, -1);
+    checkMirror(get('mirror-move'), 1, -1);
+    checkMirror(get('mirror-settled'), 1, 1);
+    checkMirror(get('mirror-cut'), 1, 0);
+    checkMirror(get('mirror-recovered'), 1, 1);
+    checkMirror(get('mirror-resize', 307, 209), 1, 0);
+    checkMirror(get('mirror-resized', 307, 209), 1, 1);
+  }
+}
+
+function upscaling(load) {
+  function card(image, x, y, red) {
+    const i = 4 * (y * image.width + x);
+    const [r, g, b] = image.data.subarray(i, i + 3);
+    if (red ? r < 160 || r - g < 80 || g - b < 15 : b < 150 || b - r < 30 || Math.abs(g - r) > 10)
+      throw new Error(`${image.path} missing ${red ? 'opaque vertex tint' : 'blue blend'} at (${x},${y}): ${r},${g},${b}`);
+  }
+  function geometry(image, left = -.52, right = .52) {
+    const x = value => Math.floor(image.width / 2 + value * image.height / 2.35);
+    const y = Math.floor(image.height / 2 - .1 * image.height / 2.35);
+    card(image, x(left), y, true);
+    card(image, x(right), y, false);
+    checkPixel(image, 16, 16, [156, 156, 156, 255], 'neutral unlit plane');
+  }
+  function changed(a, b, label) {
+    let count = 0;
+    for (let i = 0; i < a.data.length; i += 4)
+      if (Math.abs(a.data[i + 1] - b.data[i + 1]) > 4) ++count;
+    if (count < 100) throw new Error(`${a.path} ${label} changed only ${count} pixels`);
+  }
+  for (const profile of ['forward', 'reverse']) {
+    const get = (name, ...args) => load(`upscale-${profile}-${name}`, ...args);
+    const off = get('off'), quality = get('quality'), held = get('held'), moved = get('moving');
+    const spatial = get('spatial'), performance = get('performance');
+    for (const image of [off, quality, held, spatial, performance, get('resized', 307, 209), get('small', 123, 87)])
+      geometry(image);
+    geometry(moved, -.225, .735);
+    compare(off, get('disabled'), 0);
+    compare(spatial, get('single'), 0);
+    for (const name of ['cut', 'rejected', 'restored']) compare(quality, get(name), 0);
+    changed(spatial, off, 'spatial reconstruction');
+    changed(quality, spatial, 'temporal reconstruction');
+    changed(held, quality, 'history');
+    changed(performance, quality, 'resolution change');
+    const auto = get('auto');
+    const i = 4 * (16 * auto.width + 16);
+    if (auto.data[i] < 30 || auto.data[i] > 126 || Math.abs(auto.data[i] - auto.data[i + 2]) > 2)
+      throw new Error(`${auto.path} unexpected metered grey level ${auto.data[i]}`);
+    const feed = get('feed'), kept = get('retained');
+    // At 192×128, the monitor camera's -0.25 X offset moves the centres
+    // of the two cards to x=89 and x=145, including the eight-pixel inset.
+    card(feed, 89, 66, true);
+    card(feed, 145, 66, false);
+    for (let y = 8; y < 136; ++y) {
+      const row = image => image.data.subarray(4 * (image.width * y + 8), 4 * (image.width * y + 200));
+      if (!row(feed).equals(row(kept))) throw new Error(`${kept.path} changed retained feed at row ${y}`);
     }
   }
 }
@@ -980,6 +1168,16 @@ function pages(load) {
   compare(moved, get('full'), 0);
   compare(off, get('clear'), 0);
   for (const name of ['cached', 'restored', 'recovered']) compare(on, get(name), 0);
+  const feed = get('feed'), smaller = get('feed-smaller');
+  compare(feed, get('feed-restored'), 0);
+  let distinct = 0;
+  for (let y = 8; y < 104; ++y) {
+    for (let i = (feed.width * y + 8) * 4; i < (feed.width * y + 152) * 4; ++i) {
+      if (feed.data[i] !== smaller.data[i]) throw new Error('Changing page size lost the retained camera');
+      if (Math.abs(feed.data[i] - on.data[i]) > 12) ++distinct;
+    }
+  }
+  if (distinct < 256) throw new Error('The saved camera feed did not appear over the scene');
   let edges = 0;
   for (let i = 1; i < on.data.length; i += 4)
     if (Math.abs(on.data[i] - hard.data[i]) > 4) ++edges;
@@ -1142,6 +1340,22 @@ function deformation(load) {
   checkPixel(moved, 230, 137, orange, 'moved right edge');
   for (const name of ['bend-moved', 'skin-moved']) compare(moved, get(name), 0);
   for (const name of ['bend-reset', 'skin-rest', 'skin-reset']) compare(rest, get(name), 0);
+  for (const profile of ['four', 'pairs', 'shared', 'copy']) {
+    compare(rest, get(profile + '-rest'), 0);
+    compare(moved, get(profile + '-moved'), 0);
+    if (profile === 'shared') continue; // Immutable rest rejects shape changes.
+    const motion = get(profile + '-motion'), hold = get(profile + '-hold');
+    const still = [128, 128, 0, 255];
+    checkPixel(motion, 77, 96, still, 'static vertices before the pose');
+    checkPixel(hold, 180, 137, still, 'second frame at the new shape');
+    // Previous minus current X in pixels goes from 0 to 24 over 96 rows.
+    // Motion inspection maps signed X/16 to red and absolute speed/16 to blue.
+    for (const y of [54, 96, 137]) {
+      const speed = Math.min(1, (y + .5 - 48) / 64);
+      checkPixel(motion, 180, y, [Math.round(127.5 * (1 + speed)), 128,
+        Math.round(255 * speed), 255], 'retained shape motion');
+    }
+  }
 }
 
 function occlusion(load) {
@@ -1197,12 +1411,16 @@ function check(folder) {
   if (existsSync(join(folder, 'forward.png'))) forward(folder, load);
   if (existsSync(join(folder, 'stream-initial.png'))) streaming(load);
   if (existsSync(join(folder, 'temporal-native-start.png'))) temporal(load);
+  if (existsSync(join(folder, 'upscale-forward-off.png'))) upscaling(load);
+  if (existsSync(join(folder, 'upscale-effects-forward-ambient-off.png'))) upscaleEffects(load);
   if (existsSync(join(folder, 'outline-1-off.png'))) outline(load);
+  if (existsSync(join(folder, 'upscale-display-forward-sharp.png'))) upscaleDisplay(load);
   if (existsSync(join(folder, 'baked-off.png'))) baked(load);
   if (existsSync(join(folder, 'clusters-1-fine.png'))) clusters(load);
   if (existsSync(join(folder, 'indirect-1-empty.png'))) indirect(load);
   if (existsSync(join(folder, 'diffuse-off.png'))) diffuse(load);
   if (existsSync(join(folder, 'points-1-off.png'))) lightPoints(load);
+  if (existsSync(join(folder, 'upscale-lighting-forward-clear.png'))) upscaleLighting(load);
   if (existsSync(join(folder, 'fog-1-off.png'))) fog(load);
   if (existsSync(join(folder, 'volume-1-full-off.png'))) volumes(load);
   if (existsSync(join(folder, 'thin-1-ordinary.png'))) thinGeometry(load);

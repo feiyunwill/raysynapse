@@ -2,6 +2,7 @@
 #pragma once
 
 #include "ray-device.hpp"
+#include "diagnostics.hpp"
 #include "../../render/memory.hpp"
 #include <cstdint>
 #include <memory>
@@ -19,7 +20,8 @@ class OutOfMemory final : public std::runtime_error {
   public:
     using std::runtime_error::runtime_error;
 };
-[[noreturn]] void fail(VkResult result, const char* action, const char* adapter);
+[[noreturn]] void fail(VkResult result, const char* action, const char* adapter,
+                       const Diagnostics* diagnostics = nullptr);
 inline void check(VkResult result, const char* action) {
     if (result != VK_SUCCESS)
         fail(result, action, "");
@@ -45,10 +47,20 @@ class Context final {
     VkPhysicalDeviceFeatures features{}; // Exactly the features enabled at device creation.
     RayDevice rays;
     bool rayQueries = false;
+    bool memoryBudget = false;
+    [[nodiscard]] std::optional<uint64_t> headroom() const noexcept;
     std::uint64_t presented = 0; // Images accepted by vkQueuePresentKHR, excluding skipped and out-of-date frames.
 
     [[nodiscard]] VkInstance instanceHandle() const noexcept { return instance; }
     [[nodiscard]] VkCommandBuffer begin();
+    void markPass(const char* name) {
+        if (diagnostics && recording)
+            diagnostics->pass(commands, name);
+    }
+    void describe(LostDevice& loss) const {
+        if (diagnostics)
+            diagnostics->describe(loss);
+    }
     // Record a blit from the selected output in TRANSFER_SRC_OPTIMAL. Source
     // and swapchain encoding agree (RGBA8 display values or linear FP16 scRGB).
     // submit() queues presentation. Offscreen does nothing.
@@ -67,9 +79,10 @@ class Context final {
     void release() noexcept;
     void verify(VkResult result, const char* action) const {
         if (result != VK_SUCCESS)
-            fail(result, action, properties.deviceName);
+            fail(result, action, properties.deviceName, diagnostics.get());
     }
 
+    std::unique_ptr<Diagnostics> diagnostics;
     VkInstance instance = VK_NULL_HANDLE;
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     void (*destroySurface)(VkInstance, VkSurfaceKHR) noexcept = nullptr;

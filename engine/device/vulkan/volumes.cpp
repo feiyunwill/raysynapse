@@ -423,6 +423,13 @@ VolumePass::VolumePass(Context& ctx, const Config& config, const Quality& qualit
                        const Buffer& frame, const Image& normals)
     : state(std::make_unique<State>(ctx, config, quality, pages, frame, normals)) {}
 VolumePass::~VolumePass() = default;
+
+void VolumePass::replacePages(const Pages& pages) {
+    for (const auto& region : state->regions)
+        if (region.illuminate)
+            pages.bind(region.illuminate);
+    state->pages = &pages;
+}
 bool VolumePass::advancing() const noexcept {
     return state->advancing;
 }

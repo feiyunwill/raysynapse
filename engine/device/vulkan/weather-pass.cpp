@@ -232,6 +232,11 @@ WeatherPass::WeatherPass(Context& ctx, const Config& config, const Quality& qual
                                     pages)) {}
 WeatherPass::~WeatherPass() = default;
 
+void WeatherPass::replacePages(const Pages& pages) {
+    if (state->rain)
+        state->rain->replacePages(pages);
+}
+
 void WeatherPass::prepare(unsigned slot, const detail::WeatherWork& weather, const Effects& effects,
                           const Lighting& light, const detail::Constants& frame, const Geometry& geometry,
                           const Buffer& lights, VkDescriptorSet sceneSet, const Image& historyWrite,

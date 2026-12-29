@@ -19,6 +19,7 @@ class PassTimer {
     // Each pass runs until the next marker or submit. Labels are literals.
     [[nodiscard]] VkCommandBuffer begin();
     void pass(render::ProfileName name) {
+        context.markPass(name.c_str()); // Debug labels work even without timestamp support or a profiler.
         if (recording)
             mark(name.c_str());
     }

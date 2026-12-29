@@ -46,9 +46,9 @@ engine_stage_baked_light(staging)
 engine_stage_weather(staging)
 if(RaySynapse_DEVICE_BACKEND STREQUAL "Vulkan")
     engine_stage_ray_transport(staging)
-else()
-    engine_stage_upscaling(staging) # Its cameras are made last, wherever the call stands.
+    engine_stage_particles(staging INTERACTIONS)
 endif()
+engine_stage_upscaling(staging) # Its cameras are made last, wherever the call stands.
 
 if(EMSCRIPTEN)
     set(folder "${CMAKE_CURRENT_BINARY_DIR}/staging-shaders")

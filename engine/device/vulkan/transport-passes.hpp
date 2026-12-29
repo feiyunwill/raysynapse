@@ -2,6 +2,7 @@
 #pragma once
 
 #include "geometry.hpp"
+#include "upscale-part.hpp"
 #include "diffuse.hpp"
 #include "volumes.hpp"
 #include "../debug-draw.hpp"
@@ -28,9 +29,15 @@ class TransportPasses {
     void configureOutput(const OutputState&);
     void setTargets(std::span<const RenderTarget> targets, const Geometry&);
     void edit(const Geometry& next, const std::function<void()>& commit);
+    void replacePages(Pages&);
     void retainLights(const TransportPasses& previous) noexcept;
     void configureViews(const ViewProfile&);
     bool prepareDetail(unsigned target);
+    [[nodiscard]] bool supportsUpscale() const noexcept;
+    uint64_t prepareUpscale(unsigned slot, upscaling::Extent render, upscaling::Extent displaySize,
+                            UpscaleFormatTier tier, uint64_t budgetBytes);
+    void releaseUpscale(unsigned slot);
+    [[nodiscard]] uint64_t upscaleBytes(unsigned slot) const noexcept;
     void configureTemporal(detail::Constants&, unsigned slot, const TemporalState&, bool unchangedSurfaces,
                            bool accumulate, bool resetDetail) const;
     void reportTemporal(TemporalState&) const noexcept;
@@ -63,7 +70,8 @@ class TransportPasses {
                 const detail::Mirror& mirror = {}, std::span<const unsigned> mirrorDraws = {},
                 const VolumeWork& volumes = {}, HostResolve* extension = nullptr,
                 const FieldFrame& field = {}, const detail::WeatherWork& weather = {},
-                ClusterPass* picks = nullptr);
+                ClusterPass* picks = nullptr, const UpscaleFrame* scale = nullptr,
+                const TemporalState* temporalView = nullptr);
     void present(const Hud&, glm::vec4 clear, const Geometry&);
     [[nodiscard]] const Image& display() const;
 

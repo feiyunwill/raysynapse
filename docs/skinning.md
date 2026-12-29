@@ -1,8 +1,10 @@
 # GPU skeletal skinning
 
-On Direct3D 12 and WebGPU the graphics card poses characters before drawing, using rest vertices, joint influences and a palette per actor.
+On Direct3D 12, WebGPU and [experimental Vulkan](../engine/device/README.md#try-experimental-vulkan) the graphics card poses characters before drawing, using rest vertices, joint influences and a palette per actor.
 
 ## Turn it on
+
+For Vulkan, follow the [deformation example](../engine/device/vulkan/deformation-tests.cpp). Check `Pipeline::directSkinning()` for direct writes.
 
 [Stage](stage.md#pose-crowds-on-the-gpu) handles this setup for you. For smaller CPU uploads, see [skinned vertex ranges](skin-ranges.md).
 

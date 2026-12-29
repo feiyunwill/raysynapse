@@ -14,6 +14,7 @@ class FogPass {
   public:
     FogPass(Context&, const Config&, const Quality&, VkRenderPass, VkPipelineLayout, const Buffer& frame,
             const Image& normals, const Pages*);
+    void replacePages(const Pages&);
     void validate(VkExtent2D) const;
     void background(VkCommandBuffer, bool reversed) const;
 

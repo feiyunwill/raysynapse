@@ -8,6 +8,17 @@ Draw a smaller scene and rebuild it at the screen’s size to save drawing work.
 
 In your game’s `CMakeLists.txt`, change `GAME_UPSCALING` from `OFF` to `ON`. Run `./dev --web --clean` for the browser or `./dev --clean` on Windows. The clean build applies the changed setting. The menu gains a mode and technique, starting at Off. See [the starter](../examples/starter/README.md).
 
+### Experimental Vulkan
+
+Follow the [native build](../engine/device/README.md#try-experimental-vulkan) and [paired example](../engine/device/vulkan/upscale-tests.cpp). Start with single-sample photometric raster. Check `upscaleState(target)` for each feed. Ship the staged FSR notice.
+
+| Vulkan path | What to expect |
+| --- | --- |
+| Built-in FSR 3.1 | Needs independent blending and D32 depth. Wide storage costs more memory. Selection checks hardware limits, the reported local budget and other views. |
+| [Fallbacks](progress.md#vulkan-reconstruction-and-simulation) | Small views can use temporal reconstruction. Disabling jitter can select spatial resizing. Ray tracing, virtual geometry, thin foreground, scene readers, volumes, open sky and weather keep native size. |
+| Refused allocation | Switch Off and reapply to retry. Check `reason`, `detail` and `gpuBytes`. |
+| Vendor runtimes | Both report `backendUnavailable`. |
+
 ### In your C++ loop
 
 Use a photometric raster `Pipeline`. Enable device, assets and animation when adding `engine/`; link `engine::device` and `engine::stage`. Stage upscaling after your other camera and material groups:

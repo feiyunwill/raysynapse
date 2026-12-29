@@ -5,17 +5,26 @@ endif()
 # A browser fetches the programs of the upscaler as one file, and only when a game asks for it.
 set(optional ${programs})
 list(FILTER optional INCLUDE REGEX "^(fsr31|upscale)-")
-if(NOT optional AND NOT format STREQUAL "spv")
+if(NOT optional)
     message(FATAL_ERROR "No upscaling programs in ${stock}")
 endif()
 set(cameras upscale-camera-physical-scene-ps upscale-camera-blend-physical-scene-ps upscale-camera-grid-physical-scene-ps
             upscale-camera-material-test-center-pages-ps)
 if(format STREQUAL "spv")
-    if(optional)
-        message(FATAL_ERROR "The experimental Vulkan SDK advertises unavailable upscaling")
+    file(SHA256 "${stock}/../upscaling/NOTICE.txt" expectedNotice)
+    file(SHA256 "${staged}/../licenses/FSR3.txt" actualNotice)
+    if(NOT actualNotice STREQUAL expectedNotice)
+        message(FATAL_ERROR "Staged FSR notice differs from the installed SDK")
     endif()
-    foreach(name IN ITEMS physical-ray-ps ray-first ray-edge rays-physical-center-pages-ps
-                          weather-physical-scene-ps sky-physical-scene-ps cluster-scene-vs)
+    foreach(pass IN ITEMS clear prepare-inputs luma-tile luma-global shading-pyramid shading-change
+                          prepare-reactivity luma-instability accumulate)
+        list(APPEND cameras "fsr31-${pass}-narrow" "fsr31-${pass}-wide")
+    endforeach()
+    foreach(name IN ITEMS ${cameras} upscale-camera-cut-depth-ps upscale-camera-weather-physical-scene-ps
+                          upscale-camera-blend-sky-physical-scene-ps upscale-compose upscale-finish-ps
+                          physical-ray-ps ray-first ray-edge rays-physical-center-pages-ps
+                          weather-physical-scene-ps sky-physical-scene-ps cluster-scene-vs
+                          particleStep particleKeys particleHistogram particlePrefix particleScatter particleIndirect particleInteract)
         if(NOT EXISTS "${staged}/${name}.spv")
             message(FATAL_ERROR "Missing staged Vulkan program: ${name}")
         endif()

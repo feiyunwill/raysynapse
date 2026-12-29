@@ -282,7 +282,8 @@ void OutputPass::enableHdr(const std::filesystem::path& directory, VkRenderPass 
 }
 
 bool OutputPass::prepare(unsigned slot, const Effects& effects, detail::Constants& frame, const Image& color,
-                         const std::array<Image, 2>& history, bool drops, const HdrOutput* high) {
+                         const std::array<Image, 2>& history, bool drops, const HdrOutput* high,
+                         unsigned write, VkImageView feedback) {
     auto& p = *state;
     p.pyramid = detail::pyramidBloom(effects.finish);
     p.blurred = p.focus && detail::defocuses(effects);
@@ -296,7 +297,8 @@ bool OutputPass::prepare(unsigned slot, const Effects& effects, detail::Constant
             camera->blur = std::make_unique<Focus::Camera>(p.context, *p.focus, camera->scene, history);
         const auto& lens = effects.finish;
         camera->blur->prepare(detail::focusFrame(color.extent.width, color.extent.height, lens.focusDistance,
-                                                 lens.defocus, lens.maxBlurPixels));
+                                                 lens.defocus, lens.maxBlurPixels),
+                              p.context.device, write, feedback);
         frame.optics.y = 0; // Keep shutter streaks in resolve, defer defocus to the layers.
     }
     if (p.pyramid && !camera->glow) {
@@ -325,13 +327,19 @@ VkFramebuffer OutputPass::foreground(unsigned slot, VkRenderPass pass) {
     return camera.foreground;
 }
 
-void OutputPass::resolve(VkCommandBuffer cmd, unsigned slot, unsigned write, VkDescriptorSet source) {
+VkRenderPass OutputPass::linearPass() const {
+    return state->linear;
+}
+VkDescriptorSet OutputPass::beginLinear(VkCommandBuffer cmd, unsigned slot, unsigned write) {
     auto& p = *state;
     const auto& camera = *p.views.at(slot);
-    const auto extent = camera.scene.extent;
-    beginPass(cmd, p.linear, camera.histories[write], extent, {}, true, -1.f);
+    beginPass(cmd, p.linear, camera.histories[write], camera.scene.extent, {}, true, -1.f);
+    return camera.previous;
+}
+void OutputPass::resolve(VkCommandBuffer cmd, unsigned slot, unsigned write, VkDescriptorSet source) {
+    auto& p = *state;
+    const std::array sets{source, beginLinear(cmd, slot, write)};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.resolve);
-    const std::array sets{source, camera.previous};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.linearLayout, 0, 2, sets.data(), 0,
                             nullptr);
     vkCmdDraw(cmd, 3, 1, 0, 0);

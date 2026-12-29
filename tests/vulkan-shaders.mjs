@@ -20,6 +20,16 @@ const indexedCaps = new Set([5301, 5302, 5307]);
 const cloudCompute = new Set(['open-sky-cloud-march.spv', 'open-sky-cloud-rebuild.spv']);
 const cloudFragment = new Set(['open-sky-bolts-ps.spv', 'open-sky-over-plane.spv',
   'open-sky-over-near.spv', 'open-sky-over-near-many.spv']);
+// Narrow FSR stores need StorageImageExtendedFormats. Allow only the actual
+// typed 2D writes of the six kernels (Rg16f=7, R16f=9, R8=15).
+const fsrStores = new Map([
+  ['fsr31-luma-instability-narrow.spv', [2, 9]],
+  ['fsr31-luma-tile-narrow.spv', [7, 9]],
+  ['fsr31-prepare-inputs-narrow.spv', [3, 7, 9]],
+  ['fsr31-prepare-reactivity-narrow.spv', [4, 15]],
+  ['fsr31-shading-change-narrow.spv', [15]],
+  ['fsr31-shading-pyramid-narrow.spv', [7]],
+]);
 const path = process.argv[2];
 
 function check(file) {
@@ -37,6 +47,8 @@ function check(file) {
       'Expected a SPIR-V module through 1.3 for Vulkan 1.1');
   const pressure = file === 'volume-diverge.spv' || file === 'volume-pressure.spv';
   const clouds = cloudCompute.has(file) || cloudFragment.has(file);
+  const stores = fsrStores.get(file);
+  const observed = new Set();
   let rayRead = false, rayWrite = false;
   let shader = false, perSample = false, extended = false, pressureImage = false, execution;
   for (let i = 5; i < length;) {
@@ -47,7 +59,7 @@ function check(file) {
       const id = word(i + 1);
       if (id === sampleRateShading && (/-coverage-.*-ps\.spv$/.test(file) || file === 'volume-join4.spv'))
         perSample = true;
-      else if (id === storageImageExtendedFormats && (pressure || clouds)) extended = true;
+      else if (id === storageImageExtendedFormats && (pressure || clouds || stores)) extended = true;
       else if (query && id === rayQueryKHR) queryCap = true;
       else if (camera && indexedCaps.has(id)) indexing.add(id);
       else if (!baseline.has(id)) throw new Error(`Unsupported OpCapability ${id} at word ${i}`);
@@ -72,6 +84,15 @@ function check(file) {
     }
     if (op === 5341) acceleration = true; // OpTypeAccelerationStructureKHR
     if (op === 4473) trace = true; // OpRayQueryInitializeKHR
+    if (op === 25 && stores) {
+      if (count < 9) throw new Error(`Invalid OpTypeImage at word ${i}`);
+      if (word(i + 7) === 2) {
+        const format = word(i + 8);
+        if (word(i + 3) !== 1 || word(i + 5) || word(i + 6) || !stores.includes(format))
+          throw new Error(`Unexpected FSR storage image format ${format} at word ${i}`);
+        observed.add(format);
+      }
+    }
     if (op === 25 && pressure) { // OpTypeImage
       if (count < 9) throw new Error(`Invalid OpTypeImage at word ${i}`);
       if (word(i + 7) === 2) { // Storage image. The pressure solver writes one 3D RG32F image.
@@ -96,6 +117,8 @@ function check(file) {
   }
   if (!shader || execution === undefined) throw new Error('Missing Shader capability or main entry point');
   if (perSample && execution !== 4) throw new Error('Expected per-sample shading in a fragment shader');
+  if (stores && (!extended || execution !== 5 || observed.size !== stores.length))
+    throw new Error('Expected the narrow FSR compute storage image formats and capability');
   if (pressure && (!extended || !pressureImage || execution !== 5))
     throw new Error('Expected a compute shader with StorageImageExtendedFormats for 3D RG32F pressure');
   if (clouds && (!extended || !rayRead || rayWrite !== (file === 'open-sky-cloud-rebuild.spv') ||
