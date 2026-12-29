@@ -8,11 +8,11 @@
 <p align="center">
   <a href="https://github.com/georgevibing/raysynapse/actions/workflows/ci.yml"><img src="https://github.com/georgevibing/raysynapse/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
   <a href="https://github.com/georgevibing/raysynapse/releases"><img src="https://img.shields.io/github/v/release/georgevibing/raysynapse?include_prereleases&label=release&color=ff854e" alt="Latest release"></a>
+  <a href="https://www.npmjs.com/package/raysynapse"><img src="https://img.shields.io/npm/dm/raysynapse?label=npm%20downloads&color=cb3837" alt="npm downloads per month"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-39826e" alt="MIT licence"></a>
   <a href="docs/build.md"><img src="https://img.shields.io/badge/Windows-Direct3D_12-0078d4" alt="Windows · Direct3D 12"></a>
   <a href="docs/devices.md"><img src="https://img.shields.io/badge/Browser-WebGPU-1a73e8" alt="Browser · WebGPU"></a>
-  <a href="examples/vulkan/README.md#desktop"><img src="https://img.shields.io/badge/Windows-Vulkan_experimental-995123" alt="Windows · Vulkan experimental"></a>
-  <a href="examples/vulkan/README.md#desktop"><img src="https://img.shields.io/badge/Linux-Vulkan_experimental-995123" alt="Linux · Vulkan experimental"></a>
+  <a href="examples/vulkan/README.md#desktop"><img src="https://img.shields.io/badge/Windows_%C2%B7_Linux-Vulkan_experimental-995123" alt="Windows and Linux · Vulkan experimental"></a>
   <a href="examples/vulkan/README.md#android"><img src="https://img.shields.io/badge/Android-Vulkan_experimental-995123" alt="Android · Vulkan experimental"></a>
 </p>
 
