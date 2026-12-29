@@ -59,7 +59,7 @@ capture_later(5)
 void materialSurface(MaterialInput i, inout MaterialSurface s) { s.color *= float3(.8, 1., .9); }
 float3 materialColor(MaterialInput i, MaterialSurface s, float3 view, float3 lit) { return lit; }
 `);
-  const load = (build, target) => new Map(readFileSync(join(build, `${target}.txt`), 'utf8').trim().split('\n')
+  const load = (build, target) => new Map(readFileSync(join(build, `${target}.txt`), 'utf8').trim().split(/\r?\n/)
     .map(line => { const [file, name, source, entry, stage, ...flags] = line.split('|');
       return [basename(file), { file, name, source, entry, stage, flags }]; }));
   return manifests = { source: load(source, 'upscaled'), installed: load(installed, 'upscaled'), absent: load(source, 'absent') };
