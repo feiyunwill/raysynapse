@@ -534,6 +534,7 @@ ${allRecipes.map((r) => `#include "r_${r.id.replace(/[^a-z0-9]/gi, '_')}.hpp"`).
 #include <string>
 #ifndef __EMSCRIPTEN__
 #include <chrono>
+#include <stdexcept>
 #include <thread>
 #endif
 
@@ -752,6 +753,24 @@ class RecipeHarness final : public host::Game {
                 }
             } else carSound.update(*sounds, render::Perspective{.eye = {0, 1, 5}, .forward = {0, 0, -1}}, 1, {time * 9 - 5, 0, 0});
             sounds->update(seconds);
+#ifndef __EMSCRIPTEN__
+            if (mode == "music-with-danger") {
+                // Windows --smoke runs frames unpaced, faster than real time. Wait on the
+                // real Mixer state until async file decoding and the audio-thread tune handoff
+                // settle, stopping immediately on any load/device failure or bounded deadline.
+                using Clock = std::chrono::steady_clock;
+                const auto deadline = Clock::now() + std::chrono::seconds(5);
+                for (auto st = sounds->state();
+                     sounds->problems().empty() && !st.failed && st.status != sound::Status::failed &&
+                     (!sounds->ready() || !st.musicNext.empty());
+                     st = sounds->state()) {
+                    if (Clock::now() >= deadline)
+                        throw std::runtime_error("Timed out waiting for music layer loading and mixer handoff");
+                    std::this_thread::yield();
+                    sounds->update(0.f);
+                }
+            }
+#endif
         }
         auto& player = world->models.front();
         if (mode == "choose-controls") {
@@ -1169,6 +1188,29 @@ test('show-the-sounds requires the HUD and state to give the same reason on star
   assert.throws(() => check('Its volume is 0', 'The sound is starting'), /Its volume is 0/);
   assert.throws(() => check(''), /must give a reason/);
   assert.throws(() => check('Its volume is 0', 'Its volume is 0', true));
+});
+
+test('music-with-danger requires settled mixer state and synchronizes the Windows test fixture without bypassing hardware speakers', (t) => {
+  const frame = { camera: {}, stats: { draws: 1 }, hud: { hostOverlay: true, problemChannel: true, lines: ['a', 'b'] } };
+  const check = (sound) => assertRecipeFrame({ ...frame, game: { sound } }, { id: 'music-with-danger' }, true);
+  check({ playing: 2, music: 'strings', musicNext: '', problems: [] });
+  // Reject snapshots both before the voices start and before the mixer confirms the handoff.
+  assert.throws(() => check({ playing: 0, music: '', musicNext: 'strings', problems: [] }));
+  assert.throws(() => check({ playing: 2, music: '', musicNext: 'strings', problems: [] }));
+  assert.throws(() => check({ playing: 2, music: 'strings', musicNext: '', problems: ['missing'] }));
+
+  const project = join(temporary(t, 'recipes-music-sync-'), 'game');
+  createProject(project, { renderer: { repository: 'https://github.com/example/r.git', revision: 'a'.repeat(40) }, local: root });
+  writeRecipeGame(project);
+  const mainCpp = readFileSync(join(project, 'main.cpp'), 'utf8');
+  assert(mainCpp.includes('std::make_unique<sound::Mixer>(c / "sounds", sound::Config{.volume = 0})'), 'music-with-danger must keep real hardware speakers');
+  assert(!mainCpp.includes('sound::offline'), 'test fixture must not bypass the real hardware audio path');
+  const syncBlock = /#ifndef __EMSCRIPTEN__\s+if \(mode == "music-with-danger"\) \{[\s\S]*?#endif/.exec(mainCpp);
+  assert(syncBlock, 'Windows recipe fixture must synchronize music-with-danger');
+  assert(syncBlock[0].includes('sounds->ready()') && syncBlock[0].includes('!st.musicNext.empty()'), 'sync must wait on real Mixer readiness and tune handoff');
+  assert(syncBlock[0].includes('sounds->update(0.f)'), 'sync must poll Mixer without advancing logical game time');
+  assert(syncBlock[0].includes('sounds->problems().empty()') && syncBlock[0].includes('!st.failed') && syncBlock[0].includes('sound::Status::failed'),
+    'sync must stop immediately on mixer problems or load/device failures');
 });
 
 test('day-and-night reports shared and automatic light and exposes reduced coverage', () => {
