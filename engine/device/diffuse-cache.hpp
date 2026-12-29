@@ -1,10 +1,134 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "diffuse-mesh.hpp"
+#include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace engine::gpu::detail {
+// Device layout after the fixed light list, shadow pages and probe field.
+// Only the trees survive a move of the grid. Their base never changes.
+// Try a larger reservation on a packet and keep it once the draw submits.
+struct DiffuseReservation {
+    static constexpr unsigned gridLimit = 4u << 20;
+    static constexpr unsigned treeLimit(unsigned draws) { return (12u << 20) * ((std::max(draws, 1u) + 511) / 512); }
+    unsigned trees = 256u << 10, grid = 64u << 10;
+
+    static unsigned grow(unsigned kept, std::size_t words, unsigned limit) {
+        if (words > limit / 4)
+            throw std::length_error("Diffuse grid or mesh trees exceed their reserved limit");
+        return std::max(kept, std::min(limit, std::bit_ceil(unsigned(words) * 4)));
+    }
+    void fitTrees(std::size_t words, unsigned draws) { trees = grow(trees, words, treeLimit(draws)); }
+    void fitGrid(std::size_t words) { grid = grow(grid, words, gridLimit); }
+    [[nodiscard]] unsigned bytes() const { return trees + grid; }
+};
+
+// Every updated probe reads the same previous field. The copy holds its key,
+// state, illumination, visibility planes, offset and shape (snapshotField).
+// Light points and contact overwrite this space later in the same view.
+constexpr std::uint64_t probeSnapshotBytes(unsigned cells) {
+    return std::uint64_t(cells) * 268 * sizeof(std::uint32_t);
+}
+
+// A slot and its ten-bit coordinates can repeat after a large camera cut.
+// Once even the coarsest grid has no overlap, nothing in the old field can
+// contribute. Match fieldSize and fieldSpacing in shaders/diffuse-grid.slang.
+inline bool disjointProbeFields(glm::vec3 previous, glm::vec3 current, unsigned levels) {
+    const auto spacing = DIFFUSE_SPACING * float(1u << (levels - 1));
+    return glm::any(glm::greaterThanEqual(glm::abs(current - previous), glm::vec3(16, 8, 16) * spacing));
+}
+
+struct ProbeLight {
+    glm::vec3 direction{0};
+    float total = 0, sun = 0;
+    unsigned haste = 0, turn = 0;
+
+    // Compare an upper bound on the change of the cosine term at fixed power
+    // with the same quarter-of-scene threshold used for a brightness jump.
+    void observe(glm::vec3 towards, float energy, float power, bool first, bool clouds) {
+        const float length = glm::length(towards);
+        const auto unit = length > 0 ? towards / length : glm::vec3(0);
+        const float threshold = .25f * std::max(total, power);
+        if (first)
+            haste = turn = 0;
+        if (clouds || (!first && std::abs(total - power) > threshold))
+            haste = 24;
+        if (haste)
+            turn = 0;
+        else if (!first && !turn && std::min(sun, energy) * glm::distance(direction, unit) > threshold)
+            turn = 16;
+        direction = unit;
+        sun = energy;
+        total = power;
+    }
+};
+
+// Prepare on a copy. Until submission the origin, light and counters must
+// still describe the probes that the next view will actually read.
+struct ProbeView {
+    ProbeLight light;
+    glm::vec3 eye{0};
+    std::uint64_t pixels = 0;
+    unsigned target = UINT32_MAX, idle = 0, rest = 0, refill = 0;
+
+    bool select(unsigned candidate, std::uint64_t area, glm::vec3 camera, bool windowActive, bool cold) {
+        if (candidate != UINT32_MAX) {
+            if (windowActive)
+                return false;
+            if (!cold && candidate != target && area <= pixels && ++idle <= 8)
+                return false;
+        }
+        target = candidate;
+        pixels = area;
+        eye = camera;
+        idle = 0;
+        return true;
+    }
+};
+
+struct ProbeSchedule {
+    unsigned level = 0, passes = 1;
+    unsigned refill = 0; // Leading draws left after this one submits.
+    unsigned levels = 1;
+};
+
+inline ProbeSchedule probeSchedule(unsigned update, unsigned settle, bool replace, bool haste, unsigned refill,
+                                   unsigned turn = 0) {
+    if (settle)
+        return {.passes = settle, .levels = 4};
+    // During cooldown a cut still overwrites every slot once. For two draws
+    // spend the same four levels of work on the nearest probes alone. After
+    // seven more full updates every level has its eight turns of captureField.
+    if (replace)
+        return {.refill = 9, .levels = 4};
+    if (refill > 7)
+        return {.passes = 4, .refill = refill - 1};
+    if (refill)
+        return {.refill = refill - 1, .levels = 4};
+    if (haste)
+        return {.levels = 4};
+    // A turn renews eight phases per level. Start near the camera, but
+    // visit the other pair every fourth draw so distant walls respond too.
+    if (turn) {
+        const bool nearPair = (turn > 8) != (turn % 4 == 2);
+        return {.level = nearPair ? 0u : 2u, .levels = 2};
+    }
+    constexpr unsigned levels[]{0, 1, 0, 2, 0, 1, 0, 3};
+    return {.level = levels[update % 8]};
+}
+
+inline void advanceProbeLight(ProbeLight& light, const ProbeSchedule& schedule, bool restarted) {
+    light.haste -= light.haste > 0;
+    if (schedule.levels == 2)
+        --light.turn;
+    else if (restarted)
+        light.turn = 0;
+}
+
 // Relocate one complete, internally built mesh from the previous packing.
 // The nine words before the root hold eight absolute sample addresses
 // (zero means absent) and a float area. Every node has an absolute end

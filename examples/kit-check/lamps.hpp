@@ -103,6 +103,7 @@ struct Yard {
         q.sunDistance = low ? 0.f : level == Level::medium ? 40.f : 80.f;
         q.contactShadows = !low;
         q.pageSize = s.page;
+        q.sunPoolMiB = level == Level::high ? render::shadows::SUN_POOL_MIB : 0;
         q.shadowPages = std::min(q.sunCascades + 12, render::shadows::capacity(s.page));
 #ifdef ENGINE_STUDIO_BENCHMARK
         q.benchmark = timed;

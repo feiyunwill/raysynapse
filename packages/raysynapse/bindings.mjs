@@ -291,6 +291,7 @@ export const classes = [
     cpp: 'engine::animation::Player', file: 'engine/animation/animation.hpp',
     methods: {
       bind: skipped('inside spawn'), bound: skipped('inside spawn'), boundTo: skipped('inside spawn'), play: 'SceneObject.play', resumeFrom: skipped('for reloading assets in C++'),
+      bindPose: skipped('C++ palette playback, the browser scene owns skinning'),
       advance: skipped('inside the frame loop'), drive: 'SceneObject.pose', driven: skipped('the page called pose'), seek: 'SceneObject.seek',
       time: 'SceneObject.time', clip: 'SceneObject.clip', finished: 'SceneObject.finished', looping: skipped('the page said so in play'),
       layer: skipped('raysynapse/animation does it, and SceneObject.pose shows it'), rotate: skipped('raysynapse/animation does it, and SceneObject.pose shows it'),

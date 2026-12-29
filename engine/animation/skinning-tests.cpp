@@ -9,11 +9,16 @@
 #include <functional>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 namespace {
 using namespace engine;
 using render::Vertex;
+
+static_assert(!std::is_constructible_v<render::Skinning, render::Scene&&>);
+static_assert(!std::is_constructible_v<render::Skinning, render::Scene&&,
+                                       std::span<const render::SkinActor>, render::Skinning::Rest>);
 
 void require(bool ok, const char* message) {
     if (!ok)
@@ -217,9 +222,66 @@ void validation() {
     rejects([&] { (void)skinning.profile(true, 1); }, "Partial packed motion");
 }
 
-void equivalence() {
+void sceneRest() {
+    using Skinning = render::Skinning;
     Fixture f;
-    render::Skinning skinning(f.scene, f.actors());
+    auto& scene = f.scene;
+    Skinning copy(scene, f.actors());
+    Skinning skin(scene, f.actors(), Skinning::Rest::scene);
+    require(!copy.borrowsRest() && skin.borrowsRest() && skin.vertices() == copy.vertices(),
+            "Borrowing is opt-in");
+    require(copy.rest().data() != scene.vertices.data() + 1 && skin.rest().data() == scene.vertices.data() + 1,
+            "Only the fixed scene setup shares the tail");
+    f.a.vertices.front().position.x += 1;
+    rejects([&] { Skinning different(scene, f.actors(), Skinning::Rest::scene); }, "Reject a changed actor");
+    require(skin.rest().front().position == copy.rest().front().position, "The actor can change after setup");
+
+    // Rebuilding a device after scene capacity changes uses the same bytes at the new address.
+    for (int i = 0; i < 2; ++i) {
+        scene.vertices.front().position.x += 3;
+        scene.vertices.reserve(scene.vertices.capacity() + 1);
+        skin.associate(scene);
+        require(skin.rest().data() == scene.vertices.data() + 1 &&
+                    !std::memcmp(skin.rest().data(), copy.rest().data(), copy.rest().size_bytes()),
+                "A static edit and reallocation keep rest data");
+        std::vector<render::SkinRun> runs;
+        skin.runs(runs);
+        require(runs.size() == 1 && runs[0].count == skin.vertices(), "The whole borrowed tail is posed");
+        render::SkinHistory history;
+        require(history.plan(skin, skin.profile(true), false).dispatch, "A new device poses the tail");
+    }
+    const auto other = scene;
+    rejects([&] { skin.associate(other); }, "No other scene can supply recovery data");
+    scene.vertices.pop_back();
+    rejects([&] { (void)skin.rest(); }, "A truncated borrowed tail cannot be read");
+    scene.vertices.push_back(f.b.vertices.back());
+    ++scene.deform.revision;
+    rejects([&] { skin.associate(scene); }, "Refuse a published change during recovery");
+    rejects([&] { (void)skin.profile(false); }, "Refuse a published change before drawing");
+    --scene.deform.revision;
+    std::vector<float> rows(skin.joints() * Skinning::JOINT_FLOATS);
+    skin.pack(rows);
+    rejects([&] { skin.reference(rows, {}, false, std::span(scene.vertices).subspan(1)); },
+            "A reference pose cannot overwrite the source");
+    auto shape = f.b.vertices;
+    const auto old = shape[1].position;
+    shape[1].position.y += 3;
+    const render::SkinRun run{1, 1};
+    const auto layout = skin.layout();
+    rejects([&] { skin.reshape(1, std::span(shape).first(1)); }, "Refuse an invalid shape");
+    require(skin.borrowsRest() && skin.layout() == layout, "A rejected reshape leaves the setup borrowed");
+    require(skin.reshape(1, shape, std::span(&run, 1)) && !skin.borrowsRest(), "First reshape detaches");
+    const auto at = skin.firstVertex(1) + 1;
+    require(scene.vertices[at].position == old && skin.rest()[at - 1].position == shape[1].position &&
+                skin.rest().front().position == copy.rest().front().position,
+            "Only the requested range changed and the scene stayed untouched");
+    scene.vertices[at].position = {};
+    require(skin.rest()[at - 1].position == shape[1].position, "A detached setup owns every vertex");
+}
+
+void equivalence(render::Skinning::Rest source) {
+    Fixture f;
+    render::Skinning skinning(f.scene, f.actors(), source);
     animation::Player pa, pb;
     require(pa.bind(f.a) && pb.bind(f.b) && pa.play(0) && pb.play(0), "Bind players");
     std::vector<Vertex> cpuA(f.a.vertices.size()), cpuB(f.b.vertices.size());
@@ -937,7 +999,9 @@ void growth() {
 
 int main() try {
     validation();
-    equivalence();
+    sceneRest();
+    equivalence(render::Skinning::Rest::copy);
+    equivalence(render::Skinning::Rest::scene);
     morphs();
     identity();
     history();

@@ -48,6 +48,16 @@ The web build [prepares the station finishes](surfaces.md) and [rounds the numbe
 
 If the player script or WebAssembly takes over 30 seconds after the station unpacks, the game keeps loading and offers **Reload**. Wait to keep the current download, or press **Tab** to focus **Reload** and **Enter** to start a fresh page. If loading finishes while the button has focus, focus moves to **Start shift**. [Check both routes](review.md).
 
+### Load the hall with less memory
+
+To try [deferred texture reads](../../docs/loading.md#leave-large-textures-in-the-pack), pass a threshold to [`loadHall`](scene.hpp) in the constructor in [game.hpp](game.hpp).
+
+```cpp
+    : Game(loadHall(stationPack, 64u << 10), loadCrew(models), varnish) {}
+```
+
+Rebuild and run `./dev.cmd game -- --pipeline`. On Windows the scene leaves mip chains of 64 KiB or more in the station pack. Keep that file in place. The hall should look the same. In the debugger, inspect `scene.textures` after assembly. Each deferred image has a `source` and empty `bytes`. Replacement finishes and browser builds keep the pixels in memory. Omit the threshold to restore the usual load.
+
 ### Use make directly
 
 | Command | Result |

@@ -38,6 +38,20 @@ Add an actor the same way. It leaves your scene unchanged if the rig is rejected
 auto actor = engine::animation::appendActor(scene, std::as_bytes(std::span(rigBytes)));
 ```
 
+### Leave large textures in the pack
+
+For a [Pipeline](../engine/device/README.md) that borrows a fixed scene, set the smallest mip chain to leave on disk, in bytes. Here the threshold is 1 MiB. Link `engine::assets` and `engine::device`.
+
+```cpp
+#include <engine/assets/pack.hpp>
+#include <engine/device/pipeline.hpp>
+
+auto scene = engine::assets::loadScene(path, {.deferTextureBytes = 1u << 20});
+engine::gpu::Pipeline pipeline(scene, config);
+```
+
+`animation::appendActor` takes the same option. Keep the scene alive and its files unchanged. Each new pipeline reads the images again, including after device loss. A deferred texture has a `source` and empty `bytes`. Call `texture.materialize()` before using its pixels on the CPU. [Try it in Night Shift](../examples/game/README.md#load-the-hall-with-less-memory).
+
 ### Load in the background
 
 The opt-in `engine::assets-stream` library decodes packs on a worker thread where the build has one, and in bounded steps inside your frame loop otherwise. You publish the finished scene on the render thread. Save this as `background.cpp`.
@@ -175,9 +189,7 @@ gpu::prepareSceneTextures(scene, gpu::compressionSupport(config)); // Once for e
 pipeline = std::make_unique<gpu::Pipeline>(scene, config, quality);
 ```
 
-In a [world flight](../examples/worlds/README.md) this took the pause at such a change from about 230 ms to one skipped frame. [Measurements](progress.md#change-the-quality-level-without-a-pause).
-
-`Device::textureStats()` and `Pipeline::textureStats()` report `uploadedFormats()`, `preferredFormat`, `fallbackReason`, `compressedCount` and `gpuBytes`. `Stage` counts uncompressed bytes against `Budget::textureBytes` until `stage.setTextureSupport(pipeline.compressionSupport())` or `stage.sync(pipeline)`. [Compressed textures for every WebGPU device](../engine/assets/README.md#compressed-textures-for-every-webgpu-device) has the byte budgets.
+Check the [cost of a quality change](progress.md#change-the-quality-level-without-a-pause). `Device::textureStats()` and `Pipeline::textureStats()` report formats, fallback and [byte counts](memory.md#check-a-scene-upload). `Stage` counts uncompressed bytes against `Budget::textureBytes` until `stage.setTextureSupport(pipeline.compressionSupport())` or `stage.sync(pipeline)`.
 
 ### Browser builds
 
@@ -212,15 +224,16 @@ ctest --test-dir out/standalone-assets -R "engine-(stream|rig-byte)-tests" --out
 ## Cost
 
 - **Two scenes at once.** Budget the old and new content until the replacement finishes.
-- **Reading.** A path streams straight into the scene buffers. Bytes are read in place and never copied as a whole.
+- **Reading.** Deferral saves CPU memory between uploads. Each upload needs temporary pixels and the same graphics memory. Preparing UASTC images early keeps the resolved bytes in the scene.
 - **Cooperative loads.** The decode is one step on your thread, so a large pack makes one long frame. Cooperative file loads also hold the whole file until decode finishes. The worker streams files without that copy.
-- **Transcoding.** It allocates a temporary buffer per mip, and the first use costs more. A new `Pipeline` on Direct3D 12 transcodes the UASTC textures of its scene on up to 16 threads, a few ahead of the upload, and holds at most 256 MB of them. Those given to `Pipeline::edit`, `stage.retexture`, `MeshStream` or `setMaterialMaps`, and all of them in a browser, transcode on the caller's thread and can stall a frame on large packs.
+- **Transcoding.** It allocates a temporary buffer per mip. Direct3D 12 prepares UASTC images on up to 16 threads with a [read-ahead budget](engineering/how-it-works.md#loading). Edits and browser uploads transcode on the caller's thread and can stall a frame.
 
 ## Limits
 
 Keep drawing a loading state until the new scene is ready.
 
 - **One job at a time.** Each stream holds one running and one queued job. Use one stream per independent load.
+- **Fixed textures only.** Stage reads deferred images into memory on admission. Use owned bytes for edits. Memory input, browser builds and loads with `pages` keep owned bytes at every threshold.
 - **Cancellation waits for a safe point.** It takes effect at the next read of up to 8 MiB or the next `CancelScope::check()`. Validation passes after a read and host code without checks run to completion. Destroying a stream cancels its work and waits for that point.
 - **The decode is copied.** It must be copyable, and views it captures must outlive the job.
 - **One calling thread.** Call stream methods from one thread. Bytes in a `Source` must not change while it is queued.
@@ -230,6 +243,7 @@ Keep drawing a loading state until the new scene is ready.
 
 ## When it fails
 
+- **Missing or changed texture pack.** Restore the original file or reload the scene before creating the next pipeline. A failed `materialize()` keeps the source for retry.
 - **A pack is rejected.** Loads throw `std::runtime_error`, for example `Truncated asset pack` or `Trailing data in asset pack`. Your scene is untouched. Correct the bytes and call again.
 - **A pack is too new.** Newer format versions (`v3+`), unknown `requiredFeatures` bits or unknown required extension chunks throw a message naming the file (`ReadOptions::sourceName` or the loaded path), its version, the reader's supported versions (`v1..v2`) and the rebuild command. See [Compiled asset format stability](releases.md#compiled-asset-format-stability-0x).
 - **An unknown texture format.** Pack reading rejects it with a message naming `unknown(N)`.

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "pipeline.hpp"
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+#include "panel.hpp"
+#endif
 #include "diffuse-cache.hpp"
+#include "diffuse-material.hpp"
 #include <algorithm>
 #include <utility>
 #include <array>
@@ -310,7 +314,7 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
         const auto room = [](const detail::DiffuseSource& s) { return treeWords(detail::diffuseTriangles(s, detail::diffuseCut(s))); };
         // Reclaim nonresident trees when they would crowd out a new region.
         // Keep shared meshes across ordinary camera motion.
-        const auto capacity = triangleBytes(diffuseMost) / 4;
+        const auto capacity = detail::DiffuseReservation::treeLimit(diffuseMost) / 4;
         bool compact = false;
         for (const auto& s : meshSources) {
             const auto found = diffuseMeshes.find(s.key);
@@ -368,6 +372,7 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
     }
     packet.diffuseDestination = triangleBegin + diffuseUploaded * 4;
     packet.diffuseUpload = std::span(diffuseGeometry).subspan(diffuseUploaded);
+    packet.reservation.fitTrees(diffuseGeometry.size(), diffuseMost);
 
     const bool low = effects.diffuseLight == DiffuseLight::low;
     // With many potential blockers, spend the same ray budget on a broader
@@ -379,7 +384,7 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
     auto& words = diffuseWords;
     words.assign(packet.lightWords.begin(), packet.lightWords.end());
     const auto start = unsigned(words.size());
-    const auto base = diffuseBegin / 4;
+    const auto base = packet.diffuseBegin() / 4;
     words.resize(start + header + count * stride, 0);
     const auto store = [&](unsigned at, vec4 v) { put(words, at, vec3(v), std::bit_cast<Word>(v.w)); };
     words[start] = count;
@@ -444,8 +449,8 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
                 simple = false;
         }
         store(at, {center, kind});
-        store(at + 16, {glm::clamp(vec3(instance.base), 0.f, 1.f) *
-                            (instance.detail.w > 0 ? 0.f : 1.f - glm::clamp(instance.surface.y, 0.f, 1.f)), 0});
+        store(at + 16, {detail::diffuseReflectance(scene, scene.materials[draw.material], vec3(instance.base),
+                                                  instance.surface.y, instance.detail.w > 0, diffuseTextureMips), 0});
         const bool dark = !chosen(id).bounces || packet.diffuseSet.dark(id) || (!open.empty() && chosen(id).glow > 0 && !detail::DiffuseSet::walled(open, chosen(id)));
         const auto emission = dark ? vec3(0) : vec3(instance.emissive);
         if (glm::any(glm::greaterThan(emission, vec3(0)))) {
@@ -496,32 +501,43 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
         // Another target takes over when that one has not been drawn for a while.
         const auto pixels = std::uint64_t(packet.temporal.width) * packet.temporal.height;
         const bool window = packet.target == UINT32_MAX;
-        const bool leads = window || (windowLight == DiffuseLight::off &&
-                                      (packet.target == fieldView || pixels > fieldPixels || ++fieldIdle > 8 || !fieldUpdate));
+        auto& next = packet.nextProbeView;
+        next = probeView;
+        const bool leads = next.select(packet.target, pixels, packet.camera.eye, windowLight != DiffuseLight::off, !fieldUpdate);
         // The first clouds are there. The view that renews the field has to hear of it, not a target before it in the frame.
         const bool appeared = leads && std::exchange(cloudsLate, activeSky.cloudsComing) && !activeSky.cloudsComing;
         // The window starts again after a target beside it, whose place and light can be others.
-        const bool first = !fieldUpdate || (window && batch && fieldView != UINT32_MAX);
+        const bool first = leads && (!fieldUpdate || (window && batch && probeView.target != UINT32_MAX));
         // Settle before the first picture. After a jump a shorter burst gives every probe
         // one look around, at most twice a second.
-        const bool jumped = leads && !fieldRest && glm::distance(fieldEye, packet.camera.eye) > 12;
+        const bool jumped = leads && !probeView.rest && glm::distance(probeView.eye, next.eye) > 12;
         const unsigned settle = first ? 32 : jumped ? 10 : 0;
-        if (leads) {
-            fieldView = packet.target;
-            fieldPixels = pixels;
-            fieldIdle = 0;
-            fieldEye = packet.camera.eye;
-            fieldRest = settle ? 30 : fieldRest - (fieldRest > 0);
-        }
-        // The nearest probes update every second frame, the next every fourth, the far ones every eighth.
-        constexpr unsigned levels[]{0, 1, 0, 2, 0, 1, 0, 3};
+        // The settle cooldown limits work. It cannot validate coordinates that
+        // wrapped around the probe key. Change generation on the leading view.
+        const bool replace = leads && (first || detail::disjointProbeFields(probeView.eye, next.eye, fieldLevels));
+        if (replace)
+            packet.nextFieldEpoch = fieldEpoch % 3 + 1;
+        if (leads)
+            next.rest = settle ? 30 : probeView.rest - (probeView.rest > 0);
         words[start + 10] |= 8;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+        // The split estimate covers the panel and sun only.
+        if (emitters == 1 && sources.empty() && lighting.pointIntensity == vec3(0) && !packet.diffuseLimited) {
+            const unsigned id = words[start + 12];
+            const unsigned source = chosen(id).draw;
+            const auto at = start + header + stride * id;
+            if (!skinned(source) && words[at + 31] > missing && words[at + 23] &&
+                detail::rectangularPanel(scene, meshSources[id].mesh, scene.draws[source],
+                                         glm::mat3(packet.instances[source].world), words[at + 19]))
+                words[start + packet.bounceFlags] |= packet.bouncePanel;
+        }
+#endif
         words[start + 23] = tiles;
-        words[start + 27] = fieldBegin(diffuseMost) / 4;
+        words[start + 27] = fieldBegin / 4;
         const auto info = unsigned(words.size());
         constexpr unsigned movers = 4;
         words.resize(info + 32 + 8 * movers);
-        put(words, info, fieldEye, std::bit_cast<Word>(detail::DIFFUSE_SPACING));
+        put(words, info, next.eye, std::bit_cast<Word>(detail::DIFFUSE_SPACING));
         for (unsigned k = 0; k < 4; ++k)
             put(words, info + 4 + 4 * k, distantLight[k], 0);
         packet.distantWord = heaven.enabled() ? info + 4 : 0;
@@ -531,7 +547,8 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
         put(words, info + 24, {bright(lighting.ambient), effects.environmentScale, effects.indirect}, scene.deform.firstDraw);
         // Where the light points of this view go. See shaders/light-points.slang.
         const auto blocks = detail::pointLayout(packet.temporal.width, packet.temporal.height);
-        words[info + 28] = diffuseEnd(diffuseMost) / 4;
+        packet.reservation.fitGrid(words.size() - start);
+        words[info + 28] = packet.pointsBegin() / 4;
         words[info + 29] = blocks.across;
         words[info + 30] = blocks.down;
         // When a cloud, a switch or a cut changes the main lights by a quarter at once, renew every
@@ -539,27 +556,45 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
         // keeps the usual pace.
         if (leads) {
             // An open sky follows its sun. Its own brightness here is an estimate.
-            const vec3 distant = heaven.enabled() ? vec3(float(detail::skyGlow(heaven, render::detail::skyHeight(heaven.air, fieldEye.y)))) : distantLight[0];
+            const vec3 distant = heaven.enabled() ? vec3(float(detail::skyGlow(heaven, render::detail::skyHeight(heaven.air, next.eye.y)))) : distantLight[0];
             const vec3 sum = lighting.radiance + lighting.ambient + lighting.pointIntensity + distant;
-            const float now = sum.x + sum.y + sum.z;
-            if (appeared || (!first && std::abs(now - fieldLight) > .25f * std::max(now, fieldLight)))
-                fieldHaste = 24;
-            fieldLight = now;
+            const auto sun = lighting.radiance;
+            next.light.observe(lighting.direction, sun.x + sun.y + sun.z, sum.x + sum.y + sum.z, first, appeared);
         }
         // Rays at something that moves go on every update, or old ones would draw specks on it.
         // The nearest few that a probe can miss count. A posed character is not in the field.
         if (leads) {
-            const bool turn = fieldUpdate % 8 == 0;
-            for (auto& m : fieldMovers) {
-                ++m.age;
-                if (turn)
-                    m.low[1] = m.low[0], m.high[1] = m.high[0], m.low[0] = vec3(1.e30f), m.high[0] = vec3(-1.e30f);
+            // A retry can add to this sweep, but must not rotate away the last
+            // submitted bounds twice or use an unsubmitted pose for a matched ray.
+            const bool retry = std::exchange(moversPending, true);
+            if (!retry) {
+                for (auto& m : fieldMovers) {
+                    ++m.age;
+                    if (fieldUpdate % 8 == 0)
+                        m.low[1] = m.low[0], m.high[1] = m.high[0], m.low[0] = vec3(1.e30f), m.high[0] = vec3(-1.e30f);
+                }
             }
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+            detail::PanelTranslation motion(packet.view, window && !retry && !settle && !repack && !packet.hostCut &&
+                                             (words[start + packet.bounceFlags] & packet.bouncePanel) &&
+                                             fieldPlaces.size() == count);
+#endif
             auto last = fieldPlaces.begin();
             for (unsigned id = 0; id < count; ++id) {
                 const auto draw = chosen(id).draw;
                 while (last != fieldPlaces.end() && last->first < draw)
                     ++last;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+                if (motion.eligible) {
+                    if (last == fieldPlaces.end() || last->first != draw)
+                        motion.eligible = false;
+                    else
+                        motion.observe(id, packet.instances[draw], diffuseRoots[id].root == solid,
+                                       draw < scene.deform.firstDraw, packet.masks[draw], diffuseRoots[id].probeMask,
+                                       last->second, places[id]);
+                }
+                diffuseRoots[id].probeMask = window ? packet.masks[draw] : 255;
+#endif
                 if (last == fieldPlaces.end() || last->first != draw || draw >= scene.deform.firstDraw)
                     continue;
                 const auto [from, to] = places[id];
@@ -574,10 +609,13 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
                 m->low[0] = glm::min(m->low[0], glm::min(from, last->second[0]));
                 m->high[0] = glm::max(m->high[0], glm::max(to, last->second[1]));
             }
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+            motion.write(std::span(words).subspan(start));
+#endif
             std::erase_if(fieldMovers, [](const Mover& m) { return m.age > 16; });
             const auto far = [&](const Mover& m) {
                 const auto from = glm::min(m.low[0], m.low[1]), to = glm::max(m.high[0], m.high[1]);
-                return glm::distance(glm::clamp(fieldEye, from, to), fieldEye);
+                return glm::distance(glm::clamp(next.eye, from, to), next.eye);
             };
             std::ranges::sort(fieldMovers, {}, far);
             fieldPlaces.resize(count);
@@ -595,17 +633,23 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
             put(words, info + 36 + 8 * k, to + .02f, 0);
             ++words[info + 31];
         }
-        const bool all = settle || fieldHaste;
-        fieldHaste -= leads && fieldHaste;
-        words[start + 1] = all ? 0 : fieldCount * levels[fieldUpdate % 8];
+        const auto schedule = detail::probeSchedule(fieldUpdate, settle, replace, next.light.haste != 0,
+                                                    probeView.refill, next.light.turn);
+        if (leads)
+            detail::advanceProbeLight(next.light, schedule, settle || replace);
+        words[start + 1] = fieldCount * schedule.level;
+        packet.diffuseCells = fieldCount * schedule.levels;
+        words[start + 5] = packet.diffuseCells; // Only the updated levels need a snapshot.
         // Rest once nothing near the camera has changed for long enough to settle every bounce.
         // A still scene then costs no update at all.
         if (leads) {
             std::uint64_t hash = 14695981039346656037ull;
             const auto mix = [&hash](Word w) { hash = (hash ^ w) * 1099511628211ull; };
+            // A change of traversal wakes a sleeping field. Followers never spend an update.
+            mix(unsigned(effects.probeTracing));
             // The camera brings new probes when it crosses a step of the lattice.
             for (const auto k : {lighting.radiance, lighting.ambient, lighting.pointIntensity, lighting.pointPosition,
-                                 lighting.direction, vec3(effects.environmentScale), glm::floor(fieldEye / detail::DIFFUSE_SPACING + .5f)})
+                                 lighting.direction, vec3(effects.environmentScale), glm::floor(next.eye / detail::DIFFUSE_SPACING + .5f)})
                 for (unsigned axis = 0; axis < 3; ++axis)
                     mix(std::bit_cast<Word>(k[axis]));
             if (heaven.enabled()) {
@@ -630,27 +674,53 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
             const bool posed = chosen(count - 1).draw >= scene.deform.firstDraw;
             fieldStill = posed || packet.hostCut || hash != fieldState ? 0 : fieldStill + 1;
             fieldState = hash;
-            ++fieldUpdate;
+            next.refill = schedule.refill;
         }
         const bool resting = fieldStill > 400;
-        if (first)
-            fieldEpoch = fieldEpoch % 3 + 1; // Old probes no longer match.
-        words[start + 31] = fieldEpoch;
+        words[start + 31] = replace ? packet.nextFieldEpoch : fieldEpoch;
         packet.diffuseOffset = start;
-        packet.diffuseCells = all ? fieldCount * fieldLevels : fieldCount;
-        packet.diffuseField = settle ? settle : 1;
+        packet.diffuseField = schedule.passes;
         packet.lampMoved = fieldMoved > 0;
         packet.diffuseWide = false;
         packet.diffusePass = 0;
-        packet.diffuseReuse = !leads || (resting && !settle);
+        packet.diffuseReuse = !leads || (resting && !settle && !replace && !probeView.refill);
         packet.diffuseLeads = leads;
+#ifndef __EMSCRIPTEN__
+        // The hardware hierarchy contains the original indexed draws, including ones left out
+        // of this field. Do not mix representations or let an omitted draw hide the closest hit.
+        if (leads && effects.probeTracing == ProbeTracing::preferHardware && !skinningSetup && blockers) {
+            auto& masks = packet.probeMasks;
+            masks.assign(packet.masks.size(), 0);
+            for (unsigned id = 0; id < count; ++id) {
+                const auto source = chosen(id).draw;
+                if (!(packet.masks[source] & 1))
+                    continue;
+                const auto& draw = scene.draws[source];
+                const auto& mesh = meshSources[id].mesh;
+                if (source >= scene.deform.firstDraw || !mesh.valid || mesh.clusters || diffuseRoots[id].root == missing ||
+                    mesh.indices.size() != draw.indexCount || draw.firstIndex >= scene.indices.size() ||
+                    mesh.indices.data() != scene.indices.data() + draw.firstIndex) {
+                    masks.clear();
+                    break;
+                }
+                // Probes have no surface charts. Use the first four chart words for the
+                // original indexed triangle stream. Words 45 to 47 hold panel motion.
+                const auto at = start + header + stride * id;
+                words[at + 24] = draw.firstIndex;
+                words[at + 25] = draw.indexCount / 3;
+                words[at + 26] = unsigned(meshSources[id].mirrored);
+                words[at + 27] = unsigned(scene.vertices.size());
+                masks[source] = 1;
+            }
+        }
+#endif
         packet.lightWords = words;
-        packet.diffuseStorage = diffuseEnd(diffuseMost) - render::lights::MAX_BYTES;
         return;
     }
     fieldUpdate = 0;
     const auto perCell = 16 + 2 * samples;
-    const auto cap = std::min(maxCells, (triangleBegin / 4 - tiles) / (perCell + 1));
+    const auto prefix = tiles - base;
+    const auto cap = std::min(maxCells, (detail::DiffuseReservation::gridLimit / 4 - prefix) / (perCell + 1));
     unsigned cells = 0;
     for (float density = low ? 2.f : 5.f;; density *= .8f) {
         cells = 0;
@@ -679,6 +749,7 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
         packet.diffuseLimited = true;
     }
     words[start + 1] = cells;
+    packet.reservation.fitGrid(prefix + cells * (perCell + 1));
     words[start + 5] = tiles + cells;
     words[start + 6] = words[start + 5] + cells * 16;
     bool same = !packet.hostCut && lastDiffuse.size() >= start + header + count * stride &&
@@ -712,6 +783,5 @@ void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Ef
     }
     words[start + 11] = packet.diffusePass;
     packet.lightWords = words;
-    packet.diffuseStorage = diffuseEnd(diffuseMost) - render::lights::MAX_BYTES;
 }
 } // namespace engine::gpu

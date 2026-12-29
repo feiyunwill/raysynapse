@@ -7,11 +7,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <memory>
 #include <span>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace engine::render {
@@ -56,12 +58,35 @@ struct FinerLevels {
     std::vector<clusters::Away> away; // Level 0 first.
     std::vector<clusters::Away> bc7;  // The same levels in BC7 blocks. Only for universal blocks, and not always.
 };
+// An immutable, complete mip chain. A pipeline may read different images in parallel,
+// again after device loss. Fill the entire destination or throw. Never keep the span.
+struct TextureSource {
+    virtual ~TextureSource() = default;
+    [[nodiscard]] virtual std::size_t size() const noexcept = 0;
+    virtual void read(std::span<std::uint8_t> destination) const = 0;
+    // Optional resident 1x1 mip of a full rgba8 or srgb8 chain. Four encoded bytes, valid for
+    // the lifetime of the source. Return an empty span when unavailable. Never load on demand.
+    [[nodiscard]] virtual std::span<const std::uint8_t> lastTexel() const noexcept { return {}; }
+};
 struct Texture {
     std::string name;
     std::uint32_t width, height, levels;
     Format format;
     std::vector<std::uint8_t> bytes; // tightly packed mip chain
     std::shared_ptr<const FinerLevels> finer{}; // Of an image that streams. The texture has only the levels behind those.
+    // Alternative to bytes for direct pipeline upload. Leave empty for streaming, edits and Stage.
+    std::shared_ptr<const TextureSource> source{};
+    [[nodiscard]] std::size_t byteCount() const noexcept { return source ? source->size() : bytes.size(); }
+    // Read before CPU use. On failure the original source stays available for a retry.
+    void materialize() {
+        if (!source) return;
+        if (!bytes.empty() || finer)
+            throw std::invalid_argument("Ambiguous image storage: " + name);
+        std::vector<std::uint8_t> data(source->size());
+        source->read(data);
+        bytes = std::move(data);
+        source.reset();
+    }
 };
 
 // The host supplies validated, parent-first storage. Node, draw and material

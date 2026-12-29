@@ -59,6 +59,7 @@ For an already prepared `Quality::lobes` pipeline (`pipeline.hasLobes()`), set `
 
 | If you need | Choose | Watch for |
 |---|---|---|
+| Lower CPU memory for a fixed scene | [Leave large textures in the pack](loading.md#leave-large-textures-in-the-pack) when constructing a Pipeline directly | Keep each file unchanged through device recreation. Stage materializes the pixels on admission. Edits and streaming need owned bytes. Browser pack loads always keep them. A fixed GPU skin can also [reuse the rest vertices](skinning.md). |
 | Keep thin geometry visible | [Mesh widths](meshes.md#keep-a-wire-visible) on both players | Set `Scene::thin` before construction. Fixed opaque geometry, photometric raster, no atmosphere, alternate raster or compute bend. Rigid single-joint parts can supply their posed tangent frames. With reconstruction both players composite strips at output size. With one sample, mixed or posed rods use the opaque pass (`solidFallback`). Fully marked rigid rods select one foreground weight (`radialCoverage`). A width stream with only fallback draws takes `stock` at output size at 67%. Continuous lighting uses one weight instead of `splitCoverage`. Mixed draws use separate index ranges. Texture edits can keep the stream and refresh shadow caches. Rebuild for geometry edits. |
 | Reconstruct a view at native, 67% or 50% | [Temporal resolve](lighting-motion.md) on both players | Select `Quality::temporalScale` with photometric raster and temporal sampling. Read `Pipeline::temporalState()` after drawing. `shared` uses output-sized history. `supersampled` adds a grid twice as wide and tall. With `TemporalHistory::surface` its `coverage` reports `estimated` or `samples` during a static hold, `none` during motion or on fallback. Mirrors work at both history sizes. A moving camera or a glass lobe keeps `coverage` at `none`. Use `Quality::temporalHistory = TemporalHistory::output` to limit memory. Single sampling stays full size. The raster depth and motion contract excludes tracing. |
 | HDR and temporal resolve | Photometric raster in [Pipeline](../engine/device/README.md) | Set `Quality::photometric` and stage the photometric shaders in addition to the base shaders. The default is off. |
@@ -198,11 +199,14 @@ This table covers photometric raster. Ray tracing and non-photometric paths are 
 | `Quality::field` | Requires `Quality::photometric`. Stage engine_stage_field or engine_stage_field_graph for the primary view | `Quality::resolve`, `Quality::tracing`, `Quality::atmosphere`, `Quality::alternateRaster`, `Quality::outputPass`, `Quality::temporalScale`, `Pipeline::setTargets`, `Quality::outlineSamples`, `Quality::debugDraw` |
 | `Quality::diffuseGrid` | Requires `Quality::photometric`. Use a photometric raster camera | `Quality::indirectSurfaces`, `Quality::tracing`, `Quality::bakedLight` |
 | `Quality::diffuseDraws` | 1 to 2048 draws | — |
+| `Quality::diffuseTextureMips` | Requires `Quality::diffuseGrid`. Reserve the grid for textured bounce | — |
 | `Quality::bakedLight` | Requires `Quality::photometric`. Use a photometric raster camera | `Quality::diffuseGrid`, `Quality::indirectSurfaces`, `Quality::tracing`, `Quality::sampleCutouts`, `Quality::jointFiltering`, `Quality::differentialMotion`, `Quality::directionalRefinement` |
 | `Quality::indirectSurfaces` | Register opaque rectangles and stage indirect light | `Quality::diffuseGrid`, `Quality::bakedLight`, `Quality::alternateRaster`, `Quality::separateCoverage`, `Quality::materialMaps`, `Quality::computeBend`, `Quality::fogTile`, `Quality::differentialMotion`, `Quality::sampleCutouts`, `Quality::jointFiltering`, `Quality::directionalRefinement`, `Quality::pageFilter`, `Quality::atmosphere` |
 | `Quality::sunCascades` | One to four fitted cascades | — |
 | `Quality::sunDistance` | Positive metres with sunCascades | — |
 | `Quality::sunReach` | More metres than sunDistance | — |
+| `Quality::sunCache` | Cache fitted sun shadows when the reserved pages fit | — |
+| `Quality::sunPoolMiB` | Optional depth budget in MiB for fitted sun tiles | — |
 | `Quality::probeEnvironment` | Requires `Quality::environment`. Supply the distant environment or omit the local bake | — |
 | `Effects::center` | Focus of the directional map | — |
 | `Effects::extent` | Positive extent in metres | — |
@@ -251,6 +255,7 @@ This table covers photometric raster. Ray tracing and non-photometric paths are 
 | `Effects::scatterBlur` | Quality::scatterBlur reserves it. False draws the softer shadow edge | — |
 | `Effects::diffuseLight` | Requires `Quality::diffuseGrid`. Reserve the grid programs and stage engine_stage_diffuse_grid | — |
 | `Effects::diffuseSamples` | 4, 8 or 16 area samples per emitter | — |
+| `Effects::probeTracing` | Prefer hardware traversal for probes where available | — |
 | `Effects::lightPoints` | Work out probe light and occlusion at every pixel, to compare | — |
 | `Effects::indirectGrid` | One to eight cells per dimension | — |
 | `Effects::resolve` | Requires `Quality::resolve`. Reserve a resolve program or leave it disabled | — |

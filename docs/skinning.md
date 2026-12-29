@@ -38,6 +38,7 @@ using namespace engine;
 std::array actors{animation::appendActor(scene, walkerPath), animation::appendActor(scene, runnerPath)};
 std::array<animation::Player, 2> players;
 for (std::size_t i = 0; i < actors.size(); ++i)
+    // Keep CPU skinning available for the fallback below. For GPU only, use bindPose.
     if (!players[i].bind(actors[i].rig) || !players[i].play(0))
         throw std::runtime_error("Cannot play the actor clip");
 
@@ -77,6 +78,16 @@ engine_stage_pipeline(my-game)
 engine_stage_skinning(my-game) # skin.dxil and skin-posed.dxil on Windows, skin.wgsl on WebGPU
 ```
 
+### Share the scene's rest pose
+
+When the same vertices already end the scene, use the fixed list above with this constructor.
+
+```cpp
+render::Skinning skinning(scene, setup, render::Skinning::Rest::scene);
+```
+
+The [skinning probe](../examples/skin-probe/main.cpp) uses this on both devices. Keep the scene in place and the borrowed vertices unchanged until the setup is destroyed or `skinning.borrowsRest()` becomes false. The vertex vector can reallocate. Edits before the tail and changes to palettes or visibility are safe. Reacquire the view returned by `rest()` after vector reallocation or a reshape. To switch to CPU deformation, destroy the borrowing setup before changing the tail.
+
 ### Add and remove actors while the game runs
 
 Build the setup from the scene alone and it starts empty. Actors then arrive and leave between frames, together with a [scene edit](../engine/device/README.md#edit-a-scene-under-its-pipeline). The scene needs no deformation tail until the first actor arrives.
@@ -103,12 +114,14 @@ const render::SceneEdit::Range indices{firstIndex, std::uint32_t(triangles.size(
 pipeline.edit({.indices = {&indices, 1}, .draws = {&draws, 1}});
 ```
 
-- **`add`** places an actor in a free part of the tail and returns the number to write its palette with. It starts in its rest pose and its first frame has no motion. The edit need not list its vertices.
-- **`remove`** frees the number, vertices and palette rows. Hide or reuse its draws yourself.
-- **`follow`** takes the tail's new place after you moved it. `add` calls it. Call it yourself before `Pipeline::edit` when the tail moved and no actor was added.
-- **`restart`** forgets one actor's earlier pose. Use it when an actor jumps to another place.
-- **`reshape`** replaces one actor's rest vertices. For shape keys, apply the player's weights with `animation::morphRest(rig, player, vertices)`, then write the palette. Give both `animation::morphRuns(rig)` to send only what shape keys can move.
-- **`scene.poser = &skinning`** makes a pipeline or forward Device created without this setup throw instead of drawing the rest pose. The stage sets it.
+| Call | Effect |
+|---|---|
+| `add` | Returns the actor number for palette writes. A free tail range starts in its rest pose without motion. Omit these vertices from the edit. |
+| `remove` | Frees the number, vertices and palette rows. Hide or reuse the draws yourself. |
+| `follow` | Updates the tail location. `add` calls it. If the tail moved without an addition, call it before `Pipeline::edit`. |
+| `restart` | Drops the previous pose, for instance after teleporting. |
+| `reshape` | Replaces one actor's rest vertices. Apply shape keys with `animation::morphRest(rig, player, vertices)`, then write the palette. Give both calls `animation::morphRuns(rig)` to update only the affected vertices. |
+| `scene.poser = &skinning` | Makes a pipeline or forward Device reject a missing setup. The stage sets it. |
 
 ### Skip actors nobody sees
 
@@ -175,11 +188,16 @@ Destroy the GPU pipeline before the first `skinRange` call, which changes the ta
 
 ## Cost
 
-- **First frame.** Rest vertices and influences upload once. Later only new and reshaped actors do.
-- **Each posed frame** uploads 48 bytes per joint, or 96 with packed motion, plus 16 bytes for each group of neighbouring vertices, with no readback or wait. A still pose without packed motion skips all of it.
-- **Only what a frame draws is posed,** in the view or in a shadow. A [simpler version](lod.md) uses fewer vertices. [Some features need whole bodies](engineering/how-it-works.md#skinning).
-- **Device memory.** 192 bytes per tail vertex, rounded up to a power of two for a setup that grows. Palette buffers reserve 96 bytes per joint, once on WebGPU and once per frame slot on D3D12. `SceneStorage::skinning`, returned by `Pipeline::edit`, is the size in bytes after the next frame.
-- **Switching to the CPU** creates a pipeline, which can stall.
+For palette playback, `animation::Player::bindPose(rig)` keeps joints and clip state and releases CPU vertex work buffers. Keep the rig alive and immutable. Sampling, layers, morph weights and palette writes still work. Get bounds from the GPU skinning setup. On this binding `Player::skin` returns false without touching its output and the player's own bounds stay zero. Call `bind(rig)` again before CPU skinning. Either call rejects an invalid rig without changing the prior binding.
+
+| Resource | Cost |
+|---|---|
+| CPU storage | The default copies every rest vertex. `Rest::scene` compares the bytes once and saves 64 bytes per vertex. The first valid `reshape` copies the whole tail into private storage and can stall a frame. Both paths own their influences. |
+| Initial upload | On Direct3D 12 a fixed setup above 262,144 vertices uploads during pipeline construction. Each batch waits for its copy and reuses up to 32 MiB of staging. Smaller and editable setups upload with their first pose. Later only new and reshaped actors need uploads. |
+| Each posed frame | Uploads 48 bytes per joint, 96 with packed motion, plus 16 bytes per group of neighbouring vertices. No readback or wait. Still poses without packed motion skip the upload. |
+| Posed vertices | Only what the view or shadows draw. [Simpler versions](lod.md) use fewer vertices. [Some features need whole bodies](engineering/how-it-works.md#skinning). |
+| Device memory | 192 bytes per tail vertex. Large fixed setups on Direct3D 12 reserve the exact count. Growing setups reserve a power of two. Palette buffers reserve 96 bytes per joint, once on WebGPU and once per frame slot on D3D12. `Pipeline::edit` returns the next frame's size in `SceneStorage::skinning`. |
+| Switching to the CPU | Creates a pipeline, which can stall. |
 
 ## Limits
 
@@ -188,6 +206,7 @@ Destroy the GPU pipeline before the first `skinRange` call, which changes the ta
 - **Sizes.** Up to eight influences per vertex, 65535 × 128 tail vertices and 65536 joints across actors.
 - **WebGPU** also needs four storage buffers per shader stage, each skinning buffer within `maxStorageBufferBindingSize` and at most `maxComputeWorkgroupsPerDimension` × 128 tail vertices.
 - **Morph targets.** `writePose` refuses active morph targets, and `Skinning::reshape` sends them as new rest vertices. The change of shape counts as motion. For one frame only the joints count where the last frame posed nothing: when the tail outgrows its buffer, after a failed frame, or when a body's first change of shape comes as more of it is drawn.
+- **Borrowing.** A new device reads the current scene tail. The setup checks its location, count and deformation revision. It cannot detect direct writes that change bytes without publishing a revision. Use the default copy when another system can write those vertices.
 - **Results stay on the GPU.** Use the `Player` pose or CPU skinning for collisions and picking. With packed motion, COLOR loses alpha and higher colour precision.
 - **Not combined.** `Quality::computeBend` cannot be combined with skinning, because both own the tail.
 - **Threads and lifetime.** Change palettes only between draws, on the render thread. The `Skinning` object must outlive the pipeline and cannot be copied or moved.
@@ -195,6 +214,7 @@ Destroy the GPU pipeline before the first `skinRange` call, which changes the ta
 ## When it fails
 
 - **The setup throws `std::invalid_argument`.** It names non-finite rest data, positive weights on out-of-range joints (zero-weight slots need no valid joint), negative or non-finite weights, sums outside 1 ± 0.001, gaps, overlaps, a missing tail, more than 65535 × 128 vertices or more than 65536 joints. `add` throws the same way and leaves the setup as it was.
+- **Borrowed rest vertices differ.** Construction rejects even a colour or tangent difference. Match the bytes or omit `Rest::scene`. If the tail or its revision changed later, restore the original scene or create a new setup from the matching data. Give `reference` a separate output buffer.
 - **`writePose` returns `GpuPose::invalid`.** A wrong rig, even of the same size, an unbound player or a non-finite pose. Reject the frame and fix the input.
 - **`writePose` returns `GpuPose::morphs`.** Use `reshape` or the [CPU fallback](#cpu-fallback).
 - **`setPalette` or `writePalette` returns false.** A wrong size or a non-finite matrix. The previous palette stays.

@@ -60,6 +60,19 @@ void timeline() {
     check(!player.writePalette(std::span(matrices).first(1)) && player.writePalette(matrices),
           "palette extent");
     check(close(glm::vec3(matrices[1][3]), {1, 0, 0}), "inverse bind");
+    Player pose;
+    auto untouched = rig.vertices;
+    std::array<glm::mat4, 2> otherPalette;
+    check(pose.bind(rig) && pose.skin(untouched) && pose.bindPose(rig) &&
+              pose.play(rig.clip("push"), false) && pose.advance(1) &&
+              pose.writePalette(otherPalette) && matrices == otherPalette &&
+              pose.weights()[0] == player.weights()[0], "pose-only palette and morph parity");
+    const auto atRest = untouched[0].position;
+    Rig invalid;
+    check(!pose.bindPose(invalid) && pose.boundTo(rig) && !pose.skin(untouched) &&
+              untouched[0].position == atRest && pose.minimum() == glm::vec3(0) &&
+              pose.maximum() == glm::vec3(0), "pose-only refusal and validation");
+    check(pose.bind(rig) && pose.skin(untouched), "return to CPU skinning");
     check(player.layer(rig.clip("turn"), 1, .5f, true, rig.bone("link")), "masked additive blend");
     check(close(player.locals()[0].translation, {1, 0, 0}) &&
               close(glm::vec3(player.joints()[2][3]), {2, 1, 0}),

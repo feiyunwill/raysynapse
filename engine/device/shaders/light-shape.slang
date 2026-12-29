@@ -3,6 +3,65 @@
 // tools/light-shape runs this file on the CPU against the exact answer.
 #pragma once
 static const float3 fieldGrey=float3(.2126,.7152,.0722);
+// Test the segment from a receiver towards a narrow opening, in units of the probe spacing.
+// Reach half a cell diagonal. Count a hit plane only if the two ends lie on opposite sides
+// and the receiver sees its front. Soften both tests for the 8-bit octahedral normal and
+// half distance. Normal error matters more as the hit moves away from the receiver.
+static const float fieldSkyReach=.70710678;
+float fieldSkyCrossing(float3 hit,float3 normal,float range,float3 direction,float margin=0.) {
+    float side=-dot(hit,normal),facing=-dot(normal,direction)-margin;
+    float uncertainty=max(1.e-5,.02*dot(abs(hit),1.)+.001*range);
+    return smoothstep(0.,uncertainty,side)*smoothstep(0.,uncertainty,fieldSkyReach*facing-side);
+}
+// The mean squared distance from a unit sky ray to the normalized
+// mean direction is 2 - 2 * |first moment| / open fraction.
+float fieldSkySpread(float size,float mean) {
+    return sqrt(max(0.,2.-2.*size/max(mean,1.e-6)));
+}
+float fieldSkyTransmission(float crossing,float narrow) {
+    // Discount isolated taps near an edge. A broad sky has no single opening to test.
+    return 1.-smoothstep(.25,.75,narrow)*saturate(crossing*crossing);
+}
+// A fold seen edge on can hide the receiver even when its tangent plane misses.
+// Trust a hit in the first quarter of the segment, fading to zero by halfway.
+// Exclude the receiver's own plane and hits that may have moved since capture.
+float fieldNearHit(float depth,float reach,float height,bool moving) {
+    float close=1.-smoothstep(.25*reach,.5*reach+.00001,depth);
+    return moving?0.:close*smoothstep(0.,.25*reach+.01,height);
+}
+float fieldThrough(float nearby,float agreement) {
+    // At an edge require more than three quarters of the bilinear footprint.
+    return 1.-smoothstep(.75,1.,nearby)*smoothstep(0.,1.,agreement);
+}
+// Fit one inverse range to the directional part of reflected light. Both
+// slopes use the same solid angles. Only the second weights each return by
+// spacing / hypot(spacing, distance). A nearby uniform glow has zero slope.
+float fieldRangeFit(float3 slope,float3 nearSlope,float mean) {
+    return saturate(dot(slope,nearSlope)/max(dot(slope,slope),max(1.e-16,1.e-6*mean*mean)));
+}
+// A sampled emitter has its own direction. Fade out the single-lobe fit
+// before its contribution reaches a sixteenth of the total.
+float fieldRangeWeight(float fit,float lamps) {
+    return fit*(1.-smoothstep(0.,.0625,lamps));
+}
+// Moving away from a finite patch reduces its solid angle. Never amplify
+// light or remove more than half on the evidence of a single direction.
+float fieldRangeGain(float3 toProbe,float3 slope,float mean,float fit,float concentration) {
+    float3 g=slope/max(mean,1.e-6);
+    float gg=dot(g,g),along=dot(toProbe,g);
+    // Squared travel across the axis. Lose confidence as the mean direction vanishes.
+    float side2=max(0.,dot(toProbe,toProbe)*gg-along*along)/max(.0625,gg);
+    float axis=max(0.,1.+fit*along);
+    // Match a uniform cone with the same second moment K = (c + c*c)/2.
+    // Its source disk has radius (distance / spacing) * tan(angle) in cells.
+    // Use at most one cell of its area. A broad floor is no point source.
+    float c=.5*(sqrt(1.+8.*saturate(concentration))-1.);
+    float k=fit*fit,cs=c*c;
+    float patch=saturate(k*cs/max(1.e-6,(1.-k)*(1.-cs)));
+    // Fade from a hemisphere to a 60 degree half-angle cone.
+    float ratio=axis*axis+side2*k*patch*smoothstep(0.,.375,concentration);
+    return rcp(clamp(ratio,1.,2.));
+}
 // How a light spreads over directions: the products of a direction with itself and with its next axis.
 struct FieldMoments {
     float3 squares,mixed;

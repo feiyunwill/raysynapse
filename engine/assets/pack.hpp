@@ -92,6 +92,12 @@ struct ReadOptions {
     // How many joints the vertices of the scene can follow. The reader of rigs sets it, and clusters that follow joints
     // are refused without it.
     uint32_t joints = 0;
+    // Direct pipeline use only. Leave immutable mip chains at least this large in the
+    // pack until upload. Zero, byte input, streaming packs and browsers keep owned bytes.
+    std::size_t deferTextureBytes = 0;
+    // Keep an encoded 1x1 mip available to CPU lighting for deferred rgba8 and srgb8 images.
+    // Requires a full chain. Leave off for the original skip-only load.
+    bool keepLastTexel = false;
 };
 
 inline void require(bool valid, const char* message) {
@@ -134,6 +140,7 @@ class CancelScope {
 // A byte reader parses caller memory in place with the same validation and limits.
 class Reader {
     render::detail::InputFile input;
+    std::filesystem::path filename;
     std::span<const std::byte> memory;
     bool inMemory = false;
     uint64_t remaining{};
@@ -141,7 +148,7 @@ class Reader {
     static constexpr size_t slice = size_t{8} << 20;
 
   public:
-    explicit Reader(const std::filesystem::path& path) : input(path), remaining(input.size()) {
+    explicit Reader(const std::filesystem::path& path) : input(path), filename(path), remaining(input.size()) {
         if (!input)
             throw std::runtime_error("Cannot read asset pack: " + path.string());
     }
@@ -151,6 +158,8 @@ class Reader {
         : memory(bytes), inMemory(true), remaining(bytes.size()) {}
 
     [[nodiscard]] uint64_t bytesRemaining() const noexcept { return remaining; }
+    [[nodiscard]] const std::filesystem::path& path() const noexcept { return filename; }
+    [[nodiscard]] uint64_t position() const noexcept { return (inMemory ? memory.size() : input.size()) - remaining; }
 
     void requireBytes(uint64_t minimum) const { require(minimum <= remaining, "Truncated asset pack"); }
 

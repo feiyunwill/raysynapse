@@ -55,9 +55,15 @@ if (memory.used && memory.budget && *memory.used > *memory.budget)
 
 Note `bytes` when a level has started, leave it, start it again and compare. A name that grows each time is the one.
 
+### Check a scene upload
+
+Use `pipeline->textureStats().sourceBytes` for the size of the original mip chains, including [textures left on disk](loading.md#leave-large-textures-in-the-pack). `gpuBytes` counts the uploaded image data before device padding. Compare `memory.program` after loading with the same scene loaded normally. A texture's `byteCount()` stays the same when its `bytes` vector is empty and a source supplies the pixels.
+
 ## Cost
 
 Each buffer and image that is made or freed takes about a microsecond more. A frame that makes none costs nothing. `memory()` sorts a list of about 40 names, so ask once a second and not in every frame.
+
+Direct3D 12 uploads large scene buffers in pieces of at most 96 MiB. Each extra piece waits for the previous copy during setup. [How the upload works](engineering/how-it-works.md#loading).
 
 ## Limits
 
@@ -65,6 +71,7 @@ Each buffer and image that is made or freed takes about a microsecond more. A fr
 - **In a browser, your own images and buffers that nobody uses leave late**, when the page collects its garbage. What a pipeline made leaves at once when you close the pipeline.
 - **`Program memory` in a browser never shrinks.** WebAssembly keeps what it has taken.
 - **Only the renderer is in the list.** On Windows, `used` counts all of the program, with what your own Direct3D code made.
+- **A temporary buffer can leave before the first frame.** The overall graphics peak includes it. The list shows only names still in use. On Windows `program` is the current private memory of the process. Sample during loading to see its peak.
 - **The window's own images are missing.** They belong to the system.
 
 ## When it fails

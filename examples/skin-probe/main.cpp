@@ -184,7 +184,8 @@ class Probe {
             scene.vertices.insert(scene.vertices.end(), actor.rig.vertices.begin(), actor.rig.vertices.end());
             scene.draws.push_back(
                 {actor.node, 1 + k, first, static_cast<std::uint32_t>(scene.indices.size()) - first, lo, hi});
-            if (!players[k].bind(actor.rig) || !players[k].play(0, false))
+            const bool bound = gpuSkinning ? players[k].bindPose(actor.rig) : players[k].bind(actor.rig);
+            if (!bound || !players[k].play(0, false))
                 throw std::runtime_error("Cannot bind the probe clip");
         }
         scene.nodes[1].local = glm::translate(glm::mat4(1), {-1.05f, 0, 0});
@@ -196,7 +197,7 @@ class Probe {
             const auto a = animation::skinWeights(actors[0].rig), b = animation::skinWeights(actors[1].rig);
             const std::array setup{animation::skinActor(actors[0].rig, a, actors[0].firstVertex),
                                    animation::skinActor(actors[1].rig, b, actors[1].firstVertex)};
-            skinning.emplace(scene, setup);
+            skinning.emplace(scene, setup, render::Skinning::Rest::scene);
         }
         const gpu::Config config{
             .width = WIDTH, .height = HEIGHT, .shaderDirectory = shaders, .canvas = "#probe", .debug = debug};

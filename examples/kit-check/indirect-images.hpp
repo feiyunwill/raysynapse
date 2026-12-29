@@ -4,7 +4,7 @@
 #include "indirect-room.hpp"
 
 namespace roomcheck {
-enum class View { front, doorway, removed, pan, block, light, window, sealed, inside, yard, merged, house, slide };
+enum class View { front, doorway, removed, pan, block, light, window, sealed, inside, yard, merged, house, slide, cut };
 struct Shot {
     std::string file;
     Mode mode;
@@ -19,7 +19,33 @@ struct Shot {
     bool pages = false; // Shadow pages. Direct3D 12 reads probes at light points only with them.
     float indirect = 1.f; // Vary strength independently of the technique during the slide.
     bool bounces = true;
+    unsigned destination = 0; // Camera cut along X in metres.
+    gpu::ProbeTracing tracing = gpu::ProbeTracing::software;
+    bool skyOnly = false;
+    bool fresh = false;
 };
+
+inline render::Scene cutScene() {
+    render::MeshBuilder builder;
+    const auto wall = builder.material({.name = "Matte", .base = {.72f, .72f, .72f, 1}, .roughness = 1});
+    const auto lit = builder.material({.name = "Emitter", .base = {0, 0, 0, 1}, .emissive = vec3(12)});
+    const auto dark = builder.material({.name = "Unlit panel", .base = {0, 0, 0, 1}});
+    for (const float x : {0.f, 768.f, 780.f}) {
+        const auto box = [&](vec3 p, vec3 size) {
+            builder.mesh(builder.geometry(render::box(size.x, size.y, size.z)), wall, Room::at(p + vec3(x, 0, 0)));
+        };
+        // Closed boxes surround each floor. The front and rear walls overlap the side walls at seams.
+        for (const float y : {-.1f, 4.1f})
+            box({0, y, 0}, {6.4f, .2f, 6.4f});
+        for (const float side : {-3.1f, 3.1f}) {
+            box({side, 2, 0}, {.2f, 4, 6.4f});
+            box({0, 2, side}, {6.4f, 4, .2f});
+        }
+        builder.mesh(builder.geometry(render::plane(1.6f, 1.4f)), x == 0 ? lit : dark,
+                     Room::at({x, 0, 0}) * Room::lamp(0));
+    }
+    return builder.finish();
+}
 
 inline render::Scene yardScene() {
     render::MeshBuilder builder;
@@ -94,7 +120,7 @@ struct Images {
     Room room;
     Room enclosed{true};
     Room merged{false, 0, true};
-    render::Scene yard = yardScene(), house = houseScene();
+    render::Scene yard = yardScene(), house = houseScene(), rooms = cutScene();
     render::Scene* current = nullptr;
     bool traced = false, pages = false; // The current pipeline reserves occlusion and shadow pages.
     unsigned samples = 1, scale = 1;
@@ -172,8 +198,19 @@ struct Images {
         shots.push_back({"room-off-house", Mode::off, View::house});
         shots.push_back({"room-probes-house", Mode::probes, View::house, -1, 0, 60});
         shots.push_back({"room-traced-house", Mode::probes, View::house, -1, 0, 60, true});
+        // Isolate sky from the shadow map. Exercise both probe reads on both backends.
+        shots.push_back({.file = "room-off-house-sky", .mode = Mode::off, .view = View::house, .skyOnly = true});
+        for (auto [read, points] : {std::pair{"every", gpu::LightPoints::everyPixel}, {"points", gpu::LightPoints::automatic}})
+            shots.push_back({.file = std::string("room-probes-house-sky-") + read, .mode = Mode::probes, .view = View::house,
+                             .warm = 59, .points = points, .pages = points == gpu::LightPoints::automatic, .skyOnly = true});
         for (auto [read, points] : {std::pair{"every", gpu::LightPoints::everyPixel}, {"points", gpu::LightPoints::automatic}})
             shots.push_back({std::string("room-traced-large-") + read, Mode::probes, View::front, -1, 0, 150, true, 1, points, 4, true});
+        // 1024 cells of 0.75 m repeat the low bits of the probe key. The control goes 16 cells farther.
+        for (unsigned x : {768u, 780u})
+            for (unsigned tick = 0; tick <= 5; ++tick)
+                shots.push_back({.file = "room-probes-cut-" + std::to_string(x) + "-" + std::to_string(tick),
+                                 .mode = Mode::probes, .view = View::cut, .channel = 1, .tick = tick,
+                                 .points = gpu::LightPoints::everyPixel, .destination = x});
         // A slow block slide under a fixed lamp. Start from 60 still frames at 1920 x 1080.
         for (unsigned tick = 0; tick <= 17; ++tick)
             shots.push_back({"room-traced-slide-" + std::to_string(tick), Mode::probes, View::slide, -1, tick,
@@ -191,6 +228,16 @@ struct Images {
             shots.push_back({"room-traced-restart-" + std::string(method), Mode::probes, View::slide,
                              -1, 17, 0, true, 1, gpu::LightPoints::automatic, 6, true});
         }
+        // 135 rows of light points leave the final workgroup one row short.
+        for (const char* name : {"room-traced-tile", "room-traced-tile-repeat"})
+            shots.push_back({.file = name, .mode = Mode::probes, .warm = 16, .traced = true, .scale = 3,
+                             .pages = true, .fresh = true});
+        // Repeat the software run from a fresh field before changing traversal.
+        for (const char* name : {"room-probes-software", "room-probes-repeat"})
+            shots.push_back({.file = name, .mode = Mode::probes, .warm = 16, .fresh = true});
+        shots.push_back({.file = "room-probes-prefer", .mode = Mode::probes, .warm = 16,
+                         .tracing = gpu::ProbeTracing::preferHardware});
+        shots.push_back({"room-probes-return", Mode::probes});
     }
 
     const char* draw(std::size_t index) {
@@ -199,7 +246,8 @@ struct Images {
         const auto& shot = shots.at(index);
         const auto v = shot.view;
         const bool closed = v == View::window || v == View::sealed || v == View::inside;
-        auto& next = closed ? enclosed.scene : v == View::yard ? yard : v == View::house ? house : v == View::merged ? merged.scene : room.scene;
+        auto& next = closed ? enclosed.scene : v == View::yard ? yard : v == View::house ? house :
+                     v == View::merged ? merged.scene : v == View::cut ? rooms : room.scene;
         const bool opening = v == View::doorway || v == View::removed || v == View::window ||
                              v == View::sealed || v == View::merged;
         const float shift = v == View::pan ? .015f * (10.f - std::abs(float(shot.tick) - 10.f)) : 0;
@@ -213,9 +261,14 @@ struct Images {
                 view.camera.eye.z = 2.9f;
         } else if (v == View::yard || v == View::house) {
             light.direction = glm::normalize(vec3(.4f, 1, .2f));
-            light.radiance = vec3(5);
+            light.radiance = vec3(shot.skyOnly ? 0.f : 5.f);
             if (v == View::house)
                 light.ambient = vec3(1);
+        } else if (v == View::cut) {
+            const float x = shot.tick == 1 || shot.tick == 2 ? float(shot.destination) : 0.f;
+            view.camera = {{x, 1.5f, 2.1f}, glm::normalize(vec3(0, -1.5f, -2.1f)),
+                           glm::radians(45.f), float(width) / height, .03f, 60.f};
+            view.cut = shot.tick == 1 || shot.tick == 3;
         } else if (v == View::slide) {
             room.move(glm::clamp((float(shot.tick) - 5.f) / 30.f, 0.f, 1.f), 0.f);
         } else if (v != View::merged) {
@@ -223,7 +276,8 @@ struct Images {
                       v == View::removed);
         }
         if (current != &next || traced != shot.traced || samples != shot.samples || scale != shot.scale ||
-            pages != shot.pages || (v == View::slide && !shot.tick)) {
+            shot.fresh || shot.tracing == gpu::ProbeTracing::preferHardware ||
+            pages != shot.pages || ((v == View::slide || v == View::cut) && !shot.tick)) {
             pipeline.reset();
             gpu::Quality q{.photometric = true};
             q.diffuseGrid = true;
@@ -242,6 +296,7 @@ struct Images {
         }
         gpu::Effects fx;
         fx.diffuseLight = shot.mode;
+        fx.probeTracing = shot.tracing;
         fx.lightPoints = shot.points;
         fx.indirect = v == View::slide ? shot.indirect : shot.mode == Mode::off ? 0.f : 1.f;
         fx.reflections = 0;
@@ -278,7 +333,7 @@ struct Images {
                 pipeline->draw(view, light, fx, excluded);
             }
         }
-        if (v == View::slide && pipeline->diffuseLimited())
+        if ((v == View::slide || v == View::cut) && pipeline->diffuseLimited())
             throw std::runtime_error("Incomplete probe coverage in " + shot.file);
         const bool off = shot.mode == Mode::off || fx.indirect == 0 || !shot.bounces;
         if (pipeline->occlusionTraced() != (shot.traced && !off))
@@ -295,10 +350,24 @@ struct Images {
         const bool contact = shot.traced && possible && shot.points == gpu::LightPoints::automatic && (off || shot.scale > 1);
         if (pipeline->lightPoints().occlusion != contact)
             throw std::runtime_error("Unexpected points for rays in " + shot.file);
+        // The slide has one rectangular mesh emitter and complete coverage. Both history
+        // slots must switch away from panel sampling at every pixel and when probes stop.
+        if (v == View::slide) {
+#ifdef KIT_CHECK_PANEL_GI
+            const bool panel = contact && !off;
+#else
+            const bool panel = false;
+#endif
+            if (pipeline->lightPoints().panel != panel)
+                throw std::runtime_error("Unexpected panel sampling in " + shot.file);
+        }
         const auto technique = pipeline->diffuseLight();
         const auto expected = off ? gpu::DiffuseTechnique::off
                               : shot.mode == Mode::probes ? gpu::DiffuseTechnique::probes : gpu::DiffuseTechnique::surface;
-        if (technique != expected && !(shot.mode == Mode::enhanced && technique == gpu::DiffuseTechnique::rayTraced))
+        const bool accelerated = expected == gpu::DiffuseTechnique::probes &&
+                                 shot.tracing == gpu::ProbeTracing::preferHardware &&
+                                 technique == gpu::DiffuseTechnique::hardwareProbes;
+        if (!accelerated && technique != expected && !(shot.mode == Mode::enhanced && technique == gpu::DiffuseTechnique::rayTraced))
             throw std::runtime_error("Unexpected technique in " + shot.file);
         return active(*pipeline);
     }

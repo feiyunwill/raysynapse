@@ -54,6 +54,15 @@ export const MODULES = Object.freeze([
     skipSymbols: new Set(['lightView', 'InferredFlag']), // InferredFlag reads and writes like a bool.
   },
   {
+    id: 'diffuse-light',
+    title: 'Diffuse Light and Contact Shadows',
+    target: 'engine::device',
+    include: '#include <engine/device/pipeline.hpp>',
+    summary: 'Scene lighting, probe traversal, ambient occlusion and light points for Pipeline.',
+    headers: ['engine/device/light-points.hpp', 'engine/device/ambient-occlusion.hpp'],
+    skipSymbols: new Set(),
+  },
+  {
     id: 'upscaling',
     title: 'Upscaling Settings and State',
     target: 'engine::device',
@@ -929,7 +938,10 @@ function renderType(typeItem, indent = '') {
         // Adjacent overloads are one operation. Keep every exact signature,
         // comment and platform tag; notes and unrelated members stay separate.
         const next = typeItem.members[i + 1];
-        if (m.kind !== 'func' || next?.kind !== 'func' || next.name !== m.name) break;
+        // Fitted sun shadows have two pairs of fields that are set together.
+        const sunPair = { sunDistance: 'sunReach', sunCache: 'sunPoolMiB' };
+        const sunFields = typeItem.name === 'Quality' && Boolean(next) && Object.hasOwn(sunPair, member.name) && sunPair[member.name] === next.name;
+        if (!sunFields && (m.kind !== 'func' || next?.kind !== 'func' || next.name !== m.name)) break;
         member = typeItem.members[++i];
       } while (true);
       lines.push(`${indent}- ${entries.join('; ')}`);

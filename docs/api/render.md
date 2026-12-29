@@ -154,6 +154,11 @@ Note: Low-level pass encoding (`Renderer`, `DrawQueue`, `Visibility`, `Lod`, `We
 - `std::vector<clusters::Away> away` — Level 0 first.
 - `std::vector<clusters::Away> bc7` — The same levels in BC7 blocks. Only for universal blocks, and not always.
 
+### `engine::render::TextureSource` — An immutable, complete mip chain. Fill the entire destination or throw.
+- `virtual std::size_t size() const noexcept = 0`
+- `virtual void read(std::span<std::uint8_t> destination) const = 0`
+- `virtual std::span<const std::uint8_t> lastTexel() const noexcept` — Optional resident 1x1 mip of a full rgba8 or srgb8 chain. Four encoded bytes, valid for the lifetime of the source.
+
 ### `engine::render::Texture`
 - `std::string name`
 - `std::uint32_t width`
@@ -162,6 +167,9 @@ Note: Low-level pass encoding (`Renderer`, `DrawQueue`, `Visibility`, `Lod`, `We
 - `Format format`
 - `std::vector<std::uint8_t> bytes` — tightly packed mip chain
 - `std::shared_ptr<const FinerLevels> finer{}` — Of an image that streams. The texture has only the levels behind those.
+- `std::shared_ptr<const TextureSource> source{}` — Alternative to bytes for direct pipeline upload. Leave empty for streaming, edits and Stage.
+- `std::size_t byteCount() const noexcept`
+- `void materialize()` — Read before CPU use.
 
 ### `engine::render::Scene` — The host supplies validated, parent-first storage. Node, draw and material indices remain stable for the lifetime of a scene.
 - `std::vector<Node> nodes`

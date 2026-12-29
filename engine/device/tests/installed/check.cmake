@@ -11,9 +11,10 @@ endif()
 set(cameras upscale-camera-physical-scene-ps upscale-camera-blend-physical-scene-ps upscale-camera-grid-physical-scene-ps
             upscale-camera-material-test-center-pages-ps)
 if(format STREQUAL "dxil")
+    list(APPEND cameras diffuse-field-trace)
     foreach(name IN LISTS cameras)
         if(NOT EXISTS "${staged}/${name}.dxil")
-            message(FATAL_ERROR "Missing camera for upscaling: ${name}")
+            message(FATAL_ERROR "Missing staged DXIL program: ${name}")
         endif()
     endforeach()
 else()
@@ -37,7 +38,7 @@ endforeach()
 foreach(name IN ITEMS material-test-scene-vs material-test-occlusion-scene-ps material-test-compact-pages-ps
                       material-terrain_layers-hard-pages-ps grid-material-test-occlusion-scene-ps
                       grid-material-test-compact-pages-ps grid-material-terrain_layers-hard-pages-ps
-                      grid-physical-scene-ps grid-atmosphere-center-pages-ps diffuse-seed diffuse-wide diffuse-field diffuse-filter)
+                      grid-physical-scene-ps grid-atmosphere-center-pages-ps diffuse-seed diffuse-wide diffuse-field diffuse-snapshot diffuse-filter)
     file(SIZE "${staged}/${name}.${format}" size)
     if(NOT size)
         message(FATAL_ERROR "Empty staged program: ${name}")

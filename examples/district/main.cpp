@@ -298,6 +298,8 @@ class District final : public host::Game {
         const auto old = std::exchange(shown, next);
         const auto use = [&] {
             pipeline->selectViews({level().detail, level().history, wet});
+            pipeline->selectRaster(pipeline->rasterProfile(), 3, 90, 1024, 0,
+                                   shown == host::Preset::high ? render::shadows::SUN_POOL_MIB : 0);
             if (window.x)
                 resize(window.x, window.y);
         };
@@ -476,6 +478,7 @@ class District final : public host::Game {
         quality.shadowPages = 6;
         quality.sunCascades = 3;
         quality.sunDistance = 90;
+        quality.sunPoolMiB = shown == host::Preset::high ? render::shadows::SUN_POOL_MIB : 0;
         quality.pageSize = 1024;
         quality.indirectSurfaces = bounce;
         quality.diffuseGrid = probes;

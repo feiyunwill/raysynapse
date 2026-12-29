@@ -158,6 +158,12 @@ size_t shareClips(Rig& rig, const Rig& library, float travelScale = 1);
 class Player {
   public:
     bool bind(const Rig& rig);
+    // Sample the same rig and write palettes without allocating per-vertex CPU skinning
+    // data. The rig must stay alive and unchanged. skin() returns false and its bounds
+    // stay zero until a normal bind. A failed validation preserves the previous binding.
+    bool bindPose(const Rig& rig);
+    bool bindPose(Rig&&) = delete;
+    bool bindPose(const Rig&&) = delete;
     bool bind(Rig&&) = delete;
     bool bind(const Rig&&) = delete;
     // A moved-from player can be rebound without retaining a usable borrowed pose.
@@ -252,6 +258,7 @@ class Player {
     std::vector<uint8_t> layerMask;
     size_t morphBegin = 0, morphEnd = 0;
     glm::vec3 lower{0}, upperBound{0};
+    bool prepare(const Rig& asset, bool cpuSkin);
     void tick(Cursor& cursor, double dt) const;
     void sample(const Cursor& cursor, Pose& dst) const;
     void updateWorld(size_t from = 0);

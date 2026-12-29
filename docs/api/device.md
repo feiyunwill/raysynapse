@@ -63,7 +63,7 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 
 ### `engine::gpu::TextureStats`
 - `std::uint64_t gpuBytes = 0` — Logical GPU texture bytes resident on this device.
-- `std::uint64_t sourceBytes = 0` — Stored CPU texture bytes in the scene.
+- `std::uint64_t sourceBytes = 0` — Logical source bytes, including mip chains read from a pack at upload.
 - `std::uint32_t count = 0` — Scene textures uploaded.
 - `std::uint32_t compressedCount = 0` — Textures resident in a block-compressed GPU format.
 - `std::uint32_t transcodedCount = 0` — Textures transcoded from UASTC during upload.

@@ -19,6 +19,12 @@ float3 nearEye(SurfaceBound b,uint k,uint2 size,float3 p) {
     return p+b.world(clamp(b.local(frame.eyeTime.xyz-p),-reach,reach));
 }
 #endif
+#ifdef FIELD_QUERY
+#define DIFFUSE_QUERY 1
+// The same indexed triangles as the BLAS. A render::Vertex starts with position.
+StructuredBuffer<float4> fieldVertices : register(t2);
+StructuredBuffer<uint> fieldIndices : register(t3);
+#endif
 #ifdef DIFFUSE_QUERY
 RaytracingAccelerationStructure diffuseScene : register(t0);
 #endif
@@ -76,7 +82,7 @@ float3 pointIrradiance(uint base,uint self,float3 p,float3 n,float4 pos,float4 p
                                        (dot(-axis,cone.xyz)-cone.w)*ramp.x);
         }
     }
-    if(weight<=0.||firstSurface(base,self,p,axis,distance)!=miss) return 0.;
+    if(weight<=0.||!reachesLight(base,self,p,axis,distance)) return 0.;
     return power.xyz*(weight*weight*dot(n,axis)*inversePi/max(power.w,d2));
 }
 
@@ -118,7 +124,7 @@ float3 meshIrradiance(uint base,uint self,float3 p,float3 n,uint emitter,uint co
             float3 d=delta*rsqrt(d2);
             float area=.5*asfloat(diffuseData[root-1u])*scale;
             float distance=sqrt(d2)-.0003;
-            if(firstSurface(base,self,p,d,distance)==miss)
+            if(reachesLight(base,self,p,d,distance))
                 flux+=dot(n,d)*abs(dot(normal,d))*area/(3.14159265*d2+area);
         }
         return emission.xyz*flux;
@@ -154,7 +160,19 @@ float3 meshIrradiance(uint base,uint self,float3 p,float3 n,uint emitter,uint co
 }
 
 #ifdef DIFFUSE_FIELD
-static const uint fieldRays=32u;
+// A workgroup barrier in captureField cannot order reads of neighbours.
+// Freeze the selected slots at the start of each pass, even during warmup.
+[numthreads(64,1,1)]
+void snapshotField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
+    uint base=uint(-frame.bounce.w);
+    uint src=diffuseData[base+27u]+fieldStride*(diffuseData[base+1u]+group.x);
+    uint dst=fieldSnapshot(base)+fieldSnapshotStride*group.x;
+    [unroll] for(uint j=0u;j<256u;j+=64u)
+        diffuseData[dst+j+lane]=diffuseData[src+j+lane];
+    if(lane<12u) diffuseData[dst+256u+lane]=diffuseData[src+(lane==11u?526u:256u+lane)];
+}
+
+#include "field-solid.slang"
 // One point on an emitter's broad face. Returns its mean light over the probe's sphere. Most lamps
 // are small and far away. Where one cannot add as much as faint, in any colour, nobody could see
 // its shadow either and no ray looks for one.
@@ -250,7 +268,8 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     uint slot=fieldSlot(base,level,cell),key=fieldKey(base,cell);
     // Bits 0 to 15 count the updates and bits 16 to 18 the steps of a new probe.
     bool known=diffuseData[slot]==key;
-    uint age=known?diffuseData[slot+1u]&65535u:0u,steps=known&&age<64u?(diffuseData[slot+1u]>>16u)&7u:0u;
+    uint previous=known?diffuseData[slot+1u]:0u;
+    uint age=previous&65535u,steps=age<64u?(previous>>16u)&7u:0u;
     float3 moved=known?fieldStep(slot,s):0.,p=(float3(cell)+fieldShift)*s+moved;
 
     // Each update renews one ray in every block of 4x2 texels, in an order that spreads them out.
@@ -302,9 +321,8 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
         uint sky=diffuseData[base+23u]+4u;
         float3 distant=gridRGB(sky)+gridRGB(sky+4u)*n.x+gridRGB(sky+8u)*n.y+gridRGB(sky+12u)*n.z;
         float3 arriving=field.bounce+field.sky*(max(distant,0.)*frame.reserved[0].w+frame.ambientExposure.rgb);
-        float limit=1.e5;
         if(any(frame.radiance.rgb>0.)&&dot(n,frame.direction.xyz)>0.&&
-           firstSurface(base,miss,hit,frame.direction.xyz,limit)==miss)
+           reachesLight(base,miss,hit,frame.direction.xyz,1.e5))
             arriving+=frame.radiance.rgb*(dot(n,frame.direction.xyz)*inversePi) UNDER_CLOUDS(diffuseData[base+10u],hit);
         arriving+=pointIrradiance(base,miss,hit,n,float4(frame.pointPosition.xyz,0.),float4(frame.pointIntensity.xyz,.001),0u);
         [loop] for(uint j=0u;j<diffuseData[base+7u];++j) {
@@ -341,6 +359,7 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     uint rounds=min(age+1u,8u);
     float4 sums[7]={float4(0.),float4(0.),float4(0.),float4(0.),float4(0.),float4(0.),float4(0.)};
     float share=0.;
+    float3 nearLight=0.;
     [loop] for(uint part=0u;part<8u;++part) {
         uint2 at=uint2((lane&3u)*4u,(lane>>2u)*2u)+turns[part];
         if(((age+level-part)&7u)>=rounds) continue;
@@ -349,12 +368,17 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
         float3 raw=float3(e,1.-abs(e.x)-abs(e.y)),way=octahedron((float2(at)+.5)/16.);
         if(raw.z<0.) raw.xy=(1.-abs(raw.yx))*select(raw.xy>=0.,float2(1.),float2(-1.));
         float w=pow(dot(raw,raw),-1.5);
-        float4 value=w*float4(fieldUnpack(diffuseData[slot+267u+k]),diffuseData[slot+10u+k]==fieldOpenSky?1.:0.);
+        uint plane=diffuseData[slot+10u+k];
+        float4 value=w*float4(fieldUnpack(diffuseData[slot+267u+k]),plane==fieldOpenSky?1.:0.);
         sums[0]+=value;
         sums[1]+=value*way.x;
         sums[2]+=value*way.y;
         sums[3]+=value*way.z;
         float bright=dot(value.rgb,fieldGrey);
+        // Soften the inverse range over one probe spacing. The sign bit excludes
+        // open sky and hits whose animated surface may have moved since the ray.
+        float depth=f16tof32(plane&0x7fffu);
+        if((plane&fieldAnimated)==0u) nearLight+=way*(bright*s*rsqrt(s*s+depth*depth));
         float3 squares=way*way,mixed=way*way.yzx;
         sums[4]+=float4(bright*squares,value.a*squares.x);
         sums[5]+=float4(bright*mixed,value.a*squares.y);
@@ -363,6 +387,7 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     }
     [unroll] for(uint m=0u;m<7u;++m) fieldSums[7u*lane+m]=sums[m];
     fieldShares[lane]=share;
+    fieldHits[lane].xyz=nearLight;
     GroupMemoryBarrierWithGroupSync();
     if(lane!=0u) return;
     float3 mean=0.,x=0.,y=0.,w=0.;
@@ -370,6 +395,7 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     FieldMoments shine,gap;
     shine.squares=shine.mixed=gap.squares=gap.mixed=0.;
     float whole=0.;
+    float3 nearSum=0.;
     uint backs=0u,nearest=0u,out=0u;
     float close=1.e5,exit=1.e5;
     [loop] for(uint i=0u;i<fieldRays;++i) {
@@ -380,6 +406,7 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
         mean+=a.rgb; x+=b.rgb; y+=c.rgb; w+=e.rgb;
         open+=float4(a.a,b.a,c.a,e.a);
         whole+=fieldShares[i];
+        nearSum+=fieldHits[i].xyz;
         backs+=fieldBacks[i];
         if(fieldBacks[i]!=0u) { if(fieldHits[i].w<exit) { exit=fieldHits[i].w; out=i; } }
         else if(fieldHits[i].w<close) { close=fieldHits[i].w; nearest=i; }
@@ -388,7 +415,9 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     mean*=whole; x*=whole; y*=whole; w*=whole; open*=whole;
     shine.squares*=whole; shine.mixed*=whole; gap.squares*=whole; gap.mixed*=whole;
     float3 narrow;
-    narrow.y=shine.narrow(dot(mean,fieldGrey),float3(dot(x,fieldGrey),dot(y,fieldGrey),dot(w,fieldGrey)));
+    float3 axis=float3(dot(x,fieldGrey),dot(y,fieldGrey),dot(w,fieldGrey));
+    float fit=fieldRangeFit(axis,nearSum*whole,dot(mean,fieldGrey));
+    narrow.y=shine.narrow(dot(mean,fieldGrey),axis);
     narrow.z=gap.narrow(open.x,open.yzw);
     float4 lamps=0.;
     float3 lamp=0.;
@@ -426,11 +455,22 @@ void captureField(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     diffuseData[slot+7u]=h2.y;
     diffuseData[slot+8u]=h3.x;
     diffuseData[slot+9u]=h3.y;
+    // A negative low half stores inverse range. The lamp's RGB in word
+    // 525 still supplies its mean. Keep both slopes and the snapshot intact.
+    float lampShare=lamps.x/max(total,1.e-9);
+    float rangeWeight=fieldRangeWeight(fit,lampShare);
+    if(rangeWeight>0.) h4.x=(h4.x&0xffff0000u)|0x8000u|f32tof16(rangeWeight);
     diffuseData[slot+523u]=h4.x;
     diffuseData[slot+524u]=h4.y;
     diffuseData[slot+525u]=fieldPack(lamp);
-    diffuseData[slot+526u]=fieldShapePack(narrow,lamps.x/max(total,1.e-9));
-    diffuseData[slot+1u]=(age<65535u?age+1u:65528u)|(steps<<16u)|(solid?1u<<31u:0u);
+    diffuseData[slot+526u]=fieldShapePack(narrow,lampShare);
+    // Relocation above always reacts to the current rays. A new key or
+    // step clears the sweep. Posed draws come last and have no mover box.
+    uint info=diffuseData[base+23u],shapes=diffuseData[base];
+    bool stationary=false;
+    if(shapes!=0u && diffuseData[info+31u]==0u)
+        stationary=diffuseData[gridShape(base,shapes-1u)+30u]<diffuseData[info+27u];
+    diffuseData[slot+1u]=(age<65535u?age+1u:65528u)|(steps<<16u)|fieldSolidState(previous,backs,stationary);
 }
 #endif
 
@@ -509,12 +549,12 @@ void captureDiffuse(uint3 groupThread:SV_DispatchThreadID) {
     uint samples=diffuseData[base+2u];
     uint slot=gridCell(base,cell);
     float3 key=0.,mesh=0.;
-    float limit=1.e7,correction=1.;
+    float correction=1.;
 #ifdef DIFFUSE_WIDE
     float3 contribution=0.;
     if(lane==0u) {
         if(any(frame.radiance.rgb>0.)&&dot(n,frame.direction.xyz)>0.&&
-           firstSurface(base,id,p,frame.direction.xyz,limit)==miss)
+           reachesLight(base,id,p,frame.direction.xyz,1.e7))
             contribution=frame.radiance.rgb*(dot(n,frame.direction.xyz)*inversePi) UNDER_CLOUDS(diffuseData[base+10u],nearEye(b,k,size,p));
     } else if(lane==1u) {
         contribution=pointIrradiance(base,id,p,n,float4(frame.pointPosition.xyz,0.),float4(frame.pointIntensity.xyz,.001),0u);
@@ -527,7 +567,7 @@ void captureDiffuse(uint3 groupThread:SV_DispatchThreadID) {
     if(lane<10u) sourceLight[lane]=occupied?contribution:float3(0.);
 #else
     if(any(frame.radiance.rgb>0.)&&dot(n,frame.direction.xyz)>0.&&
-       firstSurface(base,id,p,frame.direction.xyz,limit)==miss)
+       reachesLight(base,id,p,frame.direction.xyz,1.e7))
         key=frame.radiance.rgb*(dot(n,frame.direction.xyz)*inversePi) UNDER_CLOUDS(diffuseData[base+10u],nearEye(b,k,size,p));
     key+=pointIrradiance(base,id,p,n,float4(frame.pointPosition.xyz,0.),float4(frame.pointIntensity.xyz,.001),0u);
     [loop] for(uint j=0u;j<diffuseData[base+7u];++j) {

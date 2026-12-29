@@ -1,0 +1,9 @@
+{
+  "size": [640, 360],
+  "fps": 60,
+  "quality": "high",
+  "steps": [
+    { "press": ["shift", "digit6"], "frames": 60 }, { "shot": "prefer" },
+    { "press": ["shift", "digit6"], "frames": 60 }, { "shot": "software" }
+  ]
+}

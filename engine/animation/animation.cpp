@@ -349,6 +349,14 @@ bool Rig::validate(std::string& error) const {
 }
 
 bool Player::bind(const Rig& asset) {
+    return prepare(asset, true);
+}
+
+bool Player::bindPose(const Rig& asset) {
+    return prepare(asset, false);
+}
+
+bool Player::prepare(const Rig& asset, bool cpuSkin) {
     std::string error;
     if (!asset.validate(error))
         return false;
@@ -362,6 +370,16 @@ bool Player::bind(const Rig& asset) {
     source = pose;
     world.resize(asset.bones.size());
     layerMask.resize(asset.bones.size());
+    if (!cpuSkin) {
+        // A pooled player may have used CPU skinning previously. Release its capacity too.
+        decltype(palette){}.swap(palette);
+        decltype(morphed){}.swap(morphed);
+        decltype(packed){}.swap(packed);
+        decltype(active){}.swap(active);
+        decltype(runs){}.swap(runs);
+        morphBegin = morphEnd = 0;
+        return seek(0);
+    }
     palette.resize(asset.bindings.size());
     // Only the envelope of the morph targets can ever differ from rest.
     // Seed everything else once, including after a same-size rebind.
@@ -788,7 +806,7 @@ bool Player::writePalette(std::span<glm::mat4> matrices) const {
 }
 
 bool Player::skin(std::span<Vertex> output, bool motion) {
-    if (!bound() || output.size() != rig->vertices.size() || output.data() == rig->vertices.data() ||
+    if (!bound() || runs.empty() || output.size() != rig->vertices.size() || output.data() == rig->vertices.data() ||
         !writePalette(palette))
         return false;
     // glTF morph deltas are in bind space. Avoid touching the scratch buffer at all

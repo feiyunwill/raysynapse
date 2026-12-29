@@ -35,6 +35,7 @@ int layerSunMap(float3 p) {
 #if defined(SHADOW_PAGES) && !defined(BARE_CAMERA)
     uint source=shadowTable[4];
     if(frame.reserved[2].x<=0 || frame.filterData.w<0 || source==0u) return -1;
+    if(shadowTable[1]==0u) return int(tiledSun(source,p,frame.direction.xyz,frame.direction.xyz,1u,-1.));
     uint fit=shadowTable[source+4u], count=shadowTable[source+1u], first=0u;
     if(fit!=0u) {
         float4 plane=pageColumn(source+8u);

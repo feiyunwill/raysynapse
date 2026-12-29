@@ -91,6 +91,7 @@ Note: Low-level track/morph asset structs (`Binding`, `Influence`, `Track`) rema
 
 ### `engine::animation::Player` — Each instance borrows an immutable Rig. Allocate working storage only at bind time. Times are seconds.
 - `bool bind(const Rig& rig)`
+- `bool bindPose(const Rig& rig)` — Sample the same rig and write palettes without allocating per-vertex CPU skinning data. The rig must stay alive and unchanged. skin() returns false and its bounds stay zero until a normal bind.
 - `bool bound() const` — A moved-from player can be rebound without retaining a usable borrowed pose.
 - `bool boundTo(const Rig& asset) const`
 - `bool play(int clip, bool loop = true, float fadeSeconds = 0)`

@@ -219,7 +219,60 @@ float occlusionHeader(uint at) { return asfloat(occlusionField[at]); }
 // After a reset of the renderer every motion is zero, so the field's own camera (its
 // header) finds the point instead. That holds for still geometry; a moving object meets
 // the depth test.
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+#include "panel-history.slang"
+#ifdef DIFFUSE_GRID
+// Unoccluded diffuse response of a single broad face at the receiving surface.
+// Integrate the projected solid angle. Keep the closing arc when the face crosses the horizon.
+float projectedArc(float3 a,float3 b,float3 n) {
+    float3 c=cross(a,b);
+    float inv=rsqrt(max(dot(a,a)*dot(b,b),1.e-30));
+    float cosine=dot(a,b)*inv,x=saturate(abs(cosine));
+    float ratio=((0.18136745691299438*x+1.321824550628662)*x+1.570796251296997)/(((0.039364248514175415*x+0.5565083622932434)*x+1.4781156778335571)*x+1.);
+    float k=ratio*inv;
+    if(cosine<0.) k=3.14159265*rsqrt(max(dot(c,c),1.e-30))-k;
+    return dot(n,c)*k;
+}
+float3 panelReturn(uint base,float3 p,float3 n) {
+    uint at=gridShape(base,lightSet[base+12u]),k=lightSet[at+19u];
+    SurfaceBound box=gridBound(at);
+    float3 r=box.radii();
+    float4 emission=gridVector(at+20u);
+    float3 axis=gridRGB(at+4u+4u*k);
+    float side=dot(p-box.centre.xyz,axis);
+    if(side*emission.w<0. || abs(side)<=r[k]) return 0.;
+    float3 centre=box.centre.xyz+axis*(side>0.?r[k]:-r[k])-p;
+    uint u=(k+1u)%3u,v=(k+2u)%3u;
+    float3 x=r[u]*gridRGB(at+4u+4u*u),y=r[v]*gridRGB(at+4u+4u*v);
+    float3 a=centre-x-y;
+    float total=0.;
+    float3 enter=0.,leave=0.;
+    [unroll] for(uint j=0u;j<4u;++j) {
+        float3 b=centre+(j<2u?x:-x)+((j==1u||j==2u)?y:-y);
+        float h=dot(a,n),g=dot(b,n);
+        if(h>0. && g>0.) total+=projectedArc(a,b,n);
+        else if((h>0.)!=(g>0.)) {
+            float3 cut=lerp(a,b,h/(h-g));
+            if(h>0.) {
+                leave=cut;
+                total+=projectedArc(a,cut,n);
+            } else {
+                enter=cut;
+                total+=projectedArc(cut,b,n);
+            }
+        }
+        a=b;
+    }
+    total+=projectedArc(leave,enter,n);
+    return emission.xyz*saturate(abs(total)/6.28318530718);
+}
+
+#endif
+float3 occlusionScale(float4 previous,bool parallel,float slope,float3 albedo,float3 position,bool paired,float2 gradZ,float3 face,out bool found) {
+    found=false;
+#else
 float3 occlusionScale(float4 previous,bool parallel,float slope,float3 albedo,float3 position) {
+#endif
     float2 size=frame.occlusion.zw;
     float depth=previous.w;
     float2 uv=projectUV(float4(previous.xyz,parallel?1.:depth));
@@ -240,13 +293,26 @@ float3 occlusionScale(float4 previous,bool parallel,float slope,float3 albedo,fl
     float2 t=uv*size-.5, base=floor(t), f=t-base;
     float tolerance=max(.02*depth,2.*slope);
     float kept=0., value=0.;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+    float3 signal=0.;
+#endif
     [unroll] for(int i=0;i<4;++i) {
         int2 q=clamp(int2(base)+int2(i&1,i>>1),int2(0,0),int2(size)-1);
         uint packed=occlusionField[uint(q.y)*uint(size.x)+uint(q.x)];
         float w=((i&1)!=0?f.x:1.-f.x)*((i>>1)!=0?f.y:1.-f.y);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+        float predicted=paired ? depth+dot(gradZ,float2(q)-t) : depth;
+        float allowed=paired ? .0015*depth+.0005 : tolerance;
+        float saved=paired?panelDepth(packed,face):f16tof32(packed>>16u);
+        if((!paired || saved>0.) && abs(saved-predicted)<=allowed && w>0.) {
+#else
         if(abs(f16tof32(packed>>16u)-depth)<=tolerance && w>0.) {
+#endif
             kept+=w;
             value+=w*float((packed>>4u)&4095u)/4095.;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+            if(paired) signal+=w*panelSignal(packed);
+#endif
         }
     }
     [branch] if(!(kept>.01)) {
@@ -254,20 +320,65 @@ float3 occlusionScale(float4 previous,bool parallel,float slope,float3 albedo,fl
         // a pixel the floor also covers. The texel of the 3 x 3 around with the closest
         // depth decides, if it is close enough.
         int2 centre=int2(floor(uv*size));
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+        float closest=paired ? .0015*depth+.0005 : tolerance;
+#else
         float closest=tolerance;
+#endif
         [unroll] for(int i=0;i<9;++i) {
             int2 q=clamp(centre+int2(i%3-1,i/3-1),int2(0,0),int2(size)-1);
             uint packed=occlusionField[uint(q.y)*uint(size.x)+uint(q.x)];
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+            float predicted=paired ? depth+dot(gradZ,float2(q)-t) : depth;
+            float saved=paired?panelDepth(packed,face):f16tof32(packed>>16u);
+            float miss=abs(saved-predicted);
+            if(miss<=closest && (!paired || saved>0.)) {
+#else
             float miss=abs(f16tof32(packed>>16u)-depth);
             if(miss<=closest) {
+#endif
                 closest=miss;
                 kept=1.;
                 value=float((packed>>4u)&4095u)/4095.;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+                if(paired) signal=panelSignal(packed);
+#endif
             }
         }
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+        // A newly exposed sliver can be wider than one pixel. Beyond the
+        // immediate neighbourhood require two adjacent depths on this plane.
+        [branch] if(paired) {
+            [loop] for(int axis=0;axis<4;++axis) {
+                int2 step=axis<2 ? int2(1,0) : int2(0,1);
+                if((axis&1)!=0) step=-step;
+                int2 q=centre+3*step, r=q+step;
+                if(any(q<0) || any(q>=int2(size)) || any(r<0) || any(r>=int2(size))) continue;
+                uint a=occlusionField[uint(q.y)*uint(size.x)+uint(q.x)];
+                uint b=occlusionField[uint(r.y)*uint(size.x)+uint(r.x)];
+                float2 z=float2(panelDepth(a,face),panelDepth(b,face));
+                float2 delta=float2(dot(gradZ,float2(q)-t),dot(gradZ,float2(r)-t));
+                // Axial depth is affine in parallel views and reciprocal affine in perspective.
+                float2 plane=parallel ? depth+delta : depth*depth/max(depth-delta,1.e-6);
+                float2 error=abs(z-plane);
+                if(all(z>0.) && max(error.x,error.y)<closest) {
+                    closest=max(error.x,error.y);
+                    kept=1.;
+                    signal=panelSignal(a);
+                }
+            }
+        }
+#endif
         if(!(kept>0.)) return 1.;
     }
     // OcclusionQuality::traced stores a quarter of the light's ratio to the probes. See RELIGHT.
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+    found=true;
+    if(paired) {
+        float3 h=saturate(signal/kept);
+        return float3(h.x,decodePanelBounce(h.y),h.z);
+    }
+#endif
     if(frame.occlusion.x>=4.) return lerp(1.,4.*value/kept,frame.occlusion.x-4.);
     return lerp(float3(1,1,1),occlusionBounce(value/kept,saturate(albedo)),frame.occlusion.x);
 }
@@ -820,7 +931,12 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
     float3 bx=ddx(unit(i.normal)), by=ddy(unit(i.normal));
 #endif
 #ifdef OCCLUSION_APPLY
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+    float2 occlusionGrad=float2(ddx(i.previous.w),ddy(i.previous.w));
+    float occlusionSlope=abs(occlusionGrad.x)+abs(occlusionGrad.y);
+#else
     float occlusionSlope=fwidth(i.previous.w);
+#endif
 #endif
 #if defined(PHOTOMETRIC) && !defined(RAY)
     float depthSteep=fwidth(i.clip.z);
@@ -1367,17 +1483,68 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
         // 8 and more: this frame's light points hold it. occlusion.zw say where they are.
         bool atPoints=frame.occlusion.x>=8.,relit=frame.occlusion.x>=4. && !atPoints;
         float3 scale;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+        bool found=false,paired=false;
+#ifdef DIFFUSE_GRID
+        uint layoutTag=0u;
+        if(relit) layoutTag=occlusionField[uint(frame.occlusion.z)*uint(frame.occlusion.w)+22u];
+        // Only zero is an ordinary field. An unknown layout must fall back
+        // to the probes instead of being decoded as scalar occlusion.
+        bool savedPair=layoutTag!=0u;
+        // The camera consumes the previous field. A change to per-pixel tracing
+        // affects the next field, not the format of the one we are reading.
+        if(layoutTag==PANEL_HISTORY && useField) {
+            uint base=uint(-frame.bounce.w);
+            if((lightSet[base+10u]&32u)!=0u)
+                paired=occlusionField[uint(frame.occlusion.z)*uint(frame.occlusion.w)+23u]==
+                       lightSet[gridShape(base,lightSet[base+12u])+30u];
+        }
+#endif
+#endif
         [branch] if(atPoints) {
             uint size=uint(frame.occlusion.w);
             float open=pointOpen(pointView,uint(frame.occlusion.z),int2(int(size%8192u),int(size/8192u)));
             scale=lerp(float3(1,1,1),occlusionBounce(open,saturate(s.base.rgb)),frame.occlusion.x-8.);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+        } else scale=occlusionScale(i.previous,parallel,occlusionSlope,s.base.rgb,i.position,paired,occlusionGrad,facePlane,found);
+#else
         } else scale=occlusionScale(i.previous,parallel,occlusionSlope,s.base.rgb,i.position);
+#endif
 #ifdef DIFFUSE_GRID
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+        if(savedPair && (!paired || !found)) scale=1.;
+#endif
         [branch] if(relit && useField) {
             // The ratio says how bright the light is. What a shadow takes away first has the colour
             // of the lamps, then the rest fades as a whole.
             float3 grey=float3(.2126,.7152,.0722);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+            float whole=dot(diffuse,grey),amount=frame.occlusion.x-4.;
+            uint source=uint(-frame.bounce.w);
+            [branch] if(paired && found) {
+                float3 old=field.bounce;
+                float3 panel=panelReturn(source,i.position,matteNormal(s));
+                float3 hue=gridRGB(gridShape(source,lightSet[source+12u])+20u);
+                float lamp=max(0.,dot(grey,old)-field.rest);
+                float3 residual=max(0.,old-hue*(lamp/max(1.e-8,dot(grey,hue))));
+                // While history fills, limit bright outliers to the cache estimate.
+                // Never lift a fresh contact shadow to the brightness of a distant probe.
+                scale.y=lerp(min(field.rest,scale.y),scale.y,scale.z);
+                float energy=dot(residual,grey);
+                residual=energy>1.e-7?residual*(scale.y/energy):float3(scale.y);
+                float3 measured=panel*saturate(scale.x);
+                field.bounce=lerp(old,residual+measured,amount);
+                float gain=frame.bounce.x*s.ao;
+                diffuse=max(0.,diffuse+gain*(field.bounce-old));
+                lampless=max(0.,dot(diffuse,grey)-gain*lerp(lamp,dot(measured,grey),amount));
+                field.lamp=hue;
+                occluded*=saturate(dot(diffuse,grey)/max(whole,1.e-9));
+                split=true;
+            } else {
+            float kept=scale.x*whole;
+#else
             float whole=dot(diffuse,grey),kept=scale.x*whole;
+#endif
             float lamps=clamp(frame.bounce.x*s.ao*(dot(field.bounce,grey)-field.rest),0.,whole);
             float3 lamp=field.lamp/max(dot(field.lamp,grey),1.e-9);
             float rest=whole-lamps;
@@ -1387,6 +1554,9 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
             lampless=min(kept,rest);
             occluded*=min(scale,1.);
             split=true;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
+            }
+#endif
         } else
 #endif
         {

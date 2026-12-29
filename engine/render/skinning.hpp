@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <span>
 #include <stdexcept>
@@ -21,7 +22,7 @@ struct SkinWeights {
     std::array<float, 8> weights{};
 };
 
-// One caller-owned skinned mesh. The setup copies every span.
+// One caller-owned skinned mesh. The setup retains no span from the actor.
 struct SkinActor {
     std::span<const Vertex> rest;           // bind-space vertices
     std::span<const SkinWeights> weights;   // one per rest vertex
@@ -115,8 +116,14 @@ class Skinning {
         glm::vec3 minimum{0}, maximum{0};
     };
 
-    // A fixed setup. Throws std::invalid_argument for an invalid or non-tail setup.
-    Skinning(const Scene& scene, std::span<const SkinActor> actors) : owner(&scene) {
+    enum class Rest { copy, scene };
+
+    // A fixed setup. Rest::scene borrows Scene::vertices from firstVertex to the end.
+    // Keep that scene alive and its tail and deformation revision unchanged. The tail
+    // must initially match the actors byte for byte. A vector reallocation is fine.
+    // The first valid reshape takes a private copy. Invalid setups throw std::invalid_argument.
+    Skinning(const Scene& scene, std::span<const SkinActor> actors, Rest source = Rest::copy)
+        : owner(&scene), borrowed(source == Rest::scene), tailRevision(scene.deform.revision) {
         const auto first = scene.deform.firstVertex;
         if (actors.empty() || first == UINT32_MAX || scene.deform.firstDraw >= scene.draws.size() ||
             first >= scene.vertices.size())
@@ -131,11 +138,14 @@ class Skinning {
             if (a.firstVertex != vertex || a.rest.empty() || a.weights.size() != a.rest.size() ||
                 a.rest.size() > scene.vertices.size() - vertex)
                 throw std::invalid_argument("Skinned actors must fill the deformation tail contiguously");
+            if (borrowed && std::memcmp(scene.vertices.data() + vertex, a.rest.data(), a.rest.size_bytes()) != 0)
+                throw std::invalid_argument("Borrowed skinning rest vertices must match the scene tail");
             vertex += a.rest.size();
         }
         if (vertex != scene.vertices.size())
             throw std::invalid_argument("Skinned actors must end at the last scene vertex");
-        rest_.resize(vertex - first);
+        if (!borrowed)
+            rest_.resize(vertex - first);
         influences_.resize(vertex - first);
         for (const auto& a : actors)
             (void)place(a);
@@ -143,6 +153,9 @@ class Skinning {
     }
     // An empty setup that takes actors later. The scene needs no deformation tail yet.
     explicit Skinning(const Scene& scene) : owner(&scene), editable_(true) {}
+    // Every setup borrows its scene, even when it owns a copy of the rest vertices.
+    Skinning(const Scene&&) = delete;
+    Skinning(const Scene&&, std::span<const SkinActor>, Rest = Rest::copy) = delete;
     // Pipelines keep the address. Hold it in place, e.g. std::optional::emplace.
     Skinning(const Skinning&) = delete;
     Skinning& operator=(const Skinning&) = delete;
@@ -206,6 +219,11 @@ class Skinning {
             for (const auto& v : rest.subspan(run.first, run.count))
                 if (!finite(v.position) || !finite(v.normal) || !finite(v.uv) || !finite(v.tangent) || !finite(v.color))
                     throw std::invalid_argument("Non-finite skinning rest vertex");
+        }
+        if (borrowed) {
+            const auto source = this->rest();
+            rest_.assign(source.begin(), source.end());
+            borrowed = false;
         }
         const auto grow = [&](std::span<Box> to, std::uint32_t base, std::uint32_t from, std::uint32_t until) {
             for (auto i = a.first + from; i < a.first + until; ++i) {
@@ -303,8 +321,10 @@ class Skinning {
         }
         if (&scene != owner || scene.deform.firstVertex != firstVertex_ ||
             scene.deform.firstDraw != firstDraw_ || scene.draws.size() != draws_ ||
-            scene.vertices.size() != std::size_t(firstVertex_) + rest_.size())
+            scene.vertices.size() != std::size_t(firstVertex_) + vertices())
             throw std::invalid_argument("Skinning setup belongs to a different scene or tail");
+        if (borrowed && scene.deform.revision != tailRevision)
+            throw std::invalid_argument("Borrowed skinning rest vertices changed revision");
     }
 
     // Actor numbers in use lie below this. With add() and remove() some may be free.
@@ -313,7 +333,7 @@ class Skinning {
     [[nodiscard]] bool shown(std::size_t actor) const { return alive(actor) && cast[actor].shown; }
     [[nodiscard]] bool editable() const { return editable_; }
     [[nodiscard]] std::uint32_t firstVertex() const { return firstVertex_; }
-    [[nodiscard]] std::size_t vertices() const { return rest_.size(); }
+    [[nodiscard]] std::size_t vertices() const { return influences_.size(); }
     [[nodiscard]] std::size_t joints() const { return palettes.size(); }
     [[nodiscard]] std::size_t joints(std::size_t actor) const { return cast.at(actor).alive ? cast[actor].joints : 0; }
     [[nodiscard]] std::size_t vertices(std::size_t actor) const { return cast.at(actor).alive ? cast[actor].count : 0; }
@@ -321,7 +341,14 @@ class Skinning {
     [[nodiscard]] std::uint32_t firstVertex(std::size_t actor) const { return firstVertex_ + cast.at(actor).first; }
     // First palette row of the actor among joints().
     [[nodiscard]] std::size_t firstJoint(std::size_t actor) const { return cast.at(actor).base; }
-    [[nodiscard]] std::span<const Vertex> rest() const { return rest_; }
+    [[nodiscard]] bool borrowsRest() const { return borrowed; }
+    // Reacquire after reshape(), follow(), add() or a reallocation of the borrowed scene vertices.
+    [[nodiscard]] std::span<const Vertex> rest() const {
+        if (!borrowed)
+            return rest_;
+        associate(*owner);
+        return std::span(owner->vertices).subspan(firstVertex_);
+    }
     [[nodiscard]] std::span<const SkinInfluence> influences() const { return influences_; }
     [[nodiscard]] std::span<const glm::mat4> palette(std::size_t actor) const {
         return std::span(palettes).subspan(cast.at(actor).base, joints(actor));
@@ -347,8 +374,8 @@ class Skinning {
     void runs(std::vector<SkinRun>& out) const {
         out.clear();
         if (std::ranges::none_of(cast, [](const Actor& a) { return a.alive && !a.shown; })) {
-            if (!rest_.empty())
-                out.push_back({0, static_cast<std::uint32_t>(rest_.size())});
+            if (vertices())
+                out.push_back({0, static_cast<std::uint32_t>(vertices())});
             return;
         }
         for (const auto& a : cast)
@@ -457,7 +484,9 @@ class Skinning {
     [[nodiscard]] SkinProfile profile(bool packedMotion, unsigned firstPackedDraw = UINT32_MAX) const {
         if (packedMotion && firstPackedDraw != UINT32_MAX)
             throw std::invalid_argument("GPU skinning packs motion for the whole deformation tail");
-        return {static_cast<std::uint32_t>(rest_.size()), static_cast<std::uint32_t>(palettes.size()),
+        if (borrowed)
+            associate(*owner);
+        return {static_cast<std::uint32_t>(vertices()), static_cast<std::uint32_t>(palettes.size()),
                 packedMotion ? 1u : 0u, 0u};
     }
 
@@ -467,10 +496,14 @@ class Skinning {
     void reference(std::span<const float> current, std::span<const float> prior, bool motion,
                    std::span<Vertex> output) const {
         const auto rows = palettes.size() * JOINT_FLOATS;
-        if (current.size() != rows || (motion && prior.size() != rows) || output.size() != rest_.size())
+        const auto source = rest();
+        if (current.size() != rows || (motion && prior.size() != rows) || output.size() != source.size())
             throw std::invalid_argument("Mismatched skinning reference streams");
-        for (std::size_t i = 0; i < rest_.size(); ++i) {
-            const auto& src = rest_[i];
+        if (borrowed && std::less{}(output.data(), source.data() + source.size()) &&
+            std::less{}(source.data(), output.data() + output.size()))
+            throw std::invalid_argument("Skinning reference output overlaps the borrowed scene tail");
+        for (std::size_t i = 0; i < source.size(); ++i) {
+            const auto& src = source[i];
             const auto& f = influences_[i];
             auto& dst = output[i];
             const auto m = blend(current, f);
@@ -535,6 +568,8 @@ class Skinning {
     std::vector<glm::mat4> palettes, scratch;
     std::uint64_t revision_{}, layout_{};
     bool editable_{};
+    bool borrowed{};
+    std::uint64_t tailRevision{};
 
     void record(std::uint32_t first, std::uint32_t count) {
         if (log.size() == LOG) {
@@ -543,7 +578,7 @@ class Skinning {
         }
         log.push_back({layout_, first, count});
     }
-    // Validate everything, then write. The actor's vertices lie inside rest_.
+    // Validate everything, then write. The actor's vertices lie inside the tail.
     std::size_t place(const SkinActor& a) {
         if (!a.joints || a.joints > MAX_JOINTS)
             throw std::invalid_argument("Invalid skinning joint count");
@@ -599,7 +634,8 @@ class Skinning {
                     box.maximum = glm::max(box.maximum, a.rest[i].position);
                 }
             }
-            rest_[first + i] = a.rest[i];
+            if (!borrowed)
+                rest_[first + i] = a.rest[i];
             influences_[first + i] = f;
         }
         if (scratch.size() < a.joints)

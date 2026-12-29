@@ -34,6 +34,8 @@ inline std::uint64_t chargeForFormat(std::uint32_t width, std::uint32_t height, 
 // Common admission check for live material maps on both devices. Charge
 // padded rows and mip placements, rounding each distinct image separately.
 inline std::uint64_t charge(const Texture& t) {
+    if (t.source)
+        throw std::invalid_argument("Materialize replacement texture before editing: " + t.name);
     if (!isKnownFormat(t.format))
         throw std::invalid_argument("Unsupported replacement texture format " + formatName(t.format));
     const bool block = isBlockFormat(t.format);

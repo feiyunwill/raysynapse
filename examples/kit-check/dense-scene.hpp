@@ -105,6 +105,7 @@ struct Town {
         q.pageSize = 1024;
         q.sunDistance = medium ? 40.f : 80.f;
         q.sunReach = wide ? reach : 0;
+        q.sunPoolMiB = medium || !lamps.empty() ? 0 : render::shadows::SUN_POOL_MIB;
         q.virtualGeometry = clusters ? most : 0;
         q.occlusionCulling = culling;
         q.contactShadows = contact;

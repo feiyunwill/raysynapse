@@ -1107,6 +1107,15 @@ void costumes(const std::vector<std::byte>& rig) {
         broken.bytes.pop_back();
         (void)stage.retexture(plank, "part0", std::move(broken));
     }, "The bytes must match the size");
+    refused([&] {
+        struct Source final : render::TextureSource {
+            std::size_t size() const noexcept override { return 64; }
+            void read(std::span<std::uint8_t>) const override {}
+        };
+        auto ambiguous = image(4);
+        ambiguous.source = std::make_shared<Source>();
+        (void)stage.retexture(plank, "part0", std::move(ambiguous));
+    }, "Reject a second source before changing a live map");
     try {
         (void)stage.retexture(plank, "part0", image(64));
         check(false, "A full texture budget stops a new image");

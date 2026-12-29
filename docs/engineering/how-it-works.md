@@ -18,6 +18,14 @@ Four-sample preparation retains a legal alternate profile without overwriting a 
 
 Guide: [Sun shadows over a whole level](../sun-shadows.md). See also the [technical notes](measurements.md#sun-shadows-95).
 
+**What stays fixed on High.** A tile is one depth layer. Its address contains the view, the level and two signed grid coordinates in the plane perpendicular to the sun. Camera motion changes the list of addresses. It leaves the sampling grid in place. The five near levels start at 1/256 m per texel in the large pool and double in pitch. Two wide levels use one and two metres. Each 512² layer has a four-texel guard on each edge. The shader chooses the level from the projected pixel size, blends at the boundary and tries a coarser tile when needed. It follows the receiver plane under the filter.
+
+The CPU projects the corners of each depth slice into the grid. It reserves the roots of lamps and cascades before spending the rest on detail. A tile keeps its depth range until a caster outgrows it. Edits invalidate the affected cells. The renderer tracks moving casters and the arrival of finer geometry. Both use the same update list as other shadow pages.
+
+**When the cache can take over.** The first four frames after a cold start or large cut use fitted maps. During filling, each reused cascade frees work for one new tile, up to three in a frame. Large central regions come first. Once the grid is ready the receiver blends to it over eight frames. A change of sun direction returns to cascades through three more quiet frames. More than two moving draws per cascade keeps them for twelve quiet frames. A view also keeps them when coordinate error reaches half a fine texel.
+
+**What happens on a small card.** The game supplies an ordinary pool and an optional depth budget. The renderer checks local headroom with the ordinary pool still live. The replacement needs 192 MiB, twice that with a separate still layer. Direct3D 12 creates every required depth array before draining the queue and changing the views. On refusal the old dimensions still work. WebGPU has no local budget reading and keeps the ordinary pool. Read [the two camera paths and remaining limits](../progress.md#sun-tiles-on-high).
+
 **Where the cascades end.** The first cascade ends near `near × (D / near)^(1/N)` blended with `D / N`. With N = 3, D = 80, near = 0.1 and the default split it covers the first 7 m, so the ground around the player gets the finest texels. A texel of cascade *i* is about `2 × radius / pageSize` metres, where the radius bounds that slice of the view. Doubling `pageSize` halves it. Halving D shrinks the far cascades most.
 
 **When a cascade is redrawn.**
@@ -1002,6 +1010,8 @@ Guide: [Hair and straps that swing](../swinging-parts.md).
 ## Skinning
 
 Guide: [GPU skeletal skinning](../skinning.md).
+
+**Fixed setup on Direct3D 12.** When rest vertices and joint influences together exceed 32 MiB, the [skin pass](../../engine/device/d3d12/skinning.hpp) allocates all three buffers at the exact vertex count before the first frame. A dedicated command list copies both streams in batches through one upload buffer. The queue fence protects each refill. Completed buffers return to the common state between submissions and promote to shader reads on first use. A failed initialization releases the local buffers. A later abandoned frame only invalidates uploads made in that frame. Edits continue to record copies in their own frame slot.
 
 **Tests.** [skinning-tests.cpp](../../engine/animation/skinning-tests.cpp) exercises the adapter in `animation/skinning.hpp`. The portable test compares a CPU reference of the GPU data layout with `Player::skin`. It does not run the shader. The [skinning probe](../../examples/skin-probe/README.md) runs it on hardware with one fixed scene. The [stage check](../../examples/stage-check/README.md) runs a setup that grows, moves and shrinks, through the window, a render target and the second raster profile, and compares every frame with CPU skinning. Neither covers ray tracing. The [motion replay](../../examples/kit-check/README.md#reproject-the-previous-pose) checks two cameras with one crowd.
 
@@ -2271,6 +2281,10 @@ Mac, phone, tablet, Linux and laptop graphics remain unverified. Touch was tried
 Guide: [Load packs from memory or in the background](../loading.md).
 
 **Decoder ownership.** `sceneDecoder` copies `magic` before it returns. You can change or free your string straight away and copy or move the decoder.
+
+**Deferred mip chains.** The [file reader](../../engine/assets/pack.cpp) checks the range at load time and keeps the absolute path, file size, modification time and byte range. It opens a fresh handle per read and checks the timestamp on both sides of the read. Keep the pack immutable. Matching length and timestamp alone cannot establish equal content. The [upload](../../engine/device/transcode.cpp) materializes a temporary copy. Universal textures also need the resolved image. The read-ahead queue charges for both, with a 256 MiB budget and room to handle a single larger image. The image being consumed, temporary transcoder storage and device uploads have separate lifetimes.
+
+**Large scene buffers.** [Direct3D 12](../../engine/device/d3d12/geometry.cpp) copies an oversized vertex or index buffer into its final allocation in pieces. It waits for the copy fence before refilling the same 96 MiB staging buffer. Smaller buffers still share submissions. Baked light goes directly into staging with a neutral value for vertices past the supplied range. Texture footprints and in-flight edits use their own staging rules.
 
 **Scopes and readers.** `CancelScope` applies to every read on its thread while it is alive, including reads from a `Reader` opened earlier. A `Reader` that leaves the scope no longer observes the flag.
 

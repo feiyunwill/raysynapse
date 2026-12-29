@@ -36,7 +36,7 @@ void validateSource(const Texture& source, std::string_view path) {
         throw std::invalid_argument(std::string(path) + " requires 4x4 block-aligned base dimensions for format " +
                                     render::formatName(source.format) + " in " + source.name);
     const auto expected = render::textureByteSize(source.format, source.width, source.height, source.levels);
-    if (source.bytes.size() != expected)
+    if ((source.source && (!source.bytes.empty() || source.finer)) || source.byteCount() != expected)
         throw std::invalid_argument(std::string(path) + " rejected mismatched mip bytes for format " +
                                     render::formatName(source.format) + " in " + source.name);
 }
@@ -155,7 +155,7 @@ std::pair<Format, std::uint64_t> plannedTextureFormat(const Texture& source, Com
     if (!render::supportsNativeFormat(source.format, support))
         throw std::invalid_argument(std::string(path) + " does not support texture format " +
                                     render::formatName(source.format) + " on this device");
-    return {source.format, source.bytes.size()};
+    return {source.format, source.byteCount()};
 }
 
 std::uint64_t measureResolvedMapSet(const MapSet& plan, CompressionSupport support, std::string_view path) {
@@ -181,6 +181,13 @@ std::uint64_t measureResolvedMapSet(const MapSet& plan, CompressionSupport suppo
 ResolvedTexture resolveTexture(const Texture& source, CompressionSupport support, std::string_view path) {
     const auto [target, expectedBytes] = plannedTextureFormat(source, support, path);
     (void)expectedBytes;
+    if (source.source) {
+        auto loaded = source;
+        loaded.materialize();
+        if (!render::isUniversalFormat(loaded.format))
+            return {nullptr, std::move(loaded), false};
+        return resolveTexture(loaded, support, path);
+    }
     if (!render::isUniversalFormat(source.format))
         return {&source, std::nullopt, false};
 #ifdef ENGINE_BASIS_TRANSCODER
@@ -214,7 +221,9 @@ struct TexturesAhead::State {
 
     // No format it turns into is larger than four times its blocks. Close enough for a limit.
     [[nodiscard]] std::size_t size(std::size_t i) const {
-        return textures[i].bytes.size() * ((support.bc || support.astc) && !support.forceUncompressed ? 1 : 4);
+        const auto& t = textures[i];
+        const std::size_t scale = (support.bc || support.astc) && !support.forceUncompressed ? 1 : 4;
+        return t.byteCount() * (scale + std::size_t(bool(t.source)));
     }
     void work() {
         std::unique_lock lock(mutex);

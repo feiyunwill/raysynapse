@@ -43,6 +43,12 @@ Set these fields in `fx.ambientOcclusion`. Start with `medium` for a walking cha
 
 It needs `Quality::diffuseGrid` and active probes. Keep `fx.ambientOcclusion` enabled and set `fx.indirect = 0` or `fx.diffuseLight = engine::gpu::DiffuseLight::off` to fall back to `high` in the same view. Restore `DiffuseLight::probes` and a positive indirect strength to trace again. Read `Pipeline::occlusionTraced()` after each draw to see which one ran. `radius` has no effect on rays. In the [light room](../examples/light-room/README.md) press **6** three times and look under the sphere.
 
+### Try one rectangular light
+
+Rebuild player and shaders with `-DRAYSYNAPSE_EXPERIMENTAL_PANEL_GI=ON`. Use traced contact, probes and automatic light points. After drawing, `pipeline.lightPoints().panel` reports separate visibility and bounce sampling. Watch the [moving block](../examples/kit-check/indirect-images.hpp) and the wall as tracing switches back to points.
+
+Use one flat, one-sided emissive rectangle of two triangles, complete geometry, no local or point lights and over 230,400 pixels. Otherwise ordinary lighting applies. A fixed camera without jitter can also track a translating solid box.
+
 ### What it darkens
 
 Ambient light, the environment, clear coat, [room probes](local-probes.md) and indirect light can all receive shade. A [screen reflection](reflections.md#ambient-occlusion) keeps the lighting at the reflected surface. Only the environment fallback receives contact shade at the mirror.
@@ -53,9 +59,13 @@ To combine reflections with occlusion in the [starter](../examples/starter/templ
 
 The renderer draws the depth of the view first. It looks for nearby objects at a few **light points** of the picture and spreads the shade over every pixel. The shade belongs to the frame on screen, so nothing trails and a cut shows it at once. `pipeline.lightPoints().occlusion` tells whether the last view did so.
 
+On Direct3D 12, [neighbouring points share their samples](progress.md#share-light-points-within-a-group) when smoothing the result. WebGPU reads them directly. Neither path changes how many rays you request.
+
 Some views look at every pixel instead and use the depth of the frame before. They draw the same shade [one frame late](#limits). `traced` starts its rays at light points too, but it keeps a history and is one frame late as well. Set `fx.lightPoints = engine::gpu::LightPoints::everyPixel;` to compare. The [engineering record](engineering/how-it-works.md#ambient-occlusion-on-visible-surfaces) explains both.
 
 ## Cost
+
+Panel sampling shares the traced buffers. Partial shadows can use a second ray. Fully open or blocked pixels store finer bounce light instead. Check the [newly exposed floor](progress.md#keep-the-moving-shadow-attached-to-the-floor) for flashes and dark streaks. Rebuild and restage all shaders together.
 
 At light points a view draws its depth first, runs three small compute steps and uses about 6.5 bytes per scene pixel. On a MacBook Air at Medium that costs [about a third of the time](progress.md#shade-corners-at-a-few-points-without-a-trail) of a look at every pixel, which makes two passes and uses about 12 bytes. A game that shows a [view of the second kind](#limits) pays the full price there, so plan for it. The first draw allocates the buffers. Higher quality takes more samples. A smaller scene saves both work and memory. On a MacBook Air at 1920 × 1080 `traced` adds [3 ms to probes in a room and 4.5 ms on a street](progress.md#trace-contact-from-light-points). District does not hold 60 frames a second with it.
 
@@ -66,6 +76,8 @@ A switch to rays at every pixel grows the scratch buffer to about 12 bytes per p
 Disabling the effect skips its passes and keeps existing buffers. If your game changes its quality level in play, set `Quality::ambientOcclusion` in every level and switch only the effect. The camera programs then stay the same. In a browser a level without it compiles others, and in one flight that held the page for 4 seconds. Remove the reservation from all tiers to release them on rebuild. Omitting the staging calls also reduces the browser download.
 
 ## Limits
+
+Panel sampling is experimental. Moving shadows can lag and dark surfaces can look mottled. Rebuild with `-DRAYSYNAPSE_EXPERIMENTAL_PANEL_GI=OFF` to restore defaults.
 
 An object outside the screen or hidden behind the nearest surface cannot cast this shade. Animated characters cast no `traced` shadow. Give them [body shade](body-shade.md).
 

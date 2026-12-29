@@ -6,6 +6,15 @@
 #include "ambient-occlusion.hpp"
 
 namespace engine::gpu {
+// Scene-derived diffuse lighting, independent of the legacy full ray camera.
+// Automatic stays on the shared path. Enhanced opts into experimental inline queries.
+// Probes light the scene and its characters from a field of points in space around the camera,
+// with the share of the sky each place can see. Traced in compute on both backends.
+enum class DiffuseLight { off, low, shared, automatic, enhanced, probes };
+// The probe field and its update schedule are shared. Only the ray traversal changes.
+enum class ProbeTracing { software, preferHardware };
+enum class DiffuseTechnique { off, surface, rayTraced, probes, hardwareProbes };
+
 // Where a view works out light that changes slowly over a surface: DiffuseLight::probes and
 // Effects::ambientOcclusion. Pipeline::lightPoints tells what drew.
 enum class LightPoints {
@@ -15,6 +24,8 @@ enum class LightPoints {
 // What the last view read at light points. False for a term that is off or was read at every pixel.
 struct LightPointState {
     bool probes = false, occlusion = false;
+    // The traced pass sampled the rectangular emitter separately from the other bounce light.
+    bool panel = false;
     bool operator==(const LightPointState&) const = default;
 };
 

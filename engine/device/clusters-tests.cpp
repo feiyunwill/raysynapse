@@ -454,6 +454,45 @@ void streaming() {
         poor->frame(every);
     expect(poor->there() == 3 * PAGES, "and comes once there is some");
     // The same from a file, with room for everything: only what a view needs is read, once.
+    // Two off-camera casters share one turn. Only one of their meshes gets finer.
+    // Its one request needs several polls, with no further feedback from the camera.
+    {
+        auto source = std::make_shared<Slow>();
+        source->wait = -3;
+        Streamed tiles(2, 21, 2ull << 20);
+        tiles.apart(0, source);
+        tiles.apart(1, source);
+        tiles.store.trackTiles();
+        tiles.frame({});
+        PageWatch watch;
+        Lists lists;
+        lists.begin(2, 0);
+        const Choice choices[]{{.mesh = 0}, {.mesh = 1}};
+        for (unsigned i = 0; i < 2; ++i) {
+            lists.changes.push_back({.slot = i, .draws = {i}, .key = i + 1ull});
+            watch.casters(lists.changes.back(), choices);
+            lists.page(i, 10, 1000);
+        }
+        Counts answer{};
+        answer[PICTURE][SERIAL] = watch.drew(lists, tiles.store.arrivals());
+        answer[SHADOWS][LACKED] = 1;
+        answer[SHADOWS][TRIANGLES] = 20;
+        // A newer mover-only draw must not discard that layer's delayed reply.
+        lists.begin(2, 0);
+        lists.changes = {{.slot = 1, .still = render::shadows::Still::load, .movers = {0}, .key = 2}};
+        watch.casters(lists.changes.front(), choices);
+        lists.page(0, 10, 1000);
+        (void)watch.drew(lists);
+        tiles.frame(branch(1, 12));
+        expect(tiles.store.owes() && watch.again({&answer, 1}, 1000, 0, false, &tiles.store).empty(),
+               "pending reads keep the store working without invalidating tiles");
+        for (int i = 0; i < 8 && tiles.store.owes(); ++i)
+            tiles.store.turn(1 << 20);
+        auto redraw = watch.again({}, 1000, tiles.store.arrivals(), false, &tiles.store);
+        expect(!tiles.store.owes() && tiles.store.arrival(1) && !tiles.store.arrival(0) &&
+                   redraw.size() == 1 && redraw.front() == 1,
+               "only the tile of the mesh that arrived needs a fresh draw");
+    }
     const auto slow = std::make_shared<Slow>();
     Streamed file(3, PAGES, 64ull << 20);
     for (unsigned m = 0; m < 3; ++m)

@@ -662,6 +662,12 @@ if (args[0] === '--vectors') {
   if (args[1] === '--web' && args.length === 4) await capture(serve, args[2], args[3], 'culling');
   else if (args.length !== 2) throw Error('Usage: node check.mjs --culling [--web <player folder>] <directory>');
   checkCulling(args.at(-1));
+} else if (args[0] === '--scroll') {
+  const { captureScroll, checkScroll } = await import('./scroll.mjs');
+  const half = ['--first-half', '--second-half'].indexOf(args[4]);
+  if (args[1] === '--web' && args.length === (half < 0 ? 4 : 5)) await captureScroll(serve, args[2], args[3], half);
+  else if (args.length !== 2) throw Error('Usage: node check.mjs --scroll [--web <player folder>] <directory> [--first-half|--second-half]');
+  if (half < 0) checkScroll(args.at(-1));
 } else if (args[0] === '--edits' && args[1] === '--cost' && args.length === 3) {
   await (await import('./edits.mjs')).cost(serve, args[2]);
 } else if (args[0] === '--edits') {

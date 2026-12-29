@@ -4,7 +4,8 @@
 import { appendFileSync, copyFileSync, cpSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
-import { crc32, deflateRawSync } from 'node:zlib';
+import { writeZip } from './archive.mjs';
+export { zip } from './archive.mjs';
 import { coded } from './errors.mjs';
 import { cutProgram, packPrograms, sameAfterPacking, shortNames, unpackGroup } from '../../packages/raysynapse/pack-shaders.mjs';
 import { core, known } from '../../engine/device/pack-upscaling.mjs';
@@ -54,49 +55,13 @@ export function imports(exe) {
 const SYSTEM = /^(?:kernel32|user32|gdi32|ole32|oleaut32|advapi32|comctl32|hid|cfgmgr32|shell32|shlwapi|d3d12|dxgi|dwmapi|winmm|xinput1_4|ws2_32|bcrypt|wintrust|crypt32|version|ntdll|ucrtbase|api-ms-win-[\w-]+)\.dll$/i;
 export const foreign = (names) => names.filter((name) => !SYSTEM.test(name));
 
-// A zip archive with deflate. Entries are [{ name, data }] with forward slashes.
-export function zip(entries, date = new Date()) {
-  const time = (date.getHours() << 11) | (date.getMinutes() << 5) | (date.getSeconds() >> 1);
-  const day = (Math.max(0, date.getFullYear() - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
-  const parts = [], central = [];
-  let at = 0;
-  for (const { name, data } of entries) {
-    const path = Buffer.from(name, 'utf8'), packed = deflateRawSync(data, { level: 9 });
-    const stored = packed.length < data.length ? packed : data, method = stored === packed ? 8 : 0;
-    const shared = Buffer.alloc(26);
-    shared.writeUInt16LE(20, 0);      // Version needed.
-    shared.writeUInt16LE(0x800, 2);   // UTF-8 names.
-    shared.writeUInt16LE(method, 4);
-    shared.writeUInt16LE(time, 6);
-    shared.writeUInt16LE(day, 8);
-    shared.writeUInt32LE(crc32(data), 10);
-    shared.writeUInt32LE(stored.length, 14);
-    shared.writeUInt32LE(data.length, 18);
-    shared.writeUInt16LE(path.length, 22);
-    const local = Buffer.concat([Buffer.from([0x50, 0x4b, 3, 4]), shared, path, stored]);
-    const entry = Buffer.alloc(46);
-    entry.writeUInt32LE(0x02014b50, 0);
-    entry.writeUInt16LE(20, 4);
-    shared.copy(entry, 6);
-    entry.writeUInt32LE(at, 42);
-    central.push(entry, path);
-    parts.push(local);
-    at += local.length;
-  }
-  const directory = Buffer.concat(central), end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(entries.length, 8);
-  end.writeUInt16LE(entries.length, 10);
-  end.writeUInt32LE(directory.length, 12);
-  end.writeUInt32LE(at, 16);
-  return Buffer.concat([...parts, directory, end]);
-}
-
 function listFiles(folder) {
   return readdirSync(folder, { recursive: true, withFileTypes: true }).filter((item) => item.isFile())
     .map((item) => relative(folder, join(item.parentPath, item.name)).replaceAll('\\', '/')).sort();
 }
-const archive = (folder, top) => zip(listFiles(folder).map((name) => ({ name: top ? `${top}/${name}` : name, data: readFileSync(join(folder, name)) })));
+export function writeArchive(file, folder, top) {
+  writeZip(file, listFiles(folder).map((name) => ({ name: top ? `${top}/${name}` : name, path: join(folder, name) })));
+}
 const megabytes = (bytes) => (bytes / 1048576).toFixed(1) + ' MB';
 const sizeOf = (folder) => listFiles(folder).reduce((sum, name) => sum + statSync(join(folder, name)).size, 0);
 
@@ -118,7 +83,7 @@ function replace(folder, file, top, fill) {
   try {
     mkdirSync(pending);
     fill(pending);
-    writeFileSync(packed, archive(pending, top));
+    writeArchive(packed, pending, top);
     if (existsSync(folder)) {
       renameSync(folder, previous);
       moved = true;

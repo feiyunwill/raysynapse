@@ -36,6 +36,46 @@ void shapeSample(uint3 id:SV_DispatchThreadID) {
     float narrow=moments.narrow(dot(mean,fieldGrey),float3(dot(x,fieldGrey),dot(y,fieldGrey),dot(z,fieldGrey)));
     float4 shape=fieldShape(fieldShapePack(float3(narrow,0.,0.),0.));
     float4 got=fieldBend(float4(mean,0.),float4(x,0.),float4(y,0.),float4(z,0.),shape.xxxx,shape.w,n);
+    // A receiver looks up at a skylight. A flat ledge blocks it only between the two endpoints.
+    if(id.x==0u && id.y==0u) {
+        float3 up=float3(0.,1.,0.);
+        float near=fieldSkyCrossing(.25*up,-up,1.,up);
+        results[640]=float4(near,fieldSkyCrossing(-.25*up,-up,1.,up),
+                            fieldSkyCrossing(.9*up,-up,1.,up),fieldSkyCrossing(.25*up,up,1.,up));
+        // A coplanar hit, a hit within half the distance tolerance and two weighted votes.
+        results[641]=float4(fieldSkyCrossing(float3(1.,0.,0.),-up,1.,up),
+                            fieldSkyCrossing(.0005*up,-up,.99,up),
+                            fieldSkyTransmission(.5*near,1.),fieldSkyTransmission(near,.25));
+        // A distant directional source over nearby balanced light has no
+        // directional inverse range. A finite emitter does, until it fills the view.
+        results[642]=float4(fieldRangeFit(up,up*.75,1.),fieldRangeFit(up,up-up,2.),
+                            fieldRangeFit(0.,up,1.),fieldRangeFit(up,-up,1.));
+        results[643]=float4(fieldRangeGain(up,up,1.,.25,1.),fieldRangeGain(-up,up,1.,1.,1.),
+                            fieldRangeGain(up,up,1.,1.,1.),fieldRangeGain(up,up,1.,0.,1.));
+        results[644]=float4(fieldRangeWeight(1.,0.),fieldRangeWeight(1.,1./32.),
+                            fieldRangeWeight(1.,1./16.),fieldRangeWeight(1.,1.));
+        // All rays parallel, a known cone, half precision overshoot and balanced sky.
+        float spread=fieldSkySpread(.4375,.5);
+        results[645]=float4(fieldSkySpread(.5,.5),spread,fieldSkySpread(.5001,.5),fieldSkySpread(0.,0.));
+        // A nearby ceiling still blocks the opening. The same plane farther
+        // away or tilted may miss its rim. A plane behind the receiver still misses.
+        results[646]=float4(fieldSkyCrossing(.25*up,-up,1.,up,spread),
+                            fieldSkyCrossing(.25*up,float3(.8660254,-.5,0.),1.,up,spread),
+                            fieldSkyCrossing(.4*up,-up,1.,up,spread),
+                            fieldSkyCrossing(-.25*up,-up,1.,up,spread));
+        // A folded blocker, the receiver itself, a distant hit and a stale one.
+        results[647]=float4(fieldNearHit(.125,1.,.6,false),fieldNearHit(.125,1.,0.,false),
+                            fieldNearHit(.6,1.,.6,false),fieldNearHit(.125,1.,.6,true));
+        results[648]=float4(fieldThrough(.75,1.),fieldThrough(.875,1.),fieldThrough(1.,1.),fieldThrough(0.,1.));
+        // One cell sideways from a point source, a hemisphere, balanced light and a far disk.
+        float3 across=float3(1.,0.,0.);
+        results[649]=float4(fieldRangeGain(across,up,1.,.5,1.),fieldRangeGain(across,up,1.,.5,0.),
+                            fieldRangeGain(across,0.,1.,1.,1.),fieldRangeGain(across,up,1.,.5,.375));
+        results[650]=float4(fieldRangeGain(across-up,up,1.,.5,1.),fieldRangeGain(-3.*up,up,1.,1.,1.),
+                            fieldRangeGain(3.*across,up,1.,1.,1.),fieldRangeGain(across,0.,0.,0.,0.));
+        // A lift can turn away from the receiver close to a probe.
+        results[651]=float4(fieldThrough(1.,-1.),fieldThrough(1.,0.),fieldThrough(1.,.5),fieldThrough(1.,1.001));
+    }
     uint at=2u*(64u*id.x+id.y);
     results[at]=float4(got.rgb,narrow);
     // The wide curve for lamps, as a control. It is wrong for a sky.

@@ -1036,7 +1036,7 @@ std::vector<TextureView> ScenePass::uploadScene(const render::Scene& scene,
             const auto& ready = layer == 0 ? firstReady : resolved->texture();
             const bool transcoded = layer == 0 ? firstResolved.transcoded : resolved->transcoded;
             upload(target.texture, ready, layer);
-            textureInfo[id] = {item.bytes.size(), ready.bytes.size(), item.format, ready.format,
+            textureInfo[id] = {item.byteCount(), ready.bytes.size(), item.format, ready.format,
                                render::isBlockFormat(ready.format), transcoded};
             sourceFormatList[id] = item.format;
         }
@@ -1195,7 +1195,7 @@ ScenePass::Growth ScenePass::edit(const render::Scene& scene, const render::Scen
         views[id] = target.view;
         if (auto old = std::exchange(sceneTextures[id], target.texture))
             replaced.push_back({std::move(old), textureInfo[id].gpuBytes});
-        textureInfo[id] = {src.bytes.size(), ready.bytes.size(), src.format, ready.format,
+        textureInfo[id] = {src.byteCount(), ready.bytes.size(), src.format, ready.format,
                            render::isBlockFormat(ready.format), resolved.transcoded};
         sourceFormatList[id] = src.format;
         result.uploaded += ready.bytes.size();

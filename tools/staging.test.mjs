@@ -80,7 +80,7 @@ const nameOf = values => parts.map(([part, text]) => {
   return text ? (values[part] ? text : '') : values[part];
 }).join('');
 const inAir = ['fog-inject', 'fog-pages-inject', 'fog-temporal', 'fog-integrate', 'fog-sky-ps', 'volume-light', 'volume-light-pages', 'volume-march',
-  'volume-spark-ps', 'volume-spark-ps4', 'diffuse-seed', 'diffuse-wide', 'diffuse-field', 'diffuse-trace', 'ambient-occlusion-traced',
+  'volume-spark-ps', 'volume-spark-ps4', 'diffuse-seed', 'diffuse-wide', 'diffuse-field', 'diffuse-field-trace', 'diffuse-trace', 'ambient-occlusion-traced',
   'ambient-occlusion-traced4', 'ambient-occlusion-point-rays', 'ambient-occlusion-point-rays4'];
 const configure = (folder, ...options) => {
   const run = spawnSync('cmake', ['-S', join(project, 'cameras'), '-B', folder, ...options], { encoding: 'utf8' });

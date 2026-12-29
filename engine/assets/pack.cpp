@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <optional>
 #include <string_view>
 
 namespace engine::assets {
@@ -120,7 +121,46 @@ void validateSurface(const Scene& scene) {
     }
 }
 
-Texture readTexture(Reader& file) {
+#ifndef __EMSCRIPTEN__
+// Per-read handles let multiple workers resolve images from one pack independently.
+// The file belongs to the caller. Never keep a borrowed stream, path view or file lock.
+class PackImage final : public TextureSource {
+    std::filesystem::path path;
+    std::filesystem::file_time_type modified;
+    std::uint64_t length, offset;
+    std::size_t count;
+
+    void check() const {
+        std::error_code ec;
+        if (std::filesystem::last_write_time(path, ec) != modified || ec)
+            throw std::runtime_error("Missing or changed texture pack: " + path.string());
+    }
+  public:
+    std::optional<std::array<std::uint8_t, 4>> texel;
+
+    PackImage(const Reader& reader, std::size_t bytes)
+        : path(std::filesystem::absolute(reader.path())), modified(std::filesystem::last_write_time(path)),
+          length(reader.position() + reader.left()), offset(reader.position()), count(bytes) {}
+
+    std::size_t size() const noexcept override { return count; }
+    std::span<const std::uint8_t> lastTexel() const noexcept override {
+        if (texel)
+            return *texel;
+        return {};
+    }
+    void read(std::span<std::uint8_t> destination) const override {
+        check();
+        Reader input(path);
+        if (destination.size() != count || input.left() != length || offset > SIZE_MAX)
+            throw std::runtime_error("Bad texture range in " + path.string());
+        input.skip(static_cast<std::size_t>(offset));
+        input.read(destination.data(), count);
+        check();
+    }
+};
+#endif
+
+Texture readTexture(Reader& file, [[maybe_unused]] std::size_t defer, [[maybe_unused]] bool keepLastTexel) {
     Texture t;
     t.name = file.name();
     t.width = file.count(16384);
@@ -128,13 +168,28 @@ Texture readTexture(Reader& file) {
     t.format = file.scalar<Format>();
     if (!isKnownFormat(t.format))
         throw std::runtime_error("Unsupported texture format " + formatName(t.format) + " in " + t.name);
-    const auto full = std::bit_width(std::max(t.width, t.height));
+    const uint32_t full = std::bit_width(std::max(t.width, t.height));
     t.levels = file.count(full);
     const bool block = isBlockFormat(t.format);
     if (block && (t.width % 4 != 0 || t.height % 4 != 0))
         throw std::runtime_error("Misaligned " + formatName(t.format) + " image: " + t.name);
     const uint64_t bytes = textureByteSize(t.format, t.width, t.height, t.levels);
     require(bytes <= 512ULL * 1024 * 1024, "Texture too large for scene pack");
+#ifndef __EMSCRIPTEN__
+    if (defer && bytes >= defer && !file.path().empty()) {
+        file.requireBytes(bytes);
+        auto source = std::make_shared<PackImage>(file, static_cast<std::size_t>(bytes));
+        if (keepLastTexel && t.levels == full && (t.format == Format::srgb8 || t.format == Format::rgba8)) {
+            auto& texel = source->texel.emplace();
+            file.skip(source->size() - texel.size());
+            file.read(texel.data(), texel.size());
+        } else {
+            file.skip(source->size());
+        }
+        t.source = std::move(source);
+        return t;
+    }
+#endif
     file.array(t.bytes, static_cast<size_t>(bytes));
     return t;
 }
@@ -580,7 +635,7 @@ static Scene readSceneImpl(Reader& file, ReadOptions options) {
         require(i < vertices, "Vertex index outside scene mesh");
     scene.textures.reserve(textures);
     for (uint32_t i = 0; i < textures; ++i)
-        scene.textures.push_back(readTexture(file));
+        scene.textures.push_back(readTexture(file, options.pages ? 0 : options.deferTextureBytes, options.keepLastTexel));
     if (version >= 2)
         info.skippedOptionalExtensions =
             readExtensions(file, options.sourceName, version, rebuild, scene, textures, options);

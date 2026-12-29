@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -88,9 +89,10 @@ struct Station {
 };
 
 // Throws with the pack path and a rebuild hint. The caller shows the message.
-[[nodiscard]] inline render::Scene loadHall(const std::filesystem::path& pack) {
+[[nodiscard]] inline render::Scene loadHall(const std::filesystem::path& pack, std::size_t deferTextureBytes = 0) {
     try {
-        return engine::assets::loadScene(pack);
+        // The hall stays on disk for the life of the game, including a device restart.
+        return engine::assets::loadScene(pack, {.deferTextureBytes = deferTextureBytes});
     } catch (const std::exception& error) {
         throw std::runtime_error("Cannot load the Night Line pack at " + pack.string() + ". " + error.what() +
                                  ". Build it with examples/night-line/build.mjs");

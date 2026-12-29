@@ -51,6 +51,8 @@ Note: Low-level binary `Reader` stays in `engine/assets/pack.hpp`.
 - `bool deriveThinFeatures = false` — Derive local widths for rigid rods, strips and rectangular emitters after decoding.
 - `std::shared_ptr<render::clusters::Source> pages = {}` — The .pages file of a pack that was imported with --stream, from openPages() in pages.hpp. Such a pack does not load without it, and any other ignores it.
 - `uint32_t joints = 0` — How many joints the vertices of the scene can follow.
+- `std::size_t deferTextureBytes = 0` — Direct pipeline use only. Leave immutable mip chains at least this large in the pack until upload. Zero, byte input, streaming packs and browsers keep owned bytes.
+- `bool keepLastTexel = false` — Keep an encoded 1x1 mip available to CPU lighting for deferred rgba8 and srgb8 images. Requires a full chain.
 
 ### `engine::assets::Cancelled` — Thrown by a reader whose load was cancelled through CancelScope. Plain loads never throw it.
 - `Cancelled()`

@@ -7,6 +7,9 @@ if(TARGET RaySynapse::engine-forward-shaders)
     return()
 endif()
 
+# Custom grid cameras must read the same contact history as the staged programs.
+set(RAYSYNAPSE_EXPERIMENTAL_PANEL_GI "@RAYSYNAPSE_EXPERIMENTAL_PANEL_GI@")
+
 function(_raysynapse_stock group)
     set(files ${ARGN})
     list(TRANSFORM files PREPEND "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/programs/")

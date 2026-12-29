@@ -20,6 +20,10 @@ function(engine_shader output directory name source entry stage)
     set(file "${directory}/${name}.${format}")
     cmake_path(GET file PARENT_PATH place) # A name can begin with a folder.
     set(options -target "${format}" -matrix-layout-column-major -O2 ${flags} ${ARGN})
+    if(RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND (source MATCHES "/ambient-occlusion[.]slang$" OR
+       (source MATCHES "/transport[.]slang$" AND "-DDIFFUSE_GRID=1" IN_LIST ARGN AND "-DOCCLUSION=1" IN_LIST ARGN)))
+        list(APPEND options -DRAYSYNAPSE_EXPERIMENTAL_PANEL_GI=1)
+    endif()
     # A host can ask how a program is compiled, to compile the surface shaders of others the same way.
     set_property(GLOBAL PROPERTY "ENGINE_RECIPE_${file}" "${name};${source};${entry};${stage};${options}")
     add_custom_command(OUTPUT "${file}"

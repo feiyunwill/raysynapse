@@ -3,6 +3,7 @@
 #include "contact-shadows.hpp"
 #include "ray-shadows.hpp"
 #include "clusters.hpp"
+#include "diffuse-cache.hpp"
 #include "diffuse-set.hpp"
 #include "hidden.hpp"
 #include "baked-draws.hpp"
@@ -138,12 +139,6 @@ inline constexpr const char* terrainLayersShader = "terrain_layers";
 // Automatic chooses hardware queries if available. Required fails explicitly.
 enum class Tracing { raster, automatic, required };
 enum class ShadowTechnique { raster, rayTraced };
-// Scene-derived diffuse lighting, independent of the legacy full ray camera.
-// Automatic stays on the shared path. Enhanced opts into experimental inline queries.
-// Probes light the scene and its characters from a field of points in space around the camera,
-// with the share of the sky each place can see. Traced in compute on both backends.
-enum class DiffuseLight { off, low, shared, automatic, enhanced, probes };
-enum class DiffuseTechnique { off, surface, rayTraced, probes };
 // Surfaces with MaterialLobes::scatter: none in view, a softer edge of the shadow, or their light
 // blurred in the picture. Blended and mirrored ones always draw the edge.
 enum class ScatterMode { none, edge, blur };
@@ -385,11 +380,17 @@ struct Quality {
     // Metres around the camera with sun shadows beyond the cascades, from two coarser maps of what stands
     // still. They take two more pages. Zero ends the shadows at sunDistance. See docs/sun-shadows.md.
     float sunReach = 0;
+    // Cache fitted sun shadows on a fixed grid when the reserved pages suffice.
+    // False keeps fitted cascades. See shadowStats() for the choice this frame.
+    bool sunCache = true;
+    // Optional depth budget for fitted sun tiles, in MiB. High uses render::shadows::SUN_POOL_MIB
+    // (double with movingShadows). Zero keeps the caller's pool. See shadowStats() for refusal.
+    unsigned sunPoolMiB = 0;
     // Stage engine_stage_diffuse_grid after camera and material programs.
     bool diffuseGrid = false;
     // The most draws that live light sees at once, 1 to 2048. Those that are large and near the camera come
-    // first, and a lamp keeps the walls around it. Above 512 the light also takes room for more triangles,
-    // 12 MiB for each 512 draws. A browser whose buffers are too small stays at 128.
+    // first, and a lamp keeps the walls around it. Mesh storage grows as needed up to 12 MiB per
+    // group of 512 draws. A browser whose buffers are too small for the full tier stays at 128.
     unsigned diffuseDraws = 128;
     // Draw Scene::baked, DrawStyle::baked and lights::Light::bakedLamp: bounced light, the share
     // of the sky and the shadows of up to four overlapping lamps, worked out ahead of time by
@@ -422,6 +423,9 @@ struct Quality {
     const materials::Environment* probeEnvironment = nullptr;
     // Copied at construction. Automatic uses one visible rectangle per view when it fits.
     std::span<const ReflectionPlane> reflectionPlanes{};
+    // Experimental. For indirect hits on stock materials use the 1x1 albedo and metallic mips
+    // of complete uncompressed maps. Missing data, custom shaders and materialMaps use factors.
+    bool diffuseTextureMips = false;
 };
 
 #ifdef ENGINE_STUDIO_BENCHMARK
@@ -588,6 +592,9 @@ struct Effects {
     LightPoints lightPoints = LightPoints::automatic;
     unsigned diffuseSamples = 8; // 4, 8 or 16 area samples and four times as many visibility rays.
     ResolveFrame resolve{};
+    // Experimental DXR 1.1 acceleration for DiffuseLight::probes. Other modes ignore this preference.
+    // Unsupported devices and geometry keep software probes. Check Pipeline::diffuseLight after drawing.
+    ProbeTracing probeTracing = ProbeTracing::software;
     bool operator==(const Effects&) const = default;
 
     [[nodiscard]] float motionStart(unsigned firstDynamic, std::size_t drawCount) const {
@@ -885,8 +892,9 @@ class Pipeline final {
     // pageSide selects smaller power-of-two pages (128..1024). Zero uses the reserved size. Only
     // pages of the selected size stay in memory. A change of size allocates them, redraws every
     // page and restarts history. D3D12 waits for the GPU once.
-    // `reach` is that of setSunCascades.
-    void selectRaster(RasterProfile profile, unsigned cascades, float distance, unsigned pageSide = 0, float reach = 0);
+    // reach follows setSunCascades. sunPoolMiB replaces the optional Quality budget for this level.
+    void selectRaster(RasterProfile profile, unsigned cascades, float distance, unsigned pageSide = 0,
+                      float reach = 0, unsigned sunPoolMiB = 0);
     // Choose between frames what the window and every render target hold: the scale and history of
     // the temporal resolve, and the images of screen reflections. Only this profile's images stay
     // in memory. Construct with Quality::temporalScale or Quality::screenReflections to prepare
@@ -1146,13 +1154,12 @@ class Pipeline final {
     std::unique_ptr<Impl> impl_;
     // The local light list and D3D12 page table keep their existing addresses.
     // Extra storage is reserved only on a camera with diffuseGrid.
-    static constexpr unsigned diffuseBegin = render::lights::MAX_BYTES + render::shadows::MAX_BYTES;
-    static constexpr unsigned triangleBegin = diffuseBegin + (4u << 20);
+    static constexpr unsigned fieldBegin = render::lights::MAX_BYTES + render::shadows::MAX_BYTES;
     static constexpr unsigned fieldCount = 2048, fieldLevels = 4;
-    // Room for the triangles of Quality::diffuseDraws, and what follows it.
-    static constexpr unsigned triangleBytes(unsigned draws) { return (12u << 20) * ((std::max(draws, 1u) + 511) / 512); }
-    static constexpr unsigned fieldBegin(unsigned draws) { return triangleBegin + triangleBytes(draws); }
-    static constexpr unsigned diffuseEnd(unsigned draws) { return fieldBegin(draws) + fieldCount * fieldLevels * 527 * 4; }
+    static constexpr unsigned triangleBegin = fieldBegin + fieldCount * fieldLevels * 527 * 4;
+    static constexpr unsigned diffuseEnd(unsigned draws) {
+        return triangleBegin + detail::DiffuseReservation::treeLimit(draws) + detail::DiffuseReservation::gridLimit;
+    }
     struct Packet : render::FramePacket<1> {
         FieldFrame field{};
         detail::Mirror mirror;
@@ -1205,24 +1212,34 @@ class Pipeline final {
         unsigned lobeOffset = 0;  // First word of the lobes of such surfaces behind both, 0 for none.
         unsigned patchOffset = 0;
         unsigned diffuseOffset = 0, diffuseCells = 0;
-        std::uint64_t diffuseStorage = 0;
+        detail::DiffuseReservation reservation;
+        [[nodiscard]] unsigned diffuseBegin() const { return triangleBegin + reservation.trees; }
+        [[nodiscard]] unsigned pointsBegin() const { return triangleBegin + reservation.bytes(); }
         std::span<const uint32_t> diffuseUpload;
         unsigned diffuseDestination = triangleBegin;
         std::vector<detail::DiffuseCandidate> nearby;
         detail::DiffuseSet diffuseSet;
         bool diffuseProbes = false;
+        // Only selected, matching blockers can be visible in the probe TLAS. Empty selects software.
+        std::vector<std::uint8_t> probeMasks;
         std::span<const render::Draw> diffuseDraws;
         void considerDiffuse(unsigned id, const render::DrawStyle& style, const render::Material& material);
         unsigned diffusePass = 0;
         bool diffuseLimited = false, diffuseReuse = false, diffuseWide = false;
         bool diffuseLeads = false; // This view decides what the shared store of bounce light holds.
         unsigned diffuseField = 0; // Passes over the probe field, 0 for the surface grid.
+        unsigned nextFieldEpoch = 0; // Commit a replacement only after submitting its writes.
+        detail::ProbeView nextProbeView;
+        bool missedProbeStart() const {
+            // A missed refill can retry its turn. A missed settle needs a fresh start.
+            return nextFieldEpoch || (diffuseField > 1 && !nextProbeView.refill);
+        }
         // First of 16 words in lightWords for the light of an open sky, which the graphics card writes there. 0 for none.
         unsigned distantWord = 0;
         static constexpr unsigned distantScale = 21; // Words from there to the scale of that light.
         // The word of flags in the header of bounce light, and the flag for a map of what clouds leave of the sun. The
         // transport sets it once it has that map. See shaders/cloud-shade.slang.
-        static constexpr unsigned bounceFlags = 10, bounceClouds = 16;
+        static constexpr unsigned bounceFlags = 10, bounceClouds = 16, bouncePanel = 32;
         bool lampMoved = false;    // A mesh light moved in the last frames. Traced occlusion forgets faster.
         bool diffuseMasks = false;
         bool hasLocalLights() const { return (shadeOffset ? shadeOffset : lobeOffset ? lobeOffset : diffuseOffset ? diffuseOffset : patchOffset ? patchOffset : lightWords.size()) > 4; }
@@ -1390,6 +1407,7 @@ class Pipeline final {
         unsigned root = 0;
         glm::vec3 minimum{}, maximum{};
         bool round = false;
+        std::uint8_t probeMask = 255; // Last leading view. An unobserved draw cannot predict a shadow.
     };
     struct DiffuseTriangles {
         detail::DiffuseSource mesh;
@@ -1397,9 +1415,11 @@ class Pipeline final {
         DiffuseKey key{};
     };
     std::vector<uint32_t> diffuseWords, lastDiffuse, diffuseGeometry;
+    detail::DiffuseReservation diffuseReservation;
     std::vector<DiffuseRoot> diffuseRoots;
     std::vector<DiffuseTriangles> diffuseSources;
     unsigned diffuseMost = 0;
+    bool diffuseTextureMips = false;
     unsigned diffusePass = 0;
     // All views share one store of bounce light. This is who wrote it last, and the technique of the
     // window while it draws, which render targets beside it then use too.
@@ -1413,8 +1433,7 @@ class Pipeline final {
     std::map<DiffuseKey, detail::DiffuseUse> diffuseUses;
     void editDiffuse(const render::SceneEdit& change);
     unsigned fieldUpdate = 0; // Updates since the probe field last started again.
-    unsigned fieldView = UINT32_MAX, fieldIdle = 0, fieldRest = 0;
-    std::uint64_t fieldPixels = 0;
+    detail::ProbeView probeView; // Last submitted field and its refill progress.
     unsigned fieldEpoch = 0, fieldStill = 0; // Updates in a row without a change.
     std::uint64_t fieldLamps = 0;            // Where the mesh lights are.
     unsigned fieldMoved = 0;
@@ -1424,16 +1443,14 @@ class Pipeline final {
         glm::vec3 low[2], high[2];
     };
     std::vector<Mover> fieldMovers;
+    bool moversPending = false; // Already aged for a leading draw which has not submitted yet.
     std::vector<std::pair<unsigned, std::array<glm::vec3, 2>>> fieldPlaces; // Each draw a frame ago.
-    unsigned fieldHaste = 0;                 // Quick updates left after the light jumped.
-    float fieldLight = 0;
     render::OpenSky cloudsSeen; // Of the last bounce light, and frames until clouds count as standing still.
     unsigned cloudsMoved = 0;
     unsigned cloudsShown = 0; // Frames until the light has forgotten the last clouds of the picture.
     glm::vec3 cloudsEye{0};
     bool cloudsLate = false; // They were still being made.
     std::uint64_t fieldState = 0;
-    glm::vec3 fieldEye{0};    // Where the main view last centred it.
     std::array<glm::vec3, 4> distantLight{}; // Quality::environment for the probes.
     bool activeDiffuseLimited = false, activeTraced = false;
     FocusTechnique activeFocus = FocusTechnique::none;
@@ -1463,7 +1480,9 @@ class Pipeline final {
     const render::Scene* shadowScene = nullptr;
     std::unique_ptr<render::shadows::Set> shadowSet;
     render::shadows::Options shadowOptions;
-    unsigned pageCount = 0, pageSize = 0, reservedPageSize = 0;
+    unsigned pageCount = 0, pageSize = 0, reservedPageCount = 0, reservedPageSize = 0;
+    bool sunPoolRefused = false;
+    bool sunCache = false;
     bool keepStill = false; // Quality::movingShadows with shadow pages.
     bool pagesSelected = false, automaticPages = false;
     struct MapState {
@@ -1492,7 +1511,8 @@ class Pipeline final {
     bool mirrorAvailable(unsigned target) const noexcept;
     bool prepareDetail(unsigned target); // True when the view holds a history pair for this frame.
     void configureViews(const ViewProfile& profile);
-    void resizePages(unsigned side);
+    void selectPagePool(unsigned side, unsigned budgetMiB);
+    bool resizePages(unsigned count, unsigned side, bool optional);
     void initShadows(const render::Scene&, const Quality&);
     clusters::Store* clusterStore = nullptr; // Of the device. Null where Quality::virtualGeometry cannot draw.
     bool geometryAsked = false;              // Quality::virtualGeometry.
@@ -1791,7 +1811,10 @@ class Pipeline final {
                                         activeRaster.sceneSamples == 1 && !effects.continuousLighting;
         // No probe passes until this draw supplies a field. Preparation can be skipped or find no receivers.
         output.diffuseOffset = output.diffuseCells = output.diffuseField = output.distantWord = 0;
+        output.reservation = diffuseReservation; // Even an unlit view must leave room for the previous view's trees.
+        output.nextFieldEpoch = 0;
         output.diffuseReuse = output.diffuseLimited = false;
+        output.probeMasks.clear();
         output.diffuseUpload = {};
         if (diffuse) {
             output.masks.resize(active.source().draws.size());
@@ -1958,6 +1981,15 @@ class Pipeline final {
             recording.end();
             drew = submitted;
             if (submitted) {
+                if (packet.nextFieldEpoch)
+                    fieldEpoch = packet.nextFieldEpoch;
+                if (packet.diffuseField) {
+                    probeView = packet.nextProbeView;
+                    if (packet.diffuseLeads) {
+                        ++fieldUpdate;
+                        moversPending = false;
+                    }
+                }
                 if (up) {
                     const auto next = upscaling::stamp(*up, packet.upscale, input.time, packet.view.reset,
                                                      target == UINT32_MAX ? 0 : targetSet);
@@ -2001,10 +2033,13 @@ class Pipeline final {
                 activeDiffuseLimited = packet.diffuseLimited;
                 activeTraced = effects.ambientOcclusion.enabled && packet.diffuseField &&
                                effects.ambientOcclusion.quality == OcclusionQuality::traced;
-                surfaceBytes = packet.diffuseOffset ? packet.diffuseStorage : 0;
+                activePoints.panel = activeTraced && activePoints.probes && activePoints.occlusion &&
+                                     (packet.lightWords[packet.diffuseOffset + packet.bounceFlags] & packet.bouncePanel);
+                surfaceBytes = packet.diffuseOffset ? packet.pointsBegin() - render::lights::MAX_BYTES : 0;
                 if (target == UINT32_MAX)
                     windowLight = packet.diffuseOffset ? effects.diffuseLight : DiffuseLight::off;
                 if (packet.diffuseOffset) {
+                    diffuseReservation = packet.reservation;
                     diffuseUploaded = unsigned(diffuseGeometry.size());
                     diffusePass = packet.diffusePass;
                     lastDiffuse.swap(diffuseWords);
@@ -2033,7 +2068,7 @@ class Pipeline final {
             } else {
                 if (up) upscaling::abandoned(*up);
                 volumePlan.lost();
-                if (output.diffuseField > 1)
+                if (output.missedProbeStart())
                     fieldUpdate = 0; // As below.
                 history.finer = history.steady = history.accumulated = false;
                 history.age = 0;
@@ -2052,7 +2087,7 @@ class Pipeline final {
             volumePlan.lost();
             active.output().field = {};
             lastDiffuse.clear();
-            if (active.output().diffuseField > 1)
+            if (active.output().missedProbeStart())
                 fieldUpdate = 0; // The probes got no light yet, although this frame was to give it all at once.
             if (stats)
                 *stats = {};

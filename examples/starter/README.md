@@ -124,6 +124,8 @@ Keep your own files outside `dist/windows`, `dist/web` and the generated ZIPs. P
 | `dist/web/` | A static web page. Upload the contents to a web host |
 | `dist/MyGame-web.zip` | The same files with `index.html` at the top |
 
+For a large build, run `./dev package --windows` and extract the ZIP into an empty folder. Compare its contents with `dist/windows/` under the game's name. Both targets build the archive in 1 MiB blocks and retain one directory record per file. Use a ZIP64 reader for members, offsets or directory counts beyond classic ZIP limits. Allow disk space for the staged folder and archive alongside the previous pair. A failed write leaves the previous pair in place.
+
 The Windows program carries the C++ runtime and opens without a console window. A computer with Windows 10 or 11 and a Direct3D 12 graphics card needs nothing installed. Packaging stops if the program would need a DLL that Windows does not include.
 
 The project keeps the starter code and asset credits in `RAYSYNAPSE.md`. Every package holds a `licenses/` folder. `NOTICES.txt` in it lists what is built into the game. Beside it are the licence texts of the RaySynapse renderer, GLM, stb_truetype, stb_vorbis and dr_mp3, of Emscripten and its WebGPU port in the web package, and any licence file from your `fonts/` folder. The texts come from the renderer and the local build, including SDK versions that keep Dawn and its bindings in separate directories. When one is not found, `./dev package` names it after the list of outputs, and `NOTICES.txt` gives its address instead. Add your own notices for models, fonts and code you bring.

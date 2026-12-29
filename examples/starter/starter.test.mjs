@@ -34,6 +34,16 @@ if (process.env.CI && (!gltf || !png)) throw Error('The model importer is not in
 const converter = { skip: (!gltf || !png) && 'Run pnpm install first' };
 const pin = { repository: 'https://github.com/example/renderer.git', revision: 'a'.repeat(40) };
 
+test('the light room stages one diffuse grid with occlusion for every material', (t) => {
+  const folder = join(temporary(t), 'light-room');
+  execFileSync(process.execPath, [join(import.meta.dirname, '../light-room/create.mjs'), folder]);
+  const build = readFileSync(join(folder, 'CMakeLists.txt'), 'utf8');
+  assert.equal(build.match(/\bengine_stage_diffuse_grid\b/g)?.length, 1);
+  assert.match(build, /engine_stage_ambient_occlusion\(game\)/);
+  const materials = build.match(/^engine_stage_material\(game .+$/gm);
+  assert(materials?.length && materials.every(line => line.includes(' OCCLUSION)')));
+});
+
 test('a project is complete, named and pinned to one renderer revision', (t) => {
   const { folder, title } = createProject(join(temporary(t), 'my-first_game'), { renderer: pin });
   assert.equal(title, 'My first game');

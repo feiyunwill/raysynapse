@@ -43,6 +43,8 @@ struct ReadOptions {
     std::shared_ptr<render::clusters::Source> pages{};
     // Where to put the simpler versions of the rig. They are read and checked without it too.
     ActorDetail* detail = nullptr;
+    // Same lifetime and fallback as assets::ReadOptions::deferTextureBytes.
+    std::size_t deferTextureBytes = 0;
 };
 
 // Keep the imported ranges unchanged. They use indices so the scene may move

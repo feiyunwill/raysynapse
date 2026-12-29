@@ -49,26 +49,38 @@ class Upload {
     void flush() {
         if (staging.empty())
             return;
-        context.wait(context.submit(*list.Get()));
+        submitAndWait();
         staging.clear();
         stagedBytes = 0;
-        check(allocator->Reset(), "Reset upload allocator");
-        check(list->Reset(allocator.Get(), nullptr), "Reset upload command list");
+    }
+
+    // A single scene buffer can exceed the batch limit. In that case stage() first
+    // flushes everything else. Refill that same buffer only after its copy has finished.
+    Resource geometry(size_t bytes, D3D12_RESOURCE_STATES state, std::wstring_view label, const auto& fill) {
+        if (!bytes || bytes > UINT32_MAX)
+            throw std::invalid_argument("Bad geometry size");
+        auto target = context.buffer(bytes, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, label);
+        const auto capacity = std::min<size_t>(bytes, detail::MapSet::limit);
+        auto& host = stage(capacity);
+        for (size_t offset = 0; offset < bytes;) {
+            if (offset)
+                submitAndWait();
+            const auto count = std::min(capacity, bytes - offset);
+            const Mapping mapped(host);
+            fill(mapped.data(), offset, count);
+            list->CopyBufferRegion(target.Get(), offset, &host, 0, count);
+            offset += count;
+        }
+        transition(*list.Get(), *target.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+                   state | D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+        return target;
     }
 
     Resource geometry(std::span<const std::byte> bytes, D3D12_RESOURCE_STATES state,
                       std::wstring_view label) {
-        if (bytes.empty() || bytes.size() > UINT32_MAX)
-            throw std::invalid_argument("Bad geometry size");
-        auto target =
-            context.buffer(bytes.size(), D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, label);
-        auto& host = stage(bytes.size());
-        const Mapping mapped(host);
-        std::memcpy(mapped.data(), bytes.data(), bytes.size());
-        list->CopyBufferRegion(target.Get(), 0, &host, 0, bytes.size());
-        transition(*list.Get(), *target.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
-                   state | D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
-        return target;
+        return geometry(bytes.size(), state, label, [&](std::byte* to, size_t offset, size_t count) {
+            std::memcpy(to, bytes.data() + offset, count);
+        });
     }
 
     Resource image(const Texture& inputSource, size_t index, std::span<const Volume> volumes,
@@ -99,7 +111,7 @@ class Upload {
                               static_cast<UINT16>(source.levels));
         auto pixels = external.empty() ? std::as_bytes(std::span(source.bytes)) : external;
         if (slotOut) {
-            slotOut->sourceBytes = inputSource.bytes.size();
+            slotOut->sourceBytes = inputSource.byteCount();
             slotOut->gpuBytes = pixels.size();
             slotOut->sourceFormat = inputSource.format;
             slotOut->gpuFormat = source.format;
@@ -175,6 +187,12 @@ class Upload {
     }
 
   private:
+    void submitAndWait() {
+        context.wait(context.submit(*list.Get()));
+        check(allocator->Reset(), "Reset upload allocator");
+        check(list->Reset(allocator.Get(), nullptr), "Reset upload command list");
+    }
+
     Resource placed(const D3D12_RESOURCE_DESC& desc) {
         const auto need = context.gpu->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
         place = ImageMemory::take(spare->places, need, need + need / 4);
@@ -377,11 +395,17 @@ void Geometry::upload(Context& context, Descriptors& heap, const render::Scene& 
     vertexCapacity = vertexBytes.size();
     indexCapacity = indexBytes.size();
     if (layout.bakedLight) {
-        const auto stream = render::detail::bakedRange(scene, 0, scene.vertices.size());
-        const auto bytes = std::as_bytes(std::span(stream));
-        baked = uploader.geometry(bytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, L"Baked light");
-        bakedView = {baked->GetGPUVirtualAddress(), static_cast<UINT>(bytes.size()), sizeof(render::BakedLight)};
-        bakedCapacity = bytes.size();
+        // Write the neutral tail straight into staging too, without a second CPU stream.
+        constexpr auto step = sizeof(render::BakedLight);
+        static_assert(detail::MapSet::limit % step == 0);
+        const auto bytes = scene.vertices.size() * step;
+        baked = uploader.geometry(bytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, L"Baked light",
+                                  [&](std::byte* to, size_t offset, size_t count) {
+                                      render::detail::bakedRange(scene, offset / step,
+                                          {reinterpret_cast<render::BakedLight*>(to), count / step});
+                                  });
+        bakedView = {baked->GetGPUVirtualAddress(), static_cast<UINT>(bytes), step};
+        bakedCapacity = bytes;
     }
     draws = scene.draws;
     {

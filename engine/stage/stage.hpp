@@ -1078,6 +1078,10 @@ class Stage {
             part.images.clear(); // One colour of the image everywhere.
     }
     Model admit(render::Scene&& source, std::unique_ptr<animation::Rig> rig, std::string name) {
+        // Stage compares, shares and sometimes edits image bytes. Do this before
+        // changing any handles so a failed read leaves the existing scene intact.
+        for (auto& texture : source.textures)
+            if (texture.source) texture.materialize();
         const bool animated = rig != nullptr;
         Asset next;
         next.name = std::make_unique<std::string>(std::move(name));

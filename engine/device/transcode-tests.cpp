@@ -58,6 +58,25 @@ Texture makeSolidUastc(Format fmt) {
 } // namespace
 
 int main() {
+    struct Solid final : TextureSource {
+        std::size_t size() const noexcept override { return 16; }
+        void read(std::span<std::uint8_t> dst) const override { std::ranges::fill(dst, 37); }
+    };
+    Texture disk{"deferred", 2, 2, 1, Format::rgba8, {}};
+    disk.source = std::make_shared<Solid>();
+    for (int pass = 0; pass < 2; ++pass) {
+        const auto ready = resolveTexture(disk, {}, "upload");
+        check(ready.owned && !ready.transcoded && !ready.texture().source &&
+              ready.texture().bytes == std::vector<std::uint8_t>(16, 37) && disk.bytes.empty(),
+              "Deferred native image is read for each pipeline");
+    }
+    disk.width = 3;
+    rejectsContaining([&] { (void)resolveTexture(disk, {}, "upload"); }, "upload", "deferred",
+                      "Reject a changed byte count before upload");
+    disk.width = 2;
+    disk.bytes.resize(16);
+    rejectsContaining([&] { (void)resolveTexture(disk, {}, "upload"); }, "upload", "deferred",
+                      "Reject two owners of the same pixels");
     // Representative non-solid multi-mode UASTC 4x4 blocks (modes 12, 19, 27, 28, 31) for m4 throughput check.
     constexpr std::array<std::array<std::uint8_t, 16>, 16> variedBlocks{{
         {60, 137, 91, 170, 0, 2, 138, 88, 200, 229, 93, 110, 229, 246, 110, 127},

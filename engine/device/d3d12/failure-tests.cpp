@@ -1,5 +1,10 @@
 // Marks, reports and messages of a graphics card that fails. Draws nothing, and needs no graphics card:
 // it uses the software adapter of Windows.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "geometry.hpp"
+#include "skinning.hpp"
 #include "timing.hpp"
 
 #include <algorithm>
@@ -177,6 +182,234 @@ void memory() {
     require(report.uses.size() == 1 && report.peak > report.bytes, "what is gone leaves the list");
 }
 
+// Read the first and last indices and both sides of the break between two copies.
+void sceneUpload() {
+    constexpr size_t limit = gpu::detail::MapSet::limit;
+    for (const bool large : {false, true}) {
+        Context context({.software = true, .follow = true});
+        Descriptors heap;
+        Geometry geometry;
+        render::Scene scene;
+        scene.materials.emplace_back();
+        scene.textures.push_back({"White", 1, 1, 1, render::Format::rgba8, {255, 255, 255, 255}});
+        const std::array<render::MaterialMaps, 1> maps{};
+        if (!large) {
+            try {
+                geometry.upload(context, heap, scene, maps);
+                require(false, "empty geometry must be refused");
+            } catch (const std::invalid_argument&) {
+            }
+        }
+        scene.vertices.resize(3);
+        const size_t split = large ? limit / sizeof(uint32_t) : 3;
+        scene.indices.resize(split + (large ? 3 * 262144 : 3));
+        scene.indices[0] = 1;
+        scene.indices[split - 1] = 2;
+        scene.indices.back() = 2;
+        scene.baked.push_back({.bounce = 27, .sky = .25f});
+        geometry.upload(context, heap, scene, maps, {.bakedLight = large});
+        const auto report = context.memory();
+        require(std::ranges::none_of(report.uses, [](const auto& use) { return use.kind == render::MemoryKind::transfer; }),
+                "all startup staging is released");
+        require(report.peak <= report.bytes + limit + context.reach(D3D12_HEAP_TYPE_UPLOAD),
+                "even one oversized scene buffer stays within the upload budget");
+        require(bool(geometry.baked) == large, "baked light is optional");
+        const auto allocator = context.allocator();
+        const auto list = context.commandList(*allocator.Get());
+        const auto result = context.buffer(64, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_HEAP_TYPE_READBACK, L"Samples");
+        list->CopyBufferRegion(result.Get(), 0, geometry.indices.Get(), 0, 4);
+        list->CopyBufferRegion(result.Get(), 4, geometry.indices.Get(), 4 * (split - 1), 8);
+        list->CopyBufferRegion(result.Get(), 12, geometry.indices.Get(), 4 * (scene.indices.size() - 1), 4);
+        if (large)
+            list->CopyBufferRegion(result.Get(), 16, geometry.baked.Get(), 0, 3 * sizeof(render::BakedLight));
+        context.wait(context.submit(*list.Get()));
+        const Mapping mapped(*result.Get(), {0, 64});
+        constexpr std::array<uint32_t, 4> expected{1, 2, 0, 2};
+        require(!std::memcmp(mapped.data(), expected.data(), sizeof(expected)), "all index copies reach their offsets");
+        if (large) {
+            const std::array<render::BakedLight, 3> light{scene.baked.front(), {}, {}};
+            require(!std::memcmp(mapped.data() + 16, light.data(), sizeof(light)), "the baked light tail is neutral");
+        }
+        context.diagnostics();
+    }
+}
+
+// Recreating a device's resources reads the original source again. A failed
+// read leaves the same scene available for the retry.
+void deferredImage() {
+    struct Image final : render::TextureSource {
+        std::array<uint8_t, 4> pixel{12, 86, 145, 255};
+        mutable unsigned reads = 0;
+        bool missing = false;
+        size_t size() const noexcept override { return pixel.size(); }
+        void read(std::span<uint8_t> out) const override {
+            ++reads;
+            if (missing)
+                throw std::runtime_error("Missing pixel");
+            require(out.size() == pixel.size(), "one complete image requested");
+            std::ranges::copy(pixel, out.begin());
+        }
+    };
+    Context context({.software = true});
+    const auto source = std::make_shared<Image>();
+    render::Scene scene;
+    scene.vertices.resize(3);
+    scene.indices = {0, 1, 2};
+    scene.materials.emplace_back();
+    scene.textures.push_back({"Swatch", 1, 1, 1, render::Format::rgba8, {}, {}, source});
+    const std::array<render::MaterialMaps, 1> maps{};
+    for (unsigned attempt = 1; attempt <= 3; ++attempt) {
+        Descriptors heap;
+        Geometry geometry;
+        source->missing = attempt == 2;
+        try {
+            geometry.upload(context, heap, scene, maps);
+            require(!source->missing, "the uploading device must report a failed read");
+        } catch (const std::runtime_error& error) {
+            if (!source->missing || std::string_view(error.what()) != "Missing pixel")
+                throw;
+        }
+        require(source->reads == attempt && scene.textures[0].source == source && scene.textures[0].bytes.empty(),
+                "each upload reads once and keeps the source in the scene");
+        if (source->missing)
+            continue;
+        const auto stats = geometry.textureStats();
+        require(stats.sourceBytes == 4 && stats.gpuBytes == 4 && !stats.transcodedCount,
+                "the full image counts even without owned bytes");
+        const auto allocator = context.allocator();
+        const auto list = context.commandList(*allocator.Get());
+        const auto result = context.buffer(256, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_HEAP_TYPE_READBACK, L"Pixel");
+        D3D12_TEXTURE_COPY_LOCATION from{}, to{};
+        from.pResource = geometry.textures.front().Get();
+        from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        to.pResource = result.Get();
+        to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        const auto desc = from.pResource->GetDesc();
+        context.gpu->GetCopyableFootprints(&desc, 0, 1, 0, &to.PlacedFootprint, nullptr, nullptr, nullptr);
+        transition(*list.Get(), *from.pResource, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        context.wait(context.submit(*list.Get()));
+        const Mapping mapped(*result.Get(), {0, 4});
+        require(!std::memcmp(mapped.data(), source->pixel.data(), 4), "the same texel reaches the device again");
+        context.diagnostics();
+    }
+}
+
+void skinRetry() {
+    render::Scene scene;
+    scene.draws.resize(1);
+    scene.deform = {0, 0, 0};
+    scene.vertices.resize(3, {glm::vec3(0), glm::vec3(0), glm::vec2(0), glm::vec4(0), glm::vec4(0)});
+    std::vector<render::SkinWeights> weights(3);
+    for (auto& weight : weights)
+        weight.weights[0] = 1;
+    const render::SkinActor actor{scene.vertices, weights, 1, 0};
+    render::Skinning setup(scene, std::span(&actor, 1), render::Skinning::Rest::scene);
+    SkinUpdates uploads;
+    const auto plan = [&] {
+        uploads.begin(); // No commit between calls simulates an abandoned command list.
+        return uploads.plan(setup);
+    };
+    require(plan() && plan(), "retry the first upload when no data reached the device");
+    uploads.committed();
+    require(setup.restart(0), "reset motion before drawing the uploaded character");
+    require(!plan() && uploads.pieces.empty() && !plan() && uploads.pieces.empty(),
+            "retrying a pose keeps the completed upload");
+
+    auto shape = scene.vertices;
+    const std::array<render::SkinRun, 2> changes{{{0, 1}, {2, 1}}};
+    for (const auto& change : changes) {
+        shape[change.first].position.x = 1;
+        require(setup.reshape(0, shape, std::span(&change, 1)), "reshape one vertex");
+        require(!plan(), "a partial reshape does not upload the whole tail");
+    }
+    uploads.begin();
+    uploads.committed(); // An intervening view without a pose must not adopt the abandoned changes.
+    require(!plan() && std::ranges::equal(uploads.pieces, changes), "retry every unsubmitted change");
+    const render::SkinRun overlap{0, 2};
+    for (int i = 0; i < 8; ++i) {
+        shape[0].position.x += 1;
+        require(setup.reshape(0, shape, std::span(&overlap, 1)), "edit the same range before a retry");
+        require(!plan() && uploads.pieces.size() == 1 && uploads.pieces.front() == render::SkinRun{0, 3},
+                "upload each final vertex once even with overlapping retries");
+    }
+    uploads.committed();
+    require(!plan() && uploads.pieces.empty(), "do not replay submitted changes");
+    uploads.submitted.reset();
+    require(plan() && uploads.pieces.size() == 1 && uploads.pieces.front().count == 3,
+            "replacement storage needs all vertices after an abandoned copy");
+}
+
+void fixedSkin() {
+    Context context({.software = true, .follow = true});
+    const auto before = context.latest();
+    constexpr size_t limit = 32u << 20;
+    constexpr size_t stride = sizeof(render::Vertex) + sizeof(render::SkinInfluence);
+    const size_t split = (limit - context.reach(D3D12_HEAP_TYPE_UPLOAD)) / stride;
+    constexpr size_t count = limit / stride + 7;
+    render::Scene scene;
+    scene.draws.resize(1);
+    scene.deform = {0, 0, 0};
+    scene.vertices.resize(count, {glm::vec3(0), glm::vec3(0), glm::vec2(0), glm::vec4(0), glm::vec4(0)});
+    std::vector<render::SkinWeights> weights(count);
+    for (size_t i = 0; i < count; ++i) {
+        scene.vertices[i].position.x = float(i);
+        weights[i].weights[0] = 1;
+        weights[i].joints[0] = uint32_t(i % 5);
+    }
+    {
+        render::Scene triangle;
+        triangle.draws.resize(1);
+        triangle.deform = {0, 0, 0};
+        triangle.vertices.assign(scene.vertices.begin(), scene.vertices.begin() + 3);
+        const render::SkinActor part{triangle.vertices, std::span(weights).first(3), 5, 0};
+        const render::Skinning setup(triangle, std::span(&part, 1));
+        require(!SkinStorage::initial(context, setup).source, "a small fixed setup still uploads with its first pose");
+    }
+    {
+        render::Skinning growing(scene);
+        growing.follow();
+        require(!SkinStorage::initial(context, growing).source, "a growing setup stays on the frame path");
+    }
+    const render::SkinActor actor{scene.vertices, weights, 5, 0};
+    const render::Skinning fixed(scene, std::span(&actor, 1), render::Skinning::Rest::scene);
+    ++scene.deform.revision;
+    try {
+        (void)SkinStorage::initial(context, fixed);
+        require(false, "stale borrowed vertices must fail");
+    } catch (const std::invalid_argument&) {
+    }
+    --scene.deform.revision;
+    require(context.latest() == before && !context.memory().bytes, "no refused or editable upload reached the queue");
+    const auto data = SkinStorage::initial(context, fixed);
+    require(context.latest() == before + 2 && context.finished(context.latest()), "both skin uploads completed");
+    require(data.source->GetDesc().Width == fixed.rest().size_bytes() &&
+                data.influences->GetDesc().Width == fixed.influences().size_bytes() &&
+                data.scratch->GetDesc().Width == fixed.rest().size_bytes(), "fixed skin storage fits the actual count");
+    const auto report = context.memory();
+    require(report.peak <= report.bytes + limit && report.uses.size() == 3, "bounded skin staging is gone");
+    const std::array<size_t, 4> probes{0, split - 1, split, count - 1};
+    const auto allocator = context.allocator();
+    const auto list = context.commandList(*allocator.Get());
+    const auto result = context.buffer(stride * probes.size(), D3D12_RESOURCE_STATE_COPY_DEST,
+                                       D3D12_HEAP_TYPE_READBACK, L"Skin samples");
+    for (size_t i = 0; i < probes.size(); ++i) {
+        list->CopyBufferRegion(result.Get(), i * stride, data.source.Get(),
+                               probes[i] * sizeof(render::Vertex), sizeof(render::Vertex));
+        list->CopyBufferRegion(result.Get(), i * stride + sizeof(render::Vertex), data.influences.Get(),
+                               probes[i] * sizeof(render::SkinInfluence), sizeof(render::SkinInfluence));
+    }
+    context.wait(context.submit(*list.Get()));
+    const Mapping mapped(*result.Get(), {0, stride * probes.size()});
+    for (size_t i = 0; i < probes.size(); ++i) {
+        const auto* at = mapped.data() + i * stride;
+        require(!std::memcmp(at, &fixed.rest()[probes[i]], sizeof(render::Vertex)) &&
+                    !std::memcmp(at + sizeof(render::Vertex), &fixed.influences()[probes[i]], sizeof(render::SkinInfluence)),
+                "both streams survived staging reuse at the boundary");
+    }
+    context.diagnostics();
+}
+
 void messages() {
     render::Log log;
     log.show(render::LogLevel::detail);
@@ -214,6 +447,10 @@ int main() {
     try {
         lose();
         memory();
+        sceneUpload();
+        deferredImage();
+        skinRetry();
+        fixedSkin();
         messages();
         ahead();
     } catch (const std::exception& problem) {

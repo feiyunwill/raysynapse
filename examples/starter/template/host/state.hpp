@@ -315,7 +315,7 @@ inline std::string serializeStateJson(Game& game, unsigned frame, double elapsed
     out += ",\"focusBlur\":";
     appendJsonString(out, blurs[unsigned(game.renderer().focusBlur())]);
     // Which technique drew bounce light in the last view.
-    constexpr const char* bounces[]{"off", "surface", "rayTraced", "probes"};
+    constexpr const char* bounces[]{"off", "surface", "rayTraced", "probes", "hardwareProbes"};
     out += ",\"bounceLight\":";
     appendJsonString(out, bounces[std::size_t(game.renderer().diffuseLight())]);
     using Geometry = engine::gpu::GeometryTechnique;

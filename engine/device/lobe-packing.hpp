@@ -17,7 +17,7 @@ inline bool packable(const render::Texture *colour,
          (!colour || !scalar ||
           (colour->width == scalar->width && colour->height == scalar->height &&
            colour->levels == scalar->levels &&
-           colour->bytes.size() == scalar->bytes.size()));
+           colour->byteCount() == scalar->byteCount()));
 }
 
 inline render::Texture packLobePair(const render::Texture *colour,
@@ -26,6 +26,15 @@ inline render::Texture packLobePair(const render::Texture *colour,
     throw std::invalid_argument(
         "Quality::lobes needs independent textures for this map pair");
   auto result = colour ? *colour : *scalar;
+  result.materialize();
+  render::Texture second{};
+  if (!colour || scalar == colour) {
+    scalar = &result;
+  } else if (scalar && scalar->source) {
+    second = *scalar;
+    second.materialize();
+    scalar = &second;
+  }
   if (result.bytes.empty() || result.bytes.size() % 4)
     throw std::invalid_argument("Quality::lobes needs complete RGBA texels");
   for (size_t i = 0; i < result.bytes.size(); i += 4) {
@@ -52,10 +61,19 @@ inline render::Texture packCoatPair(const render::Texture &strength,
     throw std::invalid_argument(
         "Quality::lobes cannot put these two clear coat maps in one texture");
   auto result = strength;
+  result.materialize();
+  if (&strength == &roughness)
+    return result;
+  render::Texture second{};
+  if (roughness.source) {
+    second = roughness;
+    second.materialize();
+  }
+  const auto &green = roughness.source ? second.bytes : roughness.bytes;
   if (result.bytes.empty() || result.bytes.size() % 4)
     throw std::invalid_argument("Quality::lobes needs complete RGBA texels");
   for (size_t i = 0; i < result.bytes.size(); i += 4)
-    result.bytes[i + 1] = roughness.bytes[i + 1];
+    result.bytes[i + 1] = green[i + 1];
   return result;
 }
 } // namespace engine::gpu::detail

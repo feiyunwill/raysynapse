@@ -68,7 +68,10 @@ class Player {
 
   void open() {
     pipeline.reset();
-    pipeline = std::make_unique<gpu::Pipeline>(world->scene(), config, world->quality(level));
+    auto quality = world->quality(level);
+    if (level == Tier::high && quality.sunCascades)
+      quality.sunPoolMiB = render::shadows::SUN_POOL_MIB;
+    pipeline = std::make_unique<gpu::Pipeline>(world->scene(), config, quality);
     if (!world->select(*pipeline, level))
       throw std::runtime_error("The world refuses the quality it asked for");
     shown = -1;
