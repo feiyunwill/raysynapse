@@ -532,6 +532,10 @@ ${allRecipes.map((r) => `#include "r_${r.id.replace(/[^a-z0-9]/gi, '_')}.hpp"`).
 #include <cstring>
 #include <fstream>
 #include <string>
+#ifndef __EMSCRIPTEN__
+#include <chrono>
+#include <thread>
+#endif
 
 using namespace engine;
 using glm::vec2, glm::vec3, glm::vec4;
@@ -603,6 +607,8 @@ class RecipeHarness final : public host::Game {
     bool pickedHit = false;
     bool sharedDaylight = false;
     bool upscaleEnabledSeen = false, upscaleOffSeen = false, upscaleRecoverySeen = false;
+    unsigned upscaleRedraws = 0;
+    std::string firstUpscaleWait;
     bool savedPng = false;
     bool didOneShot = false;
     bool loadStarted = false;
@@ -682,6 +688,8 @@ class RecipeHarness final : public host::Game {
             out.flag("upscaleEnabledSeen", upscaleEnabledSeen);
             out.flag("upscaleOffSeen", upscaleOffSeen);
             out.flag("upscaleRecoverySeen", upscaleRecoverySeen);
+            out.integer("upscaleRedraws", upscaleRedraws);
+            out.text("firstUpscaleWait", firstUpscaleWait);
         }
         if (mode == "pickup") pickups.writeState(out);
         if (mode == "loading-state") {
@@ -1005,7 +1013,30 @@ class RecipeHarness final : public host::Game {
         if (mode == "day-and-night" && effects.diffuseLight == gpu::DiffuseLight::shared)
             sharedDaylight = pipeline->diffuseLight() == gpu::DiffuseTechnique::surface;
         if (mode == "upscaling") {
-            const auto state = pipeline->upscaleState();
+            auto state = pipeline->upscaleState();
+#ifndef __EMSCRIPTEN__
+            // The Windows smoke loop can run all three menu changes before
+            // the first camera programs finish. Keep the simulation on this
+            // tick and service only pending draws at its normal frame rate.
+            // Browsers need to return to the event loop between draws.
+            using Clock = std::chrono::steady_clock;
+            const auto deadline = Clock::now() + std::chrono::seconds(10);
+            const auto frameStep = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(lastDt));
+            for (unsigned attempt = 1; state.preparing || state.heldLastPicture; ++attempt) {
+                if (attempt >= 600 || Clock::now() >= deadline)
+                    throw std::runtime_error("Upscaling did not complete tick " + std::to_string(tick)
+                        + " requested " + std::to_string(unsigned(state.requested.mode))
+                        + " active " + std::to_string(unsigned(state.active))
+                        + " reason " + std::to_string(unsigned(state.reason))
+                        + " preparing " + std::to_string(state.preparing)
+                        + " held " + std::to_string(state.heldLastPicture) + " " + state.detail);
+                if (!upscaleRedraws) firstUpscaleWait = state.detail;
+                ++upscaleRedraws;
+                std::this_thread::sleep_until(Clock::now() + frameStep);
+                observed.draw(*pipeline, view, light, effects, world->stage.policy(), cascades);
+                state = pipeline->upscaleState();
+            }
+#endif
             const bool completed = !state.preparing && !state.heldLastPicture && state.width && state.height;
             if (completed && state.requested.mode == gpu::UpscaleMode::quality && state.active != gpu::UpscaleActive::off) {
                 if (tick < 20) upscaleEnabledSeen = true;
@@ -1100,10 +1131,12 @@ export function assertRecipeFrame(state, r, native) {
     assert.equal(state.game.score, 7);
     assert.equal(state.game.savedPng, native);
   } else if (r.id === 'upscaling') {
-    assert.equal(state.game.upscaleEnabledSeen, true, 'Quality must complete a picture with its active technique or fallback');
+    const detail = JSON.stringify({ game: state.game, upscale: state.rendering.upscale });
+    assert.equal(state.game.upscaleEnabledSeen, true, 'Quality must complete a picture with its active technique or fallback ' + detail);
     assert.equal(state.game.upscaleOffSeen, true, 'Off must complete a picture with the saved settings');
     assert.equal(state.game.upscaleRecoverySeen, true, 'A corrected request must draw after the bad enum');
     assert.equal(state.rendering.upscale.mode, 'Quality');
+    assert.equal(state.rendering.upscale.heldLastPicture, false, 'The last picture must have completed ' + detail);
     assert(state.rendering.upscale.width > 0 && state.rendering.upscale.height > 0, 'Actual scene dimensions must be reported');
     assert(state.rendering.upscale.active.length > 0 && typeof state.rendering.upscale.reason === 'string', 'Actual technique and reason must be reported');
   } else if (r.id === 'pickup') {
@@ -1142,9 +1175,11 @@ test('day-and-night reports shared and automatic light and exposes reduced cover
 test('upscaling recipe accepts a reported fallback and detects a missing off or recovery draw', () => {
   const state = { camera: {}, stats: { draws: 1 }, hud: { hostOverlay: true, problemChannel: true, lines: ['a', 'b'] },
     game: { upscaleEnabledSeen: true, upscaleOffSeen: true, upscaleRecoverySeen: true },
-    rendering: { upscale: { mode: 'Quality', active: 'Temporal reconstruction', reason: 'Not built', width: 858, height: 483 } } };
+    rendering: { upscale: { mode: 'Quality', active: 'Temporal reconstruction', reason: 'Not built', width: 858, height: 483, heldLastPicture: false } } };
   const check = changes => assertRecipeFrame({ ...state, game: { ...state.game, ...changes } }, { id: 'upscaling' }, true);
   check({});
+  check({ upscaleRedraws: 23, firstUpscaleWait: 'Compiling' });
+  assert.throws(() => assertRecipeFrame({ ...state, rendering: { upscale: { ...state.rendering.upscale, heldLastPicture: true } } }, { id: 'upscaling' }, true), /last picture/);
   assert.throws(() => check({ upscaleEnabledSeen: false }), /Quality must complete/);
   assert.throws(() => check({ upscaleOffSeen: false }), /Off must complete/);
   assert.throws(() => check({ upscaleRecoverySeen: false }), /corrected request/);
@@ -1243,6 +1278,7 @@ export function playWindowsRecipes(project, allRecipes = loadRecipes()) {
   for (const r of allRecipes) {
     const state = runMode(r.id, true, r.id === 'loading-state' ? 240 : r.id === 'upscaling' ? 60 : 10);
     assertRecipeFrame(state, r, true);
+    if (r.id === 'upscaling') console.log('Windows upscaling', JSON.stringify({ game: state.game, upscale: state.rendering.upscale }));
     tested.add(r.id);
     if (tested.size === Math.ceil(allRecipes.length / 2)) console.log(playerReady);
   }

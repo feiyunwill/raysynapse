@@ -123,6 +123,14 @@ The [browser probe](../examples/skin-probe/README.md) used Chromium WebGPU on a 
 
 **Handle growth remains open.** Across 27 shutdowns the process handle count rose from 250 to 302. A separate minimal Windows program reproduced two additional handles per iteration by creating and releasing a D3D12 device and one direct queue on the same adapter. Device creation alone held steady. With and without validation, the extra handles referred to the same named section and mutex. The application cannot safely close handles owned by other components. Repeat this control on other systems before assigning the cause or claiming leak-free recovery.
 
+### Windows recipe replay
+
+29 December 2026 · RTX 4090 · player sources at `5a4733f8`
+
+The Windows [recipe suite](../examples/starter/recipes.test.mjs) passed all 66 recipes, the pickup replay and the negative controls. Building the fixture and exercising it ran under separate deadlines. Three more launches of `show-the-sounds` agreed on the alarm reason. An independent offline test forced the output transition ten times, reproducing the inconsistency on every run before the [frame observation fix](sound-tools.md) and passing all ten afterward.
+
+The unpaced native harness could also change the reconstruction mode again before the camera programs finished compiling. Two isolated runs reported this wait and required three redraws each. The complete run required two. The harness now services pending draws on the same simulation tick, bounded by 600 attempts and ten seconds. Quality, Off and the corrected request must each complete. The last picture used built-in FSR 3.1 at 853 × 480 into 1280 × 720.
+
 ### One hour of streaming
 
 29 December 2026 · RTX 4090, D3D12 Release with the debug layer · [Run the recovery workload](../engine/device/d3d12/README.md#request-a-controlled-loss)
