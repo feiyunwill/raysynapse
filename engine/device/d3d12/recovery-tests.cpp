@@ -16,6 +16,7 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <climits>
 #include <cstdint>
 #include <filesystem>
 #include <format>
@@ -48,6 +49,11 @@ void require(bool ok, std::string_view message) {
         throw std::runtime_error(std::string(message));
 }
 
+void expect(std::string_view field, const auto &actual, const auto &expected) {
+    if (actual != expected)
+        throw std::runtime_error(std::format("{}: got {}, expected {}", field, actual, expected));
+}
+
 unsigned number(std::string_view arg, unsigned minimum) {
     unsigned result = 0;
     const auto end = arg.data() + arg.size();
@@ -67,9 +73,7 @@ std::string quote(std::string_view value) {
     return out;
 }
 
-std::string sha256(const fs::path &file) {
-    std::ifstream in(file, std::ios::binary);
-    require(in.good(), "Cannot read " + file.string());
+std::string digest(const auto &feed) {
     struct Hash {
         BCRYPT_ALG_HANDLE algorithm{};
         BCRYPT_HASH_HANDLE handle{};
@@ -83,17 +87,29 @@ std::string sha256(const fs::path &file) {
     require(BCryptOpenAlgorithmProvider(&h.algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0 &&
                 BCryptCreateHash(h.algorithm, &h.handle, nullptr, 0, nullptr, 0, 0) >= 0,
             "Start SHA-256");
-    std::array<unsigned char, 65536> bytes;
-    do {
-        in.read(reinterpret_cast<char *>(bytes.data()), bytes.size());
-        if (in.gcount())
-            require(BCryptHashData(h.handle, bytes.data(), ULONG(in.gcount()), 0) >= 0, "Update SHA-256");
-    } while (in);
-    require(in.eof() && BCryptFinishHash(h.handle, bytes.data(), 32, 0) >= 0, "Finish SHA-256");
+    feed([&](std::span<std::uint8_t> bytes) {
+        require(bytes.size() <= ULONG_MAX && BCryptHashData(h.handle, bytes.data(), ULONG(bytes.size()), 0) >= 0, "Update SHA-256");
+    });
+    std::array<unsigned char, 32> bytes;
+    require(BCryptFinishHash(h.handle, bytes.data(), ULONG(bytes.size()), 0) >= 0, "Finish SHA-256");
     std::string out;
     for (unsigned i = 0; i < 32; ++i)
         out += std::format("{:02x}", bytes[i]);
     return out;
+}
+
+std::string sha256(const fs::path &file) {
+    std::ifstream in(file, std::ios::binary);
+    require(in.good(), "Cannot read " + file.string());
+    return digest([&](const auto &add) {
+        std::array<unsigned char, 65536> bytes;
+        do {
+            in.read(reinterpret_cast<char *>(bytes.data()), bytes.size());
+            if (in.gcount())
+                add(std::span(bytes).first(std::size_t(in.gcount())));
+        } while (in);
+        require(in.eof() && !in.bad(), "Incomplete read of " + file.string());
+    });
 }
 
 Pixels decode(const fs::path &file) {
@@ -202,7 +218,10 @@ struct Run {
 
     void closed() {
         require(!gpu::d3d12::Context::any(), "Device context still alive");
-        record << "{\"warnings\":" << warnings.load() << ",\"unexpectedErrors\":" << errors.load()
+        DWORD handles = 0;
+        require(GetProcessHandleCount(GetCurrentProcess(), &handles) && handles, "Process handle count unavailable");
+        record << "{\"closedFrame\":" << frame << ",\"handles\":" << handles
+               << ",\"warnings\":" << warnings.load() << ",\"unexpectedErrors\":" << errors.load()
                << ",\"removalMessages\":" << removalMessages.load() << ",\"log\":" << messages.json() << "}" << std::endl;
         require(errors == 0, "Unexpected renderer validation error");
         removing = false;
@@ -219,7 +238,8 @@ struct Run {
             bytes += image.byteCount();
         require(bytes && images.count == scene.textures.size() && images.sourceBytes == bytes && images.gpuBytes == bytes,
                 "Unexpected scene texture charge");
-        record << "{\"setupMs\":" << ms << ",\"textureBytes\":" << bytes << ",\"directSkinning\":" << int(p.directSkinning()) << "}"
+        record << "{\"setupMs\":" << ms << ",\"textureBytes\":" << bytes << ",\"directSkinning\":" << int(p.directSkinning())
+               << ",\"setupAdapter\":" << quote(p.adapter()) << "}"
                << std::endl;
     }
 
@@ -272,8 +292,9 @@ struct Run {
         const auto file = out / (std::string(name) + ".png");
         p.capture(file);
         auto pixels = decode(file);
+        const auto rgba = digest([&](const auto &add) { add(pixels); });
         record << "{\"frame\":" << frame << ",\"capture\":" << quote(file.filename().string()) << ",\"sha256\":\"" << sha256(file)
-               << "\"}" << std::endl;
+               << "\",\"rgbaSha256\":\"" << rgba << "\"}" << std::endl;
         return pixels;
     }
 
@@ -359,9 +380,14 @@ struct Posed {
         scene.vertices.resize(4 + posedVertexCount, fill);
         std::vector<render::SkinWeights> weights(repeated ? half : posedVertexCount);
         for (unsigned i = 0; i < weights.size(); ++i) {
-            if (stride == 48)
-                weights[i].weights = {.5f, .125f, 0, .125f, 0, .125f, 0, .125f};
-            else {
+            if (repeated) {
+                // Nonzero joint ids on both actors, including the high half of the last packed pair.
+                weights[i].joints = {0, 1, 0, 1, 0, 0, 0, 1};
+                if (stride == 48)
+                    weights[i].weights = {.5f, .125f, 0, .125f, 0, .125f, 0, .125f};
+                else
+                    weights[i].weights = {.5f, .25f, .125f, .125f};
+            } else {
                 weights[i].weights[0] = 1.f;
                 weights[i].joints[0] = i >= split;
             }
@@ -385,8 +411,8 @@ struct Posed {
         scene.updateWorld();
         const auto tail = std::span(scene.vertices).subspan(4);
         const std::array<render::SkinActor, 2> actors{{
-            {tail.first(weights.size()), weights, repeated ? 1u : 2u, 4},
-            {tail.last(half), weights, 1, 4 + half},
+            {tail.first(weights.size()), weights, 2, 4},
+            {tail.last(half), weights, 2, 4 + half},
         }};
         const auto cast = std::span(actors).first(repeated ? 2 : 1);
         using Skin = render::Skinning;
@@ -404,10 +430,12 @@ struct Posed {
     void pose(bool moved) {
         const float x = moved ? 1.25f : .65f;
         const std::array joints{glm::translate(glm::mat4(1), {-x, 1.15f, 0}), glm::translate(glm::mat4(1), {x, 1.15f, 0})};
-        if (repeated)
-            require(skin->setPalette(0, std::span(joints).first(1)) && skin->setPalette(1, std::span(joints).last(1)),
-                    "Invalid repeated test palette");
-        else
+        if (repeated) {
+            for (unsigned i = 0; i < 2; ++i) {
+                const std::array pair{joints[i], glm::translate(joints[i], {0, i ? .25f : -.25f, 0})};
+                require(skin->setPalette(i, pair), "Invalid repeated test palette");
+            }
+        } else
             require(skin->setPalette(0, joints), "Invalid test palette");
     }
     void edit(gpu::Pipeline &p, bool dark) {
@@ -430,13 +458,22 @@ void removeLocal(Run &run, gpu::Pipeline &p) {
     if (loss->located)
         require(!loss->finished.empty() && loss->running.empty() && loss->waiting.empty(),
                 "Missing or unfinished pass at a completed capture");
-    try {
-        (void)p.edit({});
-        throw std::runtime_error("Edit accepted after application removal");
-    } catch (const gpu::DeviceLost &error) {
-        require(error.report().adapter == loss->adapter && error.report().reason == loss->reason, "Inconsistent device loss report");
-        run.record << "{\"editRefused\":" << error.report().json() << "}" << std::endl;
-    }
+    // Both paths must reject work on this device, with the original completed pass list.
+    const auto refuses = [&](std::string_view event, const auto &operation) {
+        try {
+            operation();
+        } catch (const gpu::DeviceLost &error) {
+            run.record << "{" << quote(event) << ":" << error.report().json() << "}" << std::endl;
+            expect(event, error.report().json(), loss->json());
+            return;
+        }
+        throw std::runtime_error(std::string(event) + " missing after application removal");
+    };
+    refuses("editRefused", [&] { (void)p.edit({}); });
+    refuses("drawRefused", [&] { (void)run.draw(p); });
+    const auto after = p.lost();
+    require(after.has_value(), "Lost device report missing after rejected operations");
+    expect("Report after rejected operations", after->json(), loss->json());
 }
 
 using Frames = std::array<Pixels, 3>;
@@ -526,8 +563,8 @@ void recovery(Run &run, unsigned cycles, bool lose, unsigned stride) {
         for (unsigned i = 0; i <= (direct ? cycles : 0); ++i) {
             const std::string label = !direct ? "control" : !i ? "borrowed" : i == 1 ? "recovered" : "latest";
             run.progress(label, i);
-            if (i == 1) {
-                // Refuse the first reconstruction. The original source and all
+            if (i) {
+                // Refuse each reconstruction once. The original source and all
                 // application edits must still work when the read succeeds.
                 model.source->fail = true;
                 try {
@@ -538,7 +575,8 @@ void recovery(Run &run, unsigned cycles, bool lose, unsigned stride) {
                         throw;
                 }
                 model.source->fail = false;
-                require(model.source->reads == 2, "Unexpected failed image read count");
+                expect("Reads after rejected setup", model.source->reads.load(), i * 4);
+                run.record << "{\"readRefused\":\"setup\",\"fileReads\":" << model.source->reads.load() << "}" << std::endl;
                 run.closed();
             }
             {
@@ -546,10 +584,11 @@ void recovery(Run &run, unsigned cycles, bool lose, unsigned stride) {
                 gpu::Pipeline p(model.scene, run.config, quality);
                 run.ready(p, model.scene, started);
                 require(p.directSkinning() == direct && model.skin->borrowsRest() == direct, "Wrong fixed skin path");
-                if (direct)
-                    require(model.source->reads == (i ? i + 2 : 1) && model.scene.textures[0].source == model.source &&
-                                model.scene.textures[0].bytes.empty(),
-                            "Device did not reread the retained pack exactly once");
+                if (direct) {
+                    expect("Reads after setup", model.source->reads.load(), i * 4 + 1);
+                    expect("Retained texture source after setup", model.scene.textures[0].source == model.source, true);
+                    expect("Owned texture bytes after setup", model.scene.textures[0].bytes.size(), std::size_t(0));
+                }
                 const auto before = run.memory(p);
                 require(before.contains("buffer/Skin rest vertices") && before.contains("buffer/Skin influences") &&
                             before.contains("buffer/Skin result") == !direct,
@@ -570,6 +609,33 @@ void recovery(Run &run, unsigned cycles, bool lose, unsigned stride) {
                 }
                 shot(0, "rest");
                 if (direct) {
+                    // Fail a replacement while the device is healthy. Capture the old picture before a successful retry.
+                    const std::array images{0u};
+                    const auto reserved = p.edit({}).reserved;
+                    model.source->fail = true;
+                    try {
+                        (void)p.edit({.textures = images});
+                        throw std::runtime_error("Accepted unreadable texture replacement");
+                    } catch (const std::runtime_error &error) {
+                        if (!std::string_view(error.what()).contains("Controlled image read failure"))
+                            throw;
+                    }
+                    model.source->fail = false;
+                    expect("Reads after rejected edit", model.source->reads.load(), i * 4 + 2);
+                    require(!p.lost(), "Device lost after rejected texture edit");
+                    run.record << "{\"readRefused\":\"edit\",\"fileReads\":" << model.source->reads.load() << "}" << std::endl;
+                    shot(0, "rejected");
+                    // The first successful replacement may grow the descriptor heap. The mesh buffers must stay put.
+                    const auto retry = p.edit({.textures = images});
+                    expect("Reads after texture retry", model.source->reads.load(), i * 4 + 3);
+                    expect("Reserved mesh bytes after texture retry", retry.reserved, reserved);
+                    require(retry.uploaded > 0, "Texture retry uploaded 0 bytes, expected a nonempty mip chain");
+                    expect("Retained texture source after retry", model.scene.textures[0].source == model.source, true);
+                    expect("Owned texture bytes after retry", model.scene.textures[0].bytes.size(), std::size_t(0));
+                    run.record << "{\"textureRetryBytes\":" << retry.uploaded << ",\"fileReads\":" << model.source->reads.load()
+                               << ",\"grew\":" << (retry.grew ? "true" : "false") << ",\"reservedBefore\":" << reserved
+                               << ",\"reservedAfter\":" << retry.reserved << "}" << std::endl;
+                    shot(0, "retried");
                     const std::array tail{Range{4, 1}};
                     try {
                         (void)p.edit({.vertices = tail});
@@ -581,7 +647,8 @@ void recovery(Run &run, unsigned cycles, bool lose, unsigned stride) {
                 shot(1, "moved");
                 const auto storage = p.edit({});
                 const auto skinBytes = std::uint64_t(model.skin->vertices()) * (direct ? 64u + stride : 192u);
-                require(!storage.retiring && storage.skinning == skinBytes, "Fixed skin storage or retirement mismatch");
+                expect("Retiring bytes after capture", storage.retiring, std::uint64_t(0));
+                expect("Fixed skin storage bytes", storage.skinning, skinBytes);
                 run.record << "{\"skinBytes\":" << skinBytes << ",\"weightStride\":" << model.skin->weightStride()
                            << ",\"weightRows\":" << model.skin->weightRows() << ",\"vertices\":" << model.skin->vertices()
                            << ",\"fileReads\":" << (direct ? model.source->reads.load() : 0) << "}\n";
@@ -648,7 +715,7 @@ unsigned stress(Run &run, unsigned cycles, unsigned seconds) {
     const auto reference = run.image(p, "empty");
     const auto reserved = p.edit({}).reserved;
     Storage settled;
-    Pixels active, edited;
+    Pixels active, edited, initial, publishedImage;
     const auto begin = Clock::now();
     run.record << "{\"firstSubmissionMs\":" << warm << ",\"reserved\":" << reserved << "}\n";
     unsigned cycle = 1;
@@ -657,6 +724,13 @@ unsigned stress(Run &run, unsigned cycles, unsigned seconds) {
         run.progress("stream", cycle);
         const auto start = Clock::now();
         const auto first = run.frame;
+        const bool verify = cycle <= 2 || cycle % 60 == 0;
+        const auto checkpoint = [&](std::string_view name, Pixels &control) {
+            if (cycle == 1)
+                control = run.image(p, name);
+            else if (verify)
+                same(run.image(p, std::string(name) + "-latest"), control);
+        };
         double maxFrame = 0, maxEdit = 0, loadMs = 0;
         std::uint64_t peakRetiring = 0, uploaded = 0;
         std::size_t meshBytes = 0;
@@ -689,8 +763,8 @@ unsigned stress(Run &run, unsigned cycles, unsigned seconds) {
         } catch (const std::invalid_argument &) {
         }
         frame();
-        if (cycle == 1)
-            same(run.image(p, "rejected"), reference);
+        if (verify)
+            same(run.image(p, cycle == 1 ? "rejected" : "rejected-latest"), reference);
         loads.submit(Source::memory(std::vector<std::byte>(5)), sceneDecoder());
         const auto last = loads.submit(Source::file(run.pack), sceneDecoder());
         require(wait() == LoadStatus::ready && loads.ticket() == last, "Wrong load completed");
@@ -719,8 +793,8 @@ unsigned stress(Run &run, unsigned cycles, unsigned seconds) {
         };
         edit(true);
         frame();
+        checkpoint("edited", edited);
         if (cycle == 1) {
-            edited = run.image(p, "edited");
             const auto sample = [](const Pixels &pixels, unsigned x, unsigned channel) {
                 return pixels[(width * height / 2 + x) * 4 + channel];
             };
@@ -740,7 +814,7 @@ unsigned stress(Run &run, unsigned cycles, unsigned seconds) {
         const auto published = stream.flush(2 * pageBytes);
         require(published.published == 2 && !published.pending && stream.live() == 2, "Initial stream publication");
         frame();
-        const auto initial = cycle == 1 ? run.image(p, "before-replacement") : Pixels{};
+        checkpoint("before-replacement", initial);
         meshBytes += published.bytes;
         for (unsigned step = 0; step < 12; ++step) {
             const auto id = step % 2 ? left : right;
@@ -761,10 +835,12 @@ unsigned stress(Run &run, unsigned cycles, unsigned seconds) {
                             (stream.draw(id) == old) == (block < 4),
                         "Partial stream replaced a live mesh");
                 frame(step ? .025f * float(int(step) - 6) : 0.f);
-                if (cycle == 1 && !step && block == 3)
-                    same(run.image(p, "pending"), initial);
-                if (cycle == 1 && !step && block == 4)
-                    require(run.image(p, "published") != initial, "Completed replacement invisible");
+                if (verify && !step && block == 3)
+                    same(run.image(p, cycle == 1 ? "pending" : "pending-latest"), initial);
+                if (verify && !step && block == 4) {
+                    checkpoint("published", publishedImage);
+                    require(publishedImage != initial, "Completed replacement invisible");
+                }
             }
         }
         require(meshBytes == 14 * pageBytes && stream.pending() == 0, "Stream byte count");
@@ -799,7 +875,7 @@ unsigned stress(Run &run, unsigned cycles, unsigned seconds) {
         same(run.image(p, cycle == 1 ? "return" : "return-latest"), reference);
         const auto idle = p.edit({});
         require(!idle.retiring && !idle.uploaded && idle.reserved == reserved, "Storage not retired at the completed return");
-        const auto now = run.memory(p, cycle <= 2 || cycle % 60 == 0);
+        const auto now = run.memory(p, verify);
         if (cycle == 1)
             settled = now;
         else if (now != settled) {
@@ -809,6 +885,7 @@ unsigned stress(Run &run, unsigned cycles, unsigned seconds) {
         require(run.frame - first == 57, "Unexpected replay length");
         completedMs = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - begin).count();
         run.record << "{\"cycle\":" << cycle << ",\"frames\":" << run.frame - first << ",\"meshBytes\":" << meshBytes
+                   << ",\"retiring\":" << idle.retiring << ",\"reserved\":" << idle.reserved
                    << ",\"editBytes\":" << uploaded << ",\"loadWaitMs\":" << loadMs << ",\"peakRetiring\":" << peakRetiring
                    << ",\"maxEditMs\":" << maxEdit << ",\"maxSubmissionMs\":" << maxFrame << ",\"cycleMs\":" << elapsed(start)
                    << ",\"elapsedMs\":" << completedMs << "}" << std::endl;

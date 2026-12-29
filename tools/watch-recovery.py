@@ -48,80 +48,259 @@ def dump_child(child, handle, path):
             raise ValueError("Missing minidump header")
 
 
-def check_manifest(path, args):
-    """Stream the completed log once. Repeated captures replace the previous PNG."""
-    captures = {}
-    seen = set()
-    last = {}
-    removals = refused = cycles = 0
-    histories = setups = trials = layouts = 0
-    duration = 0
-    with path.open("rb") as source:
-        for line in source:
-            if not line.endswith(b"\n"):
-                raise ValueError("Truncated manifest")
-            row = json.loads(line)
-            if not isinstance(row, dict):
-                raise ValueError("Expected a manifest object")
-            if not seen and (row.get("action"), row.get("cycles"), row.get("seconds")) != (
-                    args.mode, args.cycles, args.seconds):
-                raise ValueError("Manifest does not match the requested run")
-            if "failure" in row or row.get("unexpectedErrors", 0) != 0:
-                raise ValueError(row.get("failure", "Validation errors in manifest"))
-            if "capture" in row:
-                name = row["capture"]
-                if Path(name).name != name or not name.endswith(".png"):
-                    raise ValueError("Invalid capture filename")
-                captures[name] = row["sha256"]
-            removals += "applicationRemoval" in row
-            refused += "editRefused" in row
-            setups += "setupMs" in row
-            if "skinBytes" in row:
-                # First setup is a separate-output control with ordinary weights.
-                # Every recreation must rebuild exactly the requested layout.
-                stride = args.weight_stride if layouts else 64
-                vertices = ((32 << 20) // (64 + args.weight_stride) + 5) & ~1
-                expected_rows = vertices // 2 if stride != 64 else vertices
-                expected_bytes = vertices * (64 + stride if layouts else 192)
-                if (setups != layouts + 1 or row.get("weightStride") != stride or
-                        row.get("weightRows") != expected_rows or row.get("vertices") != vertices or
-                        row["skinBytes"] != expected_bytes):
-                    raise ValueError("Unexpected recovery weight layout")
-                layouts += 1
-            if "historyFrames" in row:
-                if row["historyFrames"] != histories % 3:
-                    raise ValueError("Missing or repeated temporal history age")
-                histories += 1
-            if "interruptedAfterBatch" in row:
-                if (row["interruptedAfterBatch"], row["simulatedStagingRefusals"], row["retryBatches"]) != (1, 1, 2):
-                    raise ValueError("Incomplete upload retry")
-                trials += 1
-            if "cycleMs" in row:
-                cycles += 1
-                if row["cycle"] != cycles or row["frames"] != 57 or not duration <= row["elapsedMs"] < math.inf:
-                    raise ValueError("Missing or repeated streaming cycle")
-                duration = row["elapsedMs"]
-            seen.update(row)
-            last = row
+def file_hash(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for block in iter(lambda: file.read(65536), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
-    needed = {"adapter", "input", "setupMs", "memory", "capture", "unexpectedErrors"}
-    needed.add("cycleMs" if args.mode == "--stress" else "fileReads")
-    if needed - seen:
-        raise ValueError(f"Missing evidence: {sorted(needed - seen)}")
-    expected = args.cycles if args.mode == "--lose-device" else 0
-    if removals != expected or refused != expected:
-        raise ValueError("Inconsistent device loss reports")
-    if last.get("stage") != "passed" or last.get("cycle", 0) < args.cycles or last.get("frame", 0) <= 0:
-        raise ValueError("Missing final progress or incomplete run")
-    if args.mode == "--stress":
-        if cycles != last["cycle"] or duration < args.seconds * 1000:
-            raise ValueError("Missing streaming measurements or duration")
-    elif setups != args.cycles + 2 or histories != setups * 6 or trials != 1 or layouts != setups:
-        raise ValueError("Incomplete device, upload or history checks")
-    for name, digest in captures.items():
-        if hashlib.sha256((path.parent / name).read_bytes()).hexdigest() != digest:
+
+def number(row, field, minimum=0):
+    value = row.get(field)
+    if type(value) not in (int, float) or not minimum <= value < math.inf:
+        raise ValueError(f"Invalid {field}")
+    return value
+
+
+class Evidence:
+    """Consume the events in submission order, retaining only the controls and last files."""
+    def __init__(self, source):
+        self.source = source
+        self.line = self.frame = self.peak = self.upload = self.readback = 0
+        self.max_handles = 0
+        self.captures = {}
+        self.pixels = {}
+
+    def expect(self, *required, **fields):
+        self.line += 1
+        data = self.source.readline()
+        if not data.endswith(b"\n"):
+            raise ValueError("Missing or truncated manifest entry")
+        row = json.loads(data)
+        if not isinstance(row, dict):
+            raise ValueError("Expected a manifest object")
+        if "failure" in row or row.get("unexpectedErrors", 0) != 0:
+            raise ValueError(row.get("failure", "Validation errors in manifest"))
+        for key in required:
+            if key not in row:
+                raise ValueError(f"Missing {key}")
+        for key, value in fields.items():
+            if row.get(key) != value or type(row[key]) is not type(value):
+                raise ValueError(f"Expected {key}={value!r}, got {row.get(key)!r}")
+        return row
+
+    def stage(self, name, cycle):
+        self.expect(stage=name, cycle=cycle, frame=self.frame)
+
+    def inputs(self, args):
+        self.expect(action=args.mode, cycles=args.cycles, seconds=args.seconds, width=640, height=360,
+                    samples=1, debug=True, raster=True)
+        self.adapter = self.expect("adapter")["adapter"]
+        if not isinstance(self.adapter, str) or not args.adapter or args.adapter not in self.adapter:
+            raise ValueError("Unexpected hardware adapter")
+        exe = args.executable.resolve(strict=True)
+        files = [exe, exe.with_name("studio.pack"), *exe.with_name("shaders").glob("*.dxil")]
+        inputs = {file.name: file for file in files}
+        if len(inputs) < 3 or len(inputs) != len(files):
+            raise ValueError("Missing or ambiguous shader inputs")
+        while inputs:
+            row = self.expect("input", "sha256")
+            file = inputs.pop(row["input"], None)
+            if not file or file_hash(file) != row["sha256"]:
+                raise ValueError(f"Missing, duplicate or changed input: {row['input']}")
+        self.stage("starting", 0)
+
+    def capture(self, name, reference):
+        name += ".png"
+        row = self.expect("sha256", "rgbaSha256", capture=name, frame=self.frame)
+        rgba = row["rgbaSha256"]
+        if not isinstance(rgba, str) or len(rgba) != 64 or any(c not in "0123456789abcdef" for c in rgba):
+            raise ValueError(f"Invalid decoded hash: {name}")
+        if self.pixels.setdefault(reference, rgba) != rgba:
+            raise ValueError(f"Decoded pixels do not match {reference}: {name}")
+        self.captures[name] = row["sha256"]
+
+    def memory(self):
+        report = self.expect("memory", frame=self.frame)["memory"]
+        if (not isinstance(report, dict) or report.get("tracked") is not True or
+                report.get("failedResourceAllocations") != 0 or not report.get("uses")):
+            raise ValueError("Missing memory tracking or allocation failure")
+        size = number(report, "bytes", 1)
+        peak = number(report, "peak", size)
+        if peak >= 1 << 30:
+            raise ValueError("Graphics memory limit exceeded")
+        self.peak = max(self.peak, peak)
+        transfers = report["transfers"]
+        if not isinstance(transfers, dict):
+            raise ValueError("Missing transfer counters")
+        self.upload = max(self.upload, number(transfers, "peakUpload", number(transfers, "upload")))
+        self.readback = max(self.readback, number(transfers, "peakReadback", number(transfers, "readback")))
+        labels = {}
+        for use in report["uses"]:
+            key = (use["kind"], use["heap"], use["name"])
+            if key in labels or key[-1] in ("Staging", "Skin payload staging"):
+                raise ValueError("Duplicate or unretired allocation")
+            labels[key] = number(use, "bytes", 1), number(use, "count", 1)
+        if sum(entry[0] for entry in labels.values()) != size:
+            raise ValueError("Graphics allocation totals disagree")
+        for heap in ("upload", "readback"):
+            if sum(entry[0] for key, entry in labels.items() if key[1] == heap) != transfers[heap]:
+                raise ValueError("Transfer totals disagree")
+        return {key: value for key, value in labels.items() if key[-1] != "Scene edits"}
+
+    def setup(self, direct):
+        row = self.expect(setupAdapter=self.adapter, directSkinning=int(direct))
+        number(row, "setupMs")
+        number(row, "textureBytes", 1)
+        return self.memory()
+
+    def closed(self):
+        row = self.expect(closedFrame=self.frame, unexpectedErrors=0)
+        self.max_handles = max(self.max_handles, number(row, "handles", 1))
+
+    def loss(self):
+        loss = self.expect("applicationRemoval")["applicationRemoval"]
+        if (not isinstance(loss, dict) or loss.get("adapter") != self.adapter or
+                loss.get("reason") != "DXGI_ERROR_DEVICE_REMOVED" or not loss.get("meaning") or
+                type(loss.get("located")) is not bool or loss.get("memory") != [] or loss.get("running") != [] or
+                not isinstance(loss.get("finished"), list) or not isinstance(loss.get("waiting"), list) or
+                (loss["located"] and (not loss["finished"] or loss["waiting"]))):
+            raise ValueError("Invalid controlled device loss")
+        self.expect(editRefused=loss)
+        self.expect(drawRefused=loss)
+
+    def recovery(self, args):
+        stride = args.weight_stride
+        vertices = ((32 << 20) // (64 + stride) + 5) & ~1
+        for i in range(-1, args.cycles + 1):
+            direct = i >= 0
+            if i == 0:
+                self.stage("upload faults", 0)
+                self.expect(interruptedAfterBatch=1, simulatedStagingRefusals=1, retryBatches=2)
+                self.closed()
+            label = {-1: "control", 0: "borrowed", 1: "recovered"}.get(i, "latest")
+            self.stage(label, max(0, i))
+            if i > 0:
+                self.expect(readRefused="setup", fileReads=i * 4)
+                self.closed()
+            storage = self.setup(direct)
+            if i == 0:
+                initial = storage
+            elif i > 0 and storage != initial:
+                raise ValueError("Initial allocations changed after recovery")
+
+            def shot(pose, suffix):
+                number(self.expect(pose=pose), "submissionMs")
+                self.frame += 1
+                self.capture(f"{label}-{suffix}", ("rest", "moved", "edited")[pose])
+
+            if i > 0:
+                shot(2, "first")
+            shot(0, "rest")
+            if direct:
+                self.expect(readRefused="edit", fileReads=i * 4 + 2)
+                shot(0, "rejected")
+                retry = self.expect(fileReads=i * 4 + 3)
+                number(retry, "textureRetryBytes", 1)
+                if type(retry.get("grew")) is not bool or number(retry, "reservedBefore", 1) != retry.get("reservedAfter"):
+                    raise ValueError("Missing or changed mesh storage on retry")
+                shot(0, "retried")
+            shot(1, "moved")
+            self.expect(weightStride=stride if direct else 64, vertices=vertices,
+                        weightRows=vertices // 2 if direct and stride != 64 else vertices,
+                        skinBytes=vertices * (64 + stride if direct else 192), fileReads=i * 4 + 3 if direct else 0)
+            self.memory()
+            for width, height in ((320, 180), (640, 360)):
+                for age in range(3):
+                    self.frame += 1
+                    self.expect(frame=self.frame, historyFrames=age, width=width, height=height)
+            self.capture(f"{label}-history", "history")
+            if not direct:
+                shot(2, "edited")
+                if len({self.pixels[p] for p in ("rest", "moved", "edited")}) != 3:
+                    raise ValueError("Identical control poses or missing edit")
+            elif args.mode == "--lose-device" and i < args.cycles:
+                self.loss()
+            self.closed()
+        return args.cycles
+
+    def stress(self, args):
+        self.setup(False)
+        self.frame += 1
+        self.capture("empty", "empty")
+        first = self.expect("reserved")
+        number(first, "firstSubmissionMs")
+        reserved = number(first, "reserved", 1)
+        cycle = duration = 0
+        while cycle < args.cycles or duration < args.seconds * 1000:
+            cycle += 1
+            self.stage("stream", cycle)
+            start = self.frame
+            verify = cycle <= 2 or cycle % 60 == 0
+            suffix = "" if cycle == 1 else "-latest"
+            if verify:
+                for offset, name, control in ((2, "rejected", "empty"), (4, "edited", "edited"),
+                                              (5, "before-replacement", "initial"), (8, "pending", "initial"),
+                                              (9, "published", "published")):
+                    self.frame = start + offset
+                    self.capture(name + suffix, control)
+                if self.pixels["initial"] == self.pixels["published"] or self.pixels["edited"] == self.pixels["empty"]:
+                    raise ValueError("Missing publication or edit")
+            self.frame = start + 56
+            self.capture("active" + suffix, "active")
+            self.frame += 1
+            self.capture("return" + suffix, "empty")
+            if verify:
+                now = self.memory()
+                if cycle == 1:
+                    settled = now
+                elif now != settled:
+                    raise ValueError("Live allocations changed on return")
+            row = self.expect(cycle=cycle, frames=57, meshBytes=14 * 1327104, retiring=0, reserved=reserved)
+            for key in ("cycleMs", "maxEditMs", "maxSubmissionMs", "loadWaitMs", "peakRetiring"):
+                number(row, key)
+            number(row, "editBytes", 2 * (4 << 20))
+            duration = number(row, "elapsedMs", duration)
+        if self.memory() != settled:
+            raise ValueError("Final allocations changed")
+        self.closed()
+        return cycle
+
+
+def check_manifest(path, args):
+    with path.open("rb") as source:
+        run = Evidence(source)
+        try:
+            run.inputs(args)
+            cycles = run.stress(args) if args.mode == "--stress" else run.recovery(args)
+            run.stage("passed", cycles)
+            if source.read(1):
+                raise ValueError("Unexpected events after final progress")
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            raise ValueError(f"Manifest line {run.line}: {error}") from error
+    for name, digest in run.captures.items():
+        if file_hash(path.parent / name) != digest:
             raise ValueError(f"Capture hash mismatch: {name}")
-    return dict(cycles=last["cycle"], frames=last["frame"], captures=len(captures))
+    return dict(adapter=run.adapter, cycles=cycles, frames=run.frame, captures=len(run.captures),
+                graphicsPeakBytes=run.peak, uploadPeakBytes=run.upload, readbackPeakBytes=run.readback,
+                maxClosedHandles=run.max_handles)
+
+
+def failure_details(path):
+    """Keep the last completed stage and any diagnostic even after a truncated write."""
+    details = {}
+    try:
+        with path.open("rb") as source:
+            for entry in source:
+                row = json.loads(entry)
+                if isinstance(row, dict):
+                    for key in ("stage", "cycle", "frame", "failure"):
+                        if key in row:
+                            details[key] = row[key]
+    except (OSError, ValueError):
+        pass
+    return details
 
 
 def watch(command, args, write):
@@ -164,7 +343,7 @@ def watch(command, args, write):
                     if child.poll() is None:
                         child.terminate()
                     child.wait(timeout=10)
-                write(status="timeout", childExit=child.returncode)
+                write(status="timeout", childExit=child.returncode, **failure_details(manifest))
                 return 124
             try:
                 child.wait(timeout=args.interval)
@@ -176,7 +355,7 @@ def watch(command, args, write):
             child.wait(timeout=10)
 
     if child.returncode:
-        write(status="child-error", childExit=child.returncode)
+        write(status="child-error", childExit=child.returncode, **failure_details(manifest))
         return 1
     try:
         if not count:

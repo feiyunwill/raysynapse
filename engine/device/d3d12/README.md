@@ -37,14 +37,16 @@ $test = '.\out\recovery\device\recovery\engine-hardware-recovery.exe'
 
 The switch defaults to off. The executable stays outside the default build and CTest. A missing hardware match, software adapter, absent debug layer or unavailable worker thread in the streaming check fails the run. The count is at least two. The optional duration keeps repeating whole streaming cycles until both minima have elapsed.
 
-- `--recreate` destroys and rebuilds a healthy Pipeline. Two posed cards span both the 32 MiB skin and 96 MiB index upload boundaries. The test compares direct skin output and file-backed pixels against separate output with owned pixels. It stages an edit before teardown and refuses one image read during the first rebuild. The application catches the error, retries with the same scene and checks the first recovered frame against the edited reference. The old device is already gone during this retry.
+- `--recreate` destroys and rebuilds a healthy Pipeline. Two posed cards span both the 32 MiB skin and 96 MiB index upload boundaries. The test compares direct skin output and file-backed pixels against separate output with owned pixels. It stages an edit before teardown and refuses one image read during every rebuild. The application catches the error, retries with the same scene and checks the first recovered frame against the edited reference. The old device is already gone during this retry.
 - `--stress` cancels a load, refuses a truncated pack and an invalid edit, reloads the pack on a worker and edits vertices and a 4 MiB texture. Each 57-frame cycle fills two slots, then replaces twelve meshes in four steps apiece. One mesh takes 1,327,104 bytes. The test checks stale tickets, partial publication, eviction, return to the original picture, storage retirement and stable allocation sizes and counts. The reusable edit pool has a separate 4 MiB limit.
 
 Both reconstruction modes first simulate a local refusal of staging storage and interrupt one upload after its first batch completes. They check retirement and retry on the same context. These tests avoid physical memory exhaustion and do not interrupt a submitted GPU command. A separate resize check draws at half and full size, checks three successive history ages at each size and compares the accumulated full-size image against the control.
 
+Each live file-backed Pipeline must also handle an unreadable texture replacement. The test checks the original picture after the refusal, retries from the same source, and compares again. The mesh buffer capacity must stay fixed. The first replacement can grow the descriptor heap. A two-cycle rebuild makes 41 submissions. Two streaming cycles make 115, including the initial frame.
+
 ### Request a controlled loss
 
-Run this separately, only when you want to test [device loss](../../../docs/graphics-failures.md). Each cycle calls `Pipeline::loseDevice()` after the capture fence completes and a new edit is queued. It checks the report and the next rejected edit, then rebuilds as above.
+Run this separately, only when you want to test [device loss](../../../docs/graphics-failures.md). Each cycle calls `Pipeline::loseDevice()` after the capture fence completes and a new edit is queued. The next edit and draw must each throw `DeviceLost` with the same report. The test then rebuilds as above.
 
 ```powershell
 & $test $card out/removed --lose-device 2
@@ -57,7 +59,7 @@ python tools/watch-recovery.py $test $card out/four --recreate 2 --weight-stride
 python tools/watch-recovery.py $test $card out/pairs --recreate 2 --weight-stride 48
 ```
 
-Both compact fixtures bind the same weight span to two independent palettes. The 48-byte fixture has five nonzero slots. Visible vertices straddle the selected layout's upload boundary. Each run compares against an ordinary 64-byte control, checks a failed upload and replays its edits. The watchdog checks the requested stride, owned CPU row count and device payload on every rebuild. Keep the executable and watchdog at the same revision.
+Both compact fixtures bind the same weight span to two independent palettes with two joints each. The 48-byte fixture uses five nonzero slots including the last joint in the last packed pair. Visible vertices straddle the selected layout's upload boundary. Each run compares against an ordinary 64-byte control, checks a failed upload and replays its edits. The watchdog checks the requested stride, owned CPU row count and device payload on every rebuild. Keep the executable and watchdog at the same revision.
 
 This calls [RemoveDevice](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device5-removedevice) on the [D3D12 device shared by this process on that adapter](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-d3d12createdevice). Keep it in the standalone process. No adapter reset or driver timeout is requested. An expected `DXGI_ERROR_DEVICE_REMOVED` can appear on standard error during teardown.
 
@@ -67,11 +69,16 @@ Use the [watchdog](../../../tools/watch-recovery.py) with 64-bit CPython 3.9 or 
 
 ```powershell
 python tools/watch-recovery.py --timeout 120 --interval 0.25 $test $card out/watched --stress 2 --seconds 3600
+python tools/recovery-summary.py out/watched out/stream-report
 ```
+
+The [summary](../../../tools/recovery-summary.py) checks the completed log and retained image hashes before writing `summary.json` and SVG charts to a fresh directory. Compare memory and handles at equivalent points in the workload. For recovery, graphics trends use completed cycles. For timed streaming, they use elapsed time at each return. A short run can show a missed release but cannot establish an hourly leak rate. Submission times include CPU waits and exclude capture work.
 
 By default the script samples its child every 0.25 seconds. The sibling file `out/watched.watch.jsonl` records elapsed and idle seconds, manifest size, [private commit and working set](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex) in bytes, handle count and final status. Choose a fresh name for each run. After 120 seconds without manifest growth, including startup, the watchdog requests a [normal minidump with thread information](https://learn.microsoft.com/en-us/windows/win32/api/minidumpapiset/ne-minidumpapiset-minidump_type) at `out/watched.timeout.dmp` and terminates only the child it started. Keep dumps private. They can contain sensitive data from all thread stacks.
 
-Exit code 124 means a stall. Check the last manifest entries and look for `dump` or `dumpError` in the watchdog log. Code 1 means the child failed. Code 2 indicates a wrapper error or incomplete evidence, including missing progress, reports or mismatched PNG hashes. A successful run returns zero.
+Exit code 124 means a stall. Look for `dump` or `dumpError` in the watchdog log. Code 1 means the child failed. Both include the last reported stage, cycle, frame and any failure message available from the manifest. Code 2 indicates a wrapper error or incomplete evidence, including missing progress, reports or mismatched PNG hashes. A successful run returns zero.
+
+Keep the executable, pack and staged shaders unchanged until the watchdog exits. It verifies those files and all retained PNGs against the manifest. It also checks decoded pixel hashes for each comparison, including the earlier frames replaced on disk. Streaming compares every active and return frame. It checks the intermediate images on cycles 1, 2 and every 60th cycle. The final watchdog entry lists the adapter, cycles, frames, retained captures, graphics and transfer peaks and maximum handle count at teardown. Run `python -B tools/watch-recovery-test.py` to test the manifest checks without a device.
 
 ### Read the result
 
