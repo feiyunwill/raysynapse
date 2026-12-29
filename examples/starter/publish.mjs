@@ -6,7 +6,7 @@ import { extname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isModel } from '../../engine/assets/convert.mjs';
 import { coded } from './errors.mjs';
-import { failure, ImportError, importForGame, importLevelForGame, levelReport, pagesBeside, readGame, report } from './import.mjs';
+import { failure, ImportError, importForGame, importLevelForGame, levelReport, pagesBeside, PLAYER_KEY_FILE, readGame, report } from './import.mjs';
 
 // Each line names a pack. The installed list can add the player's actions after tabs.
 function roster(folder) {
@@ -181,6 +181,9 @@ export async function refreshModels(project, stage, output, actions, cache, log,
           old.sidecar && old.sidecar === stamp(sidecar)) {
         if (old.installed && old.installed === stamp(join(output, file))) retained.add(file);
       } else {
+        // Invalidate any CMake player-key stamp in a shared stage before mutating a model sidecar
+        // so a later Ninja build after an offline revert cannot skip re-import via restat.
+        rmSync(join(stage, PLAYER_KEY_FILE), { force: true });
         const result = await importForGame(source, pack, project, settings);
         for (const line of report(importing, result)) log(line);
       }

@@ -3,12 +3,14 @@
 // viewer. See engine/animation/model.mjs. This file adds the game's own rules.
 //   node import.mjs model.glb model.pack [--project folder]    or .gltf .vrm .fbx .obj .stl .ply .usdz .usd
 //   node import.mjs --level levels/yard.glb yard.level     a level, see engine/animation/level.mjs
+//   node import.mjs --player-key project player-key.sha256  content-stable player/actions stamp
 // Detailed models get the clusters of docs/virtual-geometry.md. --virtual-geometry makes them for every
 // model and --no-virtual-geometry for none. --stream leaves their detail in a .pages file beside them.
 // With --project the game's game.json decides whether this model is the player and which
 // clips its actions need. A missing clip stops the import.
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ImportError, failure, importModel, report } from '../../engine/animation/model.mjs';
 import { importLevel, levelArguments, levelFailure, levelReport } from '../../engine/animation/level.mjs';
@@ -116,6 +118,33 @@ export function readGame(project, rules = GAME_RULES) {
     materials, text: lines };
 }
 
+export const PLAYER_KEY_FILE = 'player-key.sha256';
+
+// Content-stable SHA-256 of the fields in game.json that affect model sidecars
+// (player.model and ordered player.actions). Always validates the whole game.json.
+export function playerKey(project, rules = GAME_RULES) {
+  const { player } = readGame(project, rules);
+  const payload = JSON.stringify({ model: player.model, actions: Object.entries(player.actions) });
+  return createHash('sha256').update(payload).digest('hex');
+}
+
+// Write the player-key stamp only when its bytes change so Ninja restat skips model re-imports
+// on non-player game.json edits. Never touches output when game.json is invalid.
+export function writePlayerKey(project, output, rules = GAME_RULES) {
+  const key = playerKey(project, rules);
+  const next = Buffer.from(key + '\n', 'utf8');
+  let existing = null;
+  try {
+    existing = readFileSync(output);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  if (existing && existing.equals(next)) return { key, changed: false };
+  mkdirSync(dirname(resolve(output)), { recursive: true });
+  writeFileSync(output, next);
+  return { key, changed: true };
+}
+
 // The clip number of each action, or an ImportError that names what is missing and what the file offers.
 export function bindActions(name, actions, clips, frozen) {
   const wanted = Object.entries(actions);
@@ -185,9 +214,39 @@ async function levelMain(args) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv[2] === '--level') {
+function reportGameError(error, project) {
+  console.error('\n' + [`game.json cannot be used. ${error.message}`, ...(error.steps ?? [])].join('\n') + '\n');
+  console.error('RS_PROBLEM ' + JSON.stringify({
+    code: error.code ?? 'RS-IMPORT-GAME-VALUE',
+    stage: 'import',
+    file: error.file ?? resolve(project, 'game.json'),
+    message: error.message,
+    ...(error.steps?.length ? { fix: error.steps.join(' ') } : {}),
+  }));
+}
+
+function playerKeyMain(args) {
+  const [project, output, ...extra] = args;
+  if (!project || !output || extra.length || project.startsWith('--') || output.startsWith('--')) {
+    console.error('Usage: node import.mjs --player-key <project> <output>');
+    process.exit(2);
+  }
+  try {
+    writePlayerKey(project, output);
+  } catch (error) {
+    if (!(error instanceof ImportError)) throw error;
+    reportGameError(error, project);
+    process.exitCode = 1;
+  }
+}
+
+const isMain = Boolean(process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href);
+
+if (isMain && process.argv[2] === '--level') {
   await levelMain(process.argv.slice(3));
-} else if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+} else if (isMain && process.argv[2] === '--player-key') {
+  playerKeyMain(process.argv.slice(3));
+} else if (isMain) {
   const args = process.argv.slice(2);
   let project = null, textures = 'fast', virtualGeometry = 'auto', stream = false, animated = false;
   const positional = [];
@@ -207,14 +266,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href &
     // A mistake in game.json is not the model's fault. Say so before any import starts.
     if (project) readGame(project);
   } catch (error) {
-    console.error('\n' + [`game.json cannot be used. ${error.message}`, ...(error.steps ?? [])].join('\n') + '\n');
-    console.error('RS_PROBLEM ' + JSON.stringify({
-      code: error.code ?? 'RS-IMPORT-GAME-VALUE',
-      stage: 'import',
-      file: error.file ?? resolve(project, 'game.json'),
-      message: error.message,
-      ...(error.steps?.length ? { fix: error.steps.join(' ') } : {}),
-    }));
+    reportGameError(error, project);
     process.exit(1);
   }
   try {

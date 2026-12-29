@@ -2,6 +2,7 @@
 #include "error-scale.hpp"
 #include "lights.hpp"
 #include "visibility.hpp"
+#include <bit>
 #include <cstring>
 #include <numbers>
 #include <string>
@@ -393,21 +394,83 @@ inline bool reaches(const Frustum& page, const Bounds& bounds, bool dynamic, boo
     const float grow = std::max(bounds.half.x, std::max(bounds.half.y, bounds.half.z));
     return page.intersects({bounds.center, bounds.half + grow});
 }
-inline Bounds padded(const Object& object) {
-    if (!object.dynamic)
-        return object.bounds;
-    const auto& h = object.bounds.half;
-    return {object.bounds.center, h + std::max(h.x, std::max(h.y, h.z))};
+inline Bounds padded(const Bounds& bounds, bool dynamic) {
+    if (!dynamic)
+        return bounds;
+    const auto& h = bounds.half;
+    return {bounds.center, h + std::max(h.x, std::max(h.y, h.z))};
 }
+inline Bounds padded(const Object& object) {
+    return padded(object.bounds, object.dynamic);
+}
+
+// Precomputes plane normal magnitudes once per page; bit-identical to Frustum::intersects.
+struct PageFrustum {
+    glm::vec4 planes[6]{};
+    glm::vec3 absPlanes[6]{};
+
+    PageFrustum() = default;
+    explicit PageFrustum(const glm::mat4& viewProjection) {
+        const auto m = glm::transpose(viewProjection);
+        planes[0] = m[3] + m[0];
+        planes[1] = m[3] - m[0];
+        planes[2] = m[3] + m[1];
+        planes[3] = m[3] - m[1];
+        planes[4] = m[2];
+        planes[5] = m[3] - m[2];
+        for (int i = 0; i < 6; ++i)
+            absPlanes[i] = glm::abs(glm::vec3(planes[i]));
+    }
+    [[nodiscard]] bool intersects(const Bounds& box) const {
+        const glm::vec4 c(box.center, 1);
+        for (int i = 0; i < 6; ++i)
+            if (glm::dot(planes[i], c) + glm::dot(absPlanes[i], box.half) < 0)
+                return false;
+        return true;
+    }
+};
+inline bool reaches(const PageFrustum& page, const Bounds& bounds, bool dynamic, bool isPadded = false) {
+    if (!dynamic)
+        return page.intersects(bounds);
+    if (!isPadded)
+        return true;
+    const float grow = std::max(bounds.half.x, std::max(bounds.half.y, bounds.half.z));
+    return page.intersects({bounds.center, bounds.half + grow});
+}
+
+// Compact per-frame record (32 bytes) for active movers and fitted-sun light-space bounds.
+constexpr uint8_t ACTIVE_DYNAMIC = 1u << 0;
+constexpr uint8_t ACTIVE_RESTS = 1u << 1;
+constexpr uint8_t ACTIVE_CASTER = 1u << 2;
+constexpr uint8_t ACTIVE_RECEIVER = 1u << 3;
+constexpr uint8_t ACTIVE_SHOWN = 1u << 4;
+struct Active {
+    Bounds bounds;
+    uint32_t id;
+    uint8_t flags;
+};
+struct SunBound {
+    glm::vec3 at, half;
+    uint32_t id;
+    uint8_t flags;
+};
 
 // The part of the world where a shadow can be seen, as half spaces that all hold inside it.
 struct Sight {
     std::array<glm::vec4, 7> planes{}; // Unit normals pointing in.
+    std::array<glm::vec3, 7> absNormal{};
+    std::array<float, 7> gain{};
     uint32_t count{};
     glm::vec3 toSun{};
 
+    void begin(glm::vec3 dir) {
+        count = 0;
+        toSun = dir;
+    }
     void add(glm::vec3 normal, glm::vec3 point) {
         normal = glm::normalize(normal);
+        absNormal[count] = glm::abs(normal);
+        gain[count] = -glm::dot(normal, toSun);
         planes[count++] = glm::vec4(normal, -glm::dot(normal, point));
     }
     // Slide the box away from the sun. True if it may enter the region on the way.
@@ -415,14 +478,14 @@ struct Sight {
         float enter = 0, leave = std::numeric_limits<float>::infinity();
         for (uint32_t i = 0; i < count; ++i) {
             const glm::vec3 n(planes[i]);
-            const float inside = glm::dot(n, box.center) + planes[i].w + glm::dot(glm::abs(n), box.half) + margin;
-            const float gain = -glm::dot(n, toSun);
+            const float inside = glm::dot(n, box.center) + planes[i].w + glm::dot(absNormal[i], box.half) + margin;
+            const float g = gain[i];
             if (inside < 0) {
-                if (gain <= 0)
+                if (g <= 0)
                     return false;
-                enter = std::max(enter, -inside / gain);
-            } else if (gain < 0)
-                leave = std::min(leave, inside / -gain);
+                enter = std::max(enter, -inside / g);
+            } else if (g < 0)
+                leave = std::min(leave, inside / -g);
         }
         return enter <= leave;
     }
@@ -433,23 +496,28 @@ struct Selection {
     bool active = false;
     Sight need, keep;
     std::array<glm::vec4, MAX_FITTED> right{}, up{}; // Clip x and y of each cascade.
+    std::array<glm::vec3, MAX_FITTED> absRight{}, absUp{};
     std::array<float, MAX_FITTED> radius{}, margin{}; // Half width and filter reach in metres.
 
-    [[nodiscard]] bool wants(uint32_t cascade, const Object& object, bool wide) const {
+    [[nodiscard]] bool wants(uint32_t cascade, const Bounds& box, bool wide) const {
         if (!active)
             return true;
-        const auto box = padded(object);
         const float reach = margin[cascade] * (wide ? 2.f : 1.f), own = OWN - (wide ? .05f : 0.f);
+        const glm::vec4 c(box.center, 1);
         // Every point this caster can shade reads a finer cascade alone.
         for (uint32_t i = 0; i < cascade; ++i) {
-            const auto edge = [&](const glm::vec4& row) {
-                return std::abs(glm::dot(row, glm::vec4(box.center, 1))) +
-                       glm::dot(glm::abs(glm::vec3(row)), box.half) + reach / radius[i];
-            };
-            if (edge(right[i]) < own && edge(up[i]) < own)
-                return false;
+            const float pad = reach / radius[i];
+            const float ex = std::abs(glm::dot(right[i], c)) + glm::dot(absRight[i], box.half) + pad;
+            if (ex < own) {
+                const float ey = std::abs(glm::dot(up[i], c)) + glm::dot(absUp[i], box.half) + pad;
+                if (ey < own)
+                    return false;
+            }
         }
         return (wide ? keep : need).reached(box, reach);
+    }
+    [[nodiscard]] bool wants(uint32_t cascade, const Object& object, bool wide) const {
+        return wants(cascade, padded(object), wide);
     }
 };
 struct Change {
@@ -522,6 +590,14 @@ class Set {
     // side that is not drawing now, so that neither pays for casters or lights that the other changes.
     std::vector<detail::Object> otherObjects;
     std::vector<detail::Demand> otherDemand;
+    std::vector<detail::Active> activeMovers;
+    std::vector<detail::SunBound> sunBounds;
+    std::vector<detail::Change> casterEdits;
+    size_t dynamicReceiverCount{};
+    size_t staticReceiverCount{};
+    size_t receiverEditCount{};
+    size_t staticReceiverEditCount{};
+    size_t sunCandidateCount{};
     bool offscreen = false;
     detail::Selection selection{};
     unsigned nextFace{};
@@ -564,6 +640,10 @@ class Set {
         demand.clear();
         otherObjects.clear();
         otherDemand.clear();
+        activeMovers.clear();
+        sunBounds.clear();
+        casterEdits.clear();
+        dynamicReceiverCount = staticReceiverCount = receiverEditCount = staticReceiverEditCount = sunCandidateCount = 0;
         edits.clear();
         changes.clear();
         table.clear();
@@ -666,6 +746,71 @@ inline glm::mat4 crop(const glm::mat4& projection, uint32_t size, uint32_t n, ui
     m[3][1] = scale * (float(2 * y) - float(n - 1));
     return m * projection;
 }
+
+// Separable X/Y/Z frustum planes for an n x n cropped face (n <= 8).
+// Each plane matches Frustum(crop(proj, size, n, x, y)) bit-for-bit.
+struct CellGrid {
+    glm::vec4 zPlanes[2]{};
+    glm::vec3 zAbs[2]{};
+    glm::vec4 xPlanes[8][2]{};
+    glm::vec3 xAbs[8][2]{};
+    glm::vec4 yPlanes[8][2]{};
+    glm::vec3 yAbs[8][2]{};
+    uint32_t n{};
+
+    CellGrid(const glm::mat4& proj, uint32_t size, uint32_t divisions) : n(divisions) {
+        const PageFrustum base(crop(proj, size, divisions, 0, 0));
+        zPlanes[0] = base.planes[4];
+        zAbs[0] = base.absPlanes[4];
+        zPlanes[1] = base.planes[5];
+        zAbs[1] = base.absPlanes[5];
+        xPlanes[0][0] = base.planes[0];
+        xAbs[0][0] = base.absPlanes[0];
+        xPlanes[0][1] = base.planes[1];
+        xAbs[0][1] = base.absPlanes[1];
+        yPlanes[0][0] = base.planes[2];
+        yAbs[0][0] = base.absPlanes[2];
+        yPlanes[0][1] = base.planes[3];
+        yAbs[0][1] = base.absPlanes[3];
+        for (uint32_t x = 1; x < divisions; ++x) {
+            const PageFrustum fx(crop(proj, size, divisions, x, 0));
+            xPlanes[x][0] = fx.planes[0];
+            xAbs[x][0] = fx.absPlanes[0];
+            xPlanes[x][1] = fx.planes[1];
+            xAbs[x][1] = fx.absPlanes[1];
+        }
+        for (uint32_t y = 1; y < divisions; ++y) {
+            const PageFrustum fy(crop(proj, size, divisions, 0, y));
+            yPlanes[y][0] = fy.planes[2];
+            yAbs[y][0] = fy.absPlanes[2];
+            yPlanes[y][1] = fy.planes[3];
+            yAbs[y][1] = fy.absPlanes[3];
+        }
+    }
+
+    // Low 8 bits: matching columns x; next 8 bits: matching rows y; 0 if none.
+    [[nodiscard]] uint32_t masks(const Bounds& box) const {
+        const glm::vec4 c(box.center, 1);
+        if (glm::dot(zPlanes[0], c) + glm::dot(zAbs[0], box.half) < 0 ||
+            glm::dot(zPlanes[1], c) + glm::dot(zAbs[1], box.half) < 0)
+            return 0;
+        uint32_t xm = 0;
+        for (uint32_t x = 0; x < n; ++x)
+            if (!(glm::dot(xPlanes[x][0], c) + glm::dot(xAbs[x][0], box.half) < 0 ||
+                  glm::dot(xPlanes[x][1], c) + glm::dot(xAbs[x][1], box.half) < 0))
+                xm |= 1u << x;
+        if (!xm)
+            return 0;
+        uint32_t ym = 0;
+        for (uint32_t y = 0; y < n; ++y)
+            if (!(glm::dot(yPlanes[y][0], c) + glm::dot(yAbs[y][0], box.half) < 0 ||
+                  glm::dot(yPlanes[y][1], c) + glm::dot(yAbs[y][1], box.half) < 0))
+                ym |= 1u << y;
+        if (!ym)
+            return 0;
+        return xm | (ym << 8);
+    }
+};
 } // namespace detail
 
 inline void Set::gather(const Scene& scene, std::span<const Instance> instances,
@@ -681,11 +826,16 @@ inline void Set::gather(const Scene& scene, std::span<const Instance> instances,
         demand.clear();
         otherObjects.clear();
         otherDemand.clear();
+        activeMovers.clear();
+        sunBounds.clear();
+        casterEdits.clear();
         owner = &scene;
     }
-    const Frustum camera(view.viewProjection);
+    const detail::PageFrustum camera(view.viewProjection);
     const bool fresh = objects.empty();
     edits.clear();
+    activeMovers.clear();
+    dynamicReceiverCount = staticReceiverCount = receiverEditCount = staticReceiverEditCount = sunCandidateCount = 0;
     detailed = false;
     objects.resize(count);
     for (size_t i = 0; i < count; ++i) {
@@ -737,12 +887,24 @@ inline void Set::gather(const Scene& scene, std::span<const Instance> instances,
             const bool updateReceiver = resized || object.receiver != receiver;
             const bool updateCaster = resized || dynamic || object.caster != caster || !same || object.moves != moves ||
                                       (wideFace != UINT32_MAX && object.rests != rests);
-            if ((updateReceiver && object.receiver) || (updateCaster && object.caster))
-                edits.push_back({object.bounds, uint32_t(i), object.dynamic, updateReceiver && object.receiver,
+            if ((updateReceiver && object.receiver) || (updateCaster && object.caster)) {
+                const bool rec = updateReceiver && object.receiver;
+                edits.push_back({object.bounds, uint32_t(i), object.dynamic, rec,
                                  updateCaster && object.caster, false, object.moves, object.rests});
-            if ((updateReceiver && receiver) || (updateCaster && caster))
-                edits.push_back({box, uint32_t(i), dynamic, updateReceiver && receiver, updateCaster && caster, true,
+                if (rec) {
+                    ++receiverEditCount;
+                    staticReceiverEditCount += size_t(!object.dynamic);
+                }
+            }
+            if ((updateReceiver && receiver) || (updateCaster && caster)) {
+                const bool rec = updateReceiver && receiver;
+                edits.push_back({box, uint32_t(i), dynamic, rec, updateCaster && caster, true,
                                  moves, rests});
+                if (rec) {
+                    ++receiverEditCount;
+                    staticReceiverEditCount += size_t(!dynamic);
+                }
+            }
         }
         if (!same) {
             if (!stamp.sameTriangles(object.stamp))
@@ -757,6 +919,14 @@ inline void Set::gather(const Scene& scene, std::span<const Instance> instances,
         object.shown = state.visible;
         object.other = levelled || dynamic || state.padding > 0 || state.otherTriangles;
         object.rests = rests;
+        if (receiver)
+            ++(dynamic ? dynamicReceiverCount : staticReceiverCount);
+        sunCandidateCount += size_t(caster || receiver || (wideFace != UINT32_MAX && state.visible && rests));
+        if (moves) {
+            const auto flags = uint8_t((dynamic ? detail::ACTIVE_DYNAMIC : 0u) | (rests ? detail::ACTIVE_RESTS : 0u) |
+                                       (caster ? detail::ACTIVE_CASTER : 0u));
+            activeMovers.push_back({box, uint32_t(i), flags});
+        }
     }
 }
 
@@ -797,30 +967,68 @@ inline void Set::source(uint32_t id, uint32_t kind, std::span<const detail::Proj
             current.divisions == divisions && current.matrix == proj.matrix && edits.size() < objects.size();
         current.matrix = proj.matrix;
         current.divisions = divisions;
+        const uint32_t cells = divisions * divisions;
+        if (all) {
+            std::fill_n(current.overlaps.begin(), cells, 0u);
+        } else if (update) {
+            if (receiverEditCount) {
+                uint32_t dynamicDelta = 0;
+                if (staticReceiverEditCount) {
+                    const CellGrid grid(proj.matrix, size, divisions);
+                    for (const auto& edit : edits) {
+                        if (!edit.receiver)
+                            continue;
+                        if (edit.dynamic) {
+                            dynamicDelta += edit.added ? 1u : ~0u;
+                            continue;
+                        }
+                        const uint32_t m = grid.masks(edit.bounds);
+                        if (!m)
+                            continue;
+                        const uint32_t delta = edit.added ? 1u : ~0u;
+                        for (uint32_t ym = m >> 8; ym; ym &= ym - 1) {
+                            const uint32_t row = uint32_t(std::countr_zero(ym)) * divisions;
+                            for (uint32_t xm = m & 0xffu; xm; xm &= xm - 1)
+                                current.overlaps[row + uint32_t(std::countr_zero(xm))] += delta;
+                        }
+                    }
+                } else {
+                    for (const auto& edit : edits)
+                        if (edit.receiver)
+                            dynamicDelta += edit.added ? 1u : ~0u;
+                }
+                if (dynamicDelta)
+                    for (uint32_t cell = 0; cell < cells; ++cell)
+                        current.overlaps[cell] += dynamicDelta;
+            }
+        } else {
+            std::fill_n(current.overlaps.begin(), cells, uint32_t(dynamicReceiverCount));
+            if (staticReceiverCount) {
+                const CellGrid grid(proj.matrix, size, divisions);
+                for (const auto& object : objects) {
+                    if (!object.receiver || object.dynamic)
+                        continue;
+                    const uint32_t m = grid.masks(object.bounds);
+                    if (!m)
+                        continue;
+                    for (uint32_t ym = m >> 8; ym; ym &= ym - 1) {
+                        const uint32_t row = uint32_t(std::countr_zero(ym)) * divisions;
+                        for (uint32_t xm = m & 0xffu; xm; xm &= xm - 1)
+                            ++current.overlaps[row + uint32_t(std::countr_zero(xm))];
+                    }
+                }
+            }
+        }
+        // Allocate smaller directional footprints first when pressure is high.
+        const auto rank = kind == DIRECTIONAL ? (uint32_t(faces.size()) - i) << 24 : 0u;
         for (uint32_t y = 0; y < divisions; ++y)
             for (uint32_t x = 0; x < divisions; ++x) {
-                const auto matrix = crop(proj.matrix, size, divisions, x, y);
-                const Frustum page(matrix);
                 const auto cell = y * divisions + x;
-                auto& priority = current.overlaps[cell];
-                if (all)
-                    priority = 0;
-                else if (update) {
-                    for (const auto& edit : edits)
-                        if (edit.receiver && edit.touches(page))
-                            priority = edit.added ? priority + 1 : priority - 1;
-                } else {
-                    priority = 0;
-                    for (const auto& object : objects)
-                        if (object.receiver && reaches(page, object.bounds, object.dynamic))
-                            ++priority;
-                }
+                const auto priority = current.overlaps[cell];
                 if (!priority && !all)
                     continue;
                 const auto address = face + FACE + cell;
-                // Allocate smaller directional footprints first when pressure is high.
-                const auto rank = kind == DIRECTIONAL ? (uint32_t(faces.size()) - i) << 24 : 0u;
-                pending.push_back({key | (divisions << 16) | cell, address, matrix,
+                pending.push_back({key | (divisions << 16) | cell, address, crop(proj.matrix, size, divisions, x, y),
                                    rank + std::min(priority, 0x00ffffffu), UINT32_MAX});
             }
     }
@@ -894,6 +1102,8 @@ inline void Set::select(const Perspective& camera, glm::vec3 toSun, float distan
         const auto rows = glm::transpose(faces[i].matrix);
         selection.right[i] = rows[0];
         selection.up[i] = rows[1];
+        selection.absRight[i] = glm::abs(glm::vec3(rows[0]));
+        selection.absUp[i] = glm::abs(glm::vec3(rows[1]));
         selection.radius[i] = .5f * faces[i].width;
         selection.margin[i] = 2 * GUARD * faces[i].width / float(size - 2 * GUARD);
     }
@@ -908,7 +1118,7 @@ inline void Set::select(const Perspective& camera, glm::vec3 toSun, float distan
     const auto half = camera.halfExtent();
     for (const bool wide : {false, true}) {
         auto& sight = wide ? selection.keep : selection.need;
-        sight.toSun = toSun;
+        sight.begin(toSun);
         const auto grown = half * (wide ? 1.2f : 1.02f);
         for (const float sign : {-1.f, 1.f}) {
             if (camera.orthographic()) {
@@ -952,6 +1162,10 @@ inline void Set::schedule(bool cache, bool all, bool keep) {
         info.fallbacks = info.requests - uint32_t(slots.size());
     }
     info.pages = uint32_t(pending.size());
+    casterEdits.clear();
+    for (const auto& edit : edits)
+        if (edit.caster)
+            casterEdits.push_back(edit);
     std::array<bool, 256> retained{};
     for (const auto& page : pending)
         if (page.old != UINT32_MAX)
@@ -967,12 +1181,20 @@ inline void Set::schedule(bool cache, bool all, bool keep) {
                 continue;
             }
             if (keep) {
-                const Frustum volume(slots[slot].matrix);
                 bool lost = false;
-                for (const auto& edit : edits)
-                    if (!lost && edit.caster && (edit.rests || !slots[slot].wide) && slots[slot].holds(edit.id) &&
-                        edit.touches(volume, true))
-                        (edit.moves ? slots[slot].stale : lost) = true;
+                if (!casterEdits.empty()) {
+                    const detail::PageFrustum volume(slots[slot].matrix);
+                    for (const auto& edit : casterEdits)
+                        if ((edit.rests || !slots[slot].wide) && slots[slot].holds(edit.id) &&
+                            detail::reaches(volume, edit.bounds, edit.dynamic, true)) {
+                            if (edit.moves)
+                                slots[slot].stale = true;
+                            else {
+                                lost = true;
+                                break;
+                            }
+                        }
+                }
                 if (!lost)
                     continue;
             }
@@ -1003,20 +1225,26 @@ inline void Set::schedule(bool cache, bool all, bool keep) {
         slots[index].used = ++clock;
         auto& slot = slots[index];
         table[page.address] = index + 1;
-        const Frustum volume(page.matrix);
         const bool fitted = !page.tile && (page.key & ~detail::OFFSCREEN) >> 48 != 0; // A sun cascade that follows the camera.
         const bool padded = fitted || apart;
         const auto cascade = uint32_t(page.key >> 24) & 0xff;
         const bool wide = fitted && cascade >= wideFace;
-        const auto inside = [&](const detail::Object& object) {
-            return object.caster && (object.rests || !wide) && detail::reaches(volume, object.bounds, object.dynamic, padded);
-        };
         const bool resident = slot.key == page.key, same = cache && resident && slot.matrix == page.matrix;
         // Whether what stands still in the page changed, and whether something that moves did.
         bool changed = !same || slot.again, moved = same && slot.stale;
-        if (same)
-            for (const auto& edit : edits) {
-                if (!(edit.moves ? moved : changed) && edit.caster && (edit.rests || !wide) && slot.holds(edit.id) && edit.touches(volume, padded))
+        bool volumeReady = false;
+        detail::PageFrustum volume;
+        const auto getVolume = [&]() -> const detail::PageFrustum& {
+            if (!volumeReady) {
+                volume = detail::PageFrustum(page.matrix);
+                volumeReady = true;
+            }
+            return volume;
+        };
+        if (same && !changed && !casterEdits.empty())
+            for (const auto& edit : casterEdits) {
+                if (!(edit.moves ? moved : changed) && (edit.rests || !wide) && slot.holds(edit.id) &&
+                    detail::reaches(getVolume(), edit.bounds, edit.dynamic, padded))
                     (edit.moves ? moved : changed) = true;
                 if (changed)
                     break;
@@ -1024,9 +1252,13 @@ inline void Set::schedule(bool cache, bool all, bool keep) {
         const bool current = !changed && !moved;
         // A caster that was left out may be needed now that the camera or the caster has moved.
         if (!changed && !slot.drawn.empty())
-            for (uint32_t id = 0; id < objects.size() && !changed; ++id)
-                if (!slot.holds(id) && inside(objects[id]) && selection.wants(cascade, objects[id], false))
-                    (objects[id].moves ? moved : changed) = true;
+            for (uint32_t id = 0; id < objects.size() && !changed; ++id) {
+                const auto& object = objects[id];
+                if (!slot.holds(id) && object.caster && (object.rests || !wide) &&
+                    detail::reaches(getVolume(), object.bounds, object.dynamic, padded) &&
+                    selection.wants(cascade, object, false))
+                    (object.moves ? moved : changed) = true;
+            }
         if (!changed && !moved) {
             slot.history <<= 1;
             ++info.hits;
@@ -1059,26 +1291,49 @@ inline void Set::schedule(bool cache, bool all, bool keep) {
         bool movers = false;
         if (detailed)
             slot.ranges.resize(objects.size());
-        const ErrorScale texels(page.matrix, glm::vec2(float(size)));
-        for (unsigned id = 0; id < objects.size(); ++id) {
-            const auto& object = objects[id];
-            if (!still && !object.moves)
-                continue;
-            if (!slot.drawn.empty())
-                slot.drawn[id / 64] &= ~(uint64_t(1) << (id % 64));
-            if (!inside(object))
-                continue;
-            if (!slot.drawn.empty()) {
-                if (!selection.wants(cascade, object, true)) {
-                    ++info.skipped;
+        const ErrorScale texels = detailed ? ErrorScale(page.matrix, glm::vec2(float(size))) : ErrorScale{};
+        const auto& vol = getVolume();
+        const bool hasDrawn = !slot.drawn.empty();
+        if (!still) {
+            for (const auto& entry : activeMovers) {
+                const unsigned id = entry.id;
+                if (hasDrawn)
+                    slot.drawn[id / 64] &= ~(uint64_t(1) << (id % 64));
+                if (!(entry.flags & detail::ACTIVE_CASTER) || (wide && !(entry.flags & detail::ACTIVE_RESTS)))
                     continue;
+                const bool dyn = (entry.flags & detail::ACTIVE_DYNAMIC) != 0;
+                if (!detail::reaches(vol, entry.bounds, dyn, padded))
+                    continue;
+                if (hasDrawn) {
+                    if (!selection.wants(cascade, detail::padded(entry.bounds, dyn), true)) {
+                        ++info.skipped;
+                        continue;
+                    }
+                    slot.drawn[id / 64] |= uint64_t(1) << (id % 64);
                 }
-                slot.drawn[id / 64] |= uint64_t(1) << (id % 64);
+                movers = true;
+                if (detailed)
+                    slot.ranges[id] = detail::version(owner->draws[id], objects[id], texels);
+                update.movers.push_back(id);
             }
-            movers |= object.moves;
-            if (detailed)
-                slot.ranges[id] = detail::version(owner->draws[id], object, texels);
-            (split && object.moves ? update.movers : update.draws).push_back(id);
+        } else {
+            for (unsigned id = 0; id < objects.size(); ++id) {
+                const auto& object = objects[id];
+                if (!object.caster || (wide && !object.rests) ||
+                    !detail::reaches(vol, object.bounds, object.dynamic, padded))
+                    continue;
+                if (hasDrawn) {
+                    if (!selection.wants(cascade, object, true)) {
+                        ++info.skipped;
+                        continue;
+                    }
+                    slot.drawn[id / 64] |= uint64_t(1) << (id % 64);
+                }
+                movers |= object.moves;
+                if (detailed)
+                    slot.ranges[id] = detail::version(owner->draws[id], object, texels);
+                (split && object.moves ? update.movers : update.draws).push_back(id);
+            }
         }
         if (!split)
             slot.still = movers ? Layer::nowhere : Layer::page;
@@ -1200,6 +1455,20 @@ inline void Set::prepare(uint32_t count, uint32_t pageSize, const Options& optio
                                         options.sunSplit);
             const auto x = right(-toSun), y = glm::cross(x, -toSun);
             const auto ax = glm::abs(x), ay = glm::abs(y), az = glm::abs(toSun);
+            sunBounds.clear();
+            sunBounds.reserve(sunCandidateCount);
+            for (size_t id = 0; id < objects.size(); ++id) {
+                const auto& obj = objects[id];
+                if (!obj.caster && !obj.receiver && !(wideFace != UINT32_MAX && obj.shown && obj.rests))
+                    continue;
+                const glm::vec3 at(glm::dot(x, obj.bounds.center), glm::dot(y, obj.bounds.center),
+                                   glm::dot(toSun, obj.bounds.center));
+                const auto& h = obj.bounds.half;
+                const glm::vec3 half(glm::dot(ax, h), glm::dot(ay, h), glm::dot(az, h));
+                const auto flags = uint8_t((obj.rests ? ACTIVE_RESTS : 0u) | (obj.caster ? ACTIVE_CASTER : 0u) |
+                                           (obj.receiver ? ACTIVE_RECEIVER : 0u) | (obj.shown ? ACTIVE_SHOWN : 0u));
+                sunBounds.push_back({at, half, uint32_t(id), flags});
+            }
             const auto fit = [&](glm::vec3 center, float radius, bool wide) {
                 const float step = 2 * radius / float(table[3]);
                 glm::vec3 middle(glm::dot(x, center), glm::dot(y, center), glm::dot(toSun, center));
@@ -1219,28 +1488,27 @@ inline void Set::prepare(uint32_t count, uint32_t pageSize, const Options& optio
                 // and every receiver in the column away from it, so no receiver inside the
                 // square leaves the cascade by depth.
                 float top = radius, low = radius;
-                for (size_t id = 0; id < objects.size(); ++id) {
-                    auto& obj = objects[id];
+                for (const auto& s : sunBounds) {
                     // A wide map asks for what rests, seen or not, so that turning or a body changes nothing.
-                    const bool caster = obj.caster && (obj.rests || !wide);
-                    const bool receiver = wide ? obj.shown && obj.rests : obj.receiver;
+                    const bool caster = (s.flags & ACTIVE_CASTER) && ((s.flags & ACTIVE_RESTS) || !wide);
+                    const bool receiver =
+                        wide ? ((s.flags & (ACTIVE_SHOWN | ACTIVE_RESTS)) == (ACTIVE_SHOWN | ACTIVE_RESTS))
+                             : ((s.flags & ACTIVE_RECEIVER) != 0);
                     if (!caster && !receiver)
                         continue;
-                    const glm::vec3 at(glm::dot(x, obj.bounds.center), glm::dot(y, obj.bounds.center),
-                                       glm::dot(toSun, obj.bounds.center));
-                    const auto& h = obj.bounds.half;
-                    const glm::vec3 half(glm::dot(ax, h), glm::dot(ay, h), glm::dot(az, h));
-                    if (std::abs(at.x - middle.x) > half.x + radius + step ||
-                        std::abs(at.y - middle.y) > half.y + radius + step)
+                    if (std::abs(s.at.x - middle.x) > s.half.x + radius + step ||
+                        std::abs(s.at.y - middle.y) > s.half.y + radius + step)
                         continue;
-                    float over = at.z + half.z - middle.z, under = middle.z - (at.z - half.z);
+                    float over = s.at.z + s.half.z - middle.z, under = middle.z - (s.at.z - s.half.z);
                     if (!(caster && over > top) && !(receiver && under > low))
                         continue;
-                    if ((std::abs(at.x - middle.x) + half.x > column || std::abs(at.y - middle.y) + half.y > column) &&
-                        !coarse(scene, scene.draws[id], obj)) {
+                    if ((std::abs(s.at.x - middle.x) + s.half.x > column ||
+                         std::abs(s.at.y - middle.y) + s.half.y > column) &&
+                        !coarse(scene, scene.draws[s.id], objects[s.id])) {
+                        const auto& obj = objects[s.id];
                         // Land goes on for kilometres outside the column. Each pair of faces of a box ends every
                         // line along the sun, so the nearest end over the column holds for what is in it.
-                        const auto from = obj.bounds.center - foot, reach = h + spread;
+                        const auto from = obj.bounds.center - foot, reach = obj.bounds.half + spread;
                         for (int axis = 0; axis < 3; ++axis)
                             if (az[axis] > 1.e-6f) {
                                 const float along = toSun[axis] < 0 ? -from[axis] : from[axis];

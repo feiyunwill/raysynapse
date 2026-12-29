@@ -4,10 +4,13 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { PNG } from 'pngjs';
-import { routeFile, timingSummary } from './timing.mjs';
+import {
+  captureSettings, routeComparisons, routeEnergy, routeFile, timingSummary, validateRelight, validateRelightPair,
+} from './timing.mjs';
 
-const usage = 'node examples/sponza-gi/check.mjs PLAYER INPUT.pack CAPTURE_DIR [--identical BASELINE_DIR]';
+const usage = 'node examples/sponza-gi/check.mjs PLAYER INPUT.pack CAPTURE_DIR [--identical BASELINE_DIR | --relight-baseline BASELINE_DIR]';
 
 function compare(a, b, name) {
   let changedPixels = 0, overEightPixels = 0, absolute = 0, peak = 0;
@@ -35,6 +38,19 @@ function pixels(dir, file, { width, height }) {
   return png.data;
 }
 
+function validateTimes(shot, report) {
+  assert.equal(shot.serializedGpuMs?.length ?? 0, report.timings);
+  for (const sample of shot.serializedGpuMs ?? []) {
+    for (const key of ['light', 'scene', 'resolve', 'total'])
+      assert(Number.isFinite(sample[key]) && sample[key] >= 0, 'Invalid GPU timestamp for ' + key);
+    assert(sample.total > 0);
+  }
+  if (!report.routeHz) return;
+  assert.equal(shot.routeGpuMs?.length ?? 0, report.timings ? shot.route.at(-1).tick + 1 : 0);
+  for (const { light, total } of shot.routeGpuMs ?? [])
+    assert(Number.isFinite(light) && light >= 0 && Number.isFinite(total) && total > 0 && light <= total);
+}
+
 function gradeRoute(dir, report, shot) {
   const { route } = shot;
   const { eye, target } = report;
@@ -44,9 +60,6 @@ function gradeRoute(dir, report, shot) {
   const [x, y, z] = sun;
   const turned = Math.abs(Math.fround(y)) > Math.fround(0.98) ? [x, -z, y] : [-x, y, -z];
   assert.deepEqual(route.map(f => f.tick), ticks);
-  assert.equal(shot.routeGpuMs?.length ?? 0, report.timings ? ticks.at(-1) + 1 : 0);
-  for (const { light, total } of shot.routeGpuMs ?? [])
-    assert(Number.isFinite(light) && light >= 0 && Number.isFinite(total) && total > 0 && light <= total);
   const at = new Map(route.map(f => [f.tick, f]));
   const delta = [target[0] - eye[0], 0, target[2] - eye[2]];
   const scale = Math.min(0.5, 1.6 / Math.max(Math.abs(delta[0]), Math.abs(delta[2])));
@@ -55,7 +68,7 @@ function gradeRoute(dir, report, shot) {
   for (const f of route) {
     const { tick } = f;
     assert.equal(f.file, routeFile(shot.file, tick, ticks.at(-1), report.lastOnly), 'Capture at tick ' + tick);
-    assert.equal(f.energy, tick >= 161 && tick <= 192 ? 0 : report.energy);
+    assert.equal(f.energy, routeEnergy(report, tick));
     assert.equal(f.cut, tick === 225);
     assert.equal(typeof f.recovering, 'boolean');
     assert(Number.isInteger(f.historyFrames) && f.historyFrames >= 0);
@@ -87,11 +100,7 @@ function gradeRoute(dir, report, shot) {
   const differences = {
     coldVsStill: compare(pixels(dir, at.get(0).file, report), pixels(dir, shot.file, report)),
   };
-  for (const [reference, ...others] of [
-    [32, 0, 1, 128, 160], [47, 113], [48, 112], [49, 111],
-    [96, 64, 225, 226, 229, 257], [192, 161, 162, 165], [224, 193, 194, 197, 160],
-    [353, 258, 259, 261, 265, 273, 281, 289, 321],
-  ]) {
+  for (const [reference, ...others] of routeComparisons(report)) {
     const frame = at.get(reference);
     const baseline = pixels(dir, frame.file, report);
     for (const tick of others) {
@@ -112,11 +121,7 @@ function identical(dir, report, baseline) {
   const other = realpathSync(baseline);
   assert.notEqual(other, dir, 'Use a separate capture for --identical');
   const previous = JSON.parse(readFileSync(join(other, 'report.json'), 'utf8'));
-  const settings = ({ captures, ...run }) => ({
-    ...run,
-    captures: captures.map(({ serializedGpuMs, routeGpuMs, diffuseBytes, textureBytes, trackedBytes, ...shot }) => shot),
-  });
-  assert.deepEqual(settings(report), settings(previous), 'Mismatched controls or sampling in ' + other);
+  assert.deepEqual(captureSettings(report), captureSettings(previous), 'Mismatched controls or sampling in ' + other);
   let count = 0;
   for (const shot of report.captures) {
     for (const { file } of [shot, ...(shot.route ?? [])]) {
@@ -130,12 +135,52 @@ function identical(dir, report, baseline) {
   return count;
 }
 
+// Require the original still and all saved checkpoints through the dark interval
+// to match exactly. After restoration, count actual RGB changes in each mode.
+export function compareRelight(dir, report, baseline) {
+  const other = realpathSync(baseline);
+  assert.notEqual(other, dir, 'Use a separate capture for --relight-baseline');
+  const previous = JSON.parse(readFileSync(join(other, 'report.json'), 'utf8'));
+  validateRelightPair(report, previous);
+  assert.match(readFileSync(join(other, 'CREDITS.md'), 'utf8'), /Sponza Addon Package Crew/);
+  const result = {
+    energy: report.energy, relightEnergy: report.relightEnergy,
+    identicalThrough192: 0, afterSwitch: 0, changedAfterSwitch: 0, modes: {},
+  };
+  for (const shot of previous.captures) {
+    validateTimes(shot, previous);
+    if (previous.timings) timingSummary(shot);
+    const mode = { identicalThrough192: 0, afterSwitch: 0, changedAfterSwitch: 0, differences: {} };
+    result.modes[shot.file] = mode;
+    for (const { file, tick } of [shot, ...shot.route]) {
+      const current = pixels(dir, file, report);
+      const reference = pixels(other, file, previous);
+      if (tick === undefined || tick <= 192) {
+        assert(current.equals(reference), file + ' differs before relighting');
+        ++mode.identicalThrough192;
+      } else {
+        ++mode.afterSwitch;
+        const stats = compare(current, reference);
+        if (stats.changedPixels) ++mode.changedAfterSwitch;
+        if ([193, 194, 197, 224].includes(tick)) mode.differences[tick] = stats;
+      }
+    }
+    assert(Object.values(mode.differences).some(v => v.changedPixels > 0),
+      shot.file + ' did not change RGB after relighting');
+    result.identicalThrough192 += mode.identicalThrough192;
+    result.afterSwitch += mode.afterSwitch;
+    result.changedAfterSwitch += mode.changedAfterSwitch;
+  }
+  return result;
+}
+
 function check(args) {
   if (args.length === 1 && args[0] === '--help') return console.log(usage);
-  assert(args.length === 3 || (args.length === 5 && args[3] === '--identical'), usage);
+  assert(args.length === 3 || (args.length === 5 && ['--identical', '--relight-baseline'].includes(args[3])), usage);
   const [player, pack, dir] = args.slice(0, 3).map(path => realpathSync(path));
   const file = join(dir, 'report.json');
   const report = JSON.parse(readFileSync(file, 'utf8'));
+  validateRelight(report);
   assert.match(readFileSync(join(dir, 'CREDITS.md'), 'utf8'), /Sponza Addon Package Crew/);
   assert.equal(report.bulbMaterials, 1, 'Expected one light_bulb material in the Intel scene');
   const invoke = (args, failure) => {
@@ -170,6 +215,11 @@ function check(args) {
   }
   invoke([pack, dir, '--timings', '241'], /--timings expects/);
   invoke([pack, dir, '--exposure', 'NaN'], /--exposure expects/);
+  if ('relightEnergy' in report) {
+    for (const value of ['0', '-1', '10001', 'NaN'])
+      invoke([pack, dir, '--route', '--taa', '--relight-energy', value], /--relight-energy expects/);
+    invoke([pack, dir, '--taa', '--relight-energy', '1'], /--relight-energy requires --route/);
+  }
   for (const value of ['0.49', '2.01', 'NaN'])
     invoke([pack, dir, '--contrast', value], /--contrast expects/);
   if ('filmic' in report || 'contrast' in report) {
@@ -226,13 +276,8 @@ function check(args) {
     assert.equal(typeof shot.diffuseLimited, 'boolean');
     assert.equal(typeof shot.lightPoints.probes, 'boolean');
     assert.equal(shot.occlusionTraced, i === 2);
-    assert.equal(shot.serializedGpuMs?.length ?? 0, report.timings);
-    for (const sample of shot.serializedGpuMs ?? []) {
-      for (const key of ['light', 'scene', 'resolve', 'total'])
-        assert(Number.isFinite(sample[key]) && sample[key] >= 0, 'Invalid GPU timestamp for ' + key);
-      assert(sample.total > 0);
-    }
     assert.equal(Array.isArray(shot.route), report.routeHz !== undefined);
+    validateTimes(shot, report);
     const data = pixels(dir, shot.file, report);
     assert(data.some((value, j) => j % 4 !== 3 && value !== data[j % 4]), shot.file + ' is flat');
     return data;
@@ -247,13 +292,16 @@ function check(args) {
     result.route = Object.fromEntries(captures.map(shot => [shot.file, gradeRoute(dir, report, shot)]));
   if (report.timings)
     result.gpuMs = Object.fromEntries(captures.map(shot => [shot.file, timingSummary(shot)]));
-  if (args.length === 5) result.identicalImages = identical(dir, report, args[4]);
+  if (args[3] === '--identical') result.identicalImages = identical(dir, report, args[4]);
+  if (args[3] === '--relight-baseline') result.relight = compareRelight(dir, report, args[4]);
   console.log(JSON.stringify(result, null, 2));
 }
 
-try {
-  check(process.argv.slice(2));
-} catch (error) {
-  console.error('sponza-gi check failed:', error.message);
-  process.exitCode = 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    check(process.argv.slice(2));
+  } catch (error) {
+    console.error('sponza-gi check failed:', error.message);
+    process.exitCode = 1;
+  }
 }

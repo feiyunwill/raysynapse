@@ -104,6 +104,23 @@ With contact, expect six PNGs instead of 105. Each mode saves its warm still and
 
 In `report.json`, `lastOnly: true` keeps camera, lighting and history at the usual checkpoints with `file: null` for skipped pictures. The checker reads the final frame and omits spatial comparisons for this walk. For `--identical`, use the same capture mode twice. Omit `--last-only` when checking for flashes or missing details.
 
+### Isolate sunlight during recovery
+
+Compare two full walks at the same tick. The sun goes dark at tick 161. In the first walk it returns at tick 193. In the second it returns at a very small positive radiance, so both walks trigger the lighting change. Subtracting tick 192 from tick 193 in a single walk can mix together the sunlight, different sampling positions and a history reset.
+
+Use the Windows timestamp build above and two fresh directories. This example includes the two native restart frames at 67% scale.
+
+```powershell
+$pair = '--eye 5.85 1.52 .1 --target -6.75 2.98 0 --sun .165 1 .34 --ambient 3.6 --energy 42 --width 960 --height 540 --warmup 32 --timings 3 --contact --texture-mips --filter-normals --dxr --luminance-shoulder --contrast 1.25 --taa --render-percent 67 --output-history --recover-edges --route'.Split(' ')
+& $player "$d/sponza.pack" "$d/relight-day" @pair
+& $player "$d/sponza.pack" "$d/relight-dark" @pair --relight-energy 1e-8
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/relight-dark" --relight-baseline "$d/relight-day"
+```
+
+`--relight-energy` accepts a positive value up to 10000 with `--route`. It applies from tick 193 through the cut and turn. The report adds `relightEnergy` and keeps the initial `energy`. Omit the option for the original walk. On a device without hardware probes, check for `probes` in both captures.
+
+The paired check requires a dimmer second walk, TAA, all pictures and an ordinary baseline. It compares recorded settings, sampling and history, checks the stills and saved frames through 192 for exact equality, then requires a visible RGB response in each mode. Inspect `relight.modes["contact.png"].differences` at 193, 194, 197 and 224. These values measure absolute differences in the displayed images. To measure indirect energy, inspect linear light before reconstruction and separate direct sunlight from bounce. If the check fails, compare the named frames and their history counts, confirm both runs used the same pack and build, and recapture without `--last-only`.
+
 ### Check a lossless change
 
 Repeat the command in a second build with the same settings, naming the new directory `scaled-new`. Compare the two runs before interpreting timings.

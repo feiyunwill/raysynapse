@@ -1,4 +1,5 @@
 // CPU contract for display targets and HUD composition. No device required.
+#include "d3d12/hud-slots.hpp"
 #include "device.hpp"
 #include "hud.hpp"
 #include <cstdio>
@@ -387,6 +388,100 @@ void frames() {
     batch.require(1u << (gpu::maxTargets - 1));
     check(batch.end() == 1u << (gpu::maxTargets - 1), "the last target");
 }
+
+void slotHazards() {
+    using gpu::d3d12::hud_slots::batchSlot;
+    using gpu::d3d12::hud_slots::HazardTracker;
+
+    // Disjoint descriptor ranges and strict bounds for batch keys.
+    const auto none0 = batchSlot(HudQuad::none, 0);
+    const auto feed0 = batchSlot(HudQuad::feed | 0u, 0);
+    const auto glyphs0 = batchSlot(HudQuad::glyphs, 0);
+    check(none0.descriptor == 0 && !none0.sceneTexture, "empty table null slot");
+    check(feed0.descriptor == 1 && !feed0.sceneTexture, "empty table feed slot");
+    check(glyphs0.descriptor == 1 + gpu::maxTargets && !glyphs0.sceneTexture, "empty table glyph slot");
+    rejects<std::out_of_range>([&] { (void)batchSlot(0u, 0); }, "scene key rejected when count is zero");
+
+    constexpr uint32_t count = 130;
+    const auto firstTex = batchSlot(0u, count), lastTex = batchSlot(count - 1, count);
+    const auto firstFeed = batchSlot(HudQuad::feed | 0u, count);
+    const auto lastFeed = batchSlot(HudQuad::feed | uint32_t(gpu::maxTargets - 1), count);
+    const auto glyphSlot = batchSlot(HudQuad::glyphs, count);
+    check(firstTex.descriptor == 1 && firstTex.sceneTexture, "first scene slot");
+    check(lastTex.descriptor == count && lastTex.sceneTexture, "last scene slot");
+    check(firstFeed.descriptor == 1 + count && !firstFeed.sceneTexture, "first feed slot");
+    check(lastFeed.descriptor == count + gpu::maxTargets && !lastFeed.sceneTexture, "last feed slot");
+    check(glyphSlot.descriptor == 1 + count + gpu::maxTargets && !glyphSlot.sceneTexture, "glyph slot");
+    rejects<std::out_of_range>([&] { (void)batchSlot(count, count); }, "scene key at count rejected");
+    rejects<std::out_of_range>([&] { (void)batchSlot(HudQuad::glyphs - 1, count); }, "large scene key rejected");
+    rejects<std::out_of_range>([&] { (void)batchSlot(HudQuad::feed | uint32_t(gpu::maxTargets), count); },
+                               "feed key at maxTargets rejected");
+    rejects<std::out_of_range>([&] { (void)batchSlot(HudQuad::glyphs, UINT32_MAX); }, "overflow texture count rejected");
+
+    // Zero-slot tracker is inert and safe on out-of-range inputs.
+    HazardTracker empty(0);
+    unsigned drains = 0;
+    empty.mark(0);
+    const uint32_t zeroId[] = {0u};
+    check(empty.size() == 0 && !empty.any() && !empty.used(0) && !empty.drainIfUsed(zeroId, [&] { ++drains; }) &&
+              drains == 0,
+          "zero-slot tracker ignores out-of-range slots");
+
+    // Monotonic accumulation across frames with mixed feeds/rects/glyphs and word boundaries.
+    HazardTracker tracker(count);
+    const glm::vec4 box{0, 0, 8, 8};
+    const auto recordFrame = [&](const Hud& hud) {
+        Hud::forEachBatch(hud.quads(), [&](size_t, size_t, uint32_t key) {
+            const auto slot = batchSlot(key, tracker.size());
+            if (slot.sceneTexture)
+                tracker.mark(key);
+        });
+    };
+    Hud feedOnly;
+    feedOnly.rect(box, glm::vec4(1)).target(0, box).target(3, box);
+    recordFrame(feedOnly);
+    check(!tracker.any(), "rects and feeds mark no scene slots");
+
+    Hud frame1;
+    frame1.rect(box, glm::vec4(1)).sprite(0, box).target(1, box).sprite(63, box);
+    recordFrame(frame1);
+    Hud frame2;
+    frame2.target(0, box).sprite(64, box).text(127, "A", {0, 0}, {4, 4});
+    recordFrame(frame2);
+    recordFrame(feedOnly);
+    check(tracker.used(0) && tracker.used(63) && tracker.used(64) && tracker.used(127), "multi-frame accumulation");
+    check(!tracker.used(1) && !tracker.used(62) && !tracker.used(65) && !tracker.used(128), "unused neighbours clear");
+
+    // Unrelated refresh (including appended out-of-range IDs) skips drain and retains prior marks.
+    const uint32_t unrelated[] = {1u, 62u, 65u, 128u, count, count + 5u};
+    check(!tracker.drainIfUsed(unrelated, [&] { ++drains; }) && drains == 0, "unrelated refresh skips drain");
+    check(tracker.used(0) && tracker.used(63) && tracker.used(64) && tracker.used(127), "unrelated refresh keeps marks");
+
+    // Exception during drain preserves every tracked hazard bit.
+    const uint32_t hit64[] = {2u, 64u, count};
+    rejects<std::runtime_error>(
+        [&] {
+            (void)tracker.drainIfUsed(hit64, [&]() -> void {
+                ++drains;
+                throw std::runtime_error("drain failed");
+            });
+        },
+        "failed drain propagates");
+    check(drains == 1 && tracker.used(0) && tracker.used(63) && tracker.used(64) && tracker.used(127),
+          "failed drain preserves hazard bits");
+
+    // Successful drain clears all previously accumulated slots; follow-up refreshes skip draining.
+    check(tracker.drainIfUsed(hit64, [&] { ++drains; }) && drains == 2 && !tracker.any(),
+          "successful drain clears accumulated slots");
+    const uint32_t oldUsed[] = {0u, 63u, 64u, 127u};
+    check(!tracker.drainIfUsed(oldUsed, [&] { ++drains; }) && drains == 2, "post-drain refresh does not re-drain");
+
+    // Move leaves moved-from tracker safely empty.
+    tracker.mark(129);
+    HazardTracker moved(std::move(tracker));
+    check(moved.size() == count && moved.used(129) && tracker.size() == 0 && !tracker.any() && !tracker.used(129),
+          "move resets source tracker");
+}
 } // namespace
 
 int main() {
@@ -401,6 +496,7 @@ int main() {
     clearHints();
     sources();
     frames();
+    slotHazards();
     if (failures)
         std::fprintf(stderr, "%d HUD checks failed\n", failures);
     else

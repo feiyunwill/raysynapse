@@ -2,6 +2,65 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Stream and replace texture levels for an hour (29 December 2026)
+
+At `e4d86e6c`, a paced 384×256 D3D12 debug workload on an RTX 4090 read mip levels from an immutable pack, rotated demand, cancelled reads, evicted and restored finer levels and applied edits to a live pipeline. It completed 3,606.2 seconds, 13,895 cycles, 175,172 frames, 161,272 edits, 663,030 level transitions and 13,895 cancellations. All 1,399 full-image checks matched. The watchdog collected 1,200 samples. There were no validation warnings or errors.
+
+| Median from periodic reports | Minutes 1–6 | Minutes 10–15 | Last five minutes |
+|---|---:|---:|---:|
+| Private commit, MiB | 165.05 | 171.48 | 171.63 |
+| Working set, MiB | 153.09 | 159.36 | 159.50 |
+| Tracked graphics, MiB | 20.625 | 20.625 | 20.625 |
+| Awaiting retirement, MiB | 9.5 | 9.5 | 9.5 |
+| Live allocations including pools | 56 | 56 | 56 |
+| Process handles | 393 | 393 | 393 |
+
+The initial rise in commit levelled off. After ten minutes the reports showed 19 live allocations outside the pools and 56 in total. Pending retirements peaked at 15.39 MiB over the run. The longest measured step was 301.27 ms during setup. After ten minutes the longest was 23.01 ms. Steps include resource work and are unsuitable for inferring gameplay frame rates.
+
+The test closed and recreated the pipeline twice near the beginning. It exercises planned recovery. The [controlled removal tests](#duplicate-texture-uploads-on-d3d12-29-december-2026) cover a separate path. Repeated shutdown still needs a handle-lifetime investigation. This run cannot establish physical device-loss behavior or a leak bound for other workloads.
+
+## Model imports after a settings edit (29 December 2026)
+
+In the new [starter template](../examples/starter/README.md), a two-model Ninja fixture invoked the importer twice initially, zero times after a scene-only change and twice again when the player bindings changed. Four focused tests passed, including validation failure, tool downgrade and reverting a live edit in a shared staging folder. Fourteen related importer and diagnostic checks passed. The fixture measures invocations. It does not measure import wall time on a production asset set.
+
+## Stream existing local packs (29 December 2026)
+
+[Native Stage loads](../engine/assets/README.md#stream-pack-mip-levels-in-stage) can keep the smaller mip levels and fetch finer ones from an immutable pack without reimporting it. This is opt-in. The loader still reads the full chains once. Keep the pack available until the final request and reconstruction are complete.
+
+A nine-image CPU fixture streamed seven chains from a single pack, including six at byte offsets that were not word aligned. The initial resident pixel payload fell from 5,597,756 to 453,180 bytes. All seven chains fully resident occupied 5,242,772 bytes. During 200 changes in demand, the peak for those chains was 2,391,956 bytes under a 2,400,000-byte limit. The run saw 369 evictions and 516 promotions. All 885 comparisons of resident mip bytes, cancellations and final reconstructions passed. The measured median and P95 to full detail after a switch were 15.70 and 16.41 ms, with a 31.65 ms maximum. These include the test's sleep between polls. The sample measures host payload and scheduling. It excludes GPU uploads and cannot establish first-frame visual quality or physical memory savings.
+
+## Duplicate texture uploads on D3D12 (29 December 2026)
+
+A new pipeline can share exact copies of an owned 2D image. It checks the input and target format, extent and mip count, then compares every original mip byte before sharing. A sampled fingerprint narrows the search. If a bucket fills, additional candidates upload separately. Deferred images, streaming chains, 1×1 defaults and volume images keep separate resources. Transcoding still runs before the comparison. Each texture retains its own logical slot and metadata.
+
+On an RTX 4090, two identical 512×512 sRGB chains used one 1,441,792-byte allocation. A distinct chain used another. Editing the first of the matching pair gave it a new allocation and left the other card unchanged. Restoring the original bytes kept the slots separate until the next pipeline creation. After an application-local device removal, the new pipeline shared them again and the captured controls matched exactly. Replacing the final alias retired its allocation once. The general recovery check also passed two planned recreations and five application-local removals. The maximum closed handle count was still 275.
+
+The WARP test initially compared a pool size with the return value of the operation updating it in a single expression. Reading the size after collection gave the expected 131,072 bytes of staging and 983,040 bytes of live texture memory in the split case. All three repeat runs passed, including rollback on a failed multi-slot edit, forced decompression, source reads and mip replacement.
+
+## Shadow pages, animated crowds and HUD updates (29 December 2026)
+
+The shadow scheduler reuses the frustum tests for a page and filters changes to the casters that can affect it. A synthetic CPU test covered 16,384 items and 16 movers in MSVC Release. The two runs reversed the order of the builds. The page tables, updates and draws agreed (checksum `afccb866e843b78d`).
+
+| Median time in µs | Before | After | Before, reversed | After, reversed |
+|---|---:|---:|---:|---:|
+| Four sun cascades and two wide maps | 1,901.2 | 1,608.1 | 1,880.0 | 1,603.6 |
+| Local lights | 1,791.6 | 989.8 | 1,754.3 | 983.8 |
+| Refresh unchanged bounds | 281.8 | 213.2 | 280.5 | 213.4 |
+
+At 4,096 items, refreshing unchanged bounds grew from 50.1–50.2 to 53.0 µs. Page and bounds tests passed. The wide maps retained the previous camera position within their snapping threshold, so the reference needs the same camera history. A separate cold reference checked the stateless cascades.
+
+[Copying a validated animation player](../engine/animation/README.md#share-one-validated-pose-prototype) took 0.835 ms including the initial bind, compared with 20.182 ms to bind all 24 actors separately. These are medians over 11 CPU trials with 65,536 vertices, 128 bones and four morphs. The poses matched.
+
+D3D12 checks whether a HUD texture slot has been drawn before waiting for its replacement. On an RTX 4090, the debug layer stayed clean during repeated updates to used, unused and newly appended slots. Two planned recreations and two application-local removals passed with 21 matching captures per test. The separate shutdown handle issue remains open.
+
+## Texture streaming and pipeline storage (29 December 2026)
+
+Stage now looks up a streamed image by slot. It reuses sorting storage and keeps the mip sizes for the active compression settings. It still checks demand, budgets, pending conversions and retry state. The slot table assumes the dense indices allocated by Stage. Removing the last image releases the table and scratch storage.
+
+In two synthetic MSVC Release CPU comparisons with opposite run orders, a turn with 512 images under a tight budget went from 176–191 µs to 16–19 µs. With 256 pending images, 10,000 turns went from 150,000 allocation calls to zero. A 16-image band conversion used 552 calls instead of 1,768. Content and priorities remained unchanged in 200 frames of paired playback. A separate 180-frame reference checked byte totals and state. Failed reads, checksum mismatches and injected allocation failures exercised cleanup and rollback. The numbers cover host scheduling and simulated reads only.
+
+Pipeline cache maintenance checks directory metadata before collecting eviction candidates. The cache keeps the existing entry and byte limits, oldest-first eviction and cleanup of stale temporary files. In a separate Windows test with 256 synthetic entries under budget, median maintenance time over 32 scans went from 8.95 ms to 0.18 ms. Directory performance depends on the filesystem and concurrent access. A full cache can require two passes. The D3D12 cache proof passed on the RTX 4090.
+
 ## Residency, caching and volume memory checkpoint (29 December 2026)
 
 The runtime tested here ends at `a0092549`. Recipe and staging checks include `65c7f0c4`. Later changes to shared pipeline storage and shaders need their own evidence.
@@ -19,6 +78,8 @@ The runtime tested here ends at `a0092549`. Recipe and staging checks include `6
 **Hardware recipes.** All 66 passed on Windows and all 66 on Chromium hardware WebGPU. The Windows music test can reach its last unpaced frame while the mix still has the next track queued. It waits for decoding and the real tune handoff with a five-second deadline, without advancing simulation time. Three launches then passed before the full suite. On Chromium, 600 redraws could finish in 4.3 seconds while a pipeline was still compiling. `44aa48cf` gives the scripted ticks a single 60-second deadline and records the last state on failure. The passing run used 1,278 redraws. Both suites retain the original state assertions.
 
 **Open image gate.** In the 1672×941, four-sample camera fixture, Chromium's instrumented and clean default renders differed by one code in one channel at pixel (687, 518) in two frames. Two independent uninstrumented runs also differed by one code. On D3D12, the initial clean and timed renders agreed. A repeat with the viewer look differed in one channel at (649, 523). The exact preflight stopped the three-trial performance comparison. No cross-backend performance or deterministic replay claim follows from the capture runs.
+
+A follow-up experiment requested `Config::repeatable` for both clean and instrumented measurements. The WebGPU default look still differed at one pixel per frame, by one code in one channel. Frames 7 and 8 matched. Frame 9 differed at (693, 531) and frames 10 and 11 at (687, 518). The experiment ended at the first failed preflight. We discarded the change and kept exact comparison. Shader readiness alone has not explained the differences.
 
 ## Keep the working set within the page budget
 
@@ -346,6 +407,30 @@ node tests/vulkan-run.mjs out/vk/device out/vk-proof/overlap-hidden --d3d12 out/
 **Results.** On Windows RTX 4090, `flight04` (`git diff --binary -- engine/device/vulkan`, SHA-256 `a0f9858c6217b724e2ed816ff4267efb29ffbbb6b44a63fe59614addc0c87d55` on `92d165ca`) passed 44 of 45 checks, including 871 matching image pairs, in `out/vk-proof/matrix-flight04`. Only the known `upscale-air` check missed on held forward and reverse clouds, with 4 of 3,537,408 pixels above 2/255, max 3/255 at (349,157) in both directions. Separate `ray-shadows`, `ray-transport` and `upscale-rays` runs passed 59, 24 and 16 pairs. Studio matched 114 Direct3D 12 and 64 hardware Chromium WebGPU pairs within 1/255 with rejection recovery. HWND and callback windows accepted 18 presentations each, and timestamps, FSR formats, particles and 8 of 8 CTests passed. The moving-wall test initially checked counts before either API retested visibility. It now waits for settled counts while still checking the first frame after movement. All 24 image pairs matched exactly. Ambient occlusion agreed with culling on and off at 1× and 4×. WSL llvmpipe passed 10 of 10 profiles including the moving wall, 224 PNGs and four scRGB checks with zero core or sync errors and 21 pre-existing outline and focus format warnings. The Android toolchain was unavailable. Physical Linux, Android and HDR remain untested.
 
 **Decision.** Keep Vulkan experimental. In a separate mixed-view workload, working set, peak commit and tracked graphics allocations stayed within budget. Images matched the previous Vulkan output within 1/255. Median frame time stayed within ten percent of Direct3D 12 in only one of two run orders. Both runs had longer startup, higher p95 and p99 frame times and more missed deadlines. Next, measure opaque shading and resolve times on slow frames alongside queue completion and GPU clocks.
+
+## Separate sunlight from a history reset
+
+29 December 2026 · Rendering P1.4 and P4.1 · Base `1af6b97f` · [Run the pair](../examples/sponza-gi/README.md#isolate-sunlight-during-recovery) · [Earlier edge and visibility failures](#check-the-moving-ledge-and-the-shaded-gallery)
+
+**Benchmark change.** A second Sponza walk can now restore a dimmer sun at tick 193. This keeps the light change at the same tick. The checker requires matching camera, sampling, history and decoded pictures through tick 192, then checks that each mode responds. With two restart frames at 67% scale, tick 192 is at reduced resolution and ticks 193 and 194 are native. Subtracting consecutive ticks confounds the light change with the sampling change.
+
+**Reproduction.** On a GeForce RTX 4090, Windows Direct3D 12, compare sun radiances 42 and 1e-8 with the command above. Hardware probes at 960 × 540 and software probe tracing at 480 × 270 both kept 54 of 54 pictures identical through tick 192 and changed all 51 after it. Both used traced contact in the third mode. At tick 193, mean absolute RGB differences in that mode were 23.23 and 23.48 display codes respectively. The differences measure the displayed response to a deliberate lighting change. Estimating indirect energy requires separate measurements before reconstruction. Game rendering and defaults are unchanged.
+
+**Separate visibility experiment.** On a private 53% walk at 960 × 540, testing a gap between the rim and aperture checks reduced the mean absolute sky error across 103 blocked samples from 0.003765 to 0.003471 before reconstruction at tick 192. All 108 open samples stayed unchanged at that stage on twelve tested ticks in both light states. The output still lost light. At (499, 141) on tick 197 the change in the matched sunlight response grew from −0.000004 before reconstruction to −0.001652 after it. Keep the experiment out of the player. Check the history weights and the stationary accumulator independently before changing visibility again.
+
+**Separate sampling experiment.** Replaying the same camera prefix and shifting only the last draw by half an input pixel on both axes found a bright observation at 157 of 184 ledge samples missed by the first grid. Direct spatial reconstruction introduced 128 new severe reversals around tick 117. An alternative using the rotated grid still introduced 16. A separate native redraw reset history and was excluded.
+
+**Selection cost.** Limit each channel correction to five display codes and spend one additional lookup per pixel on up to 2% of the padded 8 × 8 tiles. Fit on ticks 40–56 and compare on 97–117 and the moving room at 640 × 360, ticks 25–48. Mean absolute RGB errors against the native references went from 4.03709 and 0.94657 to 4.01310 and 0.93407 with a gradient rule, 4.01244 and 0.93360 with a linear fit, and 4.01237 and 0.93334 with a four-unit network. The linear fit had fewer severe reversals than the network in both scenes. This CPU comparison used captured samples. It excludes scheduling and redraw time. A shader that reused the primary sample increased the moving curtain error and introduced three more severe reversals where the raw image and native reference were quiet. Keep the simple rule as the next live control. Require a fresh route, equal work, no new flashes and repeated timings outside baseline variation before promotion.
+
+## Check the moving ledge and the shaded gallery
+
+29 December 2026 · Rendering P1.4 and P4.1 · [Previous walk](#measure-the-walk-without-intermediate-copies) · [Run the control](../examples/sponza-gi/README.md#time-the-walk-without-intermediate-image-copies)
+
+**No player change.** A local replay of the Intel Sponza walk used hardware probes, traced contact and the earlier two-frame restart experiment. The short replay matched all 36 overlapping 960 × 540 control images byte for byte. Keep the trials below outside the player.
+
+**Separate samples from motion.** Across columns 507–561 above the arch, the longest connected line above 120 display luma codes at ticks 116–118 measured 8, 3 and 3 pixels at half resolution. Native retained all 55. Storing one foreground colour, both depths and the edge orientation recovered 44 pixels at tick 117. Reprojecting the previous jittered sample footprint recovered all 55, but introduced 91 pixel reversals over 16 codes on 22 triples where the original and native each reversed by at most four. At (557,163), the trial went 106, 184, 120 while native dimmed from 176 to 167 to 103. After a missed observation, test fresh samples on the affected edges before extending history again. Compare [coverage detection](https://dev.epicgames.com/documentation/en-us/unreal-engine/thin-geometry-detection-with-temporal-super-resolution) and [adaptive sampling](https://research.nvidia.com/sites/default/files/pubs/2018-08_Adaptive-Temporal-Antialiasing/adaptive-temporal-antialiasing-preprint.pdf).
+
+**Keep both sides of the opening.** Limiting the receiver offset to half the distance to the probe reduced estimated luminance error at 103 blocked sites by 6.7% at tick 192, and at 108 open sites by 6.0%. The comparison inverts the display curve against a diffuse reference. It includes reconstruction error. The upper stonework around (600,24) brightened by another eight codes and five new severe reversals appeared. Restricting the change to small openings or preserving the normal offset lost the open-site benefit. Inspect individual probe visibility and reflected daylight before another change.
 
 ## Measure the walk without intermediate copies
 

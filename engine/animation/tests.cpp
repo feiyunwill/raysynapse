@@ -1,6 +1,7 @@
 #include "limbs.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <iostream>
@@ -100,6 +101,69 @@ void timeline() {
               hits.front().time == 1,
           "cue boundaries");
     check(!sampleCues(cues, 0, 1e8, 1, hits) && hits.empty(), "bounded cue work");
+}
+
+void posePrototype() {
+    const auto rig = arm();
+    const auto prototype = [&] {
+        Player p;
+        check(p.bindPose(rig), "bind pose prototype");
+        return p;
+    }();
+    Player direct;
+    check(direct.bindPose(rig), "bind direct pose player");
+    Player a = prototype, b = prototype;
+    check(a.boundTo(rig) && b.boundTo(rig) && !a.driven() && a.clip() == -1 && a.time() == 0 &&
+              std::ranges::equal(a.joints(), direct.joints()) &&
+              std::ranges::equal(a.weights(), direct.weights()),
+          "copied pose prototype matches direct bindPose");
+    auto untouched = rig.vertices;
+    const auto atRest = untouched[0].position;
+    check(!a.skin(untouched) && untouched[0].position == atRest && a.minimum() == glm::vec3(0) &&
+              a.maximum() == glm::vec3(0),
+          "copied pose prototype stays pose-only");
+
+    check(direct.play(rig.clip("push"), false) && direct.advance(1) &&
+              direct.layer(rig.clip("turn"), 1, .5f, true, rig.bone("link")) && direct.morph("lift", .5f),
+          "advance direct pose player");
+    check(a.play(rig.clip("push"), false) && a.advance(1) &&
+              a.layer(rig.clip("turn"), 1, .5f, true, rig.bone("link")) && a.morph("lift", .5f),
+          "advance copied pose actor");
+    check(b.play(rig.clip("turn"), false) && b.seek(1), "advance sibling actor independently");
+    std::array<glm::mat4, 2> directPalette, copyPalette;
+    check(direct.writePalette(directPalette) && a.writePalette(copyPalette) && directPalette == copyPalette &&
+              std::ranges::equal(a.joints(), direct.joints()) &&
+              std::ranges::equal(a.weights(), direct.weights()),
+          "copied actor matches direct bindPose progression and palette");
+    check(!std::ranges::equal(b.joints(), a.joints()) && prototype.clip() == -1 && prototype.time() == 0 &&
+              !std::ranges::equal(prototype.joints(), a.joints()),
+          "sibling and pristine prototype stay independent");
+
+    check(b.bind(rig) && b.drive(a.locals(), a.weights()) && b.driven() && b.skin(untouched) &&
+              b.minimum() != glm::vec3(0),
+          "driven CPU-bound actor before reset");
+    b = prototype;
+    const auto afterReset = untouched[0].position;
+    check(b.boundTo(rig) && !b.driven() && b.clip() == -1 && b.time() == 0 && !b.skin(untouched) &&
+              untouched[0].position == afterReset && b.minimum() == glm::vec3(0) &&
+              b.maximum() == glm::vec3(0) && std::ranges::equal(b.joints(), prototype.joints()) &&
+              std::ranges::equal(b.weights(), prototype.weights()),
+          "copy assignment resets actor to pristine pose-only state");
+    check(b.play(rig.clip("push"), false) && b.advance(1) &&
+              b.layer(rig.clip("turn"), 1, .5f, true, rig.bone("link")) && b.morph("lift", .5f) &&
+              std::ranges::equal(b.joints(), direct.joints()),
+          "reset actor advances cleanly");
+
+    Player survivor;
+    {
+        Player scoped;
+        check(scoped.bindPose(rig), "bind scoped prototype");
+        survivor = scoped;
+    }
+    check(survivor.boundTo(rig) && survivor.play(rig.clip("push"), false) && survivor.advance(1) &&
+              survivor.layer(rig.clip("turn"), 1, .5f, true, rig.bone("link")) && survivor.morph("lift", .5f) &&
+              std::ranges::equal(survivor.joints(), direct.joints()),
+          "copy outlives destroyed prototype");
 }
 
 void resumePlayback() {
@@ -396,6 +460,7 @@ void limbCapsules() {
 
 int main() try {
     timeline();
+    posePrototype();
     resumePlayback();
     refusePlayback();
     skinRuns();

@@ -98,6 +98,14 @@ struct ReadOptions {
     // Keep an encoded 1x1 mip available to CPU lighting for deferred rgba8 and srgb8 images.
     // Requires a full chain. Leave off for the original skip-only load.
     bool keepLastTexel = false;
+    // For Stage. Maximum resident bytes kept per eligible material colour, normal or ORM
+    // texture from an immutable file pack; whole top mip levels above this target move to
+    // Texture::finer backed by one shared async Source over the pack. Keep the file
+    // unchanged while Stage may stream from it; missing, changed or corrupt reads fail and
+    // retain the resident tail. Zero, byte input, pages, deferTextureBytes, browsers,
+    // lobe/coat or unreferenced maps, single-level images and unaligned block tails stay
+    // fully resident.
+    std::size_t streamTextureBytes = 0;
 };
 
 inline void require(bool valid, const char* message) {

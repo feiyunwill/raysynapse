@@ -1,3 +1,7 @@
+# Opt-in worker threads for native pack range streaming and engine::assets-stream.
+# Emscripten never gains pthreads from these modules. Without them streams run cooperatively.
+option(ENGINE_ASSETS_THREADS "Decode streamed assets on a worker thread where the platform allows" ON)
+
 add_library(engine-assets STATIC pack.cpp)
 add_library(engine::assets ALIAS engine-assets)
 target_link_libraries(engine-assets PUBLIC engine::render)
@@ -13,8 +17,6 @@ if(NOT ENGINE_ASSETS_THIN_FEATURES)
 endif()
 
 # Opt-in background loading. Built only for targets that link engine::assets-stream.
-# Emscripten never gains pthreads from this module. Without them streams run cooperatively.
-option(ENGINE_ASSETS_THREADS "Decode streamed assets on a worker thread where the platform allows" ON)
 add_library(engine-assets-stream STATIC EXCLUDE_FROM_ALL stream.cpp pages.cpp)
 add_library(engine::assets-stream ALIAS engine-assets-stream)
 target_link_libraries(engine-assets-stream PUBLIC engine::assets)
@@ -31,6 +33,8 @@ if(ENGINE_ASSETS_THREADS)
         set(THREADS_PREFER_PTHREAD_FLAG ON)
         find_package(Threads)
         if(TARGET Threads::Threads)
+            target_compile_definitions(engine-assets PRIVATE ENGINE_ASSETS_THREADS=1)
+            target_link_libraries(engine-assets PUBLIC Threads::Threads)
             target_compile_definitions(engine-assets-stream PRIVATE ENGINE_ASSETS_THREADS=1)
             target_link_libraries(engine-assets-stream PUBLIC Threads::Threads)
         else()

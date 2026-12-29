@@ -254,10 +254,8 @@ inline bool discard(const std::filesystem::path& directory, const Digest& key) {
 }
 
 namespace detail {
-// Only names this cache creates. Other files in the directory are never touched.
-inline bool owned(const std::filesystem::path& path, std::size_t size, std::string_view suffix) {
-    const auto name = path.filename();
-    const auto& text = name.native();
+inline bool ownedName(std::basic_string_view<std::filesystem::path::value_type> text, std::size_t size,
+                      std::string_view suffix) noexcept {
     if (text.size() != size || (size != 64 + suffix.size() && size != 81 + suffix.size()))
         return false;
     for (std::size_t i = 0; i < size - suffix.size(); ++i) {
@@ -272,6 +270,23 @@ inline bool owned(const std::filesystem::path& path, std::size_t size, std::stri
             return false;
     return true;
 }
+
+inline std::basic_string_view<std::filesystem::path::value_type>
+entryName(const std::filesystem::path& path) noexcept {
+    const std::basic_string_view<std::filesystem::path::value_type> text = path.native();
+#ifdef _WIN32
+    const auto sep = text.find_last_of(L"\\/:");
+#else
+    const auto sep = text.find_last_of('/');
+#endif
+    return sep == text.npos ? text : text.substr(sep + 1);
+}
+
+// Only names this cache creates. Other files in the directory are never touched.
+inline bool owned(const std::filesystem::path& path, std::size_t size, std::string_view suffix) {
+    const auto name = path.filename();
+    return ownedName(name.native(), size, suffix);
+}
 inline constexpr std::size_t ENTRY_NAME = 64 + 4;         // key.pso
 inline constexpr std::size_t TEMP_NAME = 64 + 1 + 16 + 4; // key.random.tmp
 } // namespace detail
@@ -284,59 +299,125 @@ struct Trimmed {
 // Remove the oldest entries beyond the limits and temporary files left by a crash.
 inline Trimmed trim(const std::filesystem::path& directory, const Digest& keep, const Limits& limits = {}) {
     namespace fs = std::filesystem;
+    Trimmed result;
+    std::optional<fs::file_time_type> now;
+    const auto cleanTemporary = [&](const fs::directory_entry& entry) {
+        std::error_code gone;
+        const auto time = entry.last_write_time(gone);
+        if (gone)
+            return;
+        if (!now)
+            now = fs::file_time_type::clock::now();
+        if (*now - time > std::chrono::hours(1))
+            fs::remove(entry.path(), gone);
+    };
+
+    // Fast path: check counts, byte budget and abandoned temporary files using
+    // cached directory_entry metadata without collecting paths, querying entry
+    // ages or sorting unless eviction is actually required.
+    std::size_t count = 0;
+    std::uint64_t total = 0;
+    bool overBudget = false;
+    {
+        std::error_code error;
+        fs::directory_iterator it(directory, error);
+        for (const fs::directory_iterator end; !error && it != end; it.increment(error)) {
+            const auto& entry = *it;
+            const auto name = detail::entryName(entry.path());
+            const bool isEntry =
+                name.size() == detail::ENTRY_NAME && detail::ownedName(name, detail::ENTRY_NAME, ".pso");
+            if (!isEntry &&
+                (name.size() != detail::TEMP_NAME || !detail::ownedName(name, detail::TEMP_NAME, ".tmp")))
+                continue;
+            // Another process may remove a file during the scan. Skip it.
+            std::error_code gone;
+            if (!fs::is_regular_file(entry.symlink_status(gone)) || gone)
+                continue;
+            if (!isEntry) {
+                cleanTemporary(entry);
+                continue;
+            }
+            const auto size = entry.file_size(gone);
+            if (gone)
+                continue;
+            ++count;
+            total += size;
+            if (count > limits.entries || total > limits.totalBytes) {
+                overBudget = true;
+                break;
+            }
+        }
+        if (error)
+            result.complete = false;
+    }
+    if (!overBudget)
+        return result;
+
+    // Over budget: collect evictable entries with timestamps and evict oldest first.
     struct Item {
         fs::path path;
         std::uint64_t size;
         fs::file_time_type time;
     };
-    Trimmed result;
     std::vector<Item> items;
-    std::uint64_t total = 0;
-    const auto now = fs::file_time_type::clock::now();
+    items.reserve(count);
     const fs::path kept(fileName(keep));
-    std::error_code error;
-    fs::directory_iterator it(directory, error);
-    for (const fs::directory_iterator end; !error && it != end; it.increment(error)) {
-        const auto& path = it->path();
-        const bool entry = detail::owned(path, detail::ENTRY_NAME, ".pso");
-        if (!entry && !detail::owned(path, detail::TEMP_NAME, ".tmp"))
-            continue;
-        // Another process may remove a file during the scan. Skip it.
-        std::error_code gone;
-        if (!fs::is_regular_file(it->symlink_status(gone)) || gone)
-            continue;
-        const auto time = fs::last_write_time(path, gone);
-        if (gone)
-            continue;
-        if (!entry) {
-            if (now - time > std::chrono::hours(1))
-                fs::remove(path, gone);
-            continue;
+    const std::basic_string_view<fs::path::value_type> keptName = kept.native();
+    count = 0;
+    total = 0;
+    {
+        std::error_code error;
+        fs::directory_iterator it(directory, error);
+        for (const fs::directory_iterator end; !error && it != end; it.increment(error)) {
+            const auto& entry = *it;
+            const auto& path = entry.path();
+            const auto name = detail::entryName(path);
+            const bool isEntry =
+                name.size() == detail::ENTRY_NAME && detail::ownedName(name, detail::ENTRY_NAME, ".pso");
+            if (!isEntry &&
+                (name.size() != detail::TEMP_NAME || !detail::ownedName(name, detail::TEMP_NAME, ".tmp")))
+                continue;
+            // Another process may remove a file during the scan. Skip it.
+            std::error_code gone;
+            if (!fs::is_regular_file(entry.symlink_status(gone)) || gone)
+                continue;
+            if (!isEntry) {
+                cleanTemporary(entry);
+                continue;
+            }
+            const auto size = entry.file_size(gone);
+            if (gone)
+                continue;
+            if (name == keptName) {
+                ++count;
+                total += size;
+                continue;
+            }
+            const auto time = entry.last_write_time(gone);
+            if (gone)
+                continue;
+            ++count;
+            total += size;
+            items.push_back({path, size, time});
         }
-        const auto size = fs::file_size(path, gone);
-        if (gone)
-            continue;
-        total += size;
-        items.push_back({path, size, time});
+        if (error)
+            result.complete = false;
     }
-    if (error)
-        result.complete = false;
-    std::ranges::sort(items, [](const Item& a, const Item& b) {
-        return a.time != b.time ? a.time < b.time : a.path < b.path;
-    });
-    auto count = items.size();
-    for (const auto& item : items) {
-        if (count <= limits.entries && total <= limits.totalBytes)
-            break;
-        if (item.path.filename() == kept)
-            continue;
-        std::error_code busy;
-        const bool removed = fs::remove(item.path, busy);
-        if (busy)
-            continue;
-        --count;
-        total -= item.size;
-        result.evicted += removed ? 1u : 0u;
+    if (count > limits.entries || total > limits.totalBytes) {
+        std::ranges::sort(items, [](const Item& a, const Item& b) {
+            return a.time != b.time ? a.time < b.time : a.path < b.path;
+        });
+        for (const auto& item : items) {
+            if (count <= limits.entries && total <= limits.totalBytes)
+                break;
+            std::error_code busy;
+            const bool removed = fs::remove(item.path, busy);
+            if (busy)
+                continue;
+            --count;
+            total -= item.size;
+            result.evicted += removed ? 1u : 0u;
+        }
     }
     if (count > limits.entries || total > limits.totalBytes)
         result.complete = false;

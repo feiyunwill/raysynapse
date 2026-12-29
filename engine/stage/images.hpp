@@ -37,10 +37,12 @@ namespace detail {
 inline float texelDensity(std::span<const render::Vertex> vertices, std::span<const std::uint32_t> indices, float aspect) {
     constexpr std::size_t MOST = 4096; // Triangles looked at.
     const std::size_t count = indices.size() / 3, step = count / MOST + 1;
-    const glm::vec2 shape{std::sqrt(aspect), 1 / std::sqrt(aspect)};
+    const float root = std::sqrt(aspect);
+    const glm::vec2 shape{root, 1.f / root};
     // The bits of the density and of the area. Those of positive numbers have the same order. All lists of this library
     // sort pairs of these types, because a browser game carries the code of every other kind of sort.
     std::vector<std::pair<std::uint64_t, std::uint32_t>> found;
+    found.reserve(count ? (count - 1) / step + 1 : 0);
     double whole = 0;
     for (std::size_t t = 0; t < count; t += step) {
         const auto &a = vertices[indices[t * 3]], &b = vertices[indices[t * 3 + 1]], &c = vertices[indices[t * 3 + 2]];
@@ -89,34 +91,108 @@ class ImageLevels {
     [[nodiscard]] std::uint64_t clock() const { return frame; }
 
     // Follow a new image of the scene. Returns its number here, or NONE for one that is whole.
+    // Expects dense slot indices (as from Stage's textureSlots arena); `bySlot` grows to `slot + 1`.
     std::uint32_t add(std::uint32_t slot, const render::Texture& image) {
-        if (!image.finer || image.finer->away.empty())
+        if (slot == NONE || !image.finer || image.finer->away.empty())
             return NONE;
-        const auto gap = std::ranges::find(images, NONE, &Image::slot);
-        const auto id = std::uint32_t(gap - images.begin());
-        if (gap == images.end())
-            images.emplace_back();
-        auto& next = images[id] = {};
+        Image next;
+        const auto& finer = *image.finer;
         next.slot = slot;
         next.tail = image;
-        next.levels.resize(image.finer->away.size());
-        next.first = next.goal = next.aim = std::uint32_t(next.levels.size());
+        next.levelCount = std::uint32_t(finer.away.size());
+        next.maxSide = (std::max)(finer.width, finer.height);
+        next.diagSqrt = std::sqrt(double(finer.width) * finer.height);
+        next.levels.resize(next.levelCount);
+        next.first = next.goal = next.aim = next.levelCount;
+        next.lastFine = next.lastCoarse = next.levelCount;
+        if (supportCached)
+            fillBytes(next, cachedSupport);
+        if (const auto existing = find(slot); existing != NONE) {
+            auto& old = images[existing];
+            forget(old, old.levelCount);
+            if (old.looks >= ROUND)
+                ++unlooked;
+            if (supportCached) {
+                cachedUsed = cachedUsed - old.firstBytes + next.firstBytes;
+                cachedLeast = cachedLeast - old.tailBytes + next.tailBytes;
+            }
+            next.activePos = old.activePos;
+            old = std::move(next);
+            return existing;
+        }
+        if (freeIds.empty())
+            reserveOne(images);
+        reserveOne(active);
+        if (slot >= bySlot.size())
+            bySlot.resize(std::size_t(slot) + 1, NONE);
+        // Commit (noexcept from here).
+        std::uint32_t id = NONE;
+        next.activePos = std::uint32_t(active.size());
+        if (!freeIds.empty()) {
+            id = freeIds.back();
+            freeIds.pop_back();
+            images[id] = std::move(next);
+        } else {
+            id = std::uint32_t(images.size());
+            images.push_back(std::move(next));
+        }
+        active.push_back(id);
+        bySlot[slot] = id;
+        if (supportCached) {
+            cachedUsed += images[id].firstBytes;
+            cachedLeast += images[id].tailBytes;
+        }
         ++live;
+        ++unlooked;
         return id;
     }
     // The image left the scene.
     void remove(std::uint32_t slot) {
-        const auto found = std::ranges::find(images, slot, &Image::slot);
-        if (slot == NONE || found == images.end())
+        const auto id = find(slot);
+        if (id == NONE)
             return;
-        forget(*found, std::uint32_t(found->levels.size()));
-        *found = {};
-        if (!--live)
+        auto& image = images[id];
+        forget(image, image.levelCount);
+        if (image.looks < ROUND)
+            --unlooked;
+        if (supportCached) {
+            cachedUsed -= image.firstBytes;
+            cachedLeast -= image.tailBytes;
+        }
+        bySlot[slot] = NONE;
+        while (!bySlot.empty() && bySlot.back() == NONE)
+            bySlot.pop_back();
+        const auto pos = image.activePos;
+        const auto lastId = active.back();
+        active[pos] = lastId;
+        images[lastId].activePos = pos;
+        active.pop_back();
+        image = {};
+        if (!--live) {
             state = {};
+            releaseStorage(images);
+            releaseStorage(freeIds);
+            releaseStorage(active);
+            releaseStorage(bySlot);
+            releaseStorage(order);
+            releaseStorage(ranked);
+            releaseStorage(spare);
+            supportCached = false;
+            cachedSupport = {};
+            cachedUsed = 0;
+            cachedLeast = 0;
+            unlooked = 0;
+            busyImages = 0;
+            return;
+        }
+        try {
+            freeIds.push_back(id);
+        } catch (const std::bad_alloc&) {
+            // Leaving this slot unrecycled until the tracker empties keeps every invariant intact.
+        }
     }
     [[nodiscard]] std::uint32_t find(std::uint32_t slot) const {
-        const auto found = std::ranges::find(images, slot, &Image::slot);
-        return slot == NONE || found == images.end() ? NONE : std::uint32_t(found - images.begin());
+        return slot != NONE && slot < bySlot.size() ? bySlot[slot] : NONE;
     }
     // The image as its file brought it, whatever levels it has now. Null for one that is whole.
     [[nodiscard]] const render::Texture* loaded(std::uint32_t slot) const {
@@ -129,14 +205,22 @@ class ImageLevels {
             return;
         if (!watched) // The last turn() did not know that anybody looks.
             state.waiting = (std::min)(live, state.waiting + unknown());
-        for (auto& image : images)
-            image.looks += image.looks < ROUND;
+        if (!unlooked)
+            return;
+        for (const auto id : active) {
+            auto& image = images[id];
+            if (image.looks < ROUND && ++image.looks == ROUND)
+                --unlooked;
+        }
     }
     // Something new wears the image.
     void worn(std::uint32_t id) {
         auto& image = images[id];
-        if (!((std::max)(image.want, image.round) > 0)) // Nobody did.
+        if (!((std::max)(image.want, image.round) > 0)) { // Nobody did.
+            if (image.looks >= ROUND)
+                ++unlooked;
             image.looks = 0;
+        }
     }
     // A view shows the image with this many texels for a unit of UV.
     void ask(std::uint32_t id, float texels, bool inView) {
@@ -146,50 +230,72 @@ class ImageLevels {
     }
     // Bytes on the graphics card now, and with only what never leaves.
     [[nodiscard]] std::uint64_t used(render::CompressionSupport support) const {
+        if (supportCached && cachedSupport == support)
+            return cachedUsed;
         std::uint64_t all = 0;
-        for (const auto& image : images)
-            all += image.slot == NONE ? 0 : bytes(image, image.first, support);
+        for (const auto id : active)
+            all += bytes(images[id], images[id].first, support);
         return all;
     }
     [[nodiscard]] std::uint64_t least(render::CompressionSupport support) const {
+        if (supportCached && cachedSupport == support)
+            return cachedLeast;
         std::uint64_t all = 0;
-        for (const auto& image : images)
-            all += image.slot == NONE ? 0 : bytes(image, std::uint32_t(image.levels.size()), support);
+        for (const auto id : active)
+            all += bytes(images[id], images[id].levelCount, support);
         return all;
     }
     // Every image goes back to what its file brought, for a device with other formats.
     void reset(std::span<render::Texture> textures, std::vector<std::uint32_t>& changed) {
-        for (auto& image : images) {
-            if (image.slot == NONE)
-                continue;
-            forget(image, std::uint32_t(image.levels.size()));
-            for (auto& level : image.levels)
-                level = {};
-            if (image.first != image.levels.size()) {
-                textures[image.slot] = image.tail;
+        std::size_t toChange = 0;
+        for (const auto id : active)
+            toChange += std::size_t(images[id].first != images[id].levelCount);
+        if (toChange)
+            changed.reserve(changed.size() + toChange);
+        for (const auto id : active) {
+            auto& image = images[id];
+            const auto last = image.levelCount;
+            if (image.first != last) {
+                auto tailCopy = image.tail; // Allocate before mutating this image or textures[slot].
+                textures[image.slot] = std::move(tailCopy);
                 changed.push_back(image.slot);
+                if (supportCached) {
+                    cachedUsed = cachedUsed - image.firstBytes + image.tailBytes;
+                    image.firstBytes = image.tailBytes;
+                }
             }
-            image.first = image.goal = image.aim = std::uint32_t(image.levels.size());
+            forget(image, last);
+            for (auto& level : image.levels)
+                level.clearAll();
+            image.first = image.goal = image.aim = last;
         }
     }
 
     // The device refused an edit with these images. They go back to what their file brought, which is in `textures` for the
     // next edit, and the levels that were too much wait for a while.
     void refused(std::span<render::Texture> textures, std::span<const std::uint32_t> slots, const char* why) {
-        for (auto& image : images) {
-            if (image.slot == NONE || std::ranges::find(slots, image.slot) == slots.end())
+        std::string reason = why ? why : "";
+        for (const auto slot : slots) {
+            const auto id = find(slot);
+            if (id == NONE)
                 continue;
-            const auto last = std::uint32_t(image.levels.size());
+            auto& image = images[id];
+            const auto last = image.levelCount;
             if (image.first == last)
                 continue; // As its file brought it.
+            auto tailCopy = image.tail; // Allocate before mutating this image or textures[slot].
             forget(image, last);
             image.finest = (std::min)(image.first + 1, last);
             image.until = frame + (RETRY << (std::min)(image.refusals++, 5u));
-            textures[image.slot] = image.tail;
+            textures[image.slot] = std::move(tailCopy);
+            if (supportCached) {
+                cachedUsed = cachedUsed - image.firstBytes + image.tailBytes;
+                image.firstBytes = image.tailBytes;
+            }
             image.first = image.goal = image.aim = last;
         }
         ++state.failed;
-        state.error = why;
+        state.error = std::move(reason);
     }
 
     // Once a frame. Reads what the views asked for, keeps all of them within the limits and writes the images that
@@ -204,52 +310,74 @@ class ImageLevels {
         }
         ++frame;
         watched = std::exchange(looking, false);
+        ensureSupport(support);
         const auto room = limits.room;
-        choose(limits, support);
-        state = {.images = live, .room = room, .error = std::move(state.error)};
+        const auto choice = choose(limits);
+        state.images = live;
+        state.waiting = 0;
+        state.failed = choice.refusedFailed;
+        state.used = cachedUsed;
+        state.wanted = choice.wanted;
+        state.room = room;
         bool trouble = false;
-        std::uint64_t taken = 0, now = used(support), converted = 0, flying = 0, arrived = 0;
+        std::uint64_t taken = 0, now = cachedUsed, converted = 0, flying = 0, arrived = 0;
         // Levels go only where another image or a new model needs their room. All at once would be a long frame.
         // What is out of view goes first, then what gives the most.
         constexpr auto LAST = std::uint64_t(1) << 63;
-        ranked.clear();
-        for (std::uint32_t id = 0; id < images.size(); ++id)
-            if (const auto& i = images[id]; i.slot != NONE && i.aim > i.first)
-                ranked.emplace_back((i.inView ? LAST : 0) + (LAST - 1 - (bytes(i, i.first, support) - bytes(i, i.aim, support))), id);
-        std::ranges::sort(ranked);
-        const auto spare = std::exchange(ranked, {});
+        spare.clear();
+        if (choice.anyShrink) {
+            for (const auto id : active)
+                if (const auto& i = images[id]; i.aim > i.first)
+                    spare.emplace_back((i.inView ? LAST : 0) + (LAST - 1 - (bytesOf(i, i.first) - bytesOf(i, i.aim))), id);
+            if (spare.size() > 1)
+                std::ranges::sort(spare);
+        }
         std::size_t next = 0;
         const auto shrink = [&](Image& image) {
             auto& texture = textures[image.slot];
             std::size_t cut = 0;
             for (auto level = image.first; level < image.aim; ++level)
                 cut += std::size_t(size(image, level, texture.format));
-            now -= bytes(image, image.first, support);
-            render::Texture less{texture.name, 0, 0, 0, texture.format,
-                                 std::vector<std::uint8_t>(texture.bytes.begin() + std::ptrdiff_t(cut), texture.bytes.end()), texture.finer};
-            place(image, less, image.aim);
-            texture = std::move(less);
-            now += bytes(image, image.first, support);
-            taken += bytes(image, image.first, support);
+            std::vector<std::uint8_t> kept(texture.bytes.begin() + std::ptrdiff_t(cut), texture.bytes.end());
+            reserveOne(changed);
+            const auto oldBytes = image.firstBytes;
+            texture.bytes = std::move(kept);
+            place(image, texture, image.aim);
+            now = now - oldBytes + image.firstBytes;
+            cachedUsed = state.used = now;
+            taken += image.firstBytes;
             changed.push_back(image.slot);
         };
         const auto fits = [&](std::uint64_t more) {
-            while (now + more > room && next < spare.size() && taken + bytes(images[spare[next].second], images[spare[next].second].aim, support) <= limits.now)
+            while (now + more > room && next < spare.size() && taken + bytesOf(images[spare[next].second], images[spare[next].second].aim) <= limits.now)
                 shrink(images[spare[next++].second]);
             return now + more <= room;
         };
-        (void)fits(0);
-        for (std::uint32_t id = 0; id < images.size(); ++id) {
-            auto& image = images[id];
-            if (image.slot == NONE)
-                continue;
-            forget(image, image.aim);
-            for (const auto& level : image.levels)
-                flying += level.reading || !level.got.empty() ? level.words * 4ull : 0;
-            if (image.aim < image.first) // What is in view first, then what is blurred most.
-                ranked.emplace_back((image.inView ? 0 : LAST) + (LAST - 1 - (image.first - image.aim)), id);
+        if (!spare.empty())
+            (void)fits(0);
+        ranked.clear();
+        if (busyImages || choice.anyGrow) {
+            for (const auto id : active) {
+                auto& image = images[id];
+                if (image.anyBusy) {
+                    forget(image, image.aim);
+                    if (image.anyBusy) {
+                        bool stillBusy = false;
+                        for (const auto& level : image.levels) {
+                            if (level.reading || !level.got.empty())
+                                flying += level.words * 4ull;
+                            stillBusy |= level.busy();
+                        }
+                        if (!stillBusy)
+                            clearBusy(image);
+                    }
+                }
+                if (image.aim < image.first) // What is in view first, then what is blurred most.
+                    ranked.emplace_back((image.inView ? 0 : LAST) + (LAST - 1 - (image.first - image.aim)), id);
+            }
+            if (ranked.size() > 1)
+                std::ranges::sort(ranked);
         }
-        std::ranges::sort(ranked);
         for (const auto& [rank, id] : ranked) {
             auto& image = images[id];
             const auto& finer = *image.tail.finer;
@@ -270,14 +398,20 @@ class ImageLevels {
                     finer.source->ask(away.at, away.words);
                     level.reading = true;
                     level.words = away.words;
+                    markBusy(image);
                     flying += away.words * 4ull;
                 }
                 if (level.reading && arrived < PACE) {
                     trouble |= !arrive(level, away, *finer.source);
                     arrived += level.got.size() * 4;
+                    if (!level.busy())
+                        refreshBusy(image);
                 }
-                if (!level.got.empty())
+                if (!level.got.empty()) {
                     trouble |= !convert(level, finer, number, image.direct ? finer.format : target, prepare, converted);
+                    if (!level.busy())
+                        refreshBusy(image);
+                }
             }
             auto ready = image.first;
             while (ready > image.aim && image.levels[ready - 1].done)
@@ -287,20 +421,25 @@ class ImageLevels {
                 continue;
             }
             // Wait a little for the finest one, so that the card does not get the image once for each level.
-            const auto more = bytes(image, ready, support) - bytes(image, image.first, support);
-            const auto send = taken + bytes(image, ready, support);
+            const auto readyBytes = bytesOf(image, ready);
+            const auto more = readyBytes - image.firstBytes;
+            const auto send = taken + readyBytes;
             if ((ready > image.aim && ++image.held < 6) || (taken && send > PACE) || send > limits.now || !fits(more) ||
-                taken + bytes(image, ready, support) > limits.now) {
+                taken + readyBytes > limits.now) {
                 ++state.waiting;
                 continue;
             }
             auto& texture = textures[image.slot];
+            render::Texture prepared{};
+            const render::Texture* base = &texture;
             std::string wrong;
             try {
-                if (texture.format != target)
-                    texture = prepare(texture);
-                if (texture.format != target)
-                    wrong = "The image " + texture.name + " was converted to " + render::formatName(texture.format) + " before it reached the stage";
+                if (texture.format != target) {
+                    prepared = prepare(texture);
+                    base = &prepared;
+                }
+                if (base->format != target)
+                    wrong = "The image " + base->name + " was converted to " + render::formatName(base->format) + " before it reached the stage";
             } catch (const std::exception& error) {
                 wrong = error.what();
             }
@@ -310,32 +449,36 @@ class ImageLevels {
                 ++state.waiting;
                 continue;
             }
-            render::Texture sharp{texture.name, 0, 0, 0, texture.format, {}, texture.finer};
-            std::size_t all = texture.bytes.size();
+            std::size_t all = base->bytes.size();
             for (auto number = ready; number < image.first; ++number)
                 all += image.levels[number].ready().size();
-            sharp.bytes.reserve(all);
+            std::vector<std::uint8_t> merged;
+            merged.reserve(all);
             for (auto number = ready; number < image.first; ++number) {
-                auto& level = image.levels[number];
-                const auto part = level.ready();
-                sharp.bytes.insert(sharp.bytes.end(), part.begin(), part.end());
-                level = {};
+                const auto part = image.levels[number].ready();
+                merged.insert(merged.end(), part.begin(), part.end());
             }
-            sharp.bytes.insert(sharp.bytes.end(), texture.bytes.begin(), texture.bytes.end());
-            place(image, sharp, ready);
-            texture = std::move(sharp);
+            merged.insert(merged.end(), base->bytes.begin(), base->bytes.end());
+            reserveOne(changed);
+            // Commit (noexcept from here).
+            for (auto number = ready; number < image.first; ++number)
+                image.levels[number].clearAll();
+            if (base == &prepared)
+                texture = std::move(prepared);
+            texture.bytes = std::move(merged);
+            place(image, texture, ready);
+            refreshBusy(image);
             now += more;
-            taken += bytes(image, ready, support);
+            cachedUsed = state.used = now;
+            taken += readyBytes;
             changed.push_back(image.slot);
             state.waiting += ready > image.aim;
         }
-        for (const auto& image : images)
-            if (image.slot != NONE) {
-                state.wanted += bytes(image, image.goal, support);
-                for (auto i = image.aim; i < image.first; ++i)
-                    state.failed += image.levels[i].fails > 0 && !image.levels[i].done;
-                state.failed += frame < image.until;
-            }
+        for (const auto& [_, id] : ranked) {
+            const auto& image = images[id];
+            for (auto i = image.aim; i < image.first; ++i)
+                state.failed += image.levels[i].fails > 0 && !image.levels[i].done;
+        }
         if (watched)
             state.waiting += unknown();
         state.used = now;
@@ -344,13 +487,22 @@ class ImageLevels {
     }
     // The same for a device that cannot take other levels.
     void refuse(const char* why) {
+        std::string reason = why ? why : "";
         ++frame;
         watched = std::exchange(looking, false);
-        state = {.images = live, .waiting = live, .error = why};
+        state = {.images = live, .waiting = live, .error = std::move(reason)};
     }
     [[nodiscard]] const ImageState& report() const { return state; }
 
   private:
+    template <class T> static void releaseStorage(std::vector<T>& v) noexcept {
+        if (v.capacity())
+            std::vector<T>{}.swap(v);
+    }
+    template <class T> static void reserveOne(std::vector<T>& v) {
+        if (v.size() == v.capacity())
+            v.reserve((std::max)(v.capacity() * 2, v.size() + 1));
+    }
     struct Level { // One that is not in the texture yet.
         std::vector<std::uint32_t> got;  // From the file.
         std::vector<std::uint8_t> bytes; // What is converted, for a device that needs it.
@@ -359,36 +511,98 @@ class ImageLevels {
         bool reading = false, done = false;
         std::uint32_t fails = 0;
         std::uint64_t again = 0;
+        std::uint64_t chainBytes = 0;    // Cached textureByteSize from this level down, for `cachedSupport`.
+        [[nodiscard]] bool busy() const noexcept {
+            return reading || done || at != 0 || got.capacity() != 0 || bytes.capacity() != 0;
+        }
+        void release() noexcept {
+            releaseStorage(got);
+            releaseStorage(bytes);
+            at = 0;
+            words = 0;
+            reading = false;
+            done = false;
+        }
+        void clearAll() noexcept {
+            release();
+            fails = 0;
+            again = 0;
+        }
         [[nodiscard]] std::span<const std::uint8_t> ready() const {
             return bytes.empty() ? std::span(reinterpret_cast<const std::uint8_t*>(got.data()), got.size() * 4) : std::span<const std::uint8_t>(bytes);
         }
     };
     struct Image {
         std::uint32_t slot = NONE;       // Its texture in the scene. NONE for a free entry.
-        render::Texture tail;            // As it was loaded.
+        std::uint32_t activePos = NONE;  // Its position in `active`.
+        std::uint32_t levelCount = 0;    // Cached `levels.size()`.
+        std::uint32_t maxSide = 0;       // Cached `max(finer.width, finer.height)`.
         std::uint32_t first = 0;         // The first level that the texture has.
         std::uint32_t goal = 0, aim = 0; // What the views ask for, and what there is room for.
         std::uint32_t held = 0;          // Frames in which some levels waited for finer ones.
         std::uint32_t finest = 0;        // The device refused what is finer than this level,
         std::uint32_t refusals = 0;      // so many times,
-        std::uint64_t until = 0;         // and is asked again at this frame.
         std::uint32_t looks = 0;         // Frames in which a view looked, up to a whole round. Before that nobody knows the goal.
+        std::uint32_t lastFine = 0;      // Cached `level(image, lastTexels)`.
+        std::uint32_t lastCoarse = 0;    // Cached `level(image, lastTexels * 1.25f)`, or NONE until needed.
         float round = 0, want = 0;       // Texels for a unit of UV, in this round and in the last whole one.
+        float lastTexels = 0;            // Last `max(want, round)` evaluated in choose().
+        double diagSqrt = 0;             // Cached `sqrt(double(finer.width) * finer.height)`.
+        std::uint64_t until = 0;         // Refusal backoff deadline frame.
+        std::uint64_t firstBytes = 0;    // Cached GPU bytes at `first`, for `cachedSupport`.
+        std::uint64_t tailBytes = 0;     // Cached GPU bytes at `levelCount`, for `cachedSupport`.
         bool viewed = false, inView = false;
-        bool direct = false; // Reads blocks that need no conversion.
+        bool direct = false;             // Reads blocks that need no conversion.
+        bool anyBusy = false;            // At least one entry in `levels` may be reading/converting/ready.
+        render::Texture tail;            // As it was loaded.
         std::vector<Level> levels;
     };
     std::vector<Image> images;
+    std::vector<std::uint32_t> freeIds;
+    std::vector<std::uint32_t> active;
+    std::vector<std::uint32_t> bySlot;
     std::vector<std::uint32_t> order;
     std::vector<std::pair<std::uint64_t, std::uint32_t>> ranked; // What goes first has the smallest number.
+    std::vector<std::pair<std::uint64_t, std::uint32_t>> spare;  // Persistent shrink candidates.
     std::uint32_t live = 0;
+    std::uint32_t unlooked = 0;
+    std::uint32_t busyImages = 0;
     std::uint64_t frame = 0;
+    std::uint64_t cachedUsed = 0, cachedLeast = 0;
+    render::CompressionSupport cachedSupport{};
+    bool supportCached = false;
     bool looking = false, watched = false; // A view has looked since the last turn(), and before it.
     ImageState state;
 
+    void markBusy(Image& image) noexcept {
+        if (!image.anyBusy) {
+            image.anyBusy = true;
+            ++busyImages;
+        }
+    }
+    void clearBusy(Image& image) noexcept {
+        if (image.anyBusy) {
+            image.anyBusy = false;
+            --busyImages;
+        }
+    }
+    void refreshBusy(Image& image) noexcept {
+        if (!image.anyBusy)
+            return;
+        for (const auto& level : image.levels)
+            if (level.busy())
+                return;
+        clearBusy(image);
+    }
     // Those that would not count as waiting although a view may still ask for more.
     [[nodiscard]] std::uint32_t unknown() const {
-        return std::uint32_t(std::ranges::count_if(images, [](const Image& i) { return i.slot != NONE && i.looks < ROUND && i.aim >= i.first; }));
+        if (!unlooked)
+            return 0;
+        std::uint32_t count = 0;
+        for (const auto id : active)
+            if (const auto& i = images[id]; i.looks < ROUND && i.aim >= i.first)
+                ++count;
+        return count;
     }
 
     static const std::vector<render::clusters::Away>& source(const Image& image) {
@@ -400,44 +614,85 @@ class ImageLevels {
     }
     static std::uint64_t bytes(const Image& image, std::uint32_t first, render::CompressionSupport support) {
         const auto& finer = *image.tail.finer;
-        return render::textureByteSize(render::selectTextureFormat(finer.format, support), finer.width >> first, finer.height >> first, finer.levels - first);
+        return render::textureByteSize(render::selectTextureFormat(finer.format, support),
+                                       (std::max)(finer.width >> first, 1u), (std::max)(finer.height >> first, 1u),
+                                       finer.levels - first);
+    }
+    static void fillBytes(Image& image, render::CompressionSupport support) noexcept {
+        const auto& finer = *image.tail.finer;
+        const auto target = render::selectTextureFormat(finer.format, support);
+        const auto last = image.levelCount;
+        std::uint64_t running = render::textureByteSize(target, (std::max)(finer.width >> last, 1u),
+                                                        (std::max)(finer.height >> last, 1u), finer.levels - last);
+        image.tailBytes = running;
+        for (std::uint32_t i = last; i-- > 0;) {
+            running += render::mipByteSize(target, (std::max)(finer.width >> i, 1u), (std::max)(finer.height >> i, 1u));
+            image.levels[i].chainBytes = running;
+        }
+        image.firstBytes = image.first < last ? image.levels[image.first].chainBytes : image.tailBytes;
+    }
+    [[nodiscard]] static std::uint64_t bytesOf(const Image& image, std::uint32_t level) noexcept {
+        if (level == image.first)
+            return image.firstBytes;
+        return level < image.levelCount ? image.levels[level].chainBytes : image.tailBytes;
+    }
+    void ensureSupport(render::CompressionSupport support) noexcept {
+        if (supportCached && cachedSupport == support)
+            return;
+        cachedSupport = support;
+        supportCached = true;
+        cachedUsed = 0;
+        cachedLeast = 0;
+        for (const auto id : active) {
+            auto& image = images[id];
+            fillBytes(image, support);
+            cachedUsed += image.firstBytes;
+            cachedLeast += image.tailBytes;
+        }
     }
     // The finest level that the limits allow.
-    std::uint32_t finest(const Image& image, const ImageLimits& limits, render::CompressionSupport support) const {
-        const auto& finer = *image.tail.finer;
-        const auto last = std::uint32_t(image.levels.size());
-        auto level = frame < image.until ? image.finest : 0;
-        while (level < last && ((std::max)(finer.width, finer.height) >> level > limits.side || bytes(image, level, support) > limits.edit))
+    [[nodiscard]] std::uint32_t finest(const Image& image, const ImageLimits& limits) const noexcept {
+        const auto last = image.levelCount;
+        auto level = frame < image.until ? image.finest : 0u;
+        if (limits.side == UINT32_MAX && limits.edit == UINT64_MAX)
+            return level;
+        while (level < last && ((image.maxSide >> level) > limits.side || bytesOf(image, level) > limits.edit))
             ++level;
         return level;
     }
     // The coarsest level with a texel for every pixel.
     static std::uint32_t level(const Image& image, float texels) {
-        const auto& finer = *image.tail.finer;
-        const auto last = std::uint32_t(image.levels.size());
+        const auto last = image.levelCount;
         if (!(texels > 0))
             return last;
-        const double ratio = std::sqrt(double(finer.width) * finer.height) / texels;
+        const double ratio = image.diagSqrt / texels;
         return ratio >= 1 ? (std::min)(last, std::uint32_t(std::log2(ratio))) : 0;
     }
-    static void place(Image& image, render::Texture& texture, std::uint32_t first) {
+    static void place(Image& image, render::Texture& texture, std::uint32_t first) noexcept {
         const auto& finer = *image.tail.finer;
-        texture.width = finer.width >> first;
-        texture.height = finer.height >> first;
+        texture.width = (std::max)(finer.width >> first, 1u);
+        texture.height = (std::max)(finer.height >> first, 1u);
         texture.levels = finer.levels - first;
         image.first = first;
+        image.firstBytes = first < image.levelCount ? image.levels[first].chainBytes : image.tailBytes;
         image.held = 0;
     }
     // Let go of what was read of the levels before this one.
-    static void forget(Image& image, std::uint32_t end) {
+    void forget(Image& image, std::uint32_t end) {
+        if (!image.anyBusy)
+            return;
         for (std::uint32_t i = 0; i < end; ++i) {
             auto& level = image.levels[i];
+            if (!level.busy())
+                continue;
             if (level.reading)
                 image.tail.finer->source->drop(source(image)[i].at);
-            Level next;
-            next.fails = level.fails, next.again = level.again;
-            level = std::move(next);
+            level.release();
         }
+        if (end == image.levelCount)
+            clearBusy(image);
+        else
+            refreshBusy(image);
     }
     // Take what the file gave. Returns whether nothing went wrong.
     bool arrive(Level& level, const render::clusters::Away& away, render::clusters::Source& source) {
@@ -446,13 +701,15 @@ class ImageLevels {
         if (got == State::reading)
             return true;
         level.reading = false;
-        if (got == State::none)
+        if (got == State::none) {
+            level.release();
             return true; // Another stage took it.
+        }
         if (got == State::ready && level.got.size() == away.words && render::clusters::checksum(level.got) == away.sum)
             return true;
-        state.error = got == State::failed ? source.error() : "The mip levels of an image belong to another import";
-        level.got = {};
+        level.release();
         level.again = frame + (RETRY << (std::min)(level.fails++, 5u));
+        state.error = got == State::failed ? source.error() : "The mip levels of an image belong to another import";
         return false;
     }
     // Returns whether the blocks could be converted.
@@ -462,41 +719,56 @@ class ImageLevels {
         if (target != finer.format) {
             // In bands of whole rows of blocks, so that a large image takes a few frames and none of them waits.
             const std::span from(reinterpret_cast<const std::uint8_t*>(level.got.data()), level.got.size() * 4);
-            const std::uint32_t across = finer.width >> number;
-            const std::size_t row = std::size_t(across / 4) * 16, rows = (std::max)(std::size_t(1), (std::size_t(128) << 10) / row);
+            const std::uint32_t across = (std::max)(finer.width >> number, 1u);
+            const std::uint32_t down = (std::max)(finer.height >> number, 1u);
+            const std::size_t row = std::size_t((across + 3) / 4) * 16;
+            const std::size_t rows = (std::max)(std::size_t(1), (std::size_t(128) << 10) / row);
+            const auto expected = std::size_t(render::mipByteSize(target, across, down));
             try {
                 while (level.at < from.size() && converted < CONVERT) {
                     const auto part = from.subspan(level.at, (std::min)(row * rows, from.size() - level.at));
-                    const auto band = prepare(render::Texture{"band", across, std::uint32_t(part.size() / row * 4), 1, finer.format,
+                    const std::uint32_t doneRows = std::uint32_t(level.at / row) * 4;
+                    const std::uint32_t left = down > doneRows ? down - doneRows : 1u;
+                    const std::uint32_t bandHeight = (std::min)(std::uint32_t(part.size() / row) * 4, left);
+                    const auto band = prepare(render::Texture{"band", across, bandHeight, 1, finer.format,
                                                               std::vector<std::uint8_t>(part.begin(), part.end())});
+                    if (level.at == 0)
+                        level.bytes.reserve(expected);
                     level.bytes.insert(level.bytes.end(), band.bytes.begin(), band.bytes.end());
                     level.at += part.size();
                     converted += part.size();
                 }
             } catch (const std::exception& error) {
-                state.error = error.what();
-                level.got = {};
-                level.bytes = {};
-                level.at = 0;
+                level.release();
                 level.again = frame + (RETRY << (std::min)(level.fails++, 5u));
+                state.error = error.what();
                 return false;
             }
             if (level.at < from.size())
                 return true;
-            level.got = {};
+            releaseStorage(level.got);
+            level.words = 0;
         }
         level.done = true;
         level.fails = 0;
         return true;
     }
     // What the views ask for, and what of it there is room for.
-    void choose(const ImageLimits& limits, render::CompressionSupport support) {
+    struct Choice {
+        std::uint64_t wanted = 0;
+        std::uint32_t refusedFailed = 0;
+        bool anyShrink = false;
+        bool anyGrow = false;
+    };
+    Choice choose(const ImageLimits& limits) {
         const auto room = limits.room;
         const bool whole = frame % ROUND == 0;
         std::uint64_t total = 0;
-        for (auto& image : images) {
-            if (image.slot == NONE)
-                continue;
+        std::uint32_t growCount = 0;
+        bool anyExcess = false;
+        Choice out;
+        for (const auto id : active) {
+            auto& image = images[id];
             if (whole) {
                 image.want = std::exchange(image.round, 0.f);
                 image.inView = std::exchange(image.viewed, false);
@@ -504,42 +776,79 @@ class ImageLevels {
             const float texels = (std::max)(image.want, image.round);
             image.inView |= image.viewed;
             // Finer at once and coarser a little later, so that a small move back and forth changes nothing.
-            image.goal = (std::min)(level(image, texels), (std::max)(image.goal, level(image, texels * 1.25f)));
-            image.goal = (std::max)(image.goal, finest(image, limits, support));
+            if (texels != image.lastTexels) {
+                image.lastTexels = texels;
+                image.lastFine = level(image, texels);
+                image.lastCoarse = NONE;
+            }
+            if (image.lastFine <= image.goal) {
+                image.goal = image.lastFine;
+            } else {
+                if (image.lastCoarse == NONE)
+                    image.lastCoarse = level(image, texels * 1.25f);
+                image.goal = (std::min)(image.lastFine, (std::max)(image.goal, image.lastCoarse));
+            }
+            image.goal = (std::max)(image.goal, finest(image, limits));
             image.aim = (std::min)(image.goal, image.first);
-            total += bytes(image, image.aim, support);
+            total += bytesOf(image, image.aim);
+            out.wanted += bytesOf(image, image.goal);
+            out.refusedFailed += frame < image.until ? 1u : 0u;
+            growCount += image.aim < image.first ? 1u : 0u;
+            anyExcess |= image.aim < image.goal;
+        }
+        if (total <= room) {
+            out.anyGrow = growCount > 0;
+            return out;
         }
         const auto lower = [&](Image& image, std::uint32_t to) {
-            total -= bytes(image, image.aim, support) - bytes(image, to, support);
+            total -= bytesOf(image, image.aim) - bytesOf(image, to);
+            if (image.aim < image.first && to >= image.first)
+                --growCount;
             image.aim = to;
+            if (to > image.first)
+                out.anyShrink = true;
         };
         // First what nobody asks for any more, out of view before in view.
-        for (const bool seen : {false, true})
-            for (auto& image : images)
-                if (image.slot != NONE && total > room && image.inView == seen && image.aim < image.goal)
-                    lower(image, image.goal);
+        if (anyExcess) {
+            for (const bool seen : {false, true}) {
+                if (total <= room)
+                    break;
+                for (const auto id : active)
+                    if (auto& image = images[id]; image.inView == seen && image.aim < image.goal) {
+                        lower(image, image.goal);
+                        if (total <= room)
+                            break;
+                    }
+            }
+        }
         // Then a level at a time from the largest, and of the same size from one that is still to be read.
         for (const bool seen : {false, true}) {
+            if (total <= room)
+                break;
             const auto smaller = [&](std::uint32_t a, std::uint32_t b) {
-                const auto x = bytes(images[a], images[a].aim, support), y = bytes(images[b], images[b].aim, support);
+                const auto x = bytesOf(images[a], images[a].aim), y = bytesOf(images[b], images[b].aim);
                 const bool here = images[a].aim >= images[a].first, there = images[b].aim >= images[b].first;
                 return x != y ? x < y : here != there ? here : a > b;
             };
             order.clear();
-            for (std::uint32_t id = 0; id < images.size(); ++id)
-                if (const auto& image = images[id]; image.slot != NONE && total > room && image.inView == seen && image.aim < image.levels.size())
+            for (const auto id : active)
+                if (const auto& image = images[id]; image.inView == seen && image.aim < image.levelCount)
                     order.push_back(id);
+            if (order.empty())
+                continue;
             std::ranges::make_heap(order, smaller);
             while (total > room && !order.empty()) {
                 std::ranges::pop_heap(order, smaller);
                 auto& image = images[order.back()];
                 lower(image, image.aim + 1);
-                if (image.aim < image.levels.size())
+                if (image.aim < image.levelCount)
                     std::ranges::push_heap(order, smaller);
                 else
                     order.pop_back();
             }
         }
+        out.anyGrow = growCount > 0;
+        return out;
     }
 };
 } // namespace detail

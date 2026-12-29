@@ -217,3 +217,22 @@ The versions of a draw follow each other from fine to coarse, and their error ne
 | `extensions` | Optional array of `{ tag, version?, bytes, required? }` trailing TLV chunks in `SCENE002` (`version` defaults to `1`; omitted when writing legacy `version: 1`). A new section is always a chunk, never a trailer. `LOBE` is written from `materials[i].lobes` and `LODS` from `draws[i].levels`. |
 
 The reader rejects malformed signatures, newer versions, unknown required features or extensions, counts, hierarchy, transforms, positions, draw and material references, index ranges, image sizes, truncated input and trailing data with `std::runtime_error` without crashing or reading out of bounds. It loads resident buffers and assumes trusted offline assets. The author must supply accurate local bounds, useful normals and tangents, and valid texels. There is no streaming or payload checksum.
+
+## Stream pack mip levels in Stage
+
+On native builds, opt static packs into `Stage` mip streaming by loading a local file with `ReadOptions::streamTextureBytes` and moving the scene into `Stage::load`.
+
+```cpp
+#include <engine/assets/pack.hpp>
+#include <engine/stage/stage.hpp>
+
+auto scene = engine::assets::loadScene(std::filesystem::path("props.pack"), {.streamTextureBytes = 64u << 10});
+auto model = stage.load(std::move(scene), "props");
+```
+
+Eligible colour, normal and ORM maps keep a resident tail near that target and stream upper levels from one shared handle. Keep the pack unchanged while `Stage` uses it.
+
+- **Pack mip streaming.** The loader reads every released mip once to compute checksums. The remaining small levels stay in memory. All eligible images share one open pack and a single read queue. This saves the extra `.pages` file and costs an initial pass over the pixels. With native asset threads disabled, collecting a range can block on disk I/O.
+- **Direct3D 12 texture sharing.** Initial upload can reuse a resource for identical owned images after full byte comparison. `textureStats()` still counts every logical slot. The allocation report in `memory()` counts the shared resource once.
+- **Pack mip streaming scope.** `streamTextureBytes` targets a resident size per texture. The closest usable chain can be larger. Setting it to zero preserves ordinary loading. Byte input, browser builds, and packs using `pages` or `deferTextureBytes` keep their existing behaviour. Lobe and coat maps, unused maps, single levels and unsuitable block layouts stay intact. The first draw may use a coarser level while Stage requests detail. For a strict first-frame requirement, prepare and verify the full levels before revealing the area, or leave this option off.
+- **Streamed pack failure or cancellation.** Missing, changed or corrupt reads keep the resident tail drawing. Cancelling via `CancelScope` leaves `Stage` untouched. Discard the reader and retry.

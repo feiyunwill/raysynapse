@@ -18,4 +18,10 @@ namespace engine::assets {
 // Pipeline::virtualGeometry().error, and the coarser version of the model stays. A browser may keep an old file for a
 // while, so give a new build a new address, for example "town.pages?2".
 [[nodiscard]] std::shared_ptr<render::clusters::Source> openPages(const std::filesystem::path& where);
+
+namespace detail {
+// Shared file-backed Source implementation compiled in engine::assets (pack.cpp).
+[[nodiscard]] std::shared_ptr<render::clusters::Source> openPagesFile(const std::filesystem::path& where,
+                                                                      bool threaded);
+} // namespace detail
 } // namespace engine::assets

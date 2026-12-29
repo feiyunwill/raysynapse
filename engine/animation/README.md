@@ -65,9 +65,32 @@ void sampleRibbon(const std::filesystem::path& path) {
 - `Actor` owns the immutable rest rig and indices into the scene. The scene may move before renderer creation. Use the original scene or a copy with identical topology and ranges. Each appended rig has an independent root, materials, texture records and vertex slice. Set the root's `scene.nodes[actor.node].local` transform to place the actor and call `scene.updateWorld()` after transform changes.
 - `bind` validates the rig and gives each player its own pose, fade source and joint matrices. Keep the rig alive, immutable and at a stable address while bound. Finish growing actor vectors before binding or use stable storage. Rebind after replacing a rig. Publish each player to distinct vertex storage. Serialize changes to one scene.
 - Bind copies of one character on the same thread to let them share CPU skinning tables. Each thread keeps up to eight weak references. A match requires identical runs of normalized weights, binding indices and packed colours. Reusing an address alone cannot match. A miss builds new tables sized to the actual runs. The last player to release a table frees its arrays.
-- `bindPose` skips the CPU tables for joint or palette playback. Use `bind` again before CPU skinning. Reacquire views of the pose after either successful bind, assignment or move. A rejected rig leaves the previous binding in place.
+- `bindPose` skips the CPU tables for joint or palette playback. Use `bind` again before CPU skinning. Reacquire views of the pose after either successful bind, assignment or move. A rejected rig leaves the previous binding in place. For many actors sharing one immutable rig, [copy one validated prototype](#share-one-validated-pose-prototype).
 - `actor.skin(scene, player)` writes only that actor's vertices, updates all its draw bounds from the current pose and increments `scene.deform.revision`. Keep animated draws and vertices in the contiguous tail beginning at `firstDraw` and `firstVertex`. Upload after all actors have been sampled and before rendering. Devices track uploaded revisions independently. Refresh acceleration structures after deformation when ray tracing. Avoid publishing unchanged poses.
 - Default skinning retains vertex colour. Only opt into `actor.skin(scene, player, true)` with a matching motion shader. Vertex `COLOR.xyz` then holds the previous local position and `COLOR.w` holds the numeric RGB8 integer `r | (g << 8) | (b << 16)`. Original vertex alpha is unavailable. Use the previous rendered pose as input. On a seek or camera cut publish the new pose twice to seed zero local motion and reset the host's temporal history.
+
+### Share one validated pose prototype
+
+Both `bind` and `bindPose` validate the entire rig, including vertices, influences, morph deltas and clips. A crowd using the same immutable rig can pay that cost once. Copy a player before it starts a clip. Each copy owns its playback state and working pose.
+
+```cpp
+#include <engine/animation/animation.hpp>
+#include <stdexcept>
+#include <vector>
+
+// The caller owns the rig for the entire lifetime of the crowd.
+std::vector<engine::animation::Player> makeCrowd(const engine::animation::Rig& rig, std::size_t count) {
+    engine::animation::Player prototype;
+    if (!prototype.bindPose(rig))
+        throw std::runtime_error("Invalid rig");
+    return std::vector<engine::animation::Player>(count, prototype);
+}
+std::vector<engine::animation::Player> makeCrowd(const engine::animation::Rig&&, std::size_t) = delete;
+```
+
+Keep the rig alive and unchanged at a stable address until every copy has finished using it. The original player can go out of scope. To reset a pooled player, keep the untouched prototype, assign `actor = prototype` and reacquire all pose views. Bind a fresh prototype when the rig changes.
+
+In an MSVC Release CPU test with 65,536 vertices, 128 bones and four morph targets, spawning 24 players by binding each took 20.18 ms. One bind and 24 copies took 0.83 ms. These are medians of 11 trials after two warm-ups. Both paths produced matching poses. This measures construction alone.
 
 ## Skip a held pose
 

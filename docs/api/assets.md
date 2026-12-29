@@ -50,6 +50,7 @@ Note: Low-level binary `Reader` stays in `engine/assets/pack.hpp`.
 - `uint32_t joints = 0` — How many joints the vertices of the scene can follow.
 - `std::size_t deferTextureBytes = 0` — Direct pipeline use only. Leave immutable mip chains at least this large in the pack until upload. Zero, byte input, streaming packs and browsers keep owned bytes.
 - `bool keepLastTexel = false` — Keep an encoded 1x1 mip available to CPU lighting for deferred rgba8 and srgb8 images. Requires a full chain.
+- `std::size_t streamTextureBytes = 0` — For Stage. Maximum resident bytes kept per eligible material colour, normal or ORM texture from an immutable file pack; whole top mip levels above this target move to Texture::finer backed by one shared async Source over the pack. Zero, byte input, pages, deferTextureBytes, browsers, lobe/coat or unreferenced maps, single-level images and unaligned block tails stay fully resident.
 
 ### `engine::assets::Cancelled` — Thrown by a reader whose load was cancelled through CancelScope. Plain loads never throw it.
 - `Cancelled()`

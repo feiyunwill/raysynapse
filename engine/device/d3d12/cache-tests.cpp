@@ -258,6 +258,105 @@ void payloadLengths() {
     expect(loadedVersion.status == cache::Load::corrupt && loadedVersion.blob.empty(),
            "bad version rejected by load");
 }
+
+void trimContracts() {
+    const Directory root;
+    const auto now = fs::file_time_type::clock::now();
+    const auto age = [&](const fs::path& path, int hours) {
+        fs::last_write_time(path, now - std::chrono::hours(hours));
+    };
+
+    // Under-budget fast path still cleans abandoned temporary files and ignores non-regular entries.
+    const auto k1 = key(101);
+    const auto k2 = key(102);
+    const auto k3 = key(103);
+    const auto k4 = key(104);
+    write(root.path / cache::fileName(k1), cache::encode(k1, bytes("12345678")));
+    write(root.path / cache::fileName(k2), cache::encode(k2, bytes("12345678")));
+    const auto abandoned = root.path / (hex(key(105)) + ".0123456789abcdef.tmp");
+    const auto active = root.path / (hex(key(106)) + ".0123456789abcdef.tmp");
+    const auto fakeEntryDir = root.path / cache::fileName(key(107));
+    const auto fakeTempDir = root.path / (hex(key(108)) + ".0123456789abcdef.tmp");
+    write(abandoned, bytes("crash"));
+    write(active, bytes("live"));
+    age(abandoned, 2);
+    fs::create_directory(fakeEntryDir);
+    fs::create_directory(fakeTempDir);
+    age(fakeTempDir, 2);
+
+    const auto symlinkTarget = root.path / "target.bin";
+    write(symlinkTarget, bytes("external target payload"));
+    age(symlinkTarget, 2);
+    std::error_code linkError;
+    const auto entryLink = root.path / cache::fileName(key(109));
+    const auto tempLink = root.path / (hex(key(110)) + ".0123456789abcdef.tmp");
+    fs::create_symlink(symlinkTarget, entryLink, linkError);
+    const bool hasSymlinks = !linkError;
+    if (hasSymlinks)
+        fs::create_symlink(symlinkTarget, tempLink, linkError);
+
+    cache::Limits under{.entryBytes = 64, .totalBytes = 1024, .entries = 2};
+    const auto underTrim = cache::trim(root.path, k2, under);
+    expect(underTrim.evicted == 0 && underTrim.complete,
+           "under-budget trim ignores non-regular entries and evicts nothing");
+    expect(!fs::exists(abandoned) && fs::exists(active),
+           "under-budget trim cleans only abandoned regular temporary files");
+    expect(fs::is_directory(fakeEntryDir) && fs::is_directory(fakeTempDir),
+           "owned-name directories are never counted or removed");
+    if (hasSymlinks && !linkError) {
+        expect(fs::is_symlink(fs::symlink_status(entryLink)) && fs::is_symlink(fs::symlink_status(tempLink)) &&
+                   fs::exists(symlinkTarget),
+               "owned-name symlinks and their targets are never counted or removed");
+    }
+
+    // Equal-timestamp tie-breaking stays deterministic by ascending path order.
+    write(root.path / cache::fileName(k3), cache::encode(k3, bytes("12345678")));
+    std::array<cache::Digest, 3> tied{k1, k2, k3};
+    std::ranges::sort(tied, [](const cache::Digest& a, const cache::Digest& b) {
+        return cache::fileName(a) < cache::fileName(b);
+    });
+    const auto sharedTime = now - std::chrono::minutes(10);
+    for (const auto& id : tied)
+        fs::last_write_time(root.path / cache::fileName(id), sharedTime);
+    const auto tieTrim = cache::trim(root.path, tied[2], under);
+    expect(tieTrim.evicted == 1 && tieTrim.complete, "equal-timestamp trim evicts one");
+    expect(cache::load(root.path, tied[0]).status == cache::Load::missing &&
+               cache::load(root.path, tied[1]).status == cache::Load::hit &&
+               cache::load(root.path, tied[2]).status == cache::Load::hit,
+           "equal timestamps evict lexicographically smallest path first");
+
+    // Over-budget byte cap with unbounded entry cap cleans abandoned temps and avoids over-reserving.
+    write(root.path / cache::fileName(tied[0]), cache::encode(tied[0], bytes("12345678")));
+    write(root.path / cache::fileName(k4), cache::encode(k4, bytes("12345678")));
+    const auto abandonedOver = root.path / (hex(key(111)) + ".fedcba9876543210.tmp");
+    write(abandonedOver, bytes("crash2"));
+    age(abandonedOver, 2);
+    age(root.path / cache::fileName(tied[0]), 4);
+    age(root.path / cache::fileName(tied[1]), 3);
+    age(root.path / cache::fileName(tied[2]), 2);
+    age(root.path / cache::fileName(k4), 1);
+
+    const cache::Limits bytesOnly{
+        .entryBytes = 64,
+        .totalBytes = 2 * (cache::HEADER + 8),
+        .entries = std::numeric_limits<std::size_t>::max(),
+    };
+    const auto byteTrim = cache::trim(root.path, k4, bytesOnly);
+    expect(byteTrim.evicted == 2 && byteTrim.complete, "byte-only cap evicts two oldest entries");
+    expect(!fs::exists(abandonedOver), "over-budget trim still removes abandoned temporary files");
+    expect(cache::load(root.path, tied[0]).status == cache::Load::missing &&
+               cache::load(root.path, tied[1]).status == cache::Load::missing &&
+               cache::load(root.path, tied[2]).status == cache::Load::hit &&
+               cache::load(root.path, k4).status == cache::Load::hit,
+           "byte-only cap keeps the two newest entries");
+
+    // Impossible cap still evicts all non-kept entries, preserves keep, and reports incomplete.
+    const cache::Limits impossible{.entryBytes = 64, .totalBytes = cache::HEADER + 4, .entries = 1};
+    const auto incompleteTrim = cache::trim(root.path, k4, impossible);
+    expect(incompleteTrim.evicted == 1 && !incompleteTrim.complete &&
+               cache::load(root.path, k4).status == cache::Load::hit,
+           "impossible cap preserves keep and reports incomplete");
+}
 } // namespace
 
 int main() {
@@ -268,6 +367,7 @@ int main() {
         bounds();
         errors();
         payloadLengths();
+        trimContracts();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "pipeline-cache: %s\n", e.what());
         return 1;
