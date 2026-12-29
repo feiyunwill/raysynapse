@@ -187,7 +187,7 @@ float4 vsOutput(uint id:SV_VertexID):SV_Position {
     return float4(xy*float2(2,-2)+float2(-1,1),0,1);
 }
 float3 encodeHdr(float3 display) {
-#ifdef WEB
+#if defined(WEB) && !defined(ENGINE_EXPERIMENTAL_VULKAN)
     // The extended canvas reads sRGB-encoded values with 1 at the system's SDR white.
     return float3(srgbEncode(display.r),srgbEncode(display.g),srgbEncode(display.b));
 #else
@@ -200,7 +200,7 @@ float4 psOutput(float4 position:SV_Position):SV_Target0 {
     if(output.frame.w==0u && c.a<0.) {
         // Inspection views are display codes already. Show them at paper white.
         if(!hdr) return float4(c.rgb,1);
-#ifdef WEB
+#if defined(WEB) && !defined(ENGINE_EXPERIMENTAL_VULKAN)
         return float4(c.rgb,1);
 #else
         float3 lin=float3(srgbDecode(c.r),srgbDecode(c.g),srgbDecode(c.b));

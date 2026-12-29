@@ -1,8 +1,20 @@
 # Draw with an installed RaySynapse package
 
-Copy this directory into an empty project. You need CMake 3.28 or newer, a C++23 toolchain and a RaySynapse installation with the **device** component and GLM for that target. The two platforms need separate installations. The example uses only the package and its stock shaders. There are no models to import.
+Copy this directory into an empty project. You need CMake 3.28 or newer, a C++23 toolchain and a RaySynapse installation with the **device** component and GLM for that target. Each platform and backend needs a separate installation. The example uses only the package and its stock shaders. There are no models to import.
 
 The [CMake project](CMakeLists.txt) requests `RaySynapse::device` and calls `engine_stage_forward(first-draw)`. [The C++ host](main.cpp) keeps the triangle alive while the renderer and device use it. It submits a single frame using the default lighting. Look for an amber tip above a pink and cyan base on a dark background.
+
+## Experimental Vulkan on Linux or Windows
+
+Choose a native SDK built with `ENGINE_EXPERIMENTAL_VULKAN=ON` and install the Vulkan development headers and loader. From the copied directory, point CMake at the SDK prefix and GLM. Add `-Dglm_DIR=/path/to/share/glm` if GLM is in its own prefix.
+
+```sh
+cmake -S . -B out/vulkan -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/path/to/sdk -DENGINE_EXPERIMENTAL_VULKAN=ON
+cmake --build out/vulkan
+ctest --test-dir out/vulkan --output-on-failure
+```
+
+Look for `frame.png` under `out/vulkan`. The draw runs offscreen on a Vulkan 1.1 GPU. No window toolkit or local shader compiler is needed. The SDK warns when selected and refuses an import without the experimental flag. Use a new build directory to change backends. If no adapter is suitable, check the installed GPU driver and loader. The example requires hardware.
 
 ## Windows D3D12
 

@@ -140,7 +140,7 @@ float4 psShow(OutlineVarying i):SV_Target0 {
         fill=lookOf(uint(own.y*255.+.5),2u);
         fill.a*=own.x;
     }
-#ifndef WEB
+#if !defined(WEB) || defined(ENGINE_EXPERIMENTAL_VULKAN)
     // As on the HUD, an HDR window takes linear light.
     if(frame.other.z>0) {
         line.rgb=float3(srgbDecode(line.r),srgbDecode(line.g),srgbDecode(line.b))*frame.other.z;

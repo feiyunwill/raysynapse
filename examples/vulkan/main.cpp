@@ -20,7 +20,8 @@
 #include "physical.hpp"
 #endif
 #ifdef __ANDROID__
-#include "shader-list.hpp"
+#include <fstream>
+#include <unordered_set>
 #endif
 
 namespace {
@@ -46,16 +47,71 @@ fs::path shaderDirectory() {
     const auto* files = SDL_GetAndroidInternalStoragePath();
     if (!files)
         throw std::runtime_error(SDL_GetError());
-    const auto directory = fs::path(files) / "vulkan-frame";
-    fs::create_directories(directory);
-    for (const char* name : stagedShaders) {
-        size_t bytes = 0;
-        const auto asset = std::string("shaders/") + name;
-        const std::unique_ptr<void, decltype(&SDL_free)> data(SDL_LoadFile(asset.c_str(), &bytes), SDL_free);
-        if (!data || !SDL_SaveFile((directory / name).string().c_str(), data.get(), bytes))
-            throw std::runtime_error(asset + " could not be staged. " + SDL_GetError());
+    const auto root = fs::path(files) / "vulkan-frame";
+    fs::create_directories(root);
+    using File = std::unique_ptr<void, decltype(&SDL_free)>;
+    size_t size = 0;
+    const File manifest(SDL_LoadFile("shaders.list", &size), SDL_free);
+    if (!manifest || !size)
+        throw std::runtime_error(std::string("Cannot open shaders.list. ") + SDL_GetError());
+    const auto valid = [](std::string_view name) {
+        constexpr auto safe = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-";
+        return !name.empty() && name.front() != '.' && name.front() != '-' &&
+               name.find_first_not_of(safe) == std::string_view::npos;
+    };
+    std::string_view lines(static_cast<const char*>(manifest.get()), size);
+    std::unordered_set<std::string> active;
+    while (!lines.empty()) {
+        const auto end = lines.find('\n');
+        const std::string name(lines.substr(0, end));
+        lines.remove_prefix(end == std::string_view::npos ? lines.size() : end + 1);
+        if (!valid(name) || !active.insert(name).second)
+            throw std::runtime_error("Invalid shader name in shaders.list");
     }
-    return directory;
+
+    // Only overwrite or retire regular files named by our last successful
+    // extraction. An unrelated marker could change material selection, so
+    // leave an unrecognized cache alone and use a separate directory.
+    for (unsigned slot = 0; slot < 32; ++slot) {
+        const auto directory = root / ("shaders-" + std::to_string(slot));
+        if (!fs::exists(fs::symlink_status(directory)))
+            fs::create_directory(directory);
+        if (!fs::is_directory(fs::symlink_status(directory)))
+            continue;
+        const auto index = directory / ".staged";
+        std::unordered_set<std::string> previous;
+        if (fs::exists(fs::symlink_status(index))) {
+            if (!fs::is_regular_file(fs::symlink_status(index)))
+                continue;
+            std::ifstream input(index);
+            std::string name;
+            while (std::getline(input, name) && valid(name))
+                previous.insert(name);
+            if (!input.eof() || previous.empty())
+                continue;
+        }
+        bool owned = true;
+        for (const auto& entry : fs::directory_iterator(directory))
+            if (!fs::is_regular_file(entry.symlink_status()) ||
+                (entry.path() != index && !previous.contains(entry.path().filename().string())))
+                owned = false;
+        if (!owned)
+            continue;
+        for (const auto& name : active) {
+            size_t bytes = 0;
+            const auto asset = "shaders/" + name;
+            const File data(SDL_LoadFile(asset.c_str(), &bytes), SDL_free);
+            if (!data || !SDL_SaveFile((directory / name).string().c_str(), data.get(), bytes))
+                throw std::runtime_error(asset + " could not be staged. " + SDL_GetError());
+        }
+        for (const auto& name : previous)
+            if (!active.contains(name) && fs::is_regular_file(fs::symlink_status(directory / name)))
+                fs::remove(directory / name);
+        if (!SDL_SaveFile(index.string().c_str(), manifest.get(), size))
+            throw std::runtime_error(SDL_GetError());
+        return directory;
+    }
+    throw std::runtime_error("No isolated directory for the Android shader cache");
 #else
     const auto* base = SDL_GetBasePath();
     if (!base)

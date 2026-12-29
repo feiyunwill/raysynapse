@@ -25,6 +25,7 @@ class TransportPasses {
     ~TransportPasses();
 
     void resize(VkExtent2D);
+    void configureOutput(const OutputState&);
     void setTargets(std::span<const RenderTarget> targets, const Geometry&);
     void edit(const Geometry& next, const std::function<void()>& commit);
     void retainLights(const TransportPasses& previous) noexcept;

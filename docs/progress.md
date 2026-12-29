@@ -118,6 +118,18 @@ On the Windows RTX 4090, the 12 cluster, 24 shadow, 24 transport and 11 page pai
 
 The weather rerun stayed within 1/255. The sky rerun again left 1,318 pixels above 2/255. D3D12 held and turn frames also varied between runs. Capture the cloud clock and first ready frame before comparing the two devices. The cut and high cloud differences are reproducible. Other GPUs, mobile memory limits, large dynamic acceleration structures, independent motion review, GPU costs and host reuse remain unqualified.
 
+### Vulkan HDR and installed devices
+
+29 December 2026 · P3.5 · Experimental · Base `81cedfa2` · [Display test](../engine/device/vulkan/output-tests.cpp) · [Installed game](../examples/installed/README.md) · [Android example](../examples/vulkan/README.md)
+
+Run `node tests/vulkan-run.mjs out/vk/device out/vk-proof/output-r9b --d3d12 out/dx/engine/device --only output --window --timing` with a fresh destination. The RTX 4090 matched all 22 PNGs exactly. The four raw scRGB files matched by hash in `output-r9a`. Both runs checked highlights, paper white at 160 and 320 nits and the SDR feed. In the second run, a Vulkan last pass also painted a patch above the HUD at paper white, stayed out of the target and received matching device and pass handles. Both Windows surfaces accepted 18 SDR presentations including two resizes. The timing check reported 64-bit counters with 1 ns resolution. Physical HDR presentation, visual review and profiling remain open.
+
+Install a Release device with `RAYSYNAPSE_INSTALL=ON` and `ENGINE_EXPERIMENTAL_VULKAN=ON` and run the installed example from a separate CMake project. A package import without opt-in failed in `out/sdk-no-consent-9.log`. The relocated SDK built the first draw with an absent shader compiler and `ctest --test-dir out/vk-sdk-check --output-on-failure` passed. Checked its 960×540 image for the amber tip and pink and cyan base. All 471 stock SPIR-V files passed the module check. The first combined staging check missed the two depth readers because neither fixture called `behind()`. Explicitly stage that group in the test. The next run in `out/sdk-all-build-9b.log` matched all 471 installed hashes and built the custom materials. The compiler reported capability and conversion warnings. Check the actual emitted profiles, including on mobile drivers.
+
+The cluster staging unit control had created DXIL fixtures for Vulkan. After adding incomplete and complete SPIR-V sets both the device and transcode tests passed. A Linux llvmpipe repeat under validation 1.4.313 with a fixed set of 68 programs passed all 12 cluster, eight shadow and four transport checks in `linux-checks-8b`. This replaces an inconclusive shader hash check during concurrent restaging. The cluster images matched D3D12 exactly. CPU ray tests cover refusal and raster fallback.
+
+The Android example now packages the actual target manifest including material markers. Windows mock checks covered switching profiles, missing inputs and preserving unrelated cache files. They do not prove an Android build. Test the Gradle project and rotation, suspension and sustained play on a phone. Keep these paths experimental pending device and independent host checks.
+
 ## Check the support for a small skylight
 
 29 December 2026 · Rendering P4.1 · Base `8bf1b9c5` · [Previous test](#check-a-skylight-above-the-horizon) · [Repeat the aisle camera](../examples/sponza-gi/README.md#compare-hardware-and-software)

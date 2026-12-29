@@ -92,6 +92,16 @@ struct Bloom {
 };
 } // namespace
 
+HdrOutput::HdrOutput(Context& ctx, VkExtent2D size) {
+    const auto device = ctx.device;
+    constexpr auto layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    color = Image(ctx, size, hdr, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    pass = colorPass(device, VK_FORMAT_UNDEFINED, layout, hdr);
+    overlay = overlayPass(device, hdr, layout);
+    frame = framebuffer(device, pass, size, std::array{color.view});
+    over = framebuffer(device, overlay, size, std::array{color.view});
+}
+
 struct OutputPass::State {
     static constexpr unsigned slots = 1u + unsigned(maxTargets);
     Context& context;
@@ -102,9 +112,21 @@ struct OutputPass::State {
     Pass window, target, linear;
     SetLayout viewBindings, computeBindings, showBindings, bloomBindings;
     Layout linearLayout, computeLayout, showLayout, bloomLayout;
-    Program meter, adapt, resolve, show, down, up;
+    Program meter, adapt, resolve, show, extended, down, up;
+    const char* displayShader;
     Sampler edges;
     std::unique_ptr<Focus> focus;
+
+    Program program(const std::filesystem::path& directory, VkRenderPass pass) const {
+        const auto d = context.device;
+        return graphics(d, {.pass = pass,
+                            .layout = showLayout,
+                            .vs = shader(d, directory / "output-vs.spv"),
+                            .ps = shader(d, directory / displayShader),
+                            .mesh = false,
+                            .twoSided = true,
+                            .depth = false});
+    }
 
     struct Camera {
         Image scene;
@@ -192,13 +214,8 @@ struct OutputPass::State {
                          .twoSided = true,
                          .depth = false,
                          .dual = true});
-        show = graphics(d, {.pass = window,
-                            .layout = showLayout,
-                            .vs = load("output-vs"),
-                            .ps = load(quality.openSky ? "open-sky-output-ps" : "output-ps"),
-                            .mesh = false,
-                            .twoSided = true,
-                            .depth = false});
+        displayShader = quality.openSky ? "open-sky-output-ps.spv" : "output-ps.spv";
+        show = program(config.shaderDirectory, window);
         if (quality.bloomPyramid) {
             bloomBindings = descriptorLayout(d, {{0, uniform, compute},
                                                  {1, texture, compute},
@@ -259,12 +276,17 @@ VkRenderPass OutputPass::hudPass() const {
     return state->window;
 }
 
+void OutputPass::enableHdr(const std::filesystem::path& directory, VkRenderPass pass) {
+    if (!state->extended)
+        state->extended = state->program(directory, pass);
+}
+
 bool OutputPass::prepare(unsigned slot, const Effects& effects, detail::Constants& frame, const Image& color,
-                         const std::array<Image, 2>& history, bool drops) {
+                         const std::array<Image, 2>& history, bool drops, const HdrOutput* high) {
     auto& p = *state;
     p.pyramid = detail::pyramidBloom(effects.finish);
     p.blurred = p.focus && detail::defocuses(effects);
-    if (!drops && !p.automatic && !p.pyramid && !p.blurred && !detail::sharpens(effects.finish))
+    if (!high && !drops && !p.automatic && !p.pyramid && !p.blurred && !detail::sharpens(effects.finish))
         return false;
     auto& camera = p.views.at(slot);
     if (!camera)
@@ -285,12 +307,12 @@ bool OutputPass::prepare(unsigned slot, const Effects& effects, detail::Constant
         bindTexture(p.context.device, camera->display, 5, camera->glow->steps.back().result.view);
     }
     frame.temporal.w = p.automatic && !p.cut ? p.historyScale : -p.historyScale;
-    const auto finish =
-        detail::outputFrame(effects.exposure,
-                            {frame.finishTone, detail::finishEnabled(effects.finish),
-                             p.pyramid ? .25f * effects.finish.bloom : 0.f, effects.finish.sharpen},
-                            p.pre, p.cut, 0, color.extent.width, color.extent.height, false, 1.f, 1.f,
-                            p.track.views[slot].frames);
+    const auto finish = detail::outputFrame(
+        effects.exposure,
+        {frame.finishTone, detail::finishEnabled(effects.finish),
+         p.pyramid ? .25f * effects.finish.bloom : 0.f, effects.finish.sharpen},
+        p.pre, p.cut, 0, color.extent.width, color.extent.height, high != nullptr,
+        high ? high->headroom : 1.f, high ? high->white : 1.f, p.track.views[slot].frames);
     camera->uniforms.write(&finish, sizeof(finish));
     return true;
 }
@@ -316,7 +338,7 @@ void OutputPass::resolve(VkCommandBuffer cmd, unsigned slot, unsigned write, VkD
     vkCmdEndRenderPass(cmd);
 }
 
-void OutputPass::finish(VkCommandBuffer cmd, unsigned slot, unsigned write) {
+void OutputPass::finish(VkCommandBuffer cmd, unsigned slot, unsigned write, const HdrOutput* high) {
     auto& p = *state;
     const auto& camera = *p.views.at(slot);
     const auto extent = camera.scene.extent;
@@ -331,8 +353,12 @@ void OutputPass::finish(VkCommandBuffer cmd, unsigned slot, unsigned write) {
     }
     if (p.pyramid)
         camera.glow->encode(cmd, p.bloomLayout);
-    beginPass(cmd, slot ? p.target : p.window, camera.output, extent, {}, false, -1.f);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.show);
+    beginPass(cmd,
+              high   ? high->pass
+              : slot ? p.target
+                     : p.window,
+              high ? high->frame : camera.output, extent, {}, false, -1.f);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, high ? p.extended : p.show);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.showLayout, 0, 1, &camera.display, 0,
                             nullptr);
     vkCmdDraw(cmd, 3, 1, 0, 0);

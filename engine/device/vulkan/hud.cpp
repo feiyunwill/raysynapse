@@ -155,7 +155,7 @@ HudPass::HudPass(Context& device, const std::filesystem::path& directory, const 
 HudPass::~HudPass() = default;
 
 void HudPass::prepare(const Hud& hud, VkExtent2D extent, std::span<const VkImageView> feeds,
-                      std::span<const uint8_t> rendered) {
+                      std::span<const uint8_t> rendered, float white) {
     if (hud.empty())
         return;
     if (!extent.width || !extent.height)
@@ -192,7 +192,8 @@ void HudPass::prepare(const Hud& hud, VkExtent2D extent, std::span<const VkImage
     s.scratch.resize(hud.size());
     detail::encodeHud(hud.quads(), s.scratch.data(), modes);
     s.records.write(s.scratch.data(), bytes);
-    const HudFrame constants{1.f / float(extent.width), 1.f / float(extent.height), 0, 0};
+    const HudFrame constants{1.f / float(extent.width), 1.f / float(extent.height), 0,
+                             std::bit_cast<uint32_t>(white)};
     s.frame.write(&constants, sizeof(constants));
 
     // One descriptor per distinct source, even if alternating sprites split

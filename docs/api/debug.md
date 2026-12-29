@@ -24,6 +24,7 @@ Headers: `engine/render/profile.hpp`, `engine/render/profile-panel.hpp`, `engine
 - `CaptureAnswer engine::gpu::captureFrames(const std::filesystem::path& file, unsigned frames = 1)` — Records the next frames that the window shows.
 - `CaptureAnswer engine::gpu::beginCapture(const std::filesystem::path& file)` — Records all that is drawn between the two, for a program without a window.
 - `CaptureAnswer engine::gpu::endCapture()`
+- `#elif defined(_WIN32) struct ID3D12Device`
 - `inline void engine::render::addCommands(Console& console, TimeControl& time)` — Adds `pause`, `step` and `speed`. The time control must outlive the console.
 - `inline void engine::render::addCommands(Console& console, DebugHistory& history, TimeControl& time)` — Adds `back`, `forward` and `now`. All of them must outlive the console.
 - `inline void engine::input::drive(render::TimeControl& time, Devices& devices, Key pause = Key::p, Key step = Key::n)` — Pauses the game with one key and moves it by one frame with another.
@@ -235,10 +236,17 @@ Headers: `engine/render/profile.hpp`, `engine/render/profile-panel.hpp`, `engine
   - **`struct Frame`** — Borrowed until draw returns.
   - `unsigned width = 0` — Of the picture, in pixels.
   - `unsigned height = 0`
-  - `std::uint32_t format = 0` — A DXGI_FORMAT on Windows and a WGPUTextureFormat in a browser.
-  - `bool hdr = false` — On an HDR display the picture is not in the usual 8 bits. On Windows they must be linear light then, and in a browser sRGB as always.
+  - `std::uint32_t format = 0` — VkFormat, DXGI_FORMAT or WGPUTextureFormat.
+  - `bool hdr = false` — Multiply colours by white on an HDR display. Use linear light for native scRGB and sRGB for the browser canvas.
   - `float white = 1`
-  - `ID3D12Device* device = nullptr`
+  - `VkInstance instance = VK_NULL_HANDLE` — Record inline in subpass zero.
+  - `VkPhysicalDevice physical = VK_NULL_HANDLE`
+  - `VkDevice device = VK_NULL_HANDLE`
+  - `std::uint32_t family = 0`
+  - `VkQueue queue = VK_NULL_HANDLE`
+  - `VkCommandBuffer commands = VK_NULL_HANDLE`
+  - `VkRenderPass pass = VK_NULL_HANDLE`
+  - `#elif defined(_WIN32) ID3D12Device* device = nullptr`
   - `ID3D12CommandQueue* queue = nullptr`
   - `ID3D12GraphicsCommandList* list = nullptr`
 - `static constexpr unsigned framesInFlight = 3` — How many frames the graphics card can still read from.

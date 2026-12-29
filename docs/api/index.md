@@ -26,7 +26,7 @@ Conventions: right-handed +Y up, metres, radians, linear RGB radiance, W moves t
 | [sound](sound.md) | `engine::sound` | 319 | Mixer that plays files by name on Windows and in the browser: voices, groups, fades, places, the listener, state and problems. |
 | [assets](assets.md) | `engine::assets + engine::assets-stream` | 89 | Synchronous pack reading (`loadScene`), cancellation scopes and non-blocking background `Stream<T>`. |
 | [gameplay](gameplay.md) | `engine::render` | 70 | Fixed-topology pooled `game::World`, per-actor `Style` and BVH-accelerated `Picker` for custom loops. |
-| [debug](debug.md) | `engine::render` | 384 | A profiler for the game and the graphics card, a console and a log, what fills the memory, pause and single steps, what a picked object is, shapes and words in the world, the layers of a picture, and the report of a stopped graphics card. |
+| [debug](debug.md) | `engine::render` | 392 | A profiler for the game and the graphics card, a console and a log, what fills the memory, pause and single steps, what a picked object is, shapes and words in the world, the layers of a picture, and the report of a stopped graphics card. |
 
 ## Quick Lookup
 - In a generated game: run `./dev docs`, `./dev docs <module>`, or `./dev docs <symbol>` (add `--json` for structured output).

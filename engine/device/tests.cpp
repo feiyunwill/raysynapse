@@ -1271,6 +1271,21 @@ void cameraVersions() {
                 "Missing baked cluster shader must be refused upfront");
         std::ofstream(dir / "baked-cluster-scene-vs.wgsl") << "";
         require(engine::gpu::detail::geometryObstacle(q, empty, dir) == nullptr, "Staged baked cluster shaders pass");
+#elif defined(ENGINE_EXPERIMENTAL_VULKAN)
+        for (const char* name : {"cluster-records", "cluster-groups", "cluster-later", "cluster-step",
+                                 "cluster-plan", "cluster-again", "cluster-retry", "cluster-bins",
+                                 "cluster-indices", "cluster-draws", "cluster-scene-vs", "cluster-page-vs",
+                                 "depth-pyramid", "depth-pyramid4", "depth-pyramid-reduce"}) {
+            require(has(engine::gpu::detail::geometryObstacle(q, empty, dir), "engine_stage_virtual_geometry"),
+                    "Incomplete Vulkan cluster staging must be refused upfront");
+            std::ofstream(dir / (std::string(name) + ".spv")) << "";
+        }
+        require(engine::gpu::detail::geometryObstacle(q, empty, dir) == nullptr, "Staged cluster shaders pass");
+        q.bakedLight = true;
+        require(has(engine::gpu::detail::geometryObstacle(q, empty, dir), "engine_stage_baked_light"),
+                "Missing baked cluster shader must be refused upfront");
+        std::ofstream(dir / "baked-cluster-scene-vs.spv") << "";
+        require(engine::gpu::detail::geometryObstacle(q, empty, dir) == nullptr, "Staged baked cluster shaders pass");
 #else
         std::ofstream(dir / "cluster-records.dxil") << "";
         require(has(engine::gpu::detail::geometryObstacle(q, empty, dir), "engine_stage_virtual_geometry"),

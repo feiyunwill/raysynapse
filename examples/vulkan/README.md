@@ -88,9 +88,19 @@ adb shell am start -n org.raysynapse.frame/org.libsdl.app.SDLActivity
 adb logcat -d | grep 'Vulkan adapter\|Vulkan frame failed'
 ```
 
-CMake builds `libmain.so` and stages `forward-vs.spv` and `forward-ps.spv` under `assets/shaders` in the APK. At startup [SDL reads the assets](https://wiki.libsdl.org/SDL3/SDL_IOFromFile) and refreshes the regular files in the app's private `files/vulkan-frame` directory. No model download or shared storage is needed.
+CMake builds `libmain.so` and stages `forward-vs.spv` and `forward-ps.spv` under `assets/shaders`. The app reads `assets/shaders.list` through [SDL](https://wiki.libsdl.org/SDL3/SDL_IOFromFile) and refreshes the regular files in its private `files/vulkan-frame/shaders-0` cache. On upgrade it removes obsolete regular files from its previous manifest. If the cache contains unrecognized files or links, the app leaves it alone and uses a separate numbered directory. No model download or shared storage is needed.
 
-For the interactive version, add `-Pphysical=true` to **both** Gradle commands. Check the APK with `unzip -l app/build/outputs/apk/debug/app-debug.apk | grep 'assets/shaders/'`. Expect six SPIR-V files for the light, scene and resolve passes. CMake generates the app's shader list from the same filenames it copies into the APK.
+For the interactive version, add `-Pphysical=true` to **both** Gradle commands. Verify the packaged names and files from the same directory.
+
+```sh
+apk=app/build/outputs/apk/debug/app-debug.apk
+unzip -p "$apk" assets/shaders.list
+unzip -l "$apk" | grep 'assets/shaders/'
+```
+
+Expect six SPIR-V files for the light, scene and resolve passes. The example pairs the pipeline's stock vertex programs with the matching physical fragment programs. To include optional groups, stage them on `main` in [CMakeLists.txt](CMakeLists.txt). For example, `engine_stage_hud(main)` adds two programs. Enabling a feature at runtime still requires its normal C++ settings.
+
+For experimental Vulkan targets, `engine_stage_shaders` sets the target property `ENGINE_SHADER_MANIFEST` to a generated build file with one absolute input path per line. This includes deferred camera variants and material markers such as `-solid.txt`. Keep that file private. The [APK copier](copy-shaders.cmake) uses those paths in staging order, so the last copy of a name wins. It packages only the files and a list of their names. Reserve the generated Android assets directory for this step. If an input is missing, rebuild the shader group named by its path, then rerun the Gradle build.
 
 On API 30 and newer, the [host](thermal.hpp) checks the [Android thermal status](https://developer.android.com/ndk/reference/group/thermal) once per second while drawing. Moderate throttling or worse limits the interactive viewer to low. After 30 seconds reporting no throttling it restores the requested profile. If the manager is unavailable, the selected profile stays active. An unknown reading during a limit delays recovery. Verify transitions and sustained frame pacing on a phone before relying on these settings.
 

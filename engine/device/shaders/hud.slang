@@ -111,7 +111,7 @@ float4 psHud(HudVarying i) : SV_Target0 {
     if ((i.mode & 1u) == 0u)
         texel = float4(1, 1, 1, 1);
     float4 shown = saturate(i.color * texel);
-#ifndef WEB
+#if !defined(WEB) || defined(ENGINE_EXPERIMENTAL_VULKAN)
     // An scRGB window takes linear light. Paper white is the scale's value. The branch is uniform
     // and an SDR window never takes it (reserved is 0), so its pixels are those of before.
     if (hud.reserved != 0u)

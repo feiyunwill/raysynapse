@@ -14,9 +14,16 @@
 #include "context.hpp"
 #include "surface.hpp"
 #include "../device.hpp"
+#include "../output.hpp"
 #include "../lost-device.hpp"
 #include "../../render/console.hpp"
+#if defined(_WIN32) && __has_include(<dxgi1_6.h>) && __has_include(<wrl/client.h>)
+#define ENGINE_VK_DISPLAY_PROBE
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+#endif
 #include <algorithm>
+#include <bit>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -76,13 +83,22 @@ bool canPresent(VkPhysicalDevice physical) {
 }
 
 // The source already holds display values. Blitting into an sRGB format would apply the transfer function twice.
-VkFormat surfaceFormat(VkPhysicalDevice physical, VkSurfaceKHR surface) {
+constexpr auto linear = VK_FORMAT_R16G16B16A16_SFLOAT;
+constexpr auto extended = VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
+VkFormat surfaceFormat(VkPhysicalDevice physical, VkSurfaceKHR surface, bool scRgb = false) {
     VkFormatProperties format{};
-    vkGetPhysicalDeviceFormatProperties(physical, VK_FORMAT_R8G8B8A8_UNORM, &format);
+    vkGetPhysicalDeviceFormatProperties(physical, scRgb ? linear : VK_FORMAT_R8G8B8A8_UNORM, &format);
     if (!(format.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT))
         return VK_FORMAT_UNDEFINED;
     const auto formats = enumerate<VkSurfaceFormatKHR>("vkGetPhysicalDeviceSurfaceFormatsKHR",
         [&](auto count, auto data) { return vkGetPhysicalDeviceSurfaceFormatsKHR(physical, surface, count, data); });
+    if (scRgb) {
+        if (format.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT)
+            for (const auto& offered : formats)
+                if (offered.format == linear && offered.colorSpace == extended)
+                    return linear;
+        return VK_FORMAT_UNDEFINED;
+    }
     for (const auto wanted : {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM}) {
         vkGetPhysicalDeviceFormatProperties(physical, wanted, &format);
         if (!(format.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT))
@@ -107,6 +123,75 @@ int preference(VkPhysicalDeviceType type, const Config& config) {
 }
 } // namespace
 
+// Vulkan surface formats say what the compositor accepts, not whether the
+// display is in HDR mode. Only a native HWND identifies a monitor here.
+// Keep DXGI optional, including at link time. Never retain a host callback's user pointer.
+struct Context::Monitor {
+    struct Reading {
+        float peak = 0;
+        const char* reason = "The host surface does not report an active HDR display";
+    };
+#ifdef ENGINE_VK_DISPLAY_PROBE
+    HWND window{};
+    HMODULE library{};
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    Microsoft::WRL::ComPtr<IDXGIOutput6> output;
+    HMONITOR last{};
+
+    ~Monitor() {
+        output.Reset();
+        factory.Reset();
+        if (library)
+            FreeLibrary(library);
+    }
+    Reading read() noexcept {
+        const auto target = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
+        if (!target)
+            return {};
+        if (!factory || !factory->IsCurrent()) {
+            output.Reset();
+            factory.Reset();
+            if (!library)
+                library = LoadLibraryExW(L"dxgi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if (!library)
+                return {};
+            const auto create = std::bit_cast<decltype(&CreateDXGIFactory1)>(
+                GetProcAddress(library, "CreateDXGIFactory1"));
+            if (!create || FAILED(create(IID_PPV_ARGS(&factory))))
+                return {};
+        }
+        if (!output || last != target) {
+            output.Reset();
+            for (UINT a = 0; !output; ++a) {
+                Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+                if (FAILED(factory->EnumAdapters1(a, &adapter)))
+                    return {};
+                for (UINT i = 0;; ++i) {
+                    Microsoft::WRL::ComPtr<IDXGIOutput> current;
+                    if (FAILED(adapter->EnumOutputs(i, &current)))
+                        break;
+                    DXGI_OUTPUT_DESC desc{};
+                    if (SUCCEEDED(current->GetDesc(&desc)) && desc.Monitor == target &&
+                        SUCCEEDED(current.As(&output))) {
+                        last = target;
+                        break;
+                    }
+                }
+            }
+        }
+        DXGI_OUTPUT_DESC1 desc{};
+        if (FAILED(output->GetDesc1(&desc)) || !desc.AttachedToDesktop || desc.Monitor != target)
+            return {};
+        const auto peak = desc.MaxLuminance > 0 && desc.MaxLuminance <= 10000 ? desc.MaxLuminance : 0.f;
+        if (desc.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
+            return {peak, "The display is not in HDR mode. Turn on Use HDR in Windows display settings"};
+        return {peak, nullptr};
+    }
+#else
+    Reading read() noexcept { return {}; }
+#endif
+};
+
 void Context::createInstance(const Config& config) {
     std::vector<const char*> names;
     if (config.vulkanSurface || config.window)
@@ -126,6 +211,21 @@ void Context::createInstance(const Config& config) {
 #else
         throw std::invalid_argument("Supply Config::vulkanSurface for a native window, or leave window null for offscreen rendering");
 #endif
+    }
+
+    if (!names.empty()) {
+        constexpr auto extra = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME;
+        colorSpaces = std::ranges::find(names, std::string_view(extra)) != names.end();
+        if (!colorSpaces) {
+            const auto extensions = enumerate<VkExtensionProperties>("vkEnumerateInstanceExtensionProperties",
+                [](auto count, auto data) { return vkEnumerateInstanceExtensionProperties(nullptr, count, data); });
+            for (const auto& entry : extensions)
+                if (std::string_view(entry.extensionName) == extra) {
+                    names.push_back(extra);
+                    colorSpaces = true;
+                    break;
+                }
+        }
     }
 
     VkApplicationInfo app{};
@@ -162,6 +262,10 @@ void Context::createInstance(const Config& config) {
         VkSurfaceKHR native{};
         check(vkCreateWin32SurfaceKHR(instance, &window, nullptr, &native), "vkCreateWin32SurfaceKHR");
         surface = native;
+#ifdef ENGINE_VK_DISPLAY_PROBE
+        monitor = std::make_unique<Monitor>();
+        monitor->window = window.hwnd;
+#endif
     }
 #endif
 }
@@ -351,23 +455,67 @@ void Context::resize(std::uint32_t width, std::uint32_t height) {
     rebuild();
 }
 
-void Context::rebuild() {
+OutputState Context::evaluate(const Output& request) {
+    if (acquired != UINT32_MAX)
+        throw std::logic_error("Submit the acquired Vulkan image before changing output");
+    detail::validateOutput(request);
+    const bool wanted = request.hdr != Hdr::off;
+    const auto display = wanted && monitor ? monitor->read() : Monitor::Reading{};
+    const char* reason = surface ? display.reason : "An offscreen display has no monitor";
+    const bool force = request.hdr == Hdr::always;
+    bool use = force || (wanted && !reason);
+    constexpr auto missing = "This surface cannot present FP16 scRGB. Use SDR or capture HDR offscreen";
+    if (surface && use && (!colorSpaces || surfaceFormat(physical, surface, true) != linear)) {
+        if (force)
+            throw std::invalid_argument(missing);
+        reason = missing;
+        use = false;
+    }
+    const auto previous = scRgb;
+    try {
+        scRgb = use;
+        if (surface && (use != previous || dirty) && !rebuild()) {
+            if (force)
+                throw std::invalid_argument(missing);
+            reason = missing;
+            use = scRgb = false;
+            rebuild();
+        }
+        const float peak = request.peak > 0 ? request.peak : display.peak > 0 ? display.peak : detail::fallbackPeak;
+        return {.hdr = use,
+                .format = use ? "R16G16B16A16_SFLOAT scRGB (linear Rec.709, 1 = 80 nits)" : "Vulkan RGBA8 SDR",
+                .paperWhite = use ? request.paperWhite : 0,
+                .peak = use ? std::max(peak, request.paperWhite) : 0,
+                .displayPeak = display.peak,
+                .reason = wanted && !use && reason ? reason : ""};
+    } catch (...) {
+        scRgb = previous;
+        dirty = true;
+        throw;
+    }
+}
+
+// False means the selected linear format was lost. Skip presentation until
+// evaluate can coordinate the renderer and swapchain. Never blit scRGB to SDR.
+bool Context::rebuild() {
     dirty = true;
     if (!requested.width || !requested.height)
-        return;
+        return true;
     VkSurfaceCapabilitiesKHR caps{};
     verify(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical, surface, &caps), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
     // A minimized window can have no drawable extent. Keep the last swapchain until it returns.
     if (!caps.maxImageExtent.width || !caps.maxImageExtent.height)
-        return;
+        return true;
     auto size = caps.currentExtent;
     if (size.width == UINT32_MAX) {
         size.width = std::clamp(requested.width, caps.minImageExtent.width, caps.maxImageExtent.width);
         size.height = std::clamp(requested.height, caps.minImageExtent.height, caps.maxImageExtent.height);
     }
     if (!size.width || !size.height)
-        return;
-    const auto format = surfaceFormat(physical, surface);
+        return true;
+    const auto format = surfaceFormat(physical, surface, scRgb);
+    if (scRgb && format == VK_FORMAT_UNDEFINED)
+        return false;
     if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) || format == VK_FORMAT_UNDEFINED)
         throw std::runtime_error("The Vulkan surface cannot receive RGBA8 or BGRA8 window blits");
 
@@ -379,7 +527,7 @@ void Context::rebuild() {
         info.minImageCount = std::min(info.minImageCount, caps.maxImageCount);
     info.imageExtent = size;
     info.imageFormat = format;
-    info.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    info.imageColorSpace = scRgb ? extended : VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     info.imageArrayLayers = 1;
     info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -410,7 +558,9 @@ void Context::rebuild() {
     // Vulkan retires the old swapchain even if creation fails.
     releaseSwapchain();
     if (result == VK_ERROR_OUT_OF_DATE_KHR)
-        return;
+        return true;
+    if (scRgb && (result == VK_ERROR_FORMAT_NOT_SUPPORTED || result == VK_ERROR_INITIALIZATION_FAILED))
+        return false;
     verify(result, "vkCreateSwapchainKHR");
     swapchain = next;
     drawable = size;
@@ -425,6 +575,7 @@ void Context::rebuild() {
         ready.push_back(signal);
     }
     dirty = false;
+    return true;
 }
 
 bool Context::finished() const {

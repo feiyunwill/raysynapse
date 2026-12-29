@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
@@ -166,6 +167,8 @@ struct TransportPasses::State {
         Occlusion::Camera field;
         Framebuffer prepass;
         Image color;
+        std::unique_ptr<HdrOutput> high;
+        std::unique_ptr<HudPass> hdrHud, hdrOverlay;
         View monitor;
         std::array<Image, 2> history;
         DetailPair locks;
@@ -721,6 +724,14 @@ struct TransportPasses::State {
 
     HudPass* prepareHud(const Hud& overlay, const Geometry& geometry, bool linear = false,
                         bool shapes = false) {
+        if (const auto& high = window->high) {
+            auto& pass = shapes ? window->hdrOverlay : window->hdrHud;
+            if (!pass)
+                pass = std::make_unique<HudPass>(context, directory, geometry.textures,
+                                                 shapes ? high->overlay : high->pass);
+            pass->prepare(overlay, window->color.extent, feeds.sources, feeds.drawn, high->white);
+            return pass.get();
+        }
         auto& pass = shapes ? overlayHud : linear ? mappedHud : hud;
         if (!pass) {
             const auto target = shapes   ? VkRenderPass(windowOverlay)
@@ -750,7 +761,32 @@ void TransportPasses::retainLights(const TransportPasses& previous) noexcept {
 }
 
 const Image& TransportPasses::display() const {
-    return state->window->color;
+    const auto& window = *state->window;
+    return window.high ? window.high->color : window.color;
+}
+
+void TransportPasses::configureOutput(const OutputState& display) {
+    auto& p = *state;
+    auto& window = *p.window;
+    if (!display.hdr) {
+        window.hdrHud.reset();
+        window.hdrOverlay.reset();
+        window.high.reset();
+        return;
+    }
+    if (!p.mapping)
+        throw std::invalid_argument("Vulkan HDR requires Quality::outputPass");
+    if (!window.high) {
+        auto next = std::make_unique<HdrOutput>(p.context, window.color.extent);
+        p.mapping->enableHdr(p.directory, next->pass);
+        if (p.debug)
+            p.debug->enableHdr(p.directory, next->overlay);
+        if (p.outlines)
+            p.outlines->enableHdr(p.directory, next->overlay);
+        window.high = std::move(next);
+    }
+    window.high->white = display.paperWhite / detail::scRgbWhite;
+    window.high->headroom = display.peak / display.paperWhite;
 }
 
 void TransportPasses::resize(VkExtent2D extent) {
@@ -765,6 +801,11 @@ void TransportPasses::resize(VkExtent2D extent) {
         p.fog->validate(extent);
     p.context.wait();
     auto next = std::make_unique<State::Camera>(p, shape, true);
+    if (p.window && p.window->high) {
+        next->high = std::make_unique<HdrOutput>(p.context, extent);
+        next->high->white = p.window->high->white;
+        next->high->headroom = p.window->high->headroom;
+    }
     p.context.resize(extent.width, extent.height);
     if (p.mapping && p.window)
         p.mapping->forget(0);
@@ -972,6 +1013,8 @@ void TransportPasses::edit(const Geometry& next, const std::function<void()>& co
     p.hud.reset();
     p.mappedHud.reset();
     p.overlayHud.reset();
+    p.window->hdrHud.reset();
+    p.window->hdrOverlay.reset();
 }
 
 float TransportPasses::beginExposure(unsigned view, float gain, bool cut, const Effects& effects) {
@@ -1185,8 +1228,10 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         p.weather->prepare(view, weather, effects, light, frame, geometry, *lights, p.sceneSet,
                            camera.history[camera.write], viewport, media);
     const bool drops = p.weather && weather.drops.count;
+    const auto* high = camera.high.get();
+    const float white = high ? high->white : 0.f;
     const bool linear =
-        p.mapping && p.mapping->prepare(view, effects, frame, camera.color, camera.history, drops);
+        p.mapping && p.mapping->prepare(view, effects, frame, camera.color, camera.history, drops, high);
     const bool fogged = p.fog && camera.medium->prepare(*p.fog, p.context, eye, viewport, light, effects,
                                                         effectCut || !camera.valid, frame.reserved[1].x,
                                                         *lights, p.sceneSet, p.air, p.weather.get());
@@ -1208,7 +1253,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (debug.active()) {
         if (!p.debug)
             throw std::invalid_argument("Effects::debugDraw requires Quality::debugDraw");
-        p.debug->prepare(p.context, debug, camera.history[camera.write].view);
+        p.debug->prepare(p.context, debug, camera.history[camera.write].view, white);
     }
     if (outline.active()) {
         if (!p.outlines)
@@ -1216,14 +1261,20 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         glm::uvec2 largest(p.window->shape.width, p.window->shape.height);
         for (const auto& feed : p.feeds.cameras)
             largest = glm::max(largest, glm::uvec2(feed->shape.width, feed->shape.height));
-        p.outlines->prepare(p.context, outline, frame, geometry, camera.history[camera.write], largest);
+        p.outlines->prepare(p.context, outline, frame, geometry, camera.history[camera.write], largest,
+                            white);
     }
-    const bool shapes = debug.active() || outline.active() || (foreground && !linear);
+    const bool last = !view && effects.lastPass;
+    // The host gets one colour target, including when ordinary resolve
+    // writes a second attachment for history.
+    if (last && !high && !p.windowOverlay)
+        p.windowOverlay = overlayPass(p.context.device, output, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    const bool shapes = debug.active() || outline.active() || (foreground && !linear) || last;
     const VkFramebuffer mapped = drops                  ? p.mapping->foreground(view, p.weather->overlay())
                                  : foreground && linear ? p.mapping->foreground(view, p.support.linearPass)
                                                         : VK_NULL_HANDLE;
-    const auto& overlayTarget = view ? p.feedOverlay : p.windowOverlay;
-    if (shapes && !camera.overlayFrame)
+    const auto& overlayTarget = high ? high->overlay : view ? p.feedOverlay : p.windowOverlay;
+    if (shapes && !high && !camera.overlayFrame)
         camera.overlayFrame =
             framebuffer(p.context.device, overlayTarget, extent, std::array{camera.color.view});
     auto* overlay = !view && hud && !hud->empty() ? p.prepareHud(*hud, geometry, linear, shapes) : nullptr;
@@ -1665,7 +1716,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (drops)
         p.weather->drops(cmd, mapped);
     if (linear) {
-        p.mapping->finish(cmd, view, camera.write);
+        p.mapping->finish(cmd, view, camera.write, high);
         if (shapes)
             vkCmdEndRenderPass(cmd);
     }
@@ -1676,7 +1727,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             p.timing.pass("Outlines");
             p.outlines->encode(cmd, outline, draw);
         }
-        beginPass(cmd, overlayTarget, camera.overlayFrame, extent, {}, false, -1.f);
+        beginPass(cmd, overlayTarget, high ? high->over : camera.overlayFrame, extent, {}, false, -1.f);
         if (foreground && !linear)
             p.support.composite(cmd, p.resolveLayout, camera.sets[1 - camera.write], false);
         if (outline.active())
@@ -1690,8 +1741,23 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         p.timing.pass("HUD");
         overlay->draw(cmd, *hud);
     }
+    if (last) {
+        p.timing.pass("Last pass");
+        effects.lastPass->draw({.width = extent.width,
+                                .height = extent.height,
+                                .format = uint32_t(display().format),
+                                .hdr = high != nullptr,
+                                .white = high ? high->white : 1.f,
+                                .instance = p.context.instanceHandle(),
+                                .physical = p.context.physical,
+                                .device = p.context.device,
+                                .family = p.context.family,
+                                .queue = p.context.queue,
+                                .commands = cmd,
+                                .pass = overlayTarget});
+    }
     vkCmdEndRenderPass(cmd);
-    p.timing.submit(view ? VK_NULL_HANDLE : camera.color.image, extent);
+    p.timing.submit(view ? VK_NULL_HANDLE : display().image, extent);
     if (p.trace)
         p.trace->submitted();
     if (p.rays)
@@ -1736,18 +1802,27 @@ void TransportPasses::present(const Hud& hud, glm::vec4 clear, const Geometry& g
     auto& p = *state;
     auto& window = *p.window;
     p.context.wait();
-    if (!hud.empty())
-        p.prepareHud(hud, geometry);
+    auto* overlay = hud.empty() ? nullptr : p.prepareHud(hud, geometry);
     const auto cmd = p.timing.begin();
     p.timing.pass(hud.empty() ? render::ProfileName("Clear") : render::ProfileName("HUD"));
-    // The unused history on the write side can be cleared here. The last
-    // resolved picture stays on the read side until the next camera draw.
-    beginPass(cmd, p.outputPass, window.frames[window.write], window.color.extent, clear, true, -1.f);
-    if (p.split)
-        vkCmdNextSubpass(cmd, VK_SUBPASS_CONTENTS_INLINE);
-    if (!hud.empty())
-        p.hud->draw(cmd, hud);
+    if (const auto& high = window.high) {
+        // Clear colours and HUD colours are display codes. Composite them
+        // in linear light with diffuse white at the requested luminance.
+        for (int c = 0; c < 3; ++c) {
+            const float x = std::max(clear[c], 0.f);
+            clear[c] = (x <= .04045f ? x / 12.92f : std::pow((x + .055f) / 1.055f, 2.4f)) * high->white;
+        }
+        beginPass(cmd, high->pass, high->frame, high->color.extent, clear, false, -1.f);
+    } else {
+        // The unused history on the write side can be cleared here. The last
+        // resolved picture stays on the read side until the next camera draw.
+        beginPass(cmd, p.outputPass, window.frames[window.write], window.color.extent, clear, true, -1.f);
+        if (p.split)
+            vkCmdNextSubpass(cmd, VK_SUBPASS_CONTENTS_INLINE);
+    }
+    if (overlay)
+        overlay->draw(cmd, hud);
     vkCmdEndRenderPass(cmd);
-    p.timing.submit(window.color.image, window.color.extent);
+    p.timing.submit(display().image, window.color.extent);
 }
 } // namespace engine::gpu::vk

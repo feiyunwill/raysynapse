@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { PNG } from 'pngjs';
+import { checkHdr, compareHdr } from './vulkan-hdr.mjs';
 
 function checkPixel(image, x, y, expected, label, limit = 2) {
   const index = 4 * (y * image.width + x);
@@ -1122,6 +1123,7 @@ function outputPass(load) {
   if (sharpened < 80) throw new Error(`${sharp.path} sharpening changed only ${sharpened} pixels`);
   if (glow < 150) throw new Error(`${bloom.path} pyramid glow reached only ${glow} background pixels`);
   if (spread < 100) throw new Error(`${focus.path} defocused foreground spread over only ${spread} pixels`);
+  checkHdr(load, compare, checkPixel, edge, layers);
 }
 
 function deformation(load) {
@@ -1243,6 +1245,7 @@ try {
     const expected = check(reference);
     if (expected.size !== actual.size || [...actual.keys()].some(name => !expected.has(name)))
       throw new Error('Match the captured tests and ENGINE_MATERIAL_MAPS in the two builds');
+    compareHdr(actual, expected);
     let worst = 0;
     for (const [name, image] of actual) worst = Math.max(worst, compare(image, expected.get(name), 2));
     console.log(`Compared all RGBA channels in ${actual.size} image pairs. Maximum difference ${worst}/255.`);

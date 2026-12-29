@@ -29,6 +29,8 @@ engine_stage_ray_shadows(staging) # Before the materials, the grid and baked lig
 engine_stage_reflections(staging)
 engine_stage_indirect_light(staging)
 engine_stage_lobes(staging)
+# Normally selected by a material that calls behind(). The two test materials do not.
+engine_stage_shaders(staging engine-behind-shaders)
 engine_stage_scatter(staging)
 engine_stage_focus(staging)
 engine_stage_page_filters(staging)
@@ -42,14 +44,22 @@ engine_stage_terrain_layers(staging FILTERS soft hard)
 engine_stage_diffuse_grid(staging)
 engine_stage_baked_light(staging)
 engine_stage_weather(staging)
-engine_stage_upscaling(staging) # Its cameras are made last, wherever the call stands.
+if(RaySynapse_DEVICE_BACKEND STREQUAL "Vulkan")
+    engine_stage_ray_transport(staging)
+else()
+    engine_stage_upscaling(staging) # Its cameras are made last, wherever the call stands.
+endif()
 
 if(EMSCRIPTEN)
     set(folder "${CMAKE_CURRENT_BINARY_DIR}/staging-shaders")
     set(format wgsl)
 else()
     set(folder "$<TARGET_FILE_DIR:staging>/shaders")
-    set(format dxil)
+    if(RaySynapse_DEVICE_BACKEND STREQUAL "Vulkan")
+        set(format spv)
+    else()
+        set(format dxil)
+    endif()
 endif()
 add_custom_target(check-shaders ALL DEPENDS staging
     COMMAND "${CMAKE_COMMAND}" "-Dstock=${RaySynapse_DATA_DIR}/engine/device/programs"

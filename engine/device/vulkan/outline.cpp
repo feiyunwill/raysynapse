@@ -118,6 +118,20 @@ OutlinePass::OutlinePass(Context& ctx, const Config& config, unsigned count, con
            "outline-show-ps.spv", true);
 }
 
+void OutlinePass::enableHdr(const std::filesystem::path& directory, VkRenderPass target) {
+    if (extended)
+        return;
+    const auto d = show.layout.device;
+    extended = graphics(d, {.pass = target,
+                            .layout = show.layout,
+                            .vs = shader(d, directory / "outline-vs.spv"),
+                            .ps = shader(d, directory / "outline-show-ps.spv"),
+                            .mesh = false,
+                            .twoSided = true,
+                            .depth = false,
+                            .blended = true});
+}
+
 std::uint64_t OutlinePass::bytes() const noexcept {
     const auto [w, h] = images.marked.extent;
     const auto extra = format == VK_FORMAT_D32_SFLOAT_S8_UINT ? uint64_t(w) * h * 4 * unsigned(samples) : 0;
@@ -154,7 +168,7 @@ void OutlinePass::reserve(Context& ctx, glm::uvec2 size) {
 }
 
 void OutlinePass::prepare(Context& ctx, const detail::OutlineWork& work, const detail::Constants& constants,
-                          const Geometry& geometry, const Image& history, glm::uvec2 largest) {
+                          const Geometry& geometry, const Image& history, glm::uvec2 largest, float white) {
     const glm::uvec2 size{images.marked.extent.width, images.marked.extent.height};
     const auto next =
         detail::outlineImage(size, work.area, {history.extent.width, history.extent.height}, largest);
@@ -164,7 +178,10 @@ void OutlinePass::prepare(Context& ctx, const detail::OutlineWork& work, const d
     cast.matrix = work.matrix;
     cast.motion = {constants.temporal.z, constants.eyeTime.w, 0, 0};
     page.write(&cast, sizeof(cast));
-    frame.write(&work.frame, sizeof(work.frame));
+    auto values = work.frame;
+    high = white > 0;
+    values.other.z = white;
+    frame.write(&values, sizeof(values));
     bindBuffer(ctx.device, markSet, 1, storage, geometry.instances);
     bindTexture(ctx.device, find.set, 3, history.view);
 }
@@ -182,8 +199,8 @@ void OutlinePass::begin(VkCommandBuffer cmd, VkExtent2D extent) const {
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, markLayout, 0, 1, &markSet, 0, nullptr);
 }
 
-void OutlinePass::Screen::draw(VkCommandBuffer cmd) const {
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+void OutlinePass::Screen::draw(VkCommandBuffer cmd, VkPipeline alternate) const {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, alternate ? alternate : pipeline.value);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
     vkCmdDraw(cmd, 3, 1, 0, 0);
 }
@@ -197,7 +214,7 @@ void OutlinePass::Screen::encode(VkCommandBuffer cmd, VkRenderPass pass, VkFrame
 
 void OutlinePass::draw(VkCommandBuffer cmd, glm::uvec4 area, VkExtent2D outputExtent) const {
     region(cmd, area);
-    show.draw(cmd);
+    show.draw(cmd, high ? extended.value : VK_NULL_HANDLE);
     region(cmd, {0, 0, outputExtent.width, outputExtent.height});
 }
 } // namespace engine::gpu::vk

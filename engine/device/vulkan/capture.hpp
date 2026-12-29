@@ -7,7 +7,7 @@ namespace engine::gpu::vk {
 class Context;
 struct Image;
 
-// Synchronous capture of the display-encoded RGBA8 surface. Requires and
-// preserves TRANSFER_SRC_OPTIMAL, including when a swapchain is in use.
-void capture(Context&, const Image& color, const std::filesystem::path& path);
+// Preserve TRANSFER_SRC_OPTIMAL, including with a swapchain. Capture RGBA8
+// directly or convert scRGB to a paper-white PNG or raw linear RGB .pfm.
+void capture(Context&, const Image& color, const std::filesystem::path& path, float paperWhite = 0);
 } // namespace engine::gpu::vk

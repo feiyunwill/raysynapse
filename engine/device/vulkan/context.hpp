@@ -4,12 +4,15 @@
 #include "ray-device.hpp"
 #include "../../render/memory.hpp"
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 #include <vulkan/vulkan.h>
 
 namespace engine::gpu {
 struct Config;
+struct Output;
+struct OutputState;
 
 namespace vk {
 class OutOfMemory final : public std::runtime_error {
@@ -44,19 +47,22 @@ class Context final {
     bool rayQueries = false;
     std::uint64_t presented = 0; // Images accepted by vkQueuePresentKHR, excluding skipped and out-of-date frames.
 
+    [[nodiscard]] VkInstance instanceHandle() const noexcept { return instance; }
     [[nodiscard]] VkCommandBuffer begin();
-    // Record a blit from the single-sample, display-encoded RGBA8_UNORM image
-    // in TRANSFER_SRC_OPTIMAL. submit() queues its presentation. Offscreen does nothing.
+    // Record a blit from the selected output in TRANSFER_SRC_OPTIMAL. Source
+    // and swapchain encoding agree (RGBA8 display values or linear FP16 scRGB).
+    // submit() queues presentation. Offscreen does nothing.
     void present(VkImage src, VkExtent2D extent);
     void submit();
     [[nodiscard]] bool finished() const;
     void wait();
     void resize(std::uint32_t width, std::uint32_t height);
+    [[nodiscard]] OutputState evaluate(const Output& request);
 
   private:
     void createInstance(const Config& config);
     void createDevice(const Config& config);
-    void rebuild();
+    bool rebuild();
     void releaseSwapchain() noexcept;
     void release() noexcept;
     void verify(VkResult result, const char* action) const {
@@ -73,6 +79,9 @@ class Context final {
     bool pending = false;
     bool recording = false;
 
+    struct Monitor;
+    std::unique_ptr<Monitor> monitor;
+    bool colorSpaces = false, scRgb = false;
     VkExtent2D requested{}, drawable{};
     bool vsync = true, dirty = false;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;

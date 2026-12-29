@@ -86,6 +86,33 @@ struct Pipeline::Impl {
     bool drawn = false, beside = false;
     std::optional<LostDevice> loss;
     DeviceLimits limits;
+    Output request;
+    OutputState display{.format = "Vulkan RGBA8 SDR"};
+    unsigned checks = 0;
+
+    // Evaluate only at a frame boundary. Keep the existing render targets and
+    // histories live if either WSI negotiation or display allocation fails.
+    void evaluate(const Output& next) {
+        context.wait();
+        auto chosen = context.evaluate(next);
+        try {
+            passes->configureOutput(chosen);
+        } catch (...) {
+            auto restore = request;
+            restore.hdr = display.hdr ? Hdr::always : Hdr::off;
+            (void)context.evaluate(restore);
+            throw;
+        }
+        if (display.hdr != chosen.hdr)
+            drawn = false;
+        display = std::move(chosen);
+        request = next;
+        checks = 0;
+    }
+    void followDisplay() {
+        if (request.hdr == Hdr::available && ++checks >= 30)
+            evaluate(request);
+    }
 
     Impl(render::Scene& source, const Config& cfg, const Quality& options)
         : context(cfg, options.rayShadows || options.tracing != Tracing::raster), scene(source), config(cfg),
@@ -268,6 +295,8 @@ void Pipeline::resize(unsigned w, unsigned h) {
     if (!w || !h || w > limits().texture || h > limits().texture)
         throw std::invalid_argument("Invalid Vulkan drawable size");
     impl_->require();
+    if (hdrRequested)
+        impl_->evaluate(impl_->request);
     if (w == width && h == height)
         return;
     impl_->passes->resize({w, h});
@@ -286,6 +315,7 @@ bool Pipeline::switchRaster() {
     impl_->context.wait();
     auto next = std::make_unique<vk::TransportPasses>(impl_->context, impl_->config, q, *impl_->geometry,
                                                       impl_->thin, impl_->pages.get());
+    next->configureOutput(impl_->display);
     next->configureViews(activeViews);
     if (!targets.empty())
         next->setTargets(targets, *impl_->geometry);
@@ -345,6 +375,7 @@ void Pipeline::presentTargets(const Hud& hud, glm::vec4 clear) {
     validateLighting({.clear = clear});
     impl_->require();
     impl_->context.wait();
+    impl_->followDisplay();
     impl_->passes->present(hud, clear, *impl_->geometry);
     impl_->beside = false;
     impl_->drawn = true;
@@ -371,12 +402,11 @@ bool Pipeline::mirrorAvailable(unsigned target) const noexcept {
     return impl_->passes->mirrorAvailable(target);
 }
 void Pipeline::applyOutput(const Output& o) {
-    if (o.hdr == Hdr::always)
-        unavailable("forced HDR output");
+    impl_->require();
+    impl_->evaluate(o);
 }
 OutputState Pipeline::outputState() const {
-    return {.format = "Vulkan RGBA8 SDR",
-            .reason = hdrRequested ? "Experimental Vulkan presents SDR only" : ""};
+    return impl_->display;
 }
 std::optional<ExposureReading> Pipeline::reading(unsigned slot) const {
     return impl_->passes->reading(slot);
@@ -388,6 +418,8 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     auto& g = *impl_->geometry;
     impl_->context.wait();
     const bool directView = packet.target == UINT32_MAX;
+    if (directView)
+        impl_->followDisplay();
     const auto slot = directView ? 0u : packet.target + 1;
     if (packet.hidden.active()) {
         // Decide from the actual raster extent. A smaller temporal view can
@@ -490,7 +522,7 @@ void Pipeline::capture(const std::filesystem::path& path) const {
     impl_->require();
     if (!impl_->drawn)
         throw std::logic_error("Draw a frame before Vulkan capture");
-    vk::capture(impl_->context, impl_->passes->display(), path);
+    vk::capture(impl_->context, impl_->passes->display(), path, impl_->display.paperWhite);
 }
 
 const char* Pipeline::geometryWaits(unsigned slot, glm::uvec2 pixels, std::uint64_t detail,
@@ -539,6 +571,7 @@ bool Pipeline::resizePages(unsigned count, unsigned size, bool optional) {
         auto pool = std::make_unique<vk::Pages>(impl_->context, impl_->config, q, *impl_->geometry);
         auto next = std::make_unique<vk::TransportPasses>(impl_->context, impl_->config, q, *impl_->geometry,
                                                           impl_->thin, pool.get());
+        next->configureOutput(impl_->display);
         next->configureViews(activeViews);
         if (!targets.empty())
             next->setTargets(targets, *impl_->geometry);

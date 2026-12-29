@@ -47,6 +47,19 @@ function(engine_stage_shaders target shaders)
             endif()
         endforeach()
     endforeach()
+    if(ENGINE_EXPERIMENTAL_VULKAN)
+        # One source path per line, in copy order. Keep the final property lookup
+        # at generation time so deferred camera variants join the same list.
+        set_property(TARGET ${target} APPEND PROPERTY ENGINE_STAGED_SHADER_FILES ${files})
+        get_target_property(manifest ${target} ENGINE_SHADER_MANIFEST)
+        if(NOT manifest)
+            set(manifest "${CMAKE_CURRENT_BINARY_DIR}/${target}-shaders-$<CONFIG>.txt")
+            set_property(TARGET ${target} PROPERTY ENGINE_SHADER_MANIFEST "${manifest}")
+            file(GENERATE OUTPUT "${manifest}"
+                CONTENT "$<JOIN:$<TARGET_PROPERTY:${target},ENGINE_STAGED_SHADER_FILES>,\n>\n"
+                NEWLINE_STYLE LF)
+        endif()
+    endif()
     set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${files})
     if(EMSCRIPTEN)
         set_property(TARGET ${target} PROPERTY CXX_SCAN_FOR_MODULES OFF)
@@ -134,6 +147,9 @@ endfunction()
 # Call after camera/material, grid and baked groups so their optional biased
 # camera recipes join this group, without replacing the ordinary staged files.
 function(engine_stage_upscaling target)
+    if(ENGINE_EXPERIMENTAL_VULKAN)
+        message(FATAL_ERROR "Experimental Vulkan has no upscaling adapter yet. Omit engine_stage_upscaling and leave Quality::upscale unset.")
+    endif()
     get_target_property(staged ${target} ENGINE_STAGED_UPSCALING)
     if(staged)
         return()

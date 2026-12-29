@@ -10,8 +10,9 @@ class OutlinePass {
   public:
     OutlinePass(Context&, const Config&, unsigned samples, const Geometry&, VkSampler, VkRenderPass overlay);
     [[nodiscard]] std::uint64_t bytes() const noexcept;
+    void enableHdr(const std::filesystem::path&, VkRenderPass);
     void prepare(Context&, const detail::OutlineWork&, const detail::Constants&, const Geometry&,
-                 const Image& history, glm::uvec2 largest);
+                 const Image& history, glm::uvec2 largest, float white);
     template <class Draw>
     void encode(VkCommandBuffer cmd, const detail::OutlineWork& work, const Draw& emit) const {
         const VkExtent2D extent{work.area.z, work.area.w};
@@ -33,7 +34,7 @@ class OutlinePass {
         Layout layout;
         Program pipeline;
         VkDescriptorSet set{};
-        void draw(VkCommandBuffer) const;
+        void draw(VkCommandBuffer, VkPipeline alternate = VK_NULL_HANDLE) const;
         void encode(VkCommandBuffer, VkRenderPass, VkFramebuffer, VkExtent2D) const;
     };
     void begin(VkCommandBuffer, VkExtent2D) const;
@@ -47,6 +48,8 @@ class OutlinePass {
     std::array<Program, 2> marks;
     VkDescriptorSet markSet{};
     Screen find, spread, show;
+    Program extended;
+    bool high = false;
     struct Images {
         Image marked, found, nearest;
         View depth, stencil;

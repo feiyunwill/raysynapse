@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Compare automatic exposure with a uniform luminance and known EV100.
+#include "hdr-tests.hpp"
 #include "test-scene.hpp"
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#include <fstream>
+#endif
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -22,6 +26,65 @@ void checkReading(const std::optional<gpu::ExposureReading>& reading, float expe
     std::printf("Metered EV100 %.3f, used %.3f, gain %.4f, frame %llu\n", reading->metered, reading->ev100,
                 reading->gain, static_cast<unsigned long long>(reading->frame));
 }
+
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+// Draw over a black HUD rectangle with a host command. The first draw
+// exercises ordinary SDR resolve and the second uses the FP16 output pass.
+void checkLastPass(gpu::Pipeline& pipeline, const gpu::Config& config, const fs::path& output) {
+    struct Panel final : gpu::LastPass {
+        unsigned calls = 0;
+        void draw(const Frame& f) override {
+            const bool high = calls != 0;
+            if (!f.instance || !f.physical || !f.device || !f.queue || !f.commands || !f.pass ||
+                f.width < 16 || f.height < 16 || high != f.hdr || f.white != (high ? 2.f : 1.f) ||
+                f.format != uint32_t(high ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM))
+                throw std::runtime_error("Invalid Vulkan LastPass frame");
+            VkClearAttachment color{};
+            color.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            color.clearValue.color.float32[1] = f.white;
+            color.clearValue.color.float32[3] = 1.f;
+            const VkClearRect area{{{0, 0}, {16, 16}}, 0, 1};
+            vkCmdClearAttachments(f.commands, 1, &color, 1, &area);
+            ++calls;
+        }
+    } panel;
+    auto view = gpu::test::camera(config);
+    gpu::Effects effects{};
+    effects.lastPass = &panel;
+    gpu::Hud hud;
+    hud.rect({0, 0, 32, 32}, {0, 0, 0, 1});
+    pipeline.setHud(hud);
+    const gpu::RenderTarget feed{144, 96};
+    pipeline.setTargets({&feed, 1});
+    auto target = view;
+    target.width = feed.width;
+    target.height = feed.height;
+    pipeline.renderTo(0, target, {}, effects);
+    if (panel.calls)
+        throw std::runtime_error("A render target invoked LastPass");
+    pipeline.draw(view, {}, effects);
+    pipeline.setTargets({});
+    pipeline.setOutput({.hdr = gpu::Hdr::always, .paperWhite = 160});
+    pipeline.draw(view, {}, effects);
+    const auto path = output / "last-pass-frame.pfm";
+    pipeline.capture(path);
+    std::ifstream in(path, std::ios::binary);
+    std::string magic;
+    uint32_t width{}, height{};
+    float scale{};
+    if (!(in >> magic >> width >> height >> scale) || magic != "PF" || width != config.width ||
+        height != config.height || in.get() != '\n')
+        throw std::runtime_error("Expected a raw LastPass capture");
+    // PFM stores the bottom scan line first. Read the top left pixel.
+    in.seekg(std::streamoff(width) * (height - 1) * 3 * sizeof(float), std::ios::cur);
+    float pixel[3]{};
+    if (!in.read(reinterpret_cast<char*>(pixel), sizeof(pixel)) || panel.calls != 2 || pixel[0] != 0 ||
+        pixel[1] != 2 || pixel[2] != 0)
+        throw std::runtime_error("LastPass did not draw over the HUD at paper white");
+    pipeline.setHud({});
+    pipeline.setOutput({});
+}
+#endif
 
 void check(const gpu::Config& config, const fs::path& output) {
     auto scene = gpu::test::receiverAndBlocker();
@@ -54,17 +117,6 @@ void check(const gpu::Config& config, const fs::path& output) {
     draw("manual");
     if (!pipeline.exposure() || pipeline.exposure()->gain != 1 || pipeline.output().hdr)
         throw std::runtime_error("Expected manual gain 1 and SDR output");
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
-    pipeline.setOutput({.hdr = gpu::Hdr::available});
-    if (pipeline.output().hdr || pipeline.output().reason.empty())
-        throw std::runtime_error("Expected an explicit SDR fallback");
-    try {
-        pipeline.setOutput({.hdr = gpu::Hdr::always});
-        throw std::runtime_error("Accepted forced Vulkan HDR");
-    } catch (const std::invalid_argument&) {
-    }
-    pipeline.setOutput({});
-#endif
     effects.exposure.mode = gpu::ExposureMode::automatic;
     effects.exposure.seconds = 1.f / 60;
     view.cut = true;
@@ -119,6 +171,10 @@ void check(const gpu::Config& config, const fs::path& output) {
     draw("reset");
     if (pipeline.focusBlur() != gpu::FocusTechnique::none)
         throw std::runtime_error("Failed to disable focus");
+    gpu::test::checkHdr(pipeline, config, output);
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    checkLastPass(pipeline, config, output);
+#endif
 }
 } // namespace
 

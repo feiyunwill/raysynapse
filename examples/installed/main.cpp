@@ -8,7 +8,7 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
-#else
+#elif defined(_WIN32)
 #include <windows.h>
 #endif
 
@@ -68,6 +68,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE const char* first_draw() {
 }
 #else
 std::filesystem::path shaderDirectory() {
+#ifdef _WIN32
     std::wstring name(MAX_PATH, L'\0');
     for (;;) {
         const DWORD length = GetModuleFileNameW(nullptr, name.data(), DWORD(name.size()));
@@ -77,6 +78,9 @@ std::filesystem::path shaderDirectory() {
             return std::filesystem::path(name.substr(0, length)).parent_path() / "shaders";
         name.resize(name.size() * 2);
     }
+#else
+    return std::filesystem::read_symlink("/proc/self/exe").parent_path() / "shaders";
+#endif
 }
 
 int main(int argc, char** argv) {
@@ -85,7 +89,12 @@ int main(int argc, char** argv) {
         const char* output = argc > 1 ? argv[1] : "frame.png";
         app.draw();
         app.device.capture(output);
-        std::printf("D3D12 %s, one triangle saved to %s\n", app.device.adapter().c_str(), output);
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+        constexpr auto backend = "Experimental Vulkan";
+#else
+        constexpr auto backend = "D3D12";
+#endif
+        std::printf("%s %s, one triangle saved to %s\n", backend, app.device.adapter().c_str(), output);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "First draw failed. %s\n", error.what());

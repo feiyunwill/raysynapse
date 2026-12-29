@@ -1,7 +1,9 @@
 # Generated from the backend's shader groups. Resolve all paths at use time.
-if(("@backend@" STREQUAL "D3D12" AND (NOT WIN32 OR EMSCRIPTEN)) OR
+set(RaySynapse_DEVICE_BACKEND "@backend@")
+if(("@backend@" STREQUAL "Vulkan" AND (EMSCRIPTEN OR NOT ENGINE_EXPERIMENTAL_VULKAN)) OR
+   ("@backend@" STREQUAL "D3D12" AND (NOT WIN32 OR EMSCRIPTEN)) OR
    ("@backend@" STREQUAL "WebGPU" AND NOT EMSCRIPTEN))
-    message(FATAL_ERROR "This RaySynapse device package targets @backend@. Select a package built for your toolchain (Windows D3D12 or Emscripten WebGPU).")
+    message(FATAL_ERROR "This RaySynapse device package targets @backend@. Select a package built for your toolchain (Windows D3D12, Emscripten WebGPU or experimental native Vulkan).")
 endif()
 if(TARGET RaySynapse::engine-forward-shaders)
     return()

@@ -15,7 +15,7 @@ class HudPass {
     // After waiting for the previous submission and before recording the next one.
     // A feed is an unorm view in shader-read layout, in target order.
     void prepare(const Hud&, VkExtent2D extent, std::span<const VkImageView> feeds,
-                 std::span<const uint8_t> rendered);
+                 std::span<const uint8_t> rendered, float white = 0);
     // Inside the output pass, after setting viewport and scissor. Supply the same HUD.
     void draw(VkCommandBuffer, const Hud&);
 

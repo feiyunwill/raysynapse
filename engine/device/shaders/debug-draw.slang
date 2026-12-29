@@ -130,7 +130,7 @@ float4 psDebug(DebugVarying i) : SV_Target0 {
                    debugHides(sceneAt(p+int2(1,-1)),here) && debugHides(sceneAt(p+int2(-1,-1)),here);
         if(hidden) color.a*=depth==1u ? 0. : .25;
     }
-#ifndef WEB
+#if !defined(WEB) || defined(ENGINE_EXPERIMENTAL_VULKAN)
     // As on the HUD, an HDR window takes linear light.
     if(frame.size.z>0)
         color.rgb=float3(srgbDecode(color.r),srgbDecode(color.g),srgbDecode(color.b))*frame.size.z;

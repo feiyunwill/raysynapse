@@ -5,6 +5,16 @@
 #include "../transport.hpp"
 
 namespace engine::gpu::vk {
+// Window-only display resources. Render targets keep their SDR format
+// and histories while the output encoding changes.
+struct HdrOutput {
+    Image color;
+    Pass pass, overlay;
+    Framebuffer frame, over;
+    float white{}, headroom{};
+    HdrOutput(Context&, VkExtent2D);
+};
+
 // A view resolves to linear colour only while it needs a display effect.
 // Its exposure and history scale persist across changes to those effects.
 class OutputPass {
@@ -15,14 +25,15 @@ class OutputPass {
     std::optional<ExposureReading> reading(unsigned slot);
     void forget(unsigned slot);
     [[nodiscard]] VkRenderPass hudPass() const;
+    void enableHdr(const std::filesystem::path&, VkRenderPass);
     bool prepare(unsigned slot, const Effects&, detail::Constants&, const Image& color,
-                 const std::array<Image, 2>& history, bool drops = false);
+                 const std::array<Image, 2>& history, bool drops, const HdrOutput*);
     // Prepare the optional linear foreground target before recording. It
     // is composited after resolve and before the meter and lens effects.
     [[nodiscard]] VkFramebuffer foreground(unsigned slot, VkRenderPass);
     void resolve(VkCommandBuffer, unsigned slot, unsigned write, VkDescriptorSet source);
     // Leaves the final display pass open for the caller's HUD.
-    void finish(VkCommandBuffer, unsigned slot, unsigned write);
+    void finish(VkCommandBuffer, unsigned slot, unsigned write, const HdrOutput*);
     void submitted(unsigned slot);
 
   private:
