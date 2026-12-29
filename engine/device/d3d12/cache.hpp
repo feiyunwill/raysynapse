@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <random>
 #include <span>
@@ -150,16 +151,49 @@ inline std::string fileName(const Digest& key) {
     return result + ".pso";
 }
 
-inline std::vector<std::byte> encode(const Digest& key, std::span<const std::byte> payload) {
-    std::vector<std::byte> file;
-    file.reserve(HEADER + payload.size());
-    for (const char c : MAGIC)
-        file.push_back(static_cast<std::byte>(c));
-    for (int shift = 0; shift < 64; shift += 8)
-        file.push_back(static_cast<std::byte>((static_cast<std::uint64_t>(payload.size()) >> shift) & 0xff));
-    file.insert(file.end(), key.begin(), key.end());
+namespace detail {
+inline constexpr std::uint64_t MAX_PAYLOAD = std::min<std::uint64_t>(
+    static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()),
+    static_cast<std::uint64_t>(std::numeric_limits<std::streamsize>::max()));
+
+struct ParsedHeader {
+    std::uint64_t payloadSize = 0;
+    Digest checksum{};
+};
+
+inline std::array<std::byte, HEADER> makeHeader(const Digest& key, std::span<const std::byte> payload) {
+    std::array<std::byte, HEADER> header{};
+    for (std::size_t i = 0; i < MAGIC.size(); ++i)
+        header[i] = static_cast<std::byte>(MAGIC[i]);
+    const auto payloadSize = static_cast<std::uint64_t>(payload.size());
+    for (std::size_t i = 0; i < 8; ++i)
+        header[8 + i] = static_cast<std::byte>((payloadSize >> (8 * i)) & 0xffu);
+    std::ranges::copy(key, header.begin() + 16);
     const auto sum = digest(payload);
-    file.insert(file.end(), sum.begin(), sum.end());
+    std::ranges::copy(sum, header.begin() + 48);
+    return header;
+}
+
+inline std::optional<ParsedHeader> parseHeader(const Digest& key, std::span<const std::byte, HEADER> header) {
+    for (std::size_t i = 0; i < MAGIC.size(); ++i)
+        if (header[i] != static_cast<std::byte>(MAGIC[i]))
+            return std::nullopt;
+    std::uint64_t size = 0;
+    for (std::size_t i = 0; i < 8; ++i)
+        size |= std::to_integer<std::uint64_t>(header[8 + i]) << (8 * i);
+    if (size == 0 || !std::ranges::equal(header.subspan<16, 32>(), key))
+        return std::nullopt;
+    ParsedHeader parsed{size, {}};
+    std::ranges::copy(header.subspan<48, 32>(), parsed.checksum.begin());
+    return parsed;
+}
+} // namespace detail
+
+inline std::vector<std::byte> encode(const Digest& key, std::span<const std::byte> payload) {
+    const auto header = detail::makeHeader(key, payload);
+    std::vector<std::byte> file;
+    file.reserve(header.size() + payload.size());
+    file.insert(file.end(), header.begin(), header.end());
     file.insert(file.end(), payload.begin(), payload.end());
     return file;
 }
@@ -168,15 +202,9 @@ inline std::vector<std::byte> encode(const Digest& key, std::span<const std::byt
 inline std::optional<std::vector<std::byte>> decode(const Digest& key, std::span<const std::byte> file) {
     if (file.size() <= HEADER)
         return std::nullopt;
-    for (std::size_t i = 0; i < MAGIC.size(); ++i)
-        if (file[i] != static_cast<std::byte>(MAGIC[i]))
-            return std::nullopt;
-    std::uint64_t size = 0;
-    for (std::size_t i = 0; i < 8; ++i)
-        size |= std::to_integer<std::uint64_t>(file[8 + i]) << (8 * i);
+    const auto header = detail::parseHeader(key, file.first<HEADER>());
     const auto payload = file.subspan(HEADER);
-    if (size != payload.size() || !std::ranges::equal(file.subspan(16, 32), key) ||
-        !std::ranges::equal(file.subspan(48, 32), digest(payload)))
+    if (!header || header->payloadSize != payload.size() || !std::ranges::equal(header->checksum, digest(payload)))
         return std::nullopt;
     return std::vector<std::byte>(payload.begin(), payload.end());
 }
@@ -198,16 +226,30 @@ inline Loaded load(const std::filesystem::path& directory, const Digest& key, co
     const auto size = std::filesystem::file_size(path, error);
     if (error)
         return {Load::failed, {}};
-    if (size <= HEADER || size - HEADER > limits.entryBytes)
+    if (size <= HEADER)
         return {Load::corrupt, {}};
-    std::vector<std::byte> bytes(static_cast<std::size_t>(size));
+    const auto expectedPayload = size - HEADER;
+    if (expectedPayload > limits.entryBytes || expectedPayload > detail::MAX_PAYLOAD)
+        return {Load::corrupt, {}};
     std::ifstream file(path, std::ios::binary);
-    if (!file || !file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size)))
+    if (!file)
         return {Load::failed, {}};
-    auto blob = decode(key, bytes);
-    if (!blob)
+    std::array<std::byte, HEADER> rawHeader{};
+    if (!file.read(reinterpret_cast<char*>(rawHeader.data()), static_cast<std::streamsize>(rawHeader.size())))
+        return {Load::failed, {}};
+    const auto header = detail::parseHeader(key, rawHeader);
+    if (!header || header->payloadSize > limits.entryBytes || header->payloadSize != expectedPayload)
         return {Load::corrupt, {}};
-    return {Load::hit, std::move(*blob)};
+    std::vector<std::byte> blob(static_cast<std::size_t>(header->payloadSize));
+    if (!file.read(reinterpret_cast<char*>(blob.data()), static_cast<std::streamsize>(blob.size())))
+        return {Load::failed, {}};
+    if (file.peek() != std::ifstream::traits_type::eof())
+        return {Load::corrupt, {}};
+    if (file.bad())
+        return {Load::failed, {}};
+    if (!std::ranges::equal(header->checksum, digest(blob)))
+        return {Load::corrupt, {}};
+    return {Load::hit, std::move(blob)};
 }
 
 // Best effort. A missing file already has the wanted result.
@@ -325,20 +367,25 @@ inline Stored store(const std::filesystem::path& directory, const Digest& key,
     fs::create_directories(directory, error);
     if (error)
         return {Store::failed, {}};
-    const auto path = directory / fileName(key);
-    const auto bytes = encode(key, payload);
+    const auto name = fileName(key);
+    const auto path = directory / name;
+    const auto header = detail::makeHeader(key, payload);
     std::random_device random;
     Digest unique{};
     for (std::size_t i = 0; i < 8; ++i)
         unique[i] = static_cast<std::byte>(random() & 0xffu);
-    const auto name = fileName(key), suffix = fileName(unique);
+    const auto suffix = fileName(unique);
     const auto temporary = directory / (name.substr(0, 64) + "." + suffix.substr(0, 16) + ".tmp");
     {
         std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-        file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        if (file) {
+            file.write(reinterpret_cast<const char*>(header.data()), static_cast<std::streamsize>(header.size()));
+            file.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
+        }
         file.close();
         if (!file) {
-            fs::remove(temporary, error);
+            std::error_code ignored;
+            fs::remove(temporary, ignored);
             return {Store::failed, {}};
         }
     }

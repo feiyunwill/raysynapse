@@ -97,7 +97,7 @@ Use tightly packed mip chains, sRGB albedo and linear normals and ORM. Omitted c
 
 ## Cost
 
-- **Geometry.** Scene geometry takes `(capacity + 1) × triangles × 204` bytes before device copies: each page holds `triangles × 3` vertices of 64 bytes and fixed 4-byte indices. A small mesh still costs a full page. CPU staging adds at most one vertex page per handle.
+- **Geometry.** Scene geometry takes `(capacity + 1) × triangles × 204` bytes before device copies: each page holds `triangles × 3` vertices of 64 bytes and fixed 4-byte indices. A small mesh still costs a full page. CPU staging holds only pending mesh vertices and keeps at most eight reusable buffers once published or removed.
 - **Each flush.** `flush` visits up to eight edits and copies in 192-byte triangle steps. `Stats::bytes` charges changed vertices and **all** map bytes submitted that frame, so give one frame enough for a whole map set. After a blocked flush, `required` is the least budget that makes progress.
 - **Animated vertices.** 64 bytes per vertex per publication, outside the page budget, plus a CPU bounds cache of two three-component vectors per vertex.
 - **Maps.** `textureBytes` caps the larger of each slot's resident and queued payload. Each image rounds up to 64 KiB, so at most 1,536 tiny images fit the 96 MiB map set. Map edits reset Pipeline history.

@@ -2,6 +2,23 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Sparse mesh replacement and pipeline cache copies
+
+29 December 2026 · Windows x64, MSVC 14.51, C++23, /O2 · Control `22faed0e`
+
+The [CPU probe](../tools/staging/stream-costs.cpp) checks the published geometry and complete texture binding list after sparse replacements. Build it against each set of headers with the command in the file. Use a new directory for each run. Keep both versions on the same compiler and machine.
+
+| Work after warmup, 4,096 slots, 8 mapped | Control | With sparse tracking |
+|---|---:|---:|
+| 4,000 geometry replacements | 1.924 ms | 0.750 ms |
+| 2,000 mapped replacements | 20.094 ms | 0.441 ms |
+| Allocations during mapped replacements | 2,000 | 0 |
+| Cumulative allocated bytes during mapped replacements | 49,230,000 | 0 |
+
+These are preliminary elapsed times from one pair with a checked mock device. The allocation counts measure requests to the C++ allocator. They do not measure peak process memory. The stream retains two slot bitsets and at most eight reusable vertex buffers in addition to pending work. Dense map sets still use a dynamic list.
+
+For a separate 2 MiB pipeline cache entry, allocations of at least the payload size fell from one to zero while writing and from two to one on a hit. The reader returned the original bytes. This measures file handling alone. It does not time driver compilation or predict game startup.
+
 ## Bring up native Vulkan
 
 29 December 2026 · P1.3, P3.1, P3.5 · Experimental · Base `8bf1b9c5` · [Device guide](../engine/device/README.md#try-experimental-vulkan) · [Native host](../examples/vulkan/README.md)
