@@ -6,8 +6,8 @@
 #include <memory>
 
 namespace engine::gpu::vk {
-// One query pool for Context's one in-flight submission. Its owner waits for
-// the last use of the context before destroying the timer, like other resources.
+// One query pool per Context flight slot. Its owner waits for the last use of
+// the context before destroying the timer, like other resources.
 class PassTimer {
   public:
     explicit PassTimer(Context&);
@@ -15,9 +15,10 @@ class PassTimer {
     PassTimer(const PassTimer&) = delete;
     PassTimer& operator=(const PassTimer&) = delete;
 
-    // Use in place of Context::begin/submit for a camera or a composition.
+    // Use in place of Context::begin/beginSlot/submit for a camera or composition.
     // Each pass runs until the next marker or submit. Labels are literals.
     [[nodiscard]] VkCommandBuffer begin();
+    [[nodiscard]] VkCommandBuffer beginSlot(unsigned slot);
     void pass(render::ProfileName name) {
         context.markPass(name.c_str()); // Debug labels work even without timestamp support or a profiler.
         if (recording)
@@ -32,9 +33,11 @@ class PassTimer {
     Context& context;
     std::unique_ptr<Queries> queries;
     VkCommandBuffer recording{};
+    unsigned active = 0;
     bool supported = true;
 
     void create();
+    void start(VkCommandBuffer cmd, unsigned slot);
     void mark(const char* name);
 };
 } // namespace engine::gpu::vk

@@ -154,7 +154,7 @@ struct WeatherPass::State {
             shade = computePipeline(ctx, computeLayout, load("weather-shade.spv"));
     }
 
-    void prepareShelter(View& view, const detail::Constants& constants, const Geometry& geometry) {
+    void prepareShelter(View& view, const detail::Constants& constants, const Buffer& instances) {
         const auto d = context.device;
         if (!target) {
             heights = Image(context, shelterSize, format, sampledDepthUsage, VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -167,7 +167,7 @@ struct WeatherPass::State {
         const detail::PageFrame values{.matrix = detail::shelterMatrix(work.shelter->place),
                                        .motion = {constants.temporal.z, constants.eyeTime.w, 0, 0}};
         page.write(&values, sizeof(values));
-        bindBuffer(d, set, 1, storage, geometry.instances);
+        bindBuffer(d, set, 1, storage, instances);
         bindBuffer(d, packSet, 21, storage, view.map);
     }
 
@@ -236,10 +236,14 @@ void WeatherPass::replacePages(const Pages& pages) {
         state->rain->replacePages(pages);
 }
 
+bool WeatherPass::activeWeather() const noexcept {
+    return state->rain.has_value();
+}
+
 void WeatherPass::prepare(unsigned slot, const detail::WeatherWork& weather, const Effects& effects,
-                          const Lighting& light, const detail::Constants& frame, const Geometry& geometry,
-                          const Buffer& lights, VkDescriptorSet sceneSet, const Image& historyWrite,
-                          VkExtent2D viewport, const SkyMedia& sky) {
+                          const Lighting& light, const detail::Constants& frame, const Geometry&,
+                          const Buffer& instances, const Buffer& lights, VkDescriptorSet sceneSet,
+                          const Image& historyWrite, VkExtent2D viewport, const SkyMedia& sky) {
     auto& p = *state;
     auto& view = p.views.at(slot);
     auto& work = p.work;
@@ -281,7 +285,7 @@ void WeatherPass::prepare(unsigned slot, const detail::WeatherWork& weather, con
                               p.held.generation != p.next.generation);
     p.retile = work.ground && p.held.table != table;
     if (p.changed)
-        p.prepareShelter(view, frame, geometry);
+        p.prepareShelter(view, frame, instances);
     p.shadeChanged = false;
     if (work.shelter && p.shade && sky.strike.base.w > 0) {
         p.flash = {detail::shadeHead(work.shelter->place, frame.eyeTime, sky.strike.base, sky.strike.foot),

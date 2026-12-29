@@ -10,9 +10,10 @@ class Pages {
   public:
     Pages(Context&, const Config&, const Quality&, const Geometry&);
     ~Pages();
-    void bind(VkDescriptorSet) const;
+    void bind(VkDescriptorSet, unsigned flight = 0) const;
     void rebind(const Geometry&) noexcept;
-    void prepare(std::span<const uint32_t>, std::span<const render::shadows::Update>);
+    void rebind(const Buffer& instances, unsigned flight) noexcept;
+    void prepare(std::span<const uint32_t>, std::span<const render::shadows::Update>, unsigned flight = 0);
     [[nodiscard]] bool changed() const;
     void encode(VkCommandBuffer, const render::FramePacket<1>&, const detail::Constants&, const Geometry&,
                 bool lobes, ClusterPass* picks);

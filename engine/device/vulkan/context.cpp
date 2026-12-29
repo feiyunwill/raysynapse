@@ -470,28 +470,31 @@ Context::Context(const Config& config, bool requestRays) : requested{config.widt
         poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
         poolInfo.queueFamilyIndex = family;
         poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-        VkCommandPool made{};
-        verify(vkCreateCommandPool(device, &poolInfo, nullptr, &made), "vkCreateCommandPool");
-        pool = made;
-        VkCommandBufferAllocateInfo allocation{};
-        allocation.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-        allocation.commandPool = pool;
-        allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        allocation.commandBufferCount = 1;
-        verify(vkAllocateCommandBuffers(device, &allocation, &commands), "vkAllocateCommandBuffers");
         VkFenceCreateInfo fence{};
         fence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        VkFence signal{};
-        verify(vkCreateFence(device, &fence, nullptr, &signal), "vkCreateFence");
-        completed = signal;
-        if (surface) {
-            VkSemaphoreCreateInfo semaphore{};
-            semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-            VkSemaphore acquire{};
-            verify(vkCreateSemaphore(device, &semaphore, nullptr, &acquire), "vkCreateSemaphore (acquire)");
-            available = acquire;
-            rebuild();
+        VkSemaphoreCreateInfo semaphore{};
+        semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        for (auto& flight : flights) {
+            VkCommandPool made{};
+            verify(vkCreateCommandPool(device, &poolInfo, nullptr, &made), "vkCreateCommandPool");
+            flight.pool = made;
+            VkCommandBufferAllocateInfo allocation{};
+            allocation.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+            allocation.commandPool = flight.pool;
+            allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            allocation.commandBufferCount = 1;
+            verify(vkAllocateCommandBuffers(device, &allocation, &flight.commands), "vkAllocateCommandBuffers");
+            VkFence signal{};
+            verify(vkCreateFence(device, &fence, nullptr, &signal), "vkCreateFence");
+            flight.completed = signal;
+            if (surface) {
+                VkSemaphore acquire{};
+                verify(vkCreateSemaphore(device, &semaphore, nullptr, &acquire), "vkCreateSemaphore (acquire)");
+                flight.available = acquire;
+            }
         }
+        if (surface)
+            rebuild();
         if (diagnostics)
             diagnostics->inspect();
         pipelines = PipelineCache::open(device, properties);
@@ -524,9 +527,12 @@ void Context::release() noexcept {
             pipelines->save(properties);
         pipelines.reset();
         releaseSwapchain();
-        vkDestroySemaphore(device, available, nullptr);
-        vkDestroyFence(device, completed, nullptr);
-        vkDestroyCommandPool(device, pool, nullptr);
+        for (auto& flight : flights) {
+            vkDestroySemaphore(device, flight.available, nullptr);
+            vkDestroyFence(device, flight.completed, nullptr);
+            vkDestroyCommandPool(device, flight.pool, nullptr);
+            flight = {};
+        }
         vkDestroyDevice(device, nullptr);
     }
     if (surface) {
@@ -628,7 +634,9 @@ bool Context::rebuild() {
     VkSwapchainCreateInfoKHR info{};
     info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     info.surface = surface;
-    info.minImageCount = std::max(caps.minImageCount, 2u);
+    const std::uint32_t wanted =
+        caps.minImageCount < UINT32_MAX ? caps.minImageCount + 1u : caps.minImageCount;
+    info.minImageCount = std::max(wanted, 3u);
     if (caps.maxImageCount)
         info.minImageCount = std::min(info.minImageCount, caps.maxImageCount);
     info.imageExtent = size;
@@ -656,8 +664,26 @@ bool Context::rebuild() {
             info.presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
     }
 
-    if (swapchain)
+    const bool resetSemaphores =
+        std::ranges::any_of(flights, [](const Flight& flight) { return flight.semaphoreDirty; });
+    if (swapchain || resetSemaphores) {
+        wait();
         verify(vkDeviceWaitIdle(device), "vkDeviceWaitIdle (resize)");
+    }
+    if (resetSemaphores) {
+        VkSemaphoreCreateInfo semaphore{};
+        semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        for (auto& flight : flights) {
+            if (!flight.semaphoreDirty)
+                continue;
+            vkDestroySemaphore(device, flight.available, nullptr);
+            flight.available = VK_NULL_HANDLE;
+            VkSemaphore acquire = VK_NULL_HANDLE;
+            verify(vkCreateSemaphore(device, &semaphore, nullptr, &acquire), "vkCreateSemaphore (acquire)");
+            flight.available = acquire;
+            flight.semaphoreDirty = false;
+        }
+    }
     info.oldSwapchain = swapchain;
     VkSwapchainKHR next = VK_NULL_HANDLE;
     const auto result = vkCreateSwapchainKHR(device, &info, nullptr, &next);
@@ -688,42 +714,93 @@ bool Context::rebuild() {
     return true;
 }
 
-bool Context::finished() const {
-    if (!pending)
+bool Context::finished(std::uint64_t serial) const {
+    if (!serial)
         return true;
-    const auto status = vkGetFenceStatus(device, completed);
-    if (status == VK_NOT_READY)
-        return false;
-    verify(status, "vkGetFenceStatus");
+    for (const auto& flight : flights) {
+        if (!flight.pending || flight.serial > serial)
+            continue;
+        const auto status = vkGetFenceStatus(device, flight.completed);
+        if (status == VK_NOT_READY)
+            return false;
+        verify(status, "vkGetFenceStatus");
+    }
     if (diagnostics)
         diagnostics->inspect();
     return true;
 }
 
-void Context::wait() {
-    if (pending) {
-        verify(vkWaitForFences(device, 1, &completed, VK_TRUE, UINT64_MAX), "vkWaitForFences");
-        pending = false;
+bool Context::finished() const {
+    return finished(UINT64_MAX);
+}
+
+bool Context::inFlight() const noexcept {
+    for (const auto& flight : flights)
+        if (flight.pending)
+            return true;
+    return false;
+}
+
+void Context::wait(std::uint64_t serial) {
+    if (!serial)
+        return;
+    std::array<VkFence, maxFlights> fences{};
+    std::uint32_t count = 0;
+    for (const auto& flight : flights)
+        if (flight.pending && flight.serial <= serial)
+            fences[count++] = flight.completed;
+    if (count) {
+        verify(vkWaitForFences(device, count, fences.data(), VK_TRUE, UINT64_MAX), "vkWaitForFences");
+        for (auto& flight : flights)
+            if (flight.pending && flight.serial <= serial)
+                flight.pending = false;
     }
     if (diagnostics)
         diagnostics->inspect();
+}
+
+void Context::wait() {
+    wait(UINT64_MAX);
+}
+
+void Context::waitSlot(unsigned slot) {
+    if (slot >= maxFlights)
+        throw std::out_of_range("Invalid Vulkan flight slot");
+    auto& flight = flights[slot];
+    if (flight.pending) {
+        verify(vkWaitForFences(device, 1, &flight.completed, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+        flight.pending = false;
+    }
+    if (diagnostics)
+        diagnostics->inspect();
+}
+
+VkCommandBuffer Context::beginSlot(unsigned slot) {
+    if (slot >= maxFlights)
+        throw std::out_of_range("Invalid Vulkan flight slot");
+    if (acquired != UINT32_MAX)
+        throw std::logic_error("Submit the acquired Vulkan image before beginning a new frame");
+    waitSlot(slot);
+    if (diagnostics)
+        diagnostics->begin();
+    // Discard any recording abandoned before acquisition, for example on a rejected draw.
+    recording = false;
+    active = slot;
+    auto& flight = flights[active];
+    verify(vkResetCommandPool(device, flight.pool, 0), "vkResetCommandPool");
+    VkCommandBufferBeginInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    verify(vkBeginCommandBuffer(flight.commands, &info), "vkBeginCommandBuffer");
+    recording = true;
+    return flight.commands;
 }
 
 VkCommandBuffer Context::begin() {
     if (acquired != UINT32_MAX)
         throw std::logic_error("Submit the acquired Vulkan image before beginning a new frame");
     wait();
-    if (diagnostics)
-        diagnostics->begin();
-    // Discard any recording abandoned before acquisition, for example on a rejected draw.
-    recording = false;
-    verify(vkResetCommandPool(device, pool, 0), "vkResetCommandPool");
-    VkCommandBufferBeginInfo info{};
-    info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    verify(vkBeginCommandBuffer(commands, &info), "vkBeginCommandBuffer");
-    recording = true;
-    return commands;
+    return beginSlot(0);
 }
 
 void Context::present(VkImage src, VkExtent2D extent) {
@@ -742,6 +819,7 @@ void Context::present(VkImage src, VkExtent2D extent) {
                "Recheck Vulkan surface orientation");
         dirty = monitor->transform.changed(caps, drawable);
     }
+    auto& flight = flights[active];
     // A surface may change while rendering. Retry acquisition once. A minimized or
     // rapidly changing window must not hold up the game loop indefinitely.
     for (unsigned attempt = 0;; ++attempt) {
@@ -750,7 +828,8 @@ void Context::present(VkImage src, VkExtent2D extent) {
         if (dirty)
             return;
         std::uint32_t index = 0;
-        const auto result = vkAcquireNextImageKHR(device, swapchain, 1'000'000'000, available, VK_NULL_HANDLE, &index);
+        const auto result =
+            vkAcquireNextImageKHR(device, swapchain, 1'000'000'000, flight.available, VK_NULL_HANDLE, &index);
         if (result == VK_TIMEOUT || result == VK_NOT_READY)
             return;
         if (result == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -776,21 +855,21 @@ void Context::present(VkImage src, VkExtent2D extent) {
     barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+    vkCmdPipelineBarrier(flight.commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &barrier);
 
     VkImageBlit blit{};
     blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     blit.srcOffsets[1] = {static_cast<std::int32_t>(extent.width), static_cast<std::int32_t>(extent.height), 1};
     blit.dstOffsets[1] = {static_cast<std::int32_t>(drawable.width), static_cast<std::int32_t>(drawable.height), 1};
-    vkCmdBlitImage(commands, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images[acquired], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    vkCmdBlitImage(flight.commands, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images[acquired], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                    1, &blit, VK_FILTER_NEAREST);
 
     barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     barrier.dstAccessMask = 0;
-    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+    vkCmdPipelineBarrier(flight.commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &barrier);
 }
 
@@ -798,28 +877,42 @@ void Context::submit() {
     if (!recording)
         throw std::logic_error("Begin Vulkan command recording before submit");
     recording = false;
-    verify(vkEndCommandBuffer(commands), "vkEndCommandBuffer");
-    if (diagnostics && acquired == UINT32_MAX)
+    const auto index = std::exchange(acquired, UINT32_MAX);
+    auto& flight = flights[active];
+    struct AcquireGuard {
+        Context& ctx;
+        Flight& slot;
+        bool armed;
+        ~AcquireGuard() noexcept {
+            if (!armed)
+                return;
+            ctx.dirty = true;
+            slot.semaphoreDirty = true;
+        }
+    } guard{*this, flight, index != UINT32_MAX};
+    verify(vkEndCommandBuffer(flight.commands), "vkEndCommandBuffer");
+    if (diagnostics && index == UINT32_MAX)
         diagnostics->inspect();
     VkSubmitInfo info{};
     info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     info.commandBufferCount = 1;
-    info.pCommandBuffers = &commands;
+    info.pCommandBuffers = &flight.commands;
     const VkPipelineStageFlags transfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
-    if (acquired != UINT32_MAX) {
+    if (index != UINT32_MAX) {
         info.waitSemaphoreCount = 1;
-        info.pWaitSemaphores = &available;
+        info.pWaitSemaphores = &flight.available;
         info.pWaitDstStageMask = &transfer;
         info.signalSemaphoreCount = 1;
-        info.pSignalSemaphores = &ready[acquired];
+        info.pSignalSemaphores = &ready[index];
     }
-    verify(vkResetFences(device, 1, &completed), "vkResetFences");
+    verify(vkResetFences(device, 1, &flight.completed), "vkResetFences");
     if (diagnostics)
         diagnostics->submitted();
-    verify(vkQueueSubmit(queue, 1, &info, completed), "vkQueueSubmit");
-    pending = true;
-    if (acquired != UINT32_MAX) {
-        const auto index = std::exchange(acquired, UINT32_MAX);
+    verify(vkQueueSubmit(queue, 1, &info, flight.completed), "vkQueueSubmit");
+    guard.armed = false;
+    flight.serial = lastSerial = nextSerial++;
+    flight.pending = true;
+    if (index != UINT32_MAX) {
         VkPresentInfoKHR presentInfo{};
         presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         presentInfo.waitSemaphoreCount = 1;

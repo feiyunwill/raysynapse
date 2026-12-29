@@ -18,6 +18,7 @@ class TerrainLayers {
     uint64_t paint(unsigned slot, uint32_t column, uint32_t row, uint32_t columns, uint32_t rows,
                    std::span<const uint8_t> rgba);
     // Called after the previous submission fence and before the first caster.
+    [[nodiscard]] bool pending() const noexcept;
     void upload(VkCommandBuffer);
     void submitted();
 

@@ -41,19 +41,21 @@ class Occlusion {
 };
 
 // Shared by depth-pyramid culling, contact shadows and early lighting passes.
-Pass depthOnlyPass(VkDevice device, VkFormat depth, VkSampleCountFlagBits samples);
-void beginDepth(VkCommandBuffer, VkRenderPass, VkFramebuffer, VkExtent2D, bool reverse);
+Pass depthOnlyPass(VkDevice device, VkFormat depth, VkSampleCountFlagBits samples, bool load = false);
+void beginDepth(VkCommandBuffer, VkRenderPass, VkFramebuffer, VkExtent2D, bool reverse, bool load = false);
 void restoreDepth(VkCommandBuffer, const Image& depth);
 // A view's light list and packed sun and lamp coverage share the scene buffer.
 class Contacts {
     static constexpr unsigned capacity = 1u + detail::contactSlots;
+    static constexpr unsigned flights = Context::maxFlights;
     VkDevice device;
     SetLayout bindings;
     Layout layout;
     Program clear, march;
-    Buffer uniforms;
+    std::array<Buffer, flights> uniforms;
     Pool pool;
-    std::array<VkDescriptorSet, capacity> sets{};
+    std::array<std::array<VkDescriptorSet, capacity>, flights> sets{};
+    unsigned activeSlot = 0;
     VkDeviceSize stride;
     detail::ContactPlan plan{};
     bool active = false;
@@ -62,7 +64,7 @@ class Contacts {
     Contacts(Context&, const Config&, VkSampleCountFlagBits samples);
     VkDeviceSize prepare(const Effects&, detail::Constants&, VkExtent2D, bool reverse,
                          std::span<const uint32_t> lights, std::span<const uint32_t> pages, unsigned first,
-                         VkDeviceSize limit);
+                         VkDeviceSize limit, unsigned flight = 0);
     void bind(const Image& depth, const Buffer& lights);
     [[nodiscard]] bool enabled() const { return active; }
     [[nodiscard]] unsigned lamps() const { return plan.count - unsigned(plan.sun); }

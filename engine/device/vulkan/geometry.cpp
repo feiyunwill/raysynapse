@@ -131,9 +131,9 @@ Geometry::Geometry(Context& context, render::Scene& scene, const Config& config,
                                   {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT}});
     textures = TextureSet(context, scene, config);
     // Empty scenes still need valid descriptor ranges and index/vertex bindings.
-    auto upload = [&](auto& records, VkBufferUsageFlags usage) {
+    auto uploadMapped = [&](auto& records, VkBufferUsageFlags bufferUsage) {
         const auto bytes = std::as_bytes(std::span(records));
-        Buffer buffer(context, std::max<size_t>(4, bytes.size()), usage);
+        Buffer buffer(context, std::max<size_t>(4, bytes.size()), bufferUsage);
         if (!bytes.empty())
             buffer.write(bytes.data(), bytes.size());
         return buffer;
@@ -145,8 +145,22 @@ Geometry::Geometry(Context& context, render::Scene& scene, const Config& config,
     VkBufferUsageFlags usage = vertexUsage | RayDevice::input(context.rayQueries);
     if (direct)
         usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    vertices = upload(scene.vertices, usage);
-    indices = upload(scene.indices, indexUsage | RayDevice::input(context.rayQueries));
+    {
+        const auto bytes = std::as_bytes(std::span(scene.vertices));
+        const auto size = std::max<size_t>(4, bytes.size());
+        const auto placement = vertexPlacement(context, size);
+        vertices = Buffer(context, size, usage, placement);
+        if (!bytes.empty()) {
+            if (vertices.hostMapped())
+                vertices.write(bytes.data(), bytes.size());
+            else {
+                Buffer staging(context, (std::min)(VkDeviceSize(bytes.size()), maxStagingBytes),
+                               VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+                copyBuffer(context, staging, vertices, 0, bytes);
+            }
+        }
+    }
+    indices = uploadMapped(scene.indices, indexUsage | RayDevice::input(context.rayQueries));
     if (quality && (quality->skinning || quality->computeBend))
         deformation = std::make_unique<Deform>(context, config, *quality, scene, skin,
                                                direct ? &vertices : nullptr);
@@ -178,17 +192,101 @@ void Geometry::rememberLobes(const render::Scene& scene) {
 }
 
 void Geometry::flush() {
-    if (pending.empty())
+    flushBatches(nullptr, nullptr);
+}
+
+void Geometry::flushBatches(const PendingBatch* extra, Buffer* externalStaging) {
+    const bool hasExtra = extra && !extra->data.empty() && !extra->ops.empty();
+    if (pending.empty() && !hasExtra)
         return;
-    for (const auto& batch : pending) {
-        for (const auto& op : batch.ops) {
-            Buffer& target = op.target == PendingWrite::Target::vertices  ? vertices
-                             : op.target == PendingWrite::Target::indices ? indices
-                             : op.target == PendingWrite::Target::baked   ? baked
-                                                                          : lamps;
-            target.write(batch.data.data() + op.srcOffset, op.bytes, op.dstOffset);
-        }
+    const auto targetFor = [&](PendingWrite::Target which) -> Buffer& {
+        return which == PendingWrite::Target::vertices  ? vertices
+               : which == PendingWrite::Target::indices ? indices
+               : which == PendingWrite::Target::baked   ? baked
+                                                        : lamps;
+    };
+    size_t total = 0;
+    bool anyLocal = false;
+    const auto inspect = [&](const PendingBatch& batch) {
+        total += batch.data.size();
+        for (const auto& op : batch.ops)
+            if (op.bytes && !targetFor(op.target).hostMapped())
+                anyLocal = true;
+    };
+    for (const auto& batch : pending)
+        inspect(batch);
+    if (hasExtra)
+        inspect(*extra);
+    if (!total) {
+        pending.clear();
+        pendingBytes = 0;
+        return;
     }
+    if (!anyLocal) {
+        const auto applyDirect = [&](const PendingBatch& batch) {
+            for (const auto& op : batch.ops)
+                if (op.bytes)
+                    targetFor(op.target).write(batch.data.data() + op.srcOffset, op.bytes, op.dstOffset);
+        };
+        for (const auto& batch : pending)
+            applyDirect(batch);
+        if (hasExtra)
+            applyDirect(*extra);
+        pending.clear();
+        pendingBytes = 0;
+        return;
+    }
+    // Allocate staging before mutating GPU buffers or clearing pending so OOM leaves state intact.
+    Buffer ownedStaging;
+    Buffer* staging = externalStaging && externalStaging->buffer && externalStaging->size >= total
+                          ? externalStaging
+                          : nullptr;
+    if (!staging) {
+        ownedStaging = Buffer(owner, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        staging = &ownedStaging;
+    }
+    size_t cursor = 0;
+    const auto packBatch = [&](const PendingBatch& batch) {
+        if (!batch.data.empty()) {
+            staging->write(batch.data.data(), batch.data.size(), cursor);
+            cursor += batch.data.size();
+        }
+    };
+    for (const auto& batch : pending)
+        packBatch(batch);
+    if (hasExtra)
+        packBatch(*extra);
+    WaitGuard guard{owner};
+    const auto cmd = owner.begin();
+    VkMemoryBarrier order{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    order.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    order.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    size_t base = 0;
+    const auto emitBatch = [&](size_t index, const PendingBatch& batch) {
+        if (index)
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
+                                 &order, 0, nullptr, 0, nullptr);
+        for (const auto& op : batch.ops) {
+            if (!op.bytes)
+                continue;
+            const VkBufferCopy copy{base + op.srcOffset, op.dstOffset, op.bytes};
+            vkCmdCopyBuffer(cmd, staging->buffer, targetFor(op.target).buffer, 1, &copy);
+        }
+        base += batch.data.size();
+    };
+    for (size_t i = 0; i < pending.size(); ++i)
+        emitBatch(i, pending[i]);
+    if (hasExtra)
+        emitBatch(pending.size(), *extra);
+    VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    ready.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
+                         &ready, 0, nullptr, 0, nullptr);
+    guard.armed = true;
+    owner.submit();
+    guard.armed = false;
+    owner.wait();
     pending.clear();
     pendingBytes = 0;
 }
@@ -267,8 +365,19 @@ void Geometry::updateBindings(Context& context, const Bindings& target, std::spa
 void Geometry::upload(std::span<const render::Instance> values) {
     if (values.size() != draws.size())
         throw std::invalid_argument("Unexpected Vulkan instance count");
-    for (const auto& range : skin.ranges())
-        vertices.write(range.bytes.data(), range.bytes.size(), range.offset);
+    const auto ranges = skin.ranges();
+    if (vertices.hostMapped()) {
+        for (const auto& range : ranges)
+            vertices.write(range.bytes.data(), range.bytes.size(), range.offset);
+    } else if (ranges.bytes) {
+        const auto stagingSize = (std::min)(VkDeviceSize(ranges.bytes), maxStagingBytes);
+        if (!skinStaging.buffer || skinStaging.size < stagingSize)
+            skinStaging = Buffer(owner, stagingSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        StagedStream stream{owner, skinStaging, vertices};
+        for (const auto& range : ranges)
+            stream.write(range.bytes.data(), range.bytes.size(), range.offset);
+        stream.flush();
+    }
     if (!values.empty())
         instances.write(values.data(), values.size_bytes());
 }
@@ -350,6 +459,7 @@ SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& sourceS
 
     size_t bytes = 0;
     vertexCopies = ranges(edit.vertices, scene.vertices.size(), sizeof(render::Vertex), bytes);
+    const size_t vertexUploadBytes = bytes;
     indexCopies = ranges(edit.indices, scene.indices.size(), sizeof(uint32_t), bytes);
     if (!levelsOnly) {
         // Previously uploaded indices stay valid because vertices only grow.
@@ -485,16 +595,18 @@ SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& sourceS
     if (materialsGrew)
         nextOriginal = old.bind(ctx, maps(), textures(), nullptr, config);
 
-    const auto grow = [&](Buffer& buffer, const Buffer& prior, size_t required, VkBufferUsageFlags usage) {
+    const auto grow = [&](Buffer& buffer, const Buffer& prior, size_t required, VkBufferUsageFlags usage,
+                          bool allowLocal = false) {
         if (required <= prior.size)
             return;
         // A little spare room avoids reallocating for each appended mesh.
         const auto wanted = std::bit_ceil(required);
         const auto capacity = wanted > required + required / 2 ? required : wanted;
-        buffer = Buffer(ctx, capacity, usage);
+        const auto placement = allowLocal ? vertexPlacement(ctx, capacity) : Buffer::Placement::mapped;
+        buffer = Buffer(ctx, capacity, usage, placement);
         storage.grew = true;
     };
-    grow(nextVertices, old.vertices, nextVertexBytes, vertexUsage | RayDevice::input(ctx.rayQueries));
+    grow(nextVertices, old.vertices, nextVertexBytes, vertexUsage | RayDevice::input(ctx.rayQueries), true);
     grow(nextIndices, old.indices, nextIndexBytes, indexUsage | RayDevice::input(ctx.rayQueries));
     grow(nextBaked, old.baked, nextBakedBytes, vertexUsage);
     grow(nextLamps, old.lamps, nextLampBytes, vertexUsage);
@@ -521,36 +633,12 @@ SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& sourceS
         storage.skinning = old.deformation->skinBytes();
 
     moved = nextVertices.buffer || nextIndices.buffer || nextBaked.buffer || nextLamps.buffer;
-    if (moved && bytes) {
-        uploads = Buffer(ctx, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-        const auto pack = [&](const auto& data, const auto& copies) {
-            const auto source = std::as_bytes(std::span(data));
-            for (const auto& copy : copies)
-                uploads.write(source.data() + copy.dstOffset, size_t(copy.size), size_t(copy.srcOffset));
-        };
-        pack(scene.vertices, vertexCopies);
-        pack(scene.indices, indexCopies);
-        // Missing bake entries are neutral light. A shortened stream must
-        // overwrite any old values for every vertex in the dirty range.
-        for (const auto& copy : bakedCopies)
-            if (old.lampBytes)
-                splitRows<BounceSky>(uploads, size_t(copy.srcOffset), scene,
-                                     size_t(copy.dstOffset) / sizeof(BounceSky),
-                                     size_t(copy.size) / sizeof(BounceSky));
-            else
-                writeBakedRows(uploads, size_t(copy.srcOffset), scene,
-                               size_t(copy.dstOffset) / sizeof(render::BakedLight),
-                               size_t(copy.size) / sizeof(render::BakedLight));
-        for (const auto& copy : lampCopies)
-            splitRows<Lamps>(uploads, size_t(copy.srcOffset), scene, size_t(copy.dstOffset) / sizeof(Lamps),
-                             size_t(copy.size) / sizeof(Lamps));
-    }
-
     waitRequired = moved || texturesChanged() || !dirtyMaterials.empty() || lobesDirty || instancesGrew() ||
                    nextDeformation != nullptr || (bytes && old.pendingBytes + bytes > maxDeferredBytes);
     if (!waitRequired) {
         const bool idle = ctx.finished();
-        if (!idle && bytes) {
+        if ((!idle || (!old.vertices.hostMapped() && (!vertexCopies.empty() || !old.pending.empty()))) &&
+            bytes) {
             defer = true;
             deferred.data.resize(bytes);
             deferred.ops.reserve(vertexCopies.size() + indexCopies.size() + bakedCopies.size() +
@@ -590,6 +678,50 @@ SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& sourceS
             }
         }
     }
+    const auto pack = [&](const auto& data, const auto& copies) {
+        const auto source = std::as_bytes(std::span(data));
+        for (const auto& copy : copies)
+            uploads.write(source.data() + copy.dstOffset, size_t(copy.size), size_t(copy.srcOffset));
+    };
+    if (moved && bytes) {
+        uploads = Buffer(ctx, (std::min)(VkDeviceSize(bytes), maxStagingBytes),
+                         VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        if (bytes <= size_t(uploads.size)) {
+            pack(scene.vertices, vertexCopies);
+            pack(scene.indices, indexCopies);
+            // Missing bake entries are neutral light. A shortened stream must
+            // overwrite any old values for every vertex in the dirty range.
+            for (const auto& copy : bakedCopies)
+                if (old.lampBytes)
+                    splitRows<BounceSky>(uploads, size_t(copy.srcOffset), scene,
+                                         size_t(copy.dstOffset) / sizeof(BounceSky),
+                                         size_t(copy.size) / sizeof(BounceSky));
+                else
+                    writeBakedRows(uploads, size_t(copy.srcOffset), scene,
+                                   size_t(copy.dstOffset) / sizeof(render::BakedLight),
+                                   size_t(copy.size) / sizeof(render::BakedLight));
+            for (const auto& copy : lampCopies)
+                splitRows<Lamps>(uploads, size_t(copy.srcOffset), scene, size_t(copy.dstOffset) / sizeof(Lamps),
+                                 size_t(copy.size) / sizeof(Lamps));
+            packedUploads = true;
+        }
+    } else if (!moved && !defer && vertexUploadBytes && !old.vertices.hostMapped()) {
+        uploads = Buffer(ctx, (std::min)(VkDeviceSize(vertexUploadBytes), maxStagingBytes),
+                         VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        if (vertexUploadBytes <= size_t(uploads.size)) {
+            pack(scene.vertices, vertexCopies);
+            packedUploads = true;
+        }
+    }
+    if (!defer && !old.vertices.hostMapped() && old.pendingBytes) {
+        bool pendingHasVertices = false;
+        for (const auto& batch : old.pending)
+            for (const auto& op : batch.ops)
+                if (op.bytes && op.target == Geometry::PendingWrite::Target::vertices)
+                    pendingHasVertices = true;
+        if (pendingHasVertices && (!uploads.buffer || packedUploads || uploads.size < old.pendingBytes))
+            flushStaging = Buffer(ctx, old.pendingBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    }
 
     // Reserve host containers before commit so in-place metadata updates cannot throw.
     if (!levelsOnly) {
@@ -601,52 +733,100 @@ SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& sourceS
 }
 
 void SceneUpdate::commit(bool waited) {
+    auto* pendingStage = flushStaging.buffer                          ? &flushStaging
+                         : uploads.buffer && !packedUploads           ? &uploads
+                                                                      : nullptr;
+    const auto writeVertices = [&](Buffer& dstVertices) {
+        if (vertexCopies.empty())
+            return;
+        const auto source = std::as_bytes(std::span(scene.vertices));
+        if (dstVertices.hostMapped()) {
+            for (const auto& copy : vertexCopies)
+                dstVertices.write(source.data() + copy.dstOffset, size_t(copy.size), size_t(copy.dstOffset));
+            return;
+        }
+        StagedStream stream{context, uploads, dstVertices};
+        for (const auto& copy : vertexCopies)
+            stream.write(source.data() + copy.dstOffset, size_t(copy.size), size_t(copy.dstOffset));
+        stream.flush();
+    };
+    const auto writeMappedTail = [&](Buffer& dstIndices, Buffer& dstBaked, Buffer& dstLamps) {
+        if (!indexCopies.empty()) {
+            const auto source = std::as_bytes(std::span(scene.indices));
+            for (const auto& copy : indexCopies)
+                dstIndices.write(source.data() + copy.dstOffset, size_t(copy.size), size_t(copy.dstOffset));
+        }
+        for (const auto& copy : bakedCopies)
+            if (old.lampBytes)
+                splitRows<BounceSky>(dstBaked, size_t(copy.dstOffset), scene,
+                                     size_t(copy.dstOffset) / sizeof(BounceSky),
+                                     size_t(copy.size) / sizeof(BounceSky));
+            else
+                writeBakedRows(dstBaked, size_t(copy.dstOffset), scene,
+                               size_t(copy.dstOffset) / sizeof(render::BakedLight),
+                               size_t(copy.size) / sizeof(render::BakedLight));
+        for (const auto& copy : lampCopies)
+            splitRows<Lamps>(dstLamps, size_t(copy.dstOffset), scene, size_t(copy.dstOffset) / sizeof(Lamps),
+                             size_t(copy.size) / sizeof(Lamps));
+    };
     if (moved) {
         if (!waited)
             context.wait();
-        old.flush();
-        const auto cmd = context.begin();
-        const auto copy = [&](const Buffer& from, const Buffer& to, VkDeviceSize bytes) {
-            if (!to.buffer || !bytes)
-                return;
-            const VkBufferCopy whole{0, 0, bytes};
-            vkCmdCopyBuffer(cmd, from.buffer, to.buffer, 1, &whole);
-        };
-        // Growth preserves the previous device data, including an unchanged
-        // skin and elements the caller deliberately left out of this edit.
-        VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-        ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        ready.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-        const auto order = [&] {
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
-                                 &ready, 0, nullptr, 0, nullptr);
-        };
-        order();
-        copy(old.vertices, nextVertices, old.vertexBytes);
-        copy(old.indices, nextIndices, old.indexBytes);
-        copy(old.baked, nextBaked, old.bakedBytes);
-        // Promotion must preserve the previous white masks, even for
-        // rows modified on the CPU but omitted from this edit.
-        if (nextLamps.buffer && old.lampBytes == sizeof(Lamps))
-            vkCmdFillBuffer(cmd, nextLamps.buffer, 0, VK_WHOLE_SIZE, UINT32_MAX);
-        else
-            copy(old.lamps, nextLamps, old.lampBytes);
-        if (uploads.buffer)
+        old.flushBatches(nullptr, pendingStage);
+        {
+            WaitGuard guard{context};
+            const auto cmd = context.begin();
+            const auto copy = [&](const Buffer& from, const Buffer& to, VkDeviceSize bytes) {
+                if (!to.buffer || !bytes)
+                    return;
+                const VkBufferCopy whole{0, 0, bytes};
+                vkCmdCopyBuffer(cmd, from.buffer, to.buffer, 1, &whole);
+            };
+            // Growth preserves the previous device data, including an unchanged
+            // skin and elements the caller deliberately left out of this edit.
+            VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            ready.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+            const auto order = [&] {
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
+                                     &ready, 0, nullptr, 0, nullptr);
+            };
             order();
-        const auto patch = [&](const Buffer& prior, const Buffer& larger, const auto& copies) {
-            if (!copies.empty())
-                vkCmdCopyBuffer(cmd, uploads.buffer, larger.buffer ? larger.buffer : prior.buffer,
-                                uint32_t(copies.size()), copies.data());
-        };
-        patch(old.vertices, nextVertices, vertexCopies);
-        patch(old.indices, nextIndices, indexCopies);
-        patch(old.baked, nextBaked, bakedCopies);
-        patch(old.lamps, nextLamps, lampCopies);
-        ready.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1,
-                             &ready, 0, nullptr, 0, nullptr);
-        context.submit();
-        context.wait();
+            copy(old.vertices, nextVertices, old.vertexBytes);
+            copy(old.indices, nextIndices, old.indexBytes);
+            copy(old.baked, nextBaked, old.bakedBytes);
+            // Promotion must preserve the previous white masks, even for
+            // rows modified on the CPU but omitted from this edit.
+            if (nextLamps.buffer && old.lampBytes == sizeof(Lamps))
+                vkCmdFillBuffer(cmd, nextLamps.buffer, 0, VK_WHOLE_SIZE, UINT32_MAX);
+            else
+                copy(old.lamps, nextLamps, old.lampBytes);
+            if (packedUploads) {
+                order();
+                const auto patch = [&](const Buffer& prior, const Buffer& larger, const auto& copies) {
+                    if (!copies.empty())
+                        vkCmdCopyBuffer(cmd, uploads.buffer, larger.buffer ? larger.buffer : prior.buffer,
+                                        uint32_t(copies.size()), copies.data());
+                };
+                patch(old.vertices, nextVertices, vertexCopies);
+                patch(old.indices, nextIndices, indexCopies);
+                patch(old.baked, nextBaked, bakedCopies);
+                patch(old.lamps, nextLamps, lampCopies);
+            }
+            ready.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
+                                 &ready, 0, nullptr, 0, nullptr);
+            guard.armed = true;
+            context.submit();
+            guard.armed = false;
+            context.wait();
+        }
+        if (uploads.buffer && !packedUploads) {
+            writeVertices(nextVertices.buffer ? nextVertices : old.vertices);
+            writeMappedTail(nextIndices.buffer ? nextIndices : old.indices,
+                            nextBaked.buffer ? nextBaked : old.baked,
+                            nextLamps.buffer ? nextLamps : old.lamps);
+        }
         if (nextVertices.buffer)
             old.vertices = std::move(nextVertices);
         if (nextIndices.buffer)
@@ -659,40 +839,18 @@ void SceneUpdate::commit(bool waited) {
         old.pendingBytes += deferred.data.size();
         old.pending.push_back(std::move(deferred));
     } else if (defer) {
-        old.flush();
-        for (const auto& op : deferred.ops) {
-            Buffer& target = op.target == Geometry::PendingWrite::Target::vertices  ? old.vertices
-                             : op.target == Geometry::PendingWrite::Target::indices ? old.indices
-                             : op.target == Geometry::PendingWrite::Target::baked   ? old.baked
-                                                                                    : old.lamps;
-            target.write(deferred.data.data() + op.srcOffset, op.bytes, op.dstOffset);
-        }
+        old.flushBatches(&deferred, nullptr);
     } else if (!vertexCopies.empty() || !indexCopies.empty() || !bakedCopies.empty() || !lampCopies.empty()) {
         if (!waited)
             context.wait();
-        old.flush();
-        const auto writeRaw = [&](Buffer& target, const auto& data, const auto& copies) {
-            const auto source = std::as_bytes(std::span(data));
-            for (const auto& copy : copies)
-                target.write(source.data() + size_t(copy.dstOffset), size_t(copy.size),
-                             size_t(copy.dstOffset));
-        };
-        writeRaw(old.vertices, scene.vertices, vertexCopies);
-        writeRaw(old.indices, scene.indices, indexCopies);
-        for (const auto& copy : bakedCopies)
-            if (old.lampBytes)
-                splitRows<BounceSky>(old.baked, size_t(copy.dstOffset), scene,
-                                     size_t(copy.dstOffset) / sizeof(BounceSky),
-                                     size_t(copy.size) / sizeof(BounceSky));
-            else
-                writeBakedRows(old.baked, size_t(copy.dstOffset), scene,
-                               size_t(copy.dstOffset) / sizeof(render::BakedLight),
-                               size_t(copy.size) / sizeof(render::BakedLight));
-        for (const auto& copy : lampCopies)
-            splitRows<Lamps>(old.lamps, size_t(copy.dstOffset), scene, size_t(copy.dstOffset) / sizeof(Lamps),
-                             size_t(copy.size) / sizeof(Lamps));
+        old.flushBatches(nullptr, pendingStage);
+        if (packedUploads)
+            copyBufferRegions(context, uploads, old.vertices, vertexCopies);
+        else
+            writeVertices(old.vertices);
+        writeMappedTail(old.indices, old.baked, old.lamps);
     } else if (waited) {
-        old.flush();
+        old.flushBatches(nullptr, pendingStage);
     }
 
     if (nextInstances.buffer)

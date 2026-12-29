@@ -2,20 +2,31 @@
 // A two-triangle wall covers one of two banks of squares. Both banks
 // share one 512-triangle mesh. Alternating copies span three mask words.
 #include "test-scene.hpp"
+#include <array>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <string>
+#include <vector>
 
 namespace {
 namespace render = engine::render;
 namespace gpu = engine::gpu;
 namespace fs = std::filesystem;
 constexpr unsigned side = 16, triangles = 2 * side * side;
-constexpr float unit = 3.f / 128, nearUnit = 2.4f / 128;
+constexpr float unit = 3.f / 128, nearUnit = 2.4f / 128, wallUnit = 2.75f / 128;
 
 struct Colours : render::ScenePolicy {
     void configure(unsigned id, const render::Material&, render::DrawStyle& style) const {
         if (id)
             style.base = id % 2 ? glm::vec4(0, 1, 0, 1) : glm::vec4(0, 0, 1, 1);
+    }
+};
+
+struct LitColours : render::ScenePolicy {
+    void configure(unsigned id, const render::Material&, render::DrawStyle& style) const {
+        if (id >= 1 && id <= 64)
+            style.base = id % 2 ? glm::vec4(.25f, .85f, .25f, 1) : glm::vec4(.25f, .4f, .85f, 1);
     }
 };
 
@@ -107,15 +118,193 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
     scene.updateWorld();
     draw("restored");
 }
+
+render::Scene litBanks() {
+    auto scene = banks();
+    scene.materials[0] = {.name = "wall", .base = {.85f, .25f, .25f, 1}};
+    scene.materials[1] = {.name = "tile", .base = {.8f, .8f, .8f, 1}};
+    scene.materials.push_back({.name = "backdrop", .base = {.75f, .75f, .75f, 1}});
+    auto& wall = scene.nodes.front().local;
+    wall[0][0] = 28 * wallUnit;
+    wall[1][1] = 47 * wallUnit;
+    wall[3] = {-42 * wallUnit, 0, .25f, 1};
+    glm::mat4 back(1);
+    back[0][0] = 2.6f;
+    back[1][1] = 1.8f;
+    back[3] = {0, 0, -.18f, 1};
+    const unsigned backdrop = unsigned(scene.nodes.size());
+    scene.nodes.push_back({"backdrop", -1, back});
+    scene.draws.push_back({backdrop, 2, 0, 6, {-1, -1, 0}, {1, 1, 0}});
+    scene.updateWorld();
+    return scene;
+}
+
+bool hasAmbientOcclusionShaders(const fs::path& dir, unsigned samples) {
+    const std::string ext = fs::exists(dir / "scene-vs.spv")    ? ".spv"
+                            : fs::exists(dir / "scene-vs.dxil") ? ".dxil"
+                                                                : "";
+    if (ext.empty())
+        return false;
+    const std::string four = samples == 4 ? "4" : "";
+    const std::array<std::string, 6> needed{
+        "physical-occlusion-center-pages-ps" + ext, "ambient-occlusion-horizon" + four + ext,
+        "ambient-occlusion-filter" + four + ext,    "point-place" + four + ext,
+        "point-shade" + four + ext,                 "point-smooth" + ext,
+    };
+    for (const auto& name : needed)
+        if (!fs::exists(dir / name))
+            return false;
+    return true;
+}
+
+struct TempFile {
+    fs::path path;
+    ~TempFile() {
+        std::error_code ec;
+        fs::remove(path, ec);
+    }
+};
+
+std::vector<char> captureBytes(const gpu::Pipeline& pipeline, const fs::path& scratch) {
+    pipeline.capture(scratch);
+    std::ifstream in(scratch, std::ios::binary);
+    if (!in)
+        throw std::runtime_error("Cannot read temporary capture " + scratch.string());
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+// Supplemental in-process A/B check: occlusion culling (FIRST+SECOND depth reuse)
+// combined with non-partial-depth tile point-light ambient occlusion.
+void checkDepthPoints(const gpu::Config& config, const fs::path& output, unsigned samples) {
+    if (!hasAmbientOcclusionShaders(config.shaderDirectory, samples)) {
+        std::printf("hidden-depth-points-%ux: skipped (ambient occlusion shaders not staged)\n", samples);
+        return;
+    }
+    const TempFile scratch{output / (".hidden-depth-points-" + std::to_string(samples) + ".png")};
+    struct Shots {
+        std::vector<char> warm, move, hold, clear, restored, unshaded;
+    };
+    const auto run = [&](bool enabled) -> Shots {
+        auto scene = litBanks();
+        gpu::Pipeline pipeline(scene, config,
+                               {.shadowResolution = 128,
+                                .sceneSamples = samples,
+                                .photometric = true,
+                                .reversedDepth = samples == 4,
+                                .shadowPages = 1,
+                                .pageSize = 256,
+                                .virtualGeometry = 0,
+                                .occlusionCulling = enabled,
+                                .ambientOcclusion = true,
+                                .sunCache = false});
+        pipeline.setSunCascades(1, 5);
+        const auto view = gpu::test::camera(config);
+        const gpu::Lighting light{.clear = {0, 0, 0, 1}, .ambient = glm::vec3(1), .radiance = glm::vec3(0)};
+        gpu::Effects effects{.indirect = 0, .feedback = 0, .reflections = 0, .shadows = false};
+        effects.ambientOcclusion = {.enabled = true, .radius = .6f, .quality = gpu::OcclusionQuality::high};
+        const auto expectedPoints = gpu::LightPointState{.probes = false, .occlusion = true};
+        const auto expectedBytes = gpu::detail::pointLayout(config.width, config.height).bytes();
+        const auto step = [&](bool capture, bool aoOn = true) -> std::vector<char> {
+            pipeline.draw(view, light, effects, LitColours{});
+            const auto wantPoints = aoOn ? expectedPoints : gpu::LightPointState{};
+            const auto wantBytes = aoOn ? expectedBytes : 0;
+            if (pipeline.lightPoints() != wantPoints || pipeline.occlusionTraced() ||
+                pipeline.diffuseBytes() != wantBytes)
+                throw std::runtime_error("Expected non-partial-depth tile light-point ambient occlusion");
+            return capture ? captureBytes(pipeline, scratch.path) : std::vector<char>{};
+        };
+        const auto verifyCulling = [&](const char* phase) {
+            const auto state = pipeline.occlusionCulling();
+            if (enabled) {
+                if (state.technique != gpu::CullingTechnique::occlusion || !state.reason.empty() ||
+                    !state.bytes || state.tested != 64 || state.hidden != 32 ||
+                    state.triangles != 32 * triangles)
+                    throw std::runtime_error(
+                        std::string("Expected 32 of 64 tiles hidden in depth+points ") + phase +
+                        " (got tested=" + std::to_string(state.tested) +
+                        ", hidden=" + std::to_string(state.hidden) +
+                        ", triangles=" + std::to_string(state.triangles) +
+                        ", bytes=" + std::to_string(state.bytes) + ", reason=" + state.reason + ")");
+            } else if (state.technique != gpu::CullingTechnique::view || state.reason.empty() ||
+                       state.tested || state.hidden || state.triangles)
+                throw std::runtime_error(
+                    std::string("Expected view-only visibility in depth+points ") + phase +
+                    " (got tested=" + std::to_string(state.tested) +
+                    ", hidden=" + std::to_string(state.hidden) +
+                    ", triangles=" + std::to_string(state.triangles) + ", reason=" + state.reason + ")");
+        };
+        Shots shots;
+        step(false);
+        for (unsigned i = 0; i < 4; ++i)
+            step(false);
+        shots.warm = step(true);
+        verifyCulling("warm");
+        auto& wall = scene.nodes[0];
+        wall.local[3].x = 42 * wallUnit;
+        scene.updateWorld();
+        shots.move = step(true);
+        // On move, the newly covered right bank was still in DRAWN, so hidden counts drop
+        // to 0 and Pace rests for hidden::REST frames before retesting. Step past two rest
+        // cycles plus flight retirement so hold and clear both run awake with 32 hidden.
+        for (unsigned i = 0; i < 2 * gpu::hidden::REST + 4; ++i)
+            step(false);
+        shots.hold = step(true);
+        verifyCulling("hold");
+        wall.visible = false;
+        scene.updateWorld();
+        shots.clear = step(true);
+        wall.visible = true;
+        wall.local[3].x = -42 * wallUnit;
+        scene.updateWorld();
+        shots.restored = step(true);
+        if (!enabled) {
+            wall.local[3].x = 42 * wallUnit;
+            scene.updateWorld();
+            effects.ambientOcclusion.enabled = false;
+            shots.unshaded = step(true, false);
+        }
+        return shots;
+    };
+    Shots off, on;
+    try {
+        off = run(false);
+        on = run(true);
+    } catch (const std::invalid_argument& e) {
+        const std::string msg = e.what();
+        if (msg.find("five fragment storage buffers") != std::string::npos ||
+            msg.find("fragment descriptor limits") != std::string::npos) {
+            std::printf("hidden-depth-points-%ux: skipped (%s)\n", samples, e.what());
+            return;
+        }
+        throw;
+    }
+    const auto match = [&](const char* phase, const std::vector<char>& a, const std::vector<char>& b) {
+        if (a.empty() || a != b)
+            throw std::runtime_error(std::string("Occlusion culling on vs off diverged with depth+points on ") +
+                                     phase);
+    };
+    match("warm", off.warm, on.warm);
+    match("move", off.move, on.move);
+    match("hold", off.hold, on.hold);
+    match("clear", off.clear, on.clear);
+    match("restored", off.restored, on.restored);
+    if (off.move == off.warm || off.clear == off.hold)
+        throw std::runtime_error("Expected visible disocclusion in hidden+depth+points check");
+    if (off.move == off.unshaded)
+        throw std::runtime_error("Expected tile point-light ambient occlusion to shade the disoccluded scene");
+    std::printf("hidden-depth-points-%ux: on==off matched across warm, move, hold, clear, restored\n", samples);
+}
 } // namespace
 
 int main(int argc, char** argv) try {
     auto config = engine::gpu::test::captureConfig(argc, argv);
     config.width = 192;
     config.height = 128;
-    for (const auto samples : {1u, 4u})
+    for (const auto samples : {1u, 4u}) {
         for (const auto enabled : {false, true})
             check(config, argv[2], samples, enabled);
+        checkDepthPoints(config, argv[2], samples);
+    }
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "Occlusion culling: %s\n", e.what());

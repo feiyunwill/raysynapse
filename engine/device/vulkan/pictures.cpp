@@ -30,6 +30,18 @@ void combine(std::vector<PictureRect>& list, PictureRect r) {
     }
     list.push_back(r);
 }
+
+size_t uploadBytes(std::span<const PictureRect> parts, unsigned texelBytes) {
+    std::vector<PictureRect> updates;
+    for (auto part : parts)
+        combine(updates, part);
+    size_t bytes = 0;
+    for (auto r : updates) {
+        bytes = (bytes + 3) & ~size_t(3);
+        bytes += size_t(r.width) * r.height * texelBytes;
+    }
+    return bytes;
+}
 } // namespace
 
 Pictures::Pictures(Context& ctx, std::span<const HostPicture> shapes) {
@@ -56,7 +68,45 @@ void Pictures::paint(unsigned id, const PictureRect& r, std::span<const uint8_t>
                     data.data() + size_t(y) * stride * e.bytes, size_t(r.width) * e.bytes);
 }
 
-void Pictures::upload(Context& ctx, VkCommandBuffer cmd) {
+uint64_t Pictures::pendingBytes(unsigned flight) const {
+    uint64_t need = 0;
+    for (const auto& e : entries) {
+        if (e.initialized && e.changed.parts().empty())
+            continue;
+        const auto bytes = uploadBytes(e.changed.parts(), e.bytes);
+        if (bytes > e.transfer[flight].size)
+            need += bytes - e.transfer[flight].size;
+    }
+    return need;
+}
+
+uint64_t Pictures::extraBytes() const noexcept {
+    uint64_t sum = 0;
+    for (const auto& e : entries)
+        for (unsigned k = 1; k < Context::maxFlights; ++k)
+            sum += e.transfer[k].size;
+    return sum;
+}
+
+void Pictures::releaseExtra() noexcept {
+    for (auto& e : entries)
+        for (unsigned k = 1; k < Context::maxFlights; ++k)
+            e.transfer[k] = {};
+}
+
+void Pictures::reserve(Context& ctx, unsigned flight) {
+    for (auto& e : entries) {
+        if (e.initialized && e.changed.parts().empty())
+            continue;
+        const auto bytes = uploadBytes(e.changed.parts(), e.bytes);
+        if (bytes > e.transfer[flight].size) {
+            e.transfer[flight] = {};
+            e.transfer[flight] = Buffer(ctx, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        }
+    }
+}
+
+void Pictures::upload(Context& ctx, VkCommandBuffer cmd, unsigned flight) {
     for (auto& e : entries) {
         if (e.initialized && e.changed.parts().empty())
             continue;
@@ -75,14 +125,17 @@ void Pictures::upload(Context& ctx, VkCommandBuffer cmd) {
                                {r.width, r.height, 1}});
             bytes += size_t(r.width) * r.height * e.bytes;
         }
-        if (bytes > e.transfer.size)
-            e.transfer = Buffer(ctx, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        auto& transfer = e.transfer[flight];
+        if (bytes > transfer.size) {
+            transfer = {};
+            transfer = Buffer(ctx, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        }
         for (size_t i = 0; i < updates.size(); ++i) {
             const auto r = updates[i];
             const size_t row = size_t(r.width) * e.bytes;
             for (unsigned y = 0; y < r.height; ++y)
-                e.transfer.write(e.pixels.data() + (size_t(r.y + y) * e.image.extent.width + r.x) * e.bytes,
-                                 row, regions[i].bufferOffset + y * row);
+                transfer.write(e.pixels.data() + (size_t(r.y + y) * e.image.extent.width + r.x) * e.bytes,
+                               row, regions[i].bufferOffset + y * row);
         }
         VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         barrier.image = e.image.image;
@@ -106,7 +159,7 @@ void Pictures::upload(Context& ctx, VkCommandBuffer cmd) {
             move(sampled, destination, read, write, shading, copy);
         }
         if (!regions.empty())
-            vkCmdCopyBufferToImage(cmd, e.transfer.buffer, e.image.image, destination,
+            vkCmdCopyBufferToImage(cmd, transfer.buffer, e.image.image, destination,
                                    uint32_t(regions.size()), regions.data());
         move(destination, sampled, write, read, copy, shading);
     }

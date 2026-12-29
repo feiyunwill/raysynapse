@@ -3,14 +3,17 @@
 #include "hdr-tests.hpp"
 #include "test-scene.hpp"
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
 #include <fstream>
-#endif
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
 
 namespace {
 namespace gpu = engine::gpu;
@@ -176,6 +179,116 @@ void check(const gpu::Config& config, const fs::path& output) {
     checkLastPass(pipeline, config, output);
 #endif
 }
+
+struct TempCapture {
+    fs::path path;
+    ~TempCapture() {
+        std::error_code ec;
+        fs::remove(path, ec);
+    }
+};
+
+std::vector<std::uint8_t> captureBytes(const gpu::Pipeline& pipeline, const fs::path& path) {
+    pipeline.capture(path);
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        throw std::runtime_error("Cannot open temporary output capture " + path.string());
+    std::vector<std::uint8_t> bytes(std::istreambuf_iterator<char>(in), {});
+    if (bytes.empty())
+        throw std::runtime_error("Temporary output capture is empty");
+    return bytes;
+}
+
+// Consecutive offscreen + main automatic exposure frames with no intermediate
+// waits, verifying both views' readbacks stay independent and non-clobbered
+// across reset and compensation swaps, and pixels match the serialized path.
+void checkOverlapExposure(const gpu::Config& config, const fs::path& output) {
+    const TempCapture temp{output / ".overlap-output-tmp.png"};
+    const auto run = [&](bool serialize) {
+        auto scene = gpu::test::receiverAndBlocker();
+        scene.nodes[0].local[0][0] = 3;
+        scene.nodes[0].local[1][1] = 2;
+        scene.materials[0].base = {.5f, .5f, .5f, 1};
+        scene.materials[0].unlit = true;
+        scene.nodes[1].visible = false;
+        scene.updateWorld();
+        gpu::Pipeline pipeline(scene, config,
+                               {.shadowResolution = 128, .photometric = true, .outputPass = true});
+        const gpu::RenderTarget feed{144, 96};
+        pipeline.setTargets({&feed, 1});
+        gpu::Hud hud;
+        hud.target(0, {8, 8, feed.width, feed.height});
+        hud.rect({8, 120, 64, 24}, {.2f, .4f, .6f, 1});
+        pipeline.setHud(hud);
+
+        auto view = gpu::test::camera(config);
+        auto target = view;
+        target.width = feed.width;
+        target.height = feed.height;
+        gpu::Effects mainEffects{.indirect = 0, .reflections = 0, .shadows = false};
+        mainEffects.exposure.mode = gpu::ExposureMode::automatic;
+        mainEffects.exposure.seconds = 1.f / 60;
+        auto targetEffects = mainEffects;
+        targetEffects.exposure.compensation = 1;
+
+        const auto step = [&](unsigned tick, bool cut, bool waitEach) {
+            view.cut = target.cut = cut;
+            view.camera.eye.x = .01f * float(tick);
+            target.camera.eye.x = -.01f * float(tick);
+            view.time = target.time = float(tick) / 60.f;
+            pipeline.renderTo(0, target, {}, targetEffects);
+            if (waitEach)
+                pipeline.capture(temp.path);
+            pipeline.draw(view, {}, mainEffects);
+            if (waitEach)
+                pipeline.capture(temp.path);
+        };
+
+        // Warmup establishes initial exposure readings for both views and valid capture state.
+        step(0, true, false);
+        const auto startPng = captureBytes(pipeline, temp.path);
+        const auto mainStart = pipeline.exposure();
+        const auto targetStart = pipeline.exposure(0);
+        checkReading(mainStart, 2);
+        checkReading(targetStart, 1);
+
+        // Wait-free consecutive burst before reset: mid-flight polls must never swap/clobber views.
+        for (unsigned i = 1; i <= 3; ++i) {
+            step(i, false, serialize);
+            if (const auto r = pipeline.exposure())
+                checkReading(r, 2);
+            if (const auto r = pipeline.exposure(0))
+                checkReading(r, 1);
+        }
+
+        // Reset mid-burst and swap compensations so stale/clobbered readbacks stand out immediately.
+        pipeline.reset();
+        mainEffects.exposure.compensation = 1;
+        targetEffects.exposure.compensation = -1;
+        for (unsigned i = 4; i <= 7; ++i)
+            step(i, false, serialize);
+
+        const auto finalPng = captureBytes(pipeline, temp.path);
+        const auto mainEnd = pipeline.exposure();
+        const auto targetEnd = pipeline.exposure(0);
+        checkReading(mainEnd, 1);
+        checkReading(targetEnd, 3);
+        if (mainEnd->frame != 8 || targetEnd->frame != 8 || mainEnd->frame <= mainStart->frame ||
+            targetEnd->frame <= targetStart->frame)
+            throw std::runtime_error("Overlapped automatic exposure readback dropped or stalled a view");
+        return std::pair{startPng, finalPng};
+    };
+
+    const auto [overlappedStart, overlappedFinal] = run(false);
+    const auto [serializedStart, serializedFinal] = run(true);
+    if (overlappedStart != serializedStart)
+        throw std::runtime_error("Overlap exposure warmup diverged from serialized baseline");
+    if (overlappedFinal == overlappedStart)
+        throw std::runtime_error("Overlapped exposure output did not reflect post-reset compensation swap");
+    if (overlappedFinal != serializedFinal)
+        throw std::runtime_error("Overlapped offscreen+main exposure output diverged from serialized path");
+    std::puts("Overlapped offscreen+main exposure matched serialized readings and output");
+}
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -183,6 +296,7 @@ int main(int argc, char** argv) try {
     config.width = 288;
     config.height = 192;
     check(config, argv[2]);
+    checkOverlapExposure(config, argv[2]);
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Output test failed. %s\n", error.what());

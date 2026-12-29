@@ -18,8 +18,10 @@ class WeatherPass {
     ~WeatherPass();
     void replacePages(const Pages&);
     void prepare(unsigned slot, const detail::WeatherWork&, const Effects&, const Lighting&,
-                 const detail::Constants&, const Geometry&, const Buffer& lights, VkDescriptorSet sceneSet,
-                 const Image& historyWrite, VkExtent2D viewport, const SkyMedia& sky = {});
+                 const detail::Constants&, const Geometry&, const Buffer& instances, const Buffer& lights,
+                 VkDescriptorSet sceneSet, const Image& historyWrite, VkExtent2D viewport,
+                 const SkyMedia& sky = {});
+    [[nodiscard]] bool activeWeather() const noexcept;
     void encode(VkCommandBuffer, const Geometry&) const;
     void background(VkCommandBuffer, bool reversed) const;
     void drops(VkCommandBuffer, VkFramebuffer) const;

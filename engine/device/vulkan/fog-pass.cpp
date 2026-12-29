@@ -21,14 +21,20 @@ void publish(VkCommandBuffer cmd, VkPipelineStageFlags next = stage) {
 } // namespace
 
 FogPass::FogPass(Context& ctx, const Config& config, const Quality& quality, VkRenderPass pass,
-                 VkPipelineLayout scene, const Buffer& frame, const Image& normals, const Pages* pages)
-    : tile(quality.fogTile), slices(quality.fogSlices), limit(ctx.properties.limits.maxStorageBufferRange),
-      constants(ctx, sizeof(detail::FogFrame),
-                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT) {
+                 VkPipelineLayout scene, std::span<const Buffer, Context::maxFlights> frames,
+                 const Image& normals, const Pages* pages)
+    : tile(quality.fogTile), slices(quality.fogSlices), limit(ctx.properties.limits.maxStorageBufferRange) {
+    for (auto& c : constants)
+        c = Buffer(ctx, sizeof(detail::FogFrame),
+                   VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     if (quality.environment)
         distant = detail::environmentMean(*quality.environment);
     const auto d = ctx.device;
-    pool = descriptorPool(d, 3, {{uniform, 4}, {texture, 2}, {filter, 2}, {storage, 9}});
+    pool = descriptorPool(d, 3 * flights,
+                          {{uniform, 4 * flights},
+                           {texture, 2 * flights},
+                           {filter, 2 * flights},
+                           {storage, 9 * flights}});
     const auto load = [&](const char* name) {
         const auto prefix = std::string_view(name) == "fog-sky-vs.spv" ? ""
                             : quality.weather                          ? "weather-"
@@ -40,8 +46,10 @@ FogPass::FogPass(Context& ctx, const Config& config, const Quality& quality, VkR
         kernel.bindings = descriptorLayout(d, slots);
         kernel.layout = pipelineLayout(d, {kernel.bindings});
         kernel.program = computePipeline(ctx, kernel.layout, load(name));
-        kernel.set = allocate(d, pool, kernel.bindings);
-        bindBuffer(d, kernel.set, 13, uniform, constants);
+        for (unsigned k = 0; k < flights; ++k) {
+            kernel.sets[k] = allocate(d, pool, kernel.bindings);
+            bindBuffer(d, kernel.sets[k], 13, uniform, constants[k]);
+        }
     };
     std::vector<Slot> slots{{0, uniform, compute},  {3, texture, compute},  {5, storage, compute},
                             {13, uniform, compute}, {15, storage, compute}, {19, storage, compute}};
@@ -52,10 +60,12 @@ FogPass::FogPass(Context& ctx, const Config& config, const Quality& quality, VkR
             {{7, storage, compute}, {8, texture, compute}, {9, filter, compute}, {10, filter, compute}});
     }
     make(inject, pages ? "fog-pages-inject.spv" : "fog-inject.spv", slots);
-    bindBuffer(d, inject.set, 0, uniform, frame);
-    bindTexture(d, inject.set, 3, normals.view);
-    if (pages)
-        pages->bind(inject.set);
+    for (unsigned k = 0; k < flights; ++k) {
+        bindBuffer(d, inject.sets[k], 0, uniform, frames[k]);
+        bindTexture(d, inject.sets[k], 3, normals.view);
+        if (pages)
+            pages->bind(inject.sets[k], k);
+    }
     const Slot blend[]{
         {13, uniform, compute}, {14, storage, compute}, {16, storage, compute}, {17, storage, compute}};
     make(temporal, "fog-temporal.spv", blend);
@@ -79,7 +89,8 @@ FogPass::FogPass(Context& ctx, const Config& config, const Quality& quality, VkR
 }
 
 void FogPass::replacePages(const Pages& pages) {
-    pages.bind(inject.set);
+    for (unsigned k = 0; k < flights; ++k)
+        pages.bind(inject.sets[k], k);
 }
 
 void FogPass::validate(VkExtent2D extent) const {
@@ -93,9 +104,10 @@ void FogPass::validate(VkExtent2D extent) const {
 bool FogPass::Camera::prepare(FogPass& pass, Context& ctx, const render::Perspective& camera,
                               VkExtent2D extent, const Lighting& light, const Effects& effects, bool cut,
                               float gain, const Buffer& lights, VkDescriptorSet scene, const Buffer& empty,
-                              const WeatherPass* weather) {
+                              const WeatherPass* weather, unsigned flight) {
     const auto d = ctx.device;
     const auto& fog = effects.fog;
+    activeSlot = flight;
     shares = weather ? weather->shares() : nullptr;
     if ((!fog.enabled() && !(weather && weather->misty())) ||
         effects.measurement == Measurement::illuminance || effects.finish.debug == Finish::layers) {
@@ -111,9 +123,11 @@ bool FogPass::Camera::prepare(FogPass& pass, Context& ctx, const render::Perspec
     const auto reserve = [&](VkDeviceSize length) {
         return Buffer(ctx, length, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Buffer::Placement::local);
     };
+    const auto volumeBytes = detail::airTable(bytes, {}).bytes;
+    if (pass.raw.size < bytes || (!weather && pass.integrated.size < volumeBytes))
+        ctx.wait();
     if (pass.raw.size < bytes)
         pass.raw = reserve(bytes);
-    const auto volumeBytes = detail::airTable(bytes, {}).bytes;
     if (!weather && pass.integrated.size < volumeBytes)
         pass.integrated = reserve(volumeBytes);
     if (grid != shape) {
@@ -134,29 +148,36 @@ bool FogPass::Camera::prepare(FogPass& pass, Context& ctx, const render::Perspec
                          history ? gain / memory.gain : 1.f, pendingFrames, weather ? weather->bits() : 0);
     if (weather)
         values.weather = weather->medium();
-    pass.constants.write(&values, sizeof(values));
-    bindBuffer(d, pass.inject.set, 5, storage, lights);
-    bindBuffer(d, pass.inject.set, 15, storage, pass.raw);
+    pass.constants[flight].write(&values, sizeof(values));
+    bindBuffer(d, pass.inject.sets[flight], 5, storage, lights);
+    bindBuffer(d, pass.inject.sets[flight], 15, storage, pass.raw);
     if (scatter[0].buffer) {
-        bindBuffer(d, pass.temporal.set, 14, storage, scatter[1 - write]);
-        bindBuffer(d, pass.temporal.set, 16, storage, pass.raw);
-        bindBuffer(d, pass.temporal.set, 17, storage, scatter[write]);
+        bindBuffer(d, pass.temporal.sets[flight], 14, storage, scatter[1 - write]);
+        bindBuffer(d, pass.temporal.sets[flight], 16, storage, pass.raw);
+        bindBuffer(d, pass.temporal.sets[flight], 17, storage, scatter[write]);
     }
-    bindBuffer(d, pass.integrate.set, 18, storage, scatter[0].buffer ? scatter[write] : pass.raw);
+    bindBuffer(d, pass.integrate.sets[flight], 18, storage, scatter[0].buffer ? scatter[write] : pass.raw);
     const auto& volume = weather ? weather->volume() : pass.integrated;
     // The weather injection variant also reads the air header at 19.
-    bindBuffer(d, pass.inject.set, 19, storage, volume);
-    bindBuffer(d, pass.integrate.set, 19, storage, volume);
+    bindBuffer(d, pass.inject.sets[flight], 19, storage, volume);
+    bindBuffer(d, pass.integrate.sets[flight], 19, storage, volume);
     bindBuffer(d, scene, 12, storage, volume);
     return true;
 }
 
 void FogPass::Camera::encode(const FogPass& pass, VkCommandBuffer cmd) const {
     const auto run = [&](const Kernel& kernel, unsigned slices) {
-        dispatch(cmd, kernel.layout, kernel.program, kernel.set, (grid.x + 7) / 8, (grid.y + 7) / 8, slices);
+        dispatch(cmd, kernel.layout, kernel.program, kernel.sets[activeSlot], (grid.x + 7) / 8,
+                 (grid.y + 7) / 8, slices);
     };
+    // Order shared raw/integrated storage writes after any prior flight's shader reads.
+    VkMemoryBarrier prior{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    prior.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    prior.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, stage | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, stage, 0, 1, &prior, 0, nullptr,
+                         0, nullptr);
     if (shares)
-        AirVolume::ambient(cmd, *shares, pass.constants,
+        AirVolume::ambient(cmd, *shares, pass.constants[activeSlot],
                            {AirVolume::fog, offsetof(detail::FogFrame, ambient), 12}, stage);
     run(pass.inject, grid.z);
     publish(cmd);

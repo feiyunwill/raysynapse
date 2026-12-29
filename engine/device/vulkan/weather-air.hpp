@@ -28,10 +28,12 @@ class AirVolume {
             throw std::invalid_argument("Vulkan sky, weather and fog exceed maxStorageBufferRange. Increase "
                                         "fogTile or reduce fogSlices.");
         const bool replace = buffer.size < next.bytes;
-        if (replace)
+        if (replace) {
+            ctx.wait();
             buffer =
                 Buffer(ctx, next.bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                        Buffer::Placement::local);
+        }
         table = next;
         sky = light;
         return replace;
@@ -39,6 +41,13 @@ class AirVolume {
 
     VkDeviceSize at(detail::AirPart part) const { return VkDeviceSize(8) * table.at[size_t(part)]; }
     void begin(VkCommandBuffer cmd) const {
+        VkMemoryBarrier prior{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        prior.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        prior.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &prior, 0, nullptr, 0, nullptr);
         const auto header = detail::airHeader(table);
         vkCmdUpdateBuffer(cmd, buffer.buffer, 0, sizeof(header), header.data());
         if (sky.shadow) {

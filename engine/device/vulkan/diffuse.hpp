@@ -26,29 +26,46 @@ struct DiffuseWork {
 
 class DiffusePass {
   public:
-    DiffusePass(Context&, const Config&, const Buffer& constants, std::string_view airPrefix = {});
+    DiffusePass(Context&, const Config&, std::span<const Buffer, Context::maxFlights> constants,
+                std::string_view airPrefix = {});
     // Raster and shadow profile changes keep the same scene and shared CPU cache.
     void retain(const DiffusePass& previous) noexcept { live = previous.live; }
     const Buffer& prepare(Context&, const DiffuseWork&, std::span<const uint32_t> words,
                           VkDeviceSize required, VkDescriptorSet scene, const Buffer* cloudShadow = nullptr,
-                          const Buffer* skyShares = nullptr, float skyScale = 1.f);
+                          const Buffer* skyShares = nullptr, float skyScale = 1.f, unsigned flight = 0);
     // A volume can update a lamp after upload, before the probes sample it.
     void uploadLights(VkCommandBuffer) const;
     void encode(VkCommandBuffer, const DiffuseWork&) const;
-    void submitted() noexcept { live.swap(next); }
+    void submitted() noexcept {
+        if (next != live) {
+            retained[activeSlot] = std::move(live);
+            live = std::move(next);
+        } else {
+            next.reset();
+        }
+    }
+    [[nodiscard]] uint64_t extraBytes() const noexcept {
+        uint64_t sum = 0;
+        for (unsigned k = 1; k < Context::maxFlights; ++k)
+            sum += uploads[k].size;
+        return sum;
+    }
 
   private:
     enum Kernel { seed, step, back, smooth, wide, field, snapshot, count };
     SetLayout bindings;
     Layout layout;
     std::array<Program, count> kernels;
-    Buffer upload, clearSky;
+    std::array<Buffer, Context::maxFlights> uploads;
+    Buffer clearSky;
     const Buffer* shares{};
     VkDeviceSize distant{};
     std::shared_ptr<Buffer> live, next;
+    std::array<std::shared_ptr<Buffer>, Context::maxFlights> retained;
     std::array<VkBufferCopy, 3> copies{};
     unsigned regions = 0;
+    unsigned activeSlot = 0;
     Pool pool;
-    VkDescriptorSet set{};
+    std::array<VkDescriptorSet, Context::maxFlights> sets{};
 };
 } // namespace engine::gpu::vk

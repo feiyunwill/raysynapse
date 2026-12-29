@@ -42,24 +42,23 @@ void transition(VkCommandBuffer cmd, const Image& color, const Image& depth, VkI
 } // namespace
 
 ReflectionPass::ReflectionPass(Context& ctx, const Config& config, const Quality& quality, VkSampler clamp,
-                               VkImageView empty, VkDescriptorSetLayout sceneBindings, VkDescriptorSet scene,
-                               std::span<const Slot> slots, VkRenderPass renderPass, VkFormat depthType,
-                               VkImageUsageFlags usageFlags)
-    : device(ctx.device), sceneSet(scene), linear(clamp), blank(empty), scenePass(renderPass),
+                               VkImageView empty, VkDescriptorSetLayout sceneBindings,
+                               std::span<const VkDescriptorSet, flights> scenes, std::span<const Slot> slots,
+                               VkRenderPass renderPass, VkFormat depthType, VkImageUsageFlags usageFlags)
+    : device(ctx.device), linear(clamp), blank(empty), scenePass(renderPass),
       depthFormat(depthType),
       samples(quality.sceneSamples == 4 ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT),
       depthUsage(usageFlags), reversed(quality.reversedDepth),
       mirrored(quality.reflectionTechnique == ReflectionTechnique::automatic &&
-               !quality.reflectionPlanes.empty()),
-      surfaceFrame(ctx, sizeof(detail::Constants), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT),
-      constants(ctx, sizeof(detail::ReflectionConstants), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) {
+               !quality.reflectionPlanes.empty()) {
     // Both captures use the camera shaders and scene bindings with their own
     // uniforms. Neither may sample the trace that will consume their outputs.
-    const unsigned sets = mirrored ? 2 : 1;
+    const unsigned setsPerFlight = mirrored ? 2 : 1;
+    const unsigned sets = setsPerFlight * flights;
     const auto count = unsigned(slots.size()) * sets;
     pool =
         descriptorPool(device, sets, {{uniform, sets}, {storage, count}, {texture, count}, {filter, count}});
-    const auto capture = [&](const Buffer& frame) {
+    const auto capture = [&](unsigned flight, const Buffer& frame) {
         const auto set = allocate(device, pool, sceneBindings);
         bindBuffer(device, set, 0, uniform, frame);
         bindTexture(device, set, 14, blank);
@@ -68,18 +67,22 @@ ReflectionPass::ReflectionPass(Context& ctx, const Config& config, const Quality
             if (slot.binding == 0 || slot.binding == 14 || slot.binding == 19)
                 continue;
             VkCopyDescriptorSet copy{VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET};
-            copy.srcSet = scene;
+            copy.srcSet = scenes[flight];
             copy.dstSet = set;
             copy.srcBinding = copy.dstBinding = slot.binding;
             copy.descriptorCount = 1;
-            copies.push_back(copy);
+            copies[flight].push_back(copy);
         }
         return set;
     };
-    surfaceSet = capture(surfaceFrame);
-    if (mirrored) {
-        mirrorFrame = Buffer(ctx, sizeof(detail::Constants), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-        mirrorSet = capture(mirrorFrame);
+    for (unsigned k = 0; k < flights; ++k) {
+        surfaceFrame[k] = Buffer(ctx, sizeof(detail::Constants), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+        constants[k] = Buffer(ctx, sizeof(detail::ReflectionConstants), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+        surfaceSets[k] = capture(k, surfaceFrame[k]);
+        if (mirrored) {
+            mirrorFrame[k] = Buffer(ctx, sizeof(detail::Constants), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+            mirrorSets[k] = capture(k, mirrorFrame[k]);
+        }
     }
 
     pyramidBindings = descriptorLayout(device, {{0, texture, compute},
@@ -225,7 +228,7 @@ struct ReflectionPass::Camera::VirtualView {
                 history[i] = Image(ctx, extent, hdr, usage);
                 inputs[i] = history[i].view;
                 const auto set = resolve[i] = allocate(d, pool, pass.historyBindings);
-                bindBuffer(d, set, 0, uniform, pass.mirrorFrame);
+                bindBuffer(d, set, 0, uniform, pass.mirrorFrame[0]);
                 bindTexture(d, set, 1, radiance.view);
                 bindTexture(d, set, 2, motion.view);
                 bindStorageImage(d, set, 4, inputs[i]);
@@ -277,7 +280,7 @@ ReflectionPass::Camera::Camera(Context& ctx, const ReflectionPass& pass, const I
         bindTexture(d, set, 1, position.view);
         bindTexture(d, set, 2, history[1 - i].view);
         bindTexture(d, set, 3, previous->color.view);
-        bindBuffer(d, set, 4, uniform, pass.constants);
+        bindBuffer(d, set, 4, uniform, pass.constants[0]);
         bindSampler(d, set, 5, pass.linear);
         bindStorageImage(d, set, 6, result.view);
         bindTexture(d, set, 7, previous->depth.view);
@@ -289,23 +292,25 @@ ReflectionPass::Camera::Camera(Context& ctx, const ReflectionPass& pass, const I
 bool ReflectionPass::Camera::prepare(ReflectionPass& pass, const render::Perspective& camera,
                                      const Effects& effects, detail::Constants& scene, bool cut,
                                      bool accumulating, VkExtent2D viewport, unsigned write,
-                                     const detail::Mirror& plane, VkImageView history) {
+                                     const detail::Mirror& plane, VkImageView history,
+                                     VkDescriptorSet sceneSet, unsigned flight) {
     const glm::uvec2 size{result.extent.width, result.extent.height};
     const bool active = effects.reflections > 0 && effects.measurement != Measurement::illuminance &&
                         !effects.finish.inspectsSurface();
     pending.store(camera, scene.reserved[1].x, size, !active, plane);
     pendingFrame = frame;
-    bindTexture(pass.device, pass.sceneSet, 14, active ? result.view : pass.blank);
+    bindTexture(pass.device, sceneSet, 14, active ? result.view : pass.blank);
     // The single-sample motion attachment transports a moving reflected
     // solid's velocity to its receiver. The virtual view itself writes it.
     const bool carry = active && plane.moving && mirror && pass.samples == VK_SAMPLE_COUNT_1_BIT;
-    bindTexture(pass.device, pass.sceneSet, 19, carry ? mirror->motion.view : pass.blank);
+    bindTexture(pass.device, sceneSet, 19, carry ? mirror->motion.view : pass.blank);
     if (!active)
         return false;
     usable = source.usable(cut, size);
     // FSR returns exposed colour and physical receiver depth in its result,
     // distinct from the ordinary ping-pong history. Rebind both consumers
-    // after the preceding submission has retired, also on the return to stock.
+    // after the camera's previous submission has retired, also on the return to stock.
+    bindBuffer(pass.device, trace[write], 4, uniform, pass.constants[flight]);
     bindTexture(pass.device, trace[write], 2, history);
     const auto initial = previous->first[1 - write];
     bindTexture(pass.device, initial, 0, history);
@@ -324,11 +329,12 @@ bool ReflectionPass::Camera::prepare(ReflectionPass& pass, const render::Perspec
             plane.size.y > mirror->radiance.extent.height)
             throw std::logic_error("Planar reflection exceeds Vulkan mirror reservation");
         const auto view = detail::mirrorConstants(scene, plane, source, cut);
-        pass.mirrorFrame.write(&view, sizeof(view));
+        pass.mirrorFrame[flight].write(&view, sizeof(view));
         detail::mirrorTrace(c, plane, scene, effects.reflections);
         input = mirror->radiance.view;
         if (pass.resolve) {
             // Previous mirror pixels are undefined after a cut, resize or plane switch.
+            bindBuffer(pass.device, mirror->resolve[write], 0, uniform, pass.mirrorFrame[flight]);
             bindTexture(pass.device, mirror->resolve[write], 3,
                         view.temporal.x > 0 ? mirror->history[1 - write].view : pass.blank);
             input = mirror->history[write].view;
@@ -341,12 +347,13 @@ bool ReflectionPass::Camera::prepare(ReflectionPass& pass, const render::Perspec
     bindTexture(pass.device, trace[write], 8, input);
     bindTexture(pass.device, trace[write], 9, color);
     bindTexture(pass.device, trace[write], 10, depth);
-    pass.constants.write(&c, sizeof(c));
+    pass.constants[flight].write(&c, sizeof(c));
     detail::enableReflections(scene, effects.screenReflections, plane.moving);
     auto front = scene;
     front.occlusion.y = -1.f;
-    pass.surfaceFrame.write(&front, sizeof(front));
-    vkUpdateDescriptorSets(pass.device, 0, nullptr, unsigned(pass.copies.size()), pass.copies.data());
+    pass.surfaceFrame[flight].write(&front, sizeof(front));
+    vkUpdateDescriptorSets(pass.device, 0, nullptr, unsigned(pass.copies[flight].size()),
+                           pass.copies[flight].data());
     return true;
 }
 

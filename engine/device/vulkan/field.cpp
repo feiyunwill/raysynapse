@@ -256,7 +256,8 @@ HostResolve::HostResolve(Context& ctx, const Config& config, const Quality& qual
         bindSampler(d, set, firstSampler + i - 1, samplers[i]);
 
     const auto target = colorPass(d, VK_FORMAT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, output, true,
-                                  VK_SAMPLE_COUNT_1_BIT, !ctx.features.independentBlend);
+                                  VK_SAMPLE_COUNT_1_BIT, !ctx.features.independentBlend, false, false, false,
+                                  {.reused = true});
     const auto vs = shader(d, config.shaderDirectory / "resolve-vs.spv");
     const auto name = std::string(field ? "field-resolve" : "custom-resolve") +
                       (quality.sceneSamples == 4 ? "4-ps.spv" : "-ps.spv");

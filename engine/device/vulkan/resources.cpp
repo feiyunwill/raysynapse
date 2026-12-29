@@ -34,7 +34,12 @@ struct MemoryTypes {
             if (!(types & (1u << i)) || (flags & required) != required ||
                 (flags & (VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT | VK_MEMORY_PROPERTY_PROTECTED_BIT)))
                 continue;
-            const auto rank = std::popcount(flags & preferred);
+            const auto rank =
+                std::popcount(flags & preferred) * 2 +
+                (!(required & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) &&
+                         !(flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+                     ? 1
+                     : 0);
             if (rank > score) {
                 best = i;
                 score = rank;
@@ -245,6 +250,108 @@ void Buffer::read(void* dst, size_t bytes, size_t offset) const {
         check(vkInvalidateMappedMemoryRanges(device, 1, &fresh), "invalidate Vulkan readback buffer");
     }
     std::memcpy(dst, mapped + offset, bytes);
+}
+
+bool hasPureDeviceLocal(const Context& context, VkDeviceSize minHeapBytes) noexcept {
+    VkPhysicalDeviceMemoryProperties available{};
+    vkGetPhysicalDeviceMemoryProperties(context.physical, &available);
+    for (uint32_t i = 0; i < available.memoryTypeCount; ++i) {
+        const auto& type = available.memoryTypes[i];
+        const auto flags = type.propertyFlags;
+        if ((flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+            !(flags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT |
+                       VK_MEMORY_PROPERTY_PROTECTED_BIT)) &&
+            available.memoryHeaps[type.heapIndex].size >= minHeapBytes)
+            return true;
+    }
+    return false;
+}
+
+Buffer::Placement vertexPlacement(const Context& context, VkDeviceSize bytes) noexcept {
+    return bytes >= localVertexThreshold && hasPureDeviceLocal(context, bytes) ? Buffer::Placement::local
+                                                                               : Buffer::Placement::mapped;
+}
+
+void copyBufferRegions(Context& context, const Buffer& staging, const Buffer& target,
+                       std::span<const VkBufferCopy> regions) {
+    if (regions.empty())
+        return;
+    if (!staging.buffer || !target.buffer)
+        throw std::invalid_argument("Missing Vulkan copy buffer");
+    for (const auto& region : regions) {
+        if (!region.size || region.srcOffset > staging.size || region.size > staging.size - region.srcOffset ||
+            region.dstOffset > target.size || region.size > target.size - region.dstOffset)
+            throw std::invalid_argument("Invalid Vulkan staged buffer copy range");
+    }
+    WaitGuard guard{context};
+    const auto cmd = context.begin();
+    vkCmdCopyBuffer(cmd, staging.buffer, target.buffer, uint32_t(regions.size()), regions.data());
+    VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    ready.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
+                         &ready, 0, nullptr, 0, nullptr);
+    guard.armed = true;
+    context.submit();
+    guard.armed = false;
+    context.wait();
+}
+
+void copyBuffer(Context& context, Buffer& staging, const Buffer& target, size_t dstOffset,
+                std::span<const std::byte> bytes) {
+    if (bytes.empty())
+        return;
+    if (!staging.buffer || !staging.size)
+        throw std::invalid_argument("Missing Vulkan staging buffer");
+    if (dstOffset > target.size || bytes.size() > target.size - dstOffset)
+        throw std::invalid_argument("Invalid Vulkan staged buffer copy range");
+    for (size_t offset = 0; offset < bytes.size();) {
+        const size_t chunk = (std::min)(size_t(staging.size), bytes.size() - offset);
+        staging.write(bytes.data() + offset, chunk, 0);
+        const VkBufferCopy region{0, dstOffset + offset, chunk};
+        copyBufferRegions(context, staging, target, {&region, 1});
+        offset += chunk;
+    }
+}
+
+void StagedStream::flush() {
+    if (!count)
+        return;
+    copyBufferRegions(context, staging, target, {regions.data(), count});
+    count = 0;
+    used = 0;
+}
+
+void StagedStream::write(const void* src, size_t bytes, size_t dstOffset) {
+    if (!bytes)
+        return;
+    if (!staging.buffer || !staging.size)
+        throw std::invalid_argument("Missing Vulkan staging buffer");
+    if (dstOffset > target.size || bytes > target.size - dstOffset)
+        throw std::invalid_argument("Invalid Vulkan staged buffer copy range");
+    const auto* data = static_cast<const std::byte*>(src);
+    while (bytes) {
+        if (used == size_t(staging.size))
+            flush();
+        const bool coalesce = count && regions[count - 1].srcOffset + regions[count - 1].size == used &&
+                              regions[count - 1].dstOffset + regions[count - 1].size == dstOffset;
+        if (!coalesce && count == maxRegions)
+            flush();
+        const size_t space = size_t(staging.size) - used;
+        const size_t take = (std::min)(space, bytes);
+        staging.write(data, take, used);
+        if (count && regions[count - 1].srcOffset + regions[count - 1].size == used &&
+            regions[count - 1].dstOffset + regions[count - 1].size == dstOffset)
+            regions[count - 1].size += take;
+        else
+            regions[count++] = {used, dstOffset, take};
+        used += take;
+        data += take;
+        dstOffset += take;
+        bytes -= take;
+        if (used == size_t(staging.size))
+            flush();
+    }
 }
 
 struct Image::Memory {

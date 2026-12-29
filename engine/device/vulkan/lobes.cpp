@@ -257,16 +257,22 @@ SceneCopy::Camera::Camera(Context& ctx, const SceneCopy& pass, const Image& colo
     }
 }
 
-void SceneCopy::Camera::prepare(const SceneCopy& pass, VkExtent2D viewport, unsigned write, bool reflecting) {
+void SceneCopy::Camera::prepare(const SceneCopy& pass, VkExtent2D viewport, unsigned write, bool reflecting,
+                                const Buffer& frame, VkDescriptorSet sceneSet) {
     if (write >= 2 || !viewport.width || !viewport.height || viewport.width > opaque.extent.width ||
         viewport.height > opaque.extent.height)
         throw std::invalid_argument("Invalid Vulkan scene copy viewport or history index");
     index = write;
     paired = reflecting && pass.pair;
+    bindBuffer(pass.device, levels.front().set, 0, uniform, frame);
+    if (measure)
+        bindBuffer(pass.device, measure, 0, uniform, frame);
     if (paired)
         for (unsigned i = 2; i < sceneSets.size(); ++i)
             if (sceneSets[i])
                 bindTexture(pass.device, sceneSets[i], 14, travel[index]);
+    for (auto& c : copies)
+        c.srcSet = sceneSet;
     vkUpdateDescriptorSets(pass.device, 0, nullptr, unsigned(copies.size()), copies.data());
     // A scaled camera fills only the first part of the target. Clamp every
     // tap to that valid area, including at the odd edges of a reduction.

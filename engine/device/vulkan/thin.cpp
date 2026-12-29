@@ -61,7 +61,7 @@ ThinForeground::ThinForeground(Context& ctx, VkDescriptorSetLayout sceneLayout, 
 }
 
 void ThinForeground::prepare(VkDevice d, const detail::Constants& base, VkExtent2D display, bool split,
-                             VkDescriptorSet source, VkImageView result) {
+                             VkDescriptorSet sceneSet, VkDescriptorSet source, VkImageView result) {
     auto frame = base;
     frame.finishBloom.w += 4.f;
     frame.reserved[2].z = float(display.width);
@@ -69,6 +69,8 @@ void ThinForeground::prepare(VkDevice d, const detail::Constants& base, VkExtent
     frame.reserved[3].w = split ? -1.f : -2.f;
     frame.spare[0].x = 0;
     constants.write(&frame, sizeof(frame));
+    for (size_t i = 0; i < resolveStart; ++i)
+        copies[i].srcSet = sceneSet;
     for (auto i = resolveStart; i < copies.size(); ++i)
         copies[i].srcSet = source;
     vkUpdateDescriptorSets(d, 0, nullptr, uint32_t(copies.size()), copies.data());

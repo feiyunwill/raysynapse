@@ -78,8 +78,9 @@ void change(VkCommandBuffer cmd, const Image& image, unsigned first, unsigned co
 } // namespace
 
 struct Pages::State {
+    static constexpr unsigned flights = Context::maxFlights;
     VkDevice device;
-    Buffer table, matrices;
+    std::array<Buffer, flights> tables, matrices;
     Image active, still;
     View array;
     Sampler wrap, compare, nearest;
@@ -94,13 +95,18 @@ struct Pages::State {
         Framebuffer target;
     };
     std::vector<Layer> layers;
-    VkDescriptorSet set{};
+    std::array<VkDescriptorSet, flights> sets{};
+    unsigned activeSlot = 0;
     std::span<const render::shadows::Update> changes;
     std::vector<detail::PageFrame> transforms;
 
     State(Context& ctx, const Config& config, const Quality& quality, const Geometry& geometry)
-        : device(ctx.device), table(ctx, render::shadows::MAX_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT),
-          matrices(ctx, sizeof(detail::PageFrame) * quality.shadowPages, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) {
+        : device(ctx.device) {
+        for (unsigned k = 0; k < flights; ++k) {
+            tables[k] = Buffer(ctx, render::shadows::MAX_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            matrices[k] =
+                Buffer(ctx, sizeof(detail::PageFrame) * quality.shadowPages, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+        }
         const auto count = quality.shadowPages;
         const VkExtent2D extent{quality.pageSize, quality.pageSize};
         if (count > ctx.properties.limits.maxImageArrayLayers ||
@@ -145,17 +151,19 @@ struct Pages::State {
         constexpr auto filter = VK_DESCRIPTOR_TYPE_SAMPLER;
         bindings =
             descriptorLayout(device, {{0, uniform}, {1, storage}, {2, filter, VK_SHADER_STAGE_FRAGMENT_BIT}});
-        pool = descriptorPool(device, 1, {{uniform, 1}, {storage, 1}, {filter, 1}});
-        set = allocate(device, pool, bindings);
-        const VkDescriptorBufferInfo range{matrices.buffer, 0, sizeof(detail::PageFrame)};
-        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        write.dstSet = set;
-        write.descriptorCount = 1;
-        write.descriptorType = uniform;
-        write.pBufferInfo = &range;
-        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
-        bindBuffer(device, set, 1, storage, geometry.instances);
-        bindSampler(device, set, 2, wrap);
+        pool = descriptorPool(device, flights, {{uniform, flights}, {storage, flights}, {filter, flights}});
+        for (unsigned k = 0; k < flights; ++k) {
+            sets[k] = allocate(device, pool, bindings);
+            const VkDescriptorBufferInfo range{matrices[k].buffer, 0, sizeof(detail::PageFrame)};
+            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            write.dstSet = sets[k];
+            write.descriptorCount = 1;
+            write.descriptorType = uniform;
+            write.pBufferInfo = &range;
+            vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+            bindBuffer(device, sets[k], 1, storage, geometry.instances);
+            bindSampler(device, sets[k], 2, wrap);
+        }
         layout = materialLayout(device, bindings, geometry);
         MaterialShaders stages(ctx, config.shaderDirectory, quality);
         const auto vs = stages("page-vs"), ps = stages("page-ps");
@@ -179,25 +187,30 @@ struct Pages::State {
 Pages::Pages(Context& ctx, const Config& config, const Quality& quality, const Geometry& geometry)
     : state(std::make_unique<State>(ctx, config, quality, geometry)) {}
 Pages::~Pages() = default;
-void Pages::bind(VkDescriptorSet set) const {
+void Pages::bind(VkDescriptorSet set, unsigned flight) const {
     const auto& p = *state;
-    bindBuffer(p.device, set, 7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, p.table);
+    bindBuffer(p.device, set, 7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, p.tables[flight]);
     bindTexture(p.device, set, 8, p.array);
     bindSampler(p.device, set, 9, p.compare);
     bindSampler(p.device, set, 10, p.nearest);
 }
 void Pages::rebind(const Geometry& geometry) noexcept {
-    const auto& p = *state;
-    bindBuffer(p.device, p.set, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, geometry.instances);
+    rebind(geometry.instances, 0);
 }
-void Pages::prepare(std::span<const uint32_t> words, std::span<const render::shadows::Update> changes) {
+void Pages::rebind(const Buffer& instances, unsigned flight) noexcept {
+    const auto& p = *state;
+    bindBuffer(p.device, p.sets[flight], 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, instances);
+}
+void Pages::prepare(std::span<const uint32_t> words, std::span<const render::shadows::Update> changes,
+                    unsigned flight) {
     auto& p = *state;
     if (words.empty() || words.front() != p.active.extent.width || changes.size() > p.layers.size())
         throw std::invalid_argument("Shadow page schedule does not fit the Vulkan pool");
     for (const auto& page : changes)
         if (page.slot >= p.layers.size() || (page.still != render::shadows::Still::none && !p.still.image))
             throw std::invalid_argument("Unexpected shadow page layer or static-caster copy");
-    p.table.write(words.data(), words.size_bytes());
+    p.activeSlot = flight;
+    p.tables[flight].write(words.data(), words.size_bytes());
     p.transforms.resize(changes.size());
     p.changes = changes;
 }
@@ -214,7 +227,7 @@ void Pages::encode(VkCommandBuffer cmd, const render::FramePacket<1>&, const det
         p.transforms[i].matrix = p.changes[i].matrix;
         p.transforms[i].motion = {frame.temporal.z, frame.eyeTime.w, 0, 0};
     }
-    p.matrices.write(p.transforms.data(), p.transforms.size() * sizeof(detail::PageFrame));
+    p.matrices[p.activeSlot].write(p.transforms.data(), p.transforms.size() * sizeof(detail::PageFrame));
     const VkViewport viewport{0, float(size.height), float(size.width), -float(size.height), 0, 1};
     const VkRect2D rect{{}, size};
     const VkClearValue zero{};
@@ -238,7 +251,8 @@ void Pages::encode(VkCommandBuffer cmd, const render::FramePacket<1>&, const det
             vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
             vkCmdSetViewport(cmd, 0, 1, &viewport);
             vkCmdSetScissor(cmd, 0, 1, &rect);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, 0, 1, &p.set, 1, &offset);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, 0, 1,
+                                    &p.sets[p.activeSlot], 1, &offset);
             const auto ranges =
                 page.ranges.empty() ? std::span<const render::Draw>(geometry.draws) : page.ranges;
             if (picks) {

@@ -108,7 +108,7 @@ struct OutputPass::State {
     Context& context;
     detail::OutputTrack track{slots};
     detail::OutputTrack::View next;
-    unsigned pending = UINT32_MAX;
+    std::array<uint64_t, slots> pendingSerial{};
     bool cut = false, automatic = false, pyramid = false, blurred = false;
     float pre = 1, historyScale = 1;
     Pass window, target, linear;
@@ -182,8 +182,10 @@ struct OutputPass::State {
             return shader(d, config.shaderDirectory / (name + ".spv"));
         };
         edges = sampler(d, VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT);
-        window = colorPass(d, VK_FORMAT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        target = colorPass(d, VK_FORMAT_UNDEFINED, sampled);
+        window = colorPass(d, VK_FORMAT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, output, false,
+                           VK_SAMPLE_COUNT_1_BIT, false, false, false, false, {.reused = true});
+        target = colorPass(d, VK_FORMAT_UNDEFINED, sampled, output, false, VK_SAMPLE_COUNT_1_BIT, false,
+                           false, false, false, {.reused = true});
         linear = colorPass(d, VK_FORMAT_UNDEFINED, sampled, hdr, true, VK_SAMPLE_COUNT_1_BIT, false, false,
                            false, false, {.reused = quality.lobes && quality.screenReflections});
         viewBindings = descriptorLayout(d, {{0, storage, fragment}});
@@ -233,12 +235,16 @@ struct OutputPass::State {
     }
 
     void poll() {
-        if (pending == UINT32_MAX || !context.finished())
-            return;
-        std::array<float, 8> values{};
-        views.at(pending)->gain.read(values.data(), sizeof(values));
-        track.read(pending, track.generation(pending), detail::parseReading(values.data()));
-        pending = UINT32_MAX;
+        for (unsigned i = 0; i < slots; ++i) {
+            if (!pendingSerial[i] || !context.finished(pendingSerial[i]))
+                continue;
+            if (views[i]) {
+                std::array<float, 8> values{};
+                views[i]->gain.read(values.data(), sizeof(values));
+                track.read(i, track.generation(i), detail::parseReading(values.data()));
+            }
+            pendingSerial[i] = 0;
+        }
     }
 };
 
@@ -281,8 +287,7 @@ void OutputPass::retainWindow(OutputPass& previous) {
 
 void OutputPass::forget(unsigned slot) {
     auto& p = *state;
-    if (p.pending == slot)
-        p.pending = UINT32_MAX;
+    p.pendingSerial.at(slot) = 0;
     p.track.forget(slot);
     p.views.at(slot).reset();
 }
@@ -387,9 +392,9 @@ void OutputPass::finish(VkCommandBuffer cmd, unsigned slot, unsigned write, cons
     vkCmdDraw(cmd, 3, 1, 0, 0);
 }
 
-void OutputPass::submitted(unsigned slot) {
+void OutputPass::submitted(unsigned slot, uint64_t serial) {
     state->track.views[slot] = state->next;
     if (state->automatic)
-        state->pending = slot;
+        state->pendingSerial.at(slot) = serial;
 }
 } // namespace engine::gpu::vk

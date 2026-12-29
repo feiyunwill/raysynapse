@@ -5,8 +5,10 @@
 #include "../../render/profile.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <initializer_list>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -76,6 +78,95 @@ void check(const Clock& clock, std::string_view adapter, const auto& draw,
     }
     draw(); // Turning profiling off keeps the same camera counts.
 }
+
+// Active offscreen + main pair over consecutive frames with no intermediate waits,
+// verifying per-frame pass totals, call counts (2 per pass), reset mid-burst and
+// clean ticket retirement across profiler stop/start sessions.
+void checkOverlapPair(const Clock& clock, gpu::Pipeline& pipeline, render::Scene& scene,
+                      const gpu::Config& config, const render::ViewInput& view, const gpu::Effects& effects,
+                      const gpu::FrameStats::Totals& expectedMain) {
+    if (clock.adapter != pipeline.adapter())
+        throw std::runtime_error("Vulkan selected a different adapter for overlapped timing");
+    const gpu::RenderTarget offscreen{config.width / 2, config.height / 2};
+    pipeline.setTargets({&offscreen, 1});
+    auto feedView = view;
+    feedView.width = offscreen.width;
+    feedView.height = offscreen.height;
+    feedView.camera.aspect = float(offscreen.width) / float(offscreen.height);
+    auto expectedFeed = expectedMain;
+    expectedFeed.pixels = offscreen.width * offscreen.height;
+    const std::initializer_list<std::string_view> expectedPasses{"Reflective shadow map", "Opaque",
+                                                                 "Transparent", "Resolve"};
+    const auto pair = [&](unsigned tick) {
+        scene.nodes[1].local[3].x = .4f + .03f * float(tick);
+        scene.updateWorld();
+        auto f = feedView;
+        auto m = view;
+        f.camera.eye.x = -.02f * float(tick);
+        m.camera.eye.x = .02f * float(tick);
+        f.time = m.time = float(tick) / 60.f;
+        gpu::FrameStats::Totals targetStats{}, mainStats{};
+        pipeline.renderTo(0, f, {}, effects, render::ScenePolicy{}, &targetStats);
+        if (targetStats != expectedFeed)
+            throw std::runtime_error("Incorrect Vulkan overlapped target camera counts");
+        pipeline.draw(m, {}, effects, render::ScenePolicy{}, nullptr, &mainStats);
+        if (mainStats != expectedMain)
+            throw std::runtime_error("Incorrect Vulkan overlapped main camera counts");
+    };
+
+    render::Profiler profiler;
+    pair(0); // Warm both views (clears initial history) while profiler is off.
+    constexpr unsigned frames = 6;
+    constexpr std::size_t measured = frames - 1;
+    for (unsigned session = 0; session < 2; ++session) {
+        profiler.start();
+        for (unsigned i = 0; i < frames; ++i) {
+            if (i == 3)
+                pipeline.reset();
+            profiler.frame();
+            pair(i);
+        }
+        double frameGpuSum = 0;
+        for (std::size_t before = 0; before < measured; ++before) {
+            const auto frame = profiler.latest(before);
+            if (!frame || bool(frame->gpu) != clock.supported)
+                throw std::runtime_error("Missing Vulkan overlapped frame timestamp");
+            if (clock.supported) {
+                if (!std::isfinite(*frame->gpu) || !(*frame->gpu > 0))
+                    throw std::runtime_error("Invalid Vulkan overlapped frame GPU total");
+                frameGpuSum += *frame->gpu;
+            }
+        }
+        const auto rows = profiler.rows(render::ProfileTrack::graphics, measured);
+        if (rows.empty() == clock.supported)
+            throw std::runtime_error("Vulkan overlapped pass rows do not match timestamp support");
+        if (clock.supported) {
+            double rowSum = 0;
+            for (const auto& row : rows) {
+                if (!std::isfinite(row.ms) || row.ms < 0 || row.calls != 2.)
+                    throw std::runtime_error("Invalid Vulkan overlapped pass duration or call count");
+                rowSum += row.ms;
+            }
+            if (!(rowSum > 0) || std::abs(rowSum - frameGpuSum / double(measured)) > 1e-6 ||
+                rows.size() != expectedPasses.size())
+                throw std::runtime_error("Vulkan overlapped pass totals do not match recorded frames");
+            for (const auto name : expectedPasses)
+                if (std::ranges::find(rows, name, &render::ProfileRow::name) == rows.end())
+                    throw std::runtime_error("Missing Vulkan overlapped pass " + std::string(name));
+        }
+        const auto stats = profiler.counters(measured);
+        const auto verify = [&](std::string_view name, double value) {
+            const auto at = std::ranges::find(stats, name, &render::ProfileCount::name);
+            if (at == stats.end() || at->value != value)
+                throw std::runtime_error("Incorrect Vulkan overlapped profiler counter " + std::string(name));
+        };
+        verify("Draws", 4);
+        verify("Triangles", 8);
+        verify("Objects", 4);
+        profiler.stop(); // In-flight slots from the last pair must not leak into the next session.
+    }
+    pair(0); // Turning profiling off keeps the same dual-view camera counts.
+}
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -114,7 +205,8 @@ int main(int argc, char** argv) try {
     };
     check(clock, pipeline.adapter(), compose,
           {"Reflective shadow map", "Opaque", "Transparent", "Resolve", "Clear"}, true);
-    std::printf("Forward, camera and composition counters passed. %s\n",
+    checkOverlapPair(clock, pipeline, scene, config, view, effects, expected);
+    std::printf("Forward, camera, composition and overlapped pair counters passed. %s\n",
                 clock.supported ? "Pass timestamps recorded." : "GPU clock unavailable. CPU counters only.");
     return 0;
 } catch (const std::exception& error) {

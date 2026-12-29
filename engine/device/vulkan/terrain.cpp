@@ -108,10 +108,18 @@ uint64_t TerrainLayers::paint(unsigned slot, uint32_t column, uint32_t row, uint
     return rgba.size();
 }
 
+bool TerrainLayers::pending() const noexcept {
+    for (const auto& entry : slots)
+        if (!entry.pending.empty())
+            return true;
+    return false;
+}
+
 void TerrainLayers::upload(VkCommandBuffer cmd) {
     for (auto& entry : slots) {
         if (entry.pending.empty()) {
-            entry.transfer = {};
+            if (context.finished())
+                entry.transfer = {};
             continue;
         }
         size_t bytes = 0;

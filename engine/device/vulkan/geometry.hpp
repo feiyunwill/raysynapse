@@ -20,7 +20,7 @@ struct Geometry {
     std::shared_ptr<Pictures> pictures;
     std::shared_ptr<TerrainLayers> terrain;
     std::shared_ptr<LobeMaps> lobes;
-    Buffer vertices, indices, instances, baked, lamps;
+    Buffer vertices, indices, instances, baked, lamps, skinStaging;
     size_t vertexBytes{}, indexBytes{}, bakedBytes{}, lampBytes{};
     TextureSet textures;
     SetLayout materials;
@@ -56,6 +56,7 @@ struct Geometry {
     Geometry(Context& context, render::Scene& scene, const Config& config, const Quality* quality = nullptr);
     void rememberLobes(const render::Scene& scene);
     void flush();
+    void flushBatches(const PendingBatch* extra, Buffer* externalStaging = nullptr);
     // Material descriptors are immutable for the life of a submission. Changing
     // a map builds a complete replacement before the old sets are retired.
     Bindings bind(Context&, std::span<const render::MaterialMaps> materialMaps, const TextureSet& textureSet,
@@ -87,7 +88,7 @@ class SceneUpdate {
     Geometry& old;
     const render::Scene& scene;
     detail::SkinUpload nextSkin;
-    Buffer uploads, nextVertices, nextIndices, nextBaked, nextLamps, nextInstances;
+    Buffer uploads, flushStaging, nextVertices, nextIndices, nextBaked, nextLamps, nextInstances;
     size_t nextVertexBytes{}, nextIndexBytes{}, nextBakedBytes{}, nextLampBytes{};
     std::optional<TextureSet> nextTextures;
     std::vector<render::MaterialMaps> nextMaps;
@@ -99,7 +100,8 @@ class SceneUpdate {
              nextFallbackDirection = UINT32_MAX;
     std::unique_ptr<Deform> nextDeformation;
     Geometry::PendingBatch deferred;
-    bool defer{}, waitRequired{}, moved{}, materialsGrew{}, lobesDirty{}, levelsOnly{}, skinEdited{};
+    bool defer{}, waitRequired{}, moved{}, materialsGrew{}, lobesDirty{}, levelsOnly{}, skinEdited{},
+        packedUploads{};
     std::vector<VkBufferCopy> vertexCopies, indexCopies, bakedCopies, lampCopies;
 
   public:

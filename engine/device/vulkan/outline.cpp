@@ -162,7 +162,7 @@ void OutlinePass::reserve(Context& ctx, glm::uvec2 size) {
 }
 
 void OutlinePass::prepare(Context& ctx, const detail::OutlineWork& work, const detail::Constants& constants,
-                          const Geometry& geometry, const Image& history, glm::uvec2 largest, float white) {
+                          const Buffer& instances, const Image& history, glm::uvec2 largest, float white) {
     const glm::uvec2 size{images.marked.extent.width, images.marked.extent.height};
     const auto next =
         detail::outlineImage(size, work.area, {history.extent.width, history.extent.height}, largest);
@@ -176,7 +176,7 @@ void OutlinePass::prepare(Context& ctx, const detail::OutlineWork& work, const d
     high = white > 0;
     values.other.z = white;
     frame.write(&values, sizeof(values));
-    bindBuffer(ctx.device, markSet, 1, storage, geometry.instances);
+    bindBuffer(ctx.device, markSet, 1, storage, instances);
     bindTexture(ctx.device, find.set, 3, history.view);
 }
 

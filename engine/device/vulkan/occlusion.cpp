@@ -198,31 +198,30 @@ void Occlusion::Camera::submitted(VkExtent2D extent) {
         track.valid = false;
 }
 
-Pass depthOnlyPass(VkDevice device, VkFormat depth, VkSampleCountFlagBits samples) {
+Pass depthOnlyPass(VkDevice device, VkFormat depth, VkSampleCountFlagBits samples, bool load) {
     const VkAttachmentDescription z{0,
                                     depth,
                                     samples,
-                                    VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                    load ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
                                     VK_ATTACHMENT_STORE_OP_STORE,
                                     VK_ATTACHMENT_LOAD_OP_DONT_CARE,
                                     VK_ATTACHMENT_STORE_OP_DONT_CARE,
-                                    VK_IMAGE_LAYOUT_UNDEFINED,
+                                    load ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     const VkAttachmentReference attachment{0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
     VkSubpassDescription subpass{};
     subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     subpass.pDepthStencilAttachment = &attachment;
+    const auto tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     const VkSubpassDependency ready{0,
                                     VK_SUBPASS_EXTERNAL,
-                                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                                        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                                    tests,
                                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                                     VK_ACCESS_SHADER_READ_BIT};
     VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
     // A second prepass may reuse depth just sampled by the visibility
     // pyramid or written by the reflection surface pass.
-    const auto tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     const VkSubpassDependency reuse{VK_SUBPASS_EXTERNAL,
                                     0,
                                     tests | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -236,7 +235,8 @@ Pass depthOnlyPass(VkDevice device, VkFormat depth, VkSampleCountFlagBits sample
     info.pAttachments = &z;
     info.pSubpasses = &subpass;
     info.pDependencies = dependencies.data();
-    return Pass::make(device, "Create Vulkan depth prepass", vkCreateRenderPass, &info);
+    return Pass::make(device, load ? "Create Vulkan depth load prepass" : "Create Vulkan depth prepass",
+                      vkCreateRenderPass, &info);
 }
 
 Contacts::Contacts(Context& ctx, const Config& config, VkSampleCountFlagBits samples)
@@ -251,17 +251,24 @@ Contacts::Contacts(Context& ctx, const Config& config, VkSampleCountFlagBits sam
     };
     clear = kernel("clear");
     march = kernel("shadows");
-    uniforms = Buffer(ctx, stride * capacity, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-    pool = descriptorPool(device, capacity, {{uniform, capacity}, {texture, capacity}, {storage, capacity}});
-    for (unsigned i = 0; i < capacity; ++i) {
-        sets[i] = allocate(device, pool, bindings);
-        bindBuffer(device, sets[i], 0, uniform, uniforms, i * stride, sizeof(detail::ContactFrame));
+    pool = descriptorPool(device, capacity * flights,
+                          {{uniform, capacity * flights},
+                           {texture, capacity * flights},
+                           {storage, capacity * flights}});
+    for (unsigned k = 0; k < flights; ++k) {
+        uniforms[k] = Buffer(ctx, stride * capacity, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+        for (unsigned i = 0; i < capacity; ++i) {
+            sets[k][i] = allocate(device, pool, bindings);
+            bindBuffer(device, sets[k][i], 0, uniform, uniforms[k], i * stride, sizeof(detail::ContactFrame));
+        }
     }
 }
 
 VkDeviceSize Contacts::prepare(const Effects& effects, detail::Constants& frame, VkExtent2D extent,
                                bool reverse, std::span<const uint32_t> lights,
-                               std::span<const uint32_t> pages, unsigned first, VkDeviceSize limit) {
+                               std::span<const uint32_t> pages, unsigned first, VkDeviceSize limit,
+                               unsigned flight) {
+    activeSlot = flight;
     auto wanted = detail::contactShown(effects, frame, pages);
     // Keep a stable boundary independent of this frame's light binning. When
     // space runs short, the sun keeps its shade and lamps use their maps.
@@ -279,27 +286,27 @@ VkDeviceSize Contacts::prepare(const Effects& effects, detail::Constants& frame,
     plan = detail::contactView(frame, effects, wanted, lights, pages, extent.width, extent.height, reverse,
                                first / 4);
     for (unsigned i = 0; i < (std::max)(plan.count, 1u); ++i)
-        uniforms.write(&plan.frames[i], sizeof(detail::ContactFrame), size_t(i * stride));
+        uniforms[flight].write(&plan.frames[i], sizeof(detail::ContactFrame), size_t(i * stride));
     return end(wanted.lamps);
 }
 
 void Contacts::bind(const Image& depth, const Buffer& lights) {
     for (unsigned i = 0; i < (std::max)(plan.count, 1u); ++i) {
-        bindTexture(device, sets[i], 1, depth.view);
-        bindBuffer(device, sets[i], 3, storage, lights);
+        bindTexture(device, sets[activeSlot][i], 1, depth.view);
+        bindBuffer(device, sets[activeSlot][i], 3, storage, lights);
     }
 }
 
 void beginDepth(VkCommandBuffer cmd, VkRenderPass depthPass, VkFramebuffer frame, VkExtent2D extent,
-                bool reverse) {
+                bool reverse, bool load) {
     VkClearValue clearDepth{};
     clearDepth.depthStencil.depth = reverse ? 0.f : 1.f;
     VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     pass.renderPass = depthPass;
     pass.framebuffer = frame;
     pass.renderArea.extent = extent;
-    pass.clearValueCount = 1;
-    pass.pClearValues = &clearDepth;
+    pass.clearValueCount = load ? 0u : 1u;
+    pass.pClearValues = load ? nullptr : &clearDepth;
     vkCmdBeginRenderPass(cmd, &pass, VK_SUBPASS_CONTENTS_INLINE);
     const VkViewport viewport{0, float(extent.height), float(extent.width), -float(extent.height), 0, 1};
     vkCmdSetViewport(cmd, 0, 1, &viewport);
@@ -310,30 +317,30 @@ void Contacts::encode(VkCommandBuffer cmd, const Image& depth) const {
     constexpr auto row = detail::contactRow;
     const auto& first = plan.frames[0];
     const auto words = first.layout.y * first.layout.z * unsigned(first.lamp.z);
-    dispatch(cmd, layout, clear, sets[0], row, ((words + 63) / 64 + row - 1) / row);
+    dispatch(cmd, layout, clear, sets[activeSlot][0], row, ((words + 63) / 64 + row - 1) / row);
     publish(cmd);
     for (unsigned i = 0; i < plan.count; ++i) {
         const auto lines = detail::contactLines(plan.frames[i]);
-        dispatch(cmd, layout, march, sets[i], row, (lines + row - 1) / row);
+        dispatch(cmd, layout, march, sets[activeSlot][i], row, (lines + row - 1) / row);
         publish(cmd);
     }
     restoreDepth(cmd, depth);
 }
 
 void restoreDepth(VkCommandBuffer cmd, const Image& depth) {
-    // Reuse prepass depth in the camera pass after the last compute read.
+    // Reuse prepass depth in the camera pass after the last compute read or depth load pass.
     VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     barrier.image = depth.image;
     barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
     barrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     barrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    barrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    barrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     barrier.dstAccessMask =
         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &barrier);
+    constexpr auto tests =
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | tests, tests, 0, 0, nullptr, 0, nullptr,
+                         1, &barrier);
 }
 } // namespace engine::gpu::vk

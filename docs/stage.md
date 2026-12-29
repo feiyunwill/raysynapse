@@ -199,8 +199,8 @@ if (loads.poll() == assets::LoadStatus::ready)
 ## Cost
 
 - **Moving copies.** Thousands of moving copies cost about a millisecond of main-thread time a frame.
-- **Small changes.** A few hundred vertices or one more copy each frame is cheap. Experimental Vulkan defers in-place edits up to 4 MiB in call order ([device edit contract](../engine/device/README.md#edit-a-scene-under-its-pipeline)).
-- **Growing and replacements.** Storage doubles when full, keeping old buffers until GPU work finishes. Experimental Vulkan waits for the prior submission on growth, texture or material updates, skinning growth and ray shadows.
+- **Small changes.** Experimental Vulkan can queue 4 MiB of edits in order across views. See the [device edit contract](../engine/device/README.md#edit-a-scene-under-its-pipeline).
+- **Growing and replacements.** Old buffers stay alive until GPU work finishes. Vulkan waits on growth and binding changes. Large vertex buffers can use device-local memory with 16 MiB transfers.
 - **One sync per batch.** Many blocks in one frame take longer.
 - **GPU posing.** Each joint uses 48 bytes, or 96 with packed motion. GPU skinning lowers crowd CPU work and reserves GPU memory. Check `skinning` bytes after edits.
 - **Mirrored copies.** The first mirrored copy of a static model adds one reversed set of indices to `indexBytes`, shared by all mirrored copies.

@@ -39,7 +39,8 @@ class SceneCopy {
       public:
         Camera(Context&, const SceneCopy&, const Image& color, const Image& motion, const Image& depth,
                const std::array<Image, 2>& history);
-        void prepare(const SceneCopy&, VkExtent2D viewport, unsigned write, bool reflecting);
+        void prepare(const SceneCopy&, VkExtent2D viewport, unsigned write, bool reflecting,
+                     const Buffer& frame, VkDescriptorSet sceneSet);
         void encode(const SceneCopy&, VkCommandBuffer) const;
         [[nodiscard]] VkDescriptorSet set(bool glass, bool behind) const;
 

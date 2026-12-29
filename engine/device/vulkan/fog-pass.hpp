@@ -12,8 +12,8 @@ class WeatherPass;
 // samples and that volume can be shared because submissions are serialized.
 class FogPass {
   public:
-    FogPass(Context&, const Config&, const Quality&, VkRenderPass, VkPipelineLayout, const Buffer& frame,
-            const Image& normals, const Pages*);
+    FogPass(Context&, const Config&, const Quality&, VkRenderPass, VkPipelineLayout,
+            std::span<const Buffer, Context::maxFlights> frames, const Image& normals, const Pages*);
     void replacePages(const Pages&);
     void validate(VkExtent2D) const;
     void background(VkCommandBuffer, bool reversed) const;
@@ -22,7 +22,7 @@ class FogPass {
       public:
         bool prepare(FogPass&, Context&, const render::Perspective&, VkExtent2D, const Lighting&,
                      const Effects&, bool cut, float gain, const Buffer& lights, VkDescriptorSet scene,
-                     const Buffer& empty, const WeatherPass* weather = nullptr);
+                     const Buffer& empty, const WeatherPass* weather = nullptr, unsigned flight = 0);
         void encode(const FogPass&, VkCommandBuffer) const;
         void submitted() noexcept;
 
@@ -32,25 +32,27 @@ class FogPass {
         const Buffer* shares{};
         glm::uvec3 grid{};
         uint64_t frames = 0, pendingFrames = 0;
-        unsigned write = 0;
+        unsigned write = 0, activeSlot = 0;
         bool stored = false;
     };
 
     [[nodiscard]] const Buffer& volume() const { return integrated; }
 
   private:
+    static constexpr unsigned flights = Context::maxFlights;
     struct Kernel {
         SetLayout bindings;
         Layout layout;
         Program program;
-        VkDescriptorSet set{};
+        std::array<VkDescriptorSet, flights> sets{};
     };
     unsigned tile, slices;
     VkDeviceSize limit;
     glm::vec3 distant{};
     Kernel inject, temporal, integrate;
     Program sky;
-    Buffer constants, raw, integrated;
+    std::array<Buffer, flights> constants;
+    Buffer raw, integrated;
     Pool pool;
 };
 } // namespace engine::gpu::vk

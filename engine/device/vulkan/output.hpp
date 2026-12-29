@@ -38,7 +38,7 @@ class OutputPass {
     void resolve(VkCommandBuffer, unsigned slot, unsigned write, VkDescriptorSet source);
     // Leaves the final display pass open for the caller's HUD.
     void finish(VkCommandBuffer, unsigned slot, unsigned write, const HdrOutput*);
-    void submitted(unsigned slot);
+    void submitted(unsigned slot, uint64_t serial);
 
   private:
     struct State;

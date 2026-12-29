@@ -3,8 +3,14 @@
 // pixels. Padded source rows and overlapping writes exercise Pipeline::paint.
 #include "test-scene.hpp"
 #include <array>
+#include <cstdint>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
 
 namespace {
 namespace gpu = engine::gpu;
@@ -135,12 +141,137 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples) 
     effects.shadows = false;
     draw("restored");
 }
+
+struct TempCapture {
+    fs::path path;
+    ~TempCapture() {
+        std::error_code ec;
+        fs::remove(path, ec);
+    }
+};
+
+std::vector<std::uint8_t> captureBytes(const gpu::Pipeline& pipeline, const fs::path& path) {
+    pipeline.capture(path);
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        throw std::runtime_error("Cannot open temporary material capture " + path.string());
+    std::vector<std::uint8_t> bytes(std::istreambuf_iterator<char>(in), {});
+    if (bytes.empty())
+        throw std::runtime_error("Temporary material capture is empty");
+    return bytes;
+}
+
+// Consecutive offscreen + main frames with live host picture paints between
+// frames (before each view pair begins, after the previous main draw ended
+// its batch logically, with no GPU waits on the overlap path), sampling both
+// hostPicture0 and hostPicture1 via painted.slang. Verifies per-flight
+// transfer buffers and barriers match serialized output bit-for-bit.
+void overlapPaint(const gpu::Config& config, const fs::path& output) {
+    const TempCapture temp{output / ".overlap-material-tmp.png"};
+    const auto run = [&](bool serialize) {
+        auto scene = gpu::test::receiverAndBlocker();
+        scene.materials = {{.name = "wall", .base = {.6f, .6f, .6f, 1}},
+                           {.name = "card", .cutoff = .5f, .unlit = true, .shader = 0}};
+        auto& card = scene.nodes[1].local;
+        card = glm::mat4(1);
+        card[0][0] = 1.2f;
+        card[1][1] = .9f;
+        card[3].z = .6f;
+        scene.updateWorld();
+        gpu::Pipeline pipeline(scene, config,
+                               {.shadowResolution = 128,
+                                .sceneSamples = 1,
+                                .photometric = true,
+                                .virtualGeometry = 0,
+                                .occlusionCulling = false,
+                                .shaders = {"painted"},
+                                .hostPictures = {{4, 4, gpu::Picture::rgba8}, {4, 4, gpu::Picture::r8}},
+                                .sunCache = false});
+        const gpu::RenderTarget feed{96, 64};
+        pipeline.setTargets({&feed, 1});
+        auto mainView = gpu::test::camera(config);
+        auto altView = mainView;
+        altView.width = feed.width;
+        altView.height = feed.height;
+        const gpu::Lighting light{.clear = {0, 0, 0, 1}, .ambient = glm::vec3(.08f)};
+        const gpu::Effects effects{.extent = 3, .indirect = 0, .reflections = 0, .shadows = false};
+
+        const auto paintView = [&](unsigned x, unsigned y, unsigned seed) {
+            const std::array<std::uint8_t, 16> rgba{
+                std::uint8_t((seed * 47u + 30u) & 255u),  std::uint8_t((seed * 89u + 15u) & 255u),
+                std::uint8_t((seed * 137u + 60u) & 255u), std::uint8_t((seed * 73u + 90u) & 255u),
+                std::uint8_t((seed * 61u + 10u) & 255u),  std::uint8_t((seed * 101u + 40u) & 255u),
+                std::uint8_t((seed * 31u + 110u) & 255u), 255u,
+                std::uint8_t((seed * 19u + 140u) & 255u), std::uint8_t((seed * 113u + 25u) & 255u),
+                std::uint8_t((seed * 59u + 80u) & 255u),  192u,
+                std::uint8_t((seed * 127u + 50u) & 255u), std::uint8_t((seed * 43u + 170u) & 255u),
+                std::uint8_t((seed * 83u + 20u) & 255u),  224u};
+            const std::array<std::uint8_t, 4> mask{
+                std::uint8_t((seed * 37u + 48u) & 255u), std::uint8_t((seed * 67u + 96u) & 255u),
+                std::uint8_t((seed * 97u + 144u) & 255u), std::uint8_t((seed * 131u + 192u) & 255u)};
+            if (pipeline.paint(0, {x, y, 2, 2}, rgba) != rgba.size() ||
+                pipeline.paint(1, {x, y, 2, 2}, mask) != mask.size())
+                throw std::runtime_error("Unexpected host picture paint byte count in material overlap test");
+        };
+
+        // Warmup establishes initial painted texels and valid capture state.
+        paintView(1, 1, 1);
+        gpu::FrameStats::Totals altStats{}, mainStats{};
+        pipeline.renderTo(0, altView, light, effects, engine::render::ScenePolicy{}, &altStats);
+        pipeline.draw(mainView, light, effects, engine::render::ScenePolicy{}, nullptr, &mainStats);
+        if (altStats.views != 1 || altStats.opaque.calls != 2 || mainStats.views != 1 ||
+            mainStats.opaque.calls != 2)
+            throw std::runtime_error("Unexpected warmup counts in material overlap test");
+        const auto startPng = captureBytes(pipeline, temp.path);
+
+        for (unsigned tick = 1; tick <= 4; ++tick) {
+            // Paint between frames (after the previous draw ended its batch, with no GPU wait).
+            paintView(tick % 3u, (tick / 2u) % 3u, tick * 2u);
+            altView.time = float(tick) / 60.f;
+            pipeline.renderTo(0, altView, light, effects, engine::render::ScenePolicy{}, &altStats);
+            if (altStats.views != 1 || altStats.opaque.calls != 2)
+                throw std::runtime_error("Unexpected offscreen counts in material overlap test");
+            if (serialize)
+                pipeline.capture(temp.path);
+
+            card[3].x = .04f * float(tick);
+            scene.updateWorld();
+            mainView.time = float(tick) / 60.f;
+            pipeline.draw(mainView, light, effects, engine::render::ScenePolicy{}, nullptr, &mainStats);
+            if (mainStats.views != 1 || mainStats.opaque.calls != 2)
+                throw std::runtime_error("Unexpected main counts in material overlap test");
+            if (serialize)
+                pipeline.capture(temp.path);
+        }
+
+        // Back-to-back main-only frame with a fresh paint exercises upload on the alternate flight too.
+        paintView(1, 2, 11u);
+        card[3].x = .2f;
+        scene.updateWorld();
+        mainView.time = 5.f / 60.f;
+        pipeline.draw(mainView, light, effects, engine::render::ScenePolicy{}, nullptr, &mainStats);
+        if (mainStats.views != 1 || mainStats.opaque.calls != 2)
+            throw std::runtime_error("Unexpected final main counts in material overlap test");
+        return std::pair{startPng, captureBytes(pipeline, temp.path)};
+    };
+
+    const auto [overlappedStart, overlappedFinal] = run(false);
+    const auto [serializedStart, serializedFinal] = run(true);
+    if (overlappedStart != serializedStart)
+        throw std::runtime_error("Material paint overlap warmup diverged from serialized baseline");
+    if (overlappedFinal == overlappedStart)
+        throw std::runtime_error("Material paint overlap output stayed on the initial frame");
+    if (overlappedFinal != serializedFinal)
+        throw std::runtime_error("Overlapped offscreen+main host paint output diverged from serialized path");
+    std::puts("Overlapped offscreen+main dynamic host paint matched serialized output");
+}
 } // namespace
 
 int main(int argc, char** argv) try {
     const auto config = gpu::test::captureConfig(argc, argv);
     check(config, argv[2], 1);
     check(config, argv[2], 4);
+    overlapPaint(config, argv[2]);
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Material test failed. %s\n", error.what());

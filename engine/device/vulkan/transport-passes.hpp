@@ -62,6 +62,32 @@ class TransportPasses {
     [[nodiscard]] bool contactShadows() const;
     [[nodiscard]] unsigned contactLamps() const;
     [[nodiscard]] Visibility* visibility() const;
+    struct FlightPlan {
+        unsigned flight = 0;
+        bool stagePending = false;
+        bool waitedAll = false;
+    };
+    struct FlightRequest {
+        unsigned view = 0;
+        bool directView = false;
+        bool shareDeform = false;
+        bool computeBend = false;
+        bool hasHud = false;
+        bool hasTrace = false;
+        bool hasPicks = false;
+        bool hasFeed = false;
+        bool enlarged = false;
+        bool hasDrops = false;
+        bool hasShelter = false;
+        bool hasDebug = false;
+        bool hasOutline = false;
+        bool hasExtension = false;
+        bool hasLastPass = false;
+        bool openSkyEnabled = false;
+        bool rayShadowsEnabled = false;
+    };
+    [[nodiscard]] FlightPlan beginFlight(const Geometry&, const FlightRequest&);
+    void uploadInstances(unsigned flight, const Geometry&, std::span<const render::Instance>);
     void render(const render::FramePacket<1>& packet, const detail::Constants& constants,
                 const Lighting& light, const Effects& effects, const Geometry& geometry,
                 const RayInputs& rayInputs, const Hud* hud = nullptr,
@@ -75,7 +101,8 @@ class TransportPasses {
                 const VolumeWork& volumes = {}, HostResolve* extension = nullptr,
                 const FieldFrame& field = {}, const detail::WeatherWork& weather = {},
                 ClusterPass* picks = nullptr, const UpscaleFrame* scale = nullptr,
-                const TemporalState* temporalView = nullptr);
+                const TemporalState* temporalView = nullptr,
+                FlightPlan flight = FlightPlan{0u, false, false});
     void present(const Hud&, glm::vec4 clear, const Geometry&);
     [[nodiscard]] const Image& display() const;
 

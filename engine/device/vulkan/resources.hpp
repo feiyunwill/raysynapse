@@ -3,6 +3,7 @@
 
 #include "../device.hpp"
 #include "context.hpp"
+#include <array>
 #include <cstddef>
 #include <memory>
 #include <span>
@@ -50,6 +51,7 @@ struct Buffer {
     [[nodiscard]] bool storageOn(const Context& context) const noexcept {
         return buffer && device == context.device && storage;
     }
+    [[nodiscard]] bool hostMapped() const noexcept { return mapped != nullptr; }
 
   private:
     VkDevice device{};
@@ -61,6 +63,43 @@ struct Buffer {
 
     void swap(Buffer&) noexcept;
     [[nodiscard]] VkMappedMemoryRange range(size_t offset, size_t bytes) const;
+};
+
+constexpr VkDeviceSize maxStagingBytes = 16ull << 20;
+constexpr VkDeviceSize localVertexThreshold = 64ull << 20;
+
+[[nodiscard]] bool hasPureDeviceLocal(const Context& context, VkDeviceSize minHeapBytes = 0) noexcept;
+[[nodiscard]] Buffer::Placement vertexPlacement(const Context& context, VkDeviceSize bytes) noexcept;
+
+struct WaitGuard {
+    Context& ctx;
+    bool armed = false;
+    ~WaitGuard() noexcept {
+        if (!armed)
+            return;
+        try {
+            ctx.wait();
+        } catch (...) {
+        }
+    }
+};
+
+void copyBufferRegions(Context& context, const Buffer& staging, const Buffer& target,
+                       std::span<const VkBufferCopy> regions);
+void copyBuffer(Context& context, Buffer& staging, const Buffer& target, size_t dstOffset,
+                std::span<const std::byte> bytes);
+
+struct StagedStream {
+    static constexpr size_t maxRegions = 64;
+    Context& context;
+    Buffer& staging;
+    const Buffer& target;
+    size_t used = 0;
+    size_t count = 0;
+    std::array<VkBufferCopy, maxRegions> regions{};
+
+    void flush();
+    void write(const void* src, size_t bytes, size_t dstOffset);
 };
 
 struct Image {

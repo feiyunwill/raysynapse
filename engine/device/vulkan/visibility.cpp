@@ -37,27 +37,32 @@ struct Kernel {
 } // namespace
 
 struct Visibility::State {
+    static constexpr unsigned flights = Context::maxFlights;
     Context& context;
     Kernel first, reduce, test, starts, draws;
-    Buffer extent, frame, levels, groups;
-    Buffer farthest, boxes, commands, bits, prefixes, expected, objects, args;
+    Buffer levels;
+    Buffer farthest, prefixes, objects, args;
     Pool pool;
-    std::array<VkDescriptorSet, pyramid::MIPS> mips{};
-    VkDescriptorSet testSet{}, prefixSet{}, drawSet{};
-    pyramid::Pyramid size;
+    struct Flight {
+        Buffer extent, frame, groups;
+        Buffer boxes, commands, bits, expected;
+        std::array<VkDescriptorSet, pyramid::MIPS> mips{};
+        VkDescriptorSet testSet{}, prefixSet{}, drawSet{};
+        pyramid::Pyramid size;
+        unsigned view{}, words{}, tested{};
+        uint64_t serial{};
+        bool pending = false;
+    };
+    std::array<Flight, flights> slots;
+    unsigned activeSlot = 0;
     struct Eye {
         std::vector<unsigned> seen;
         std::array<unsigned, hidden::COUNTS> counts{};
     };
     std::array<Eye, maxTargets + 1> eyes{};
-    unsigned view{}, words{}, tested{};
-    bool pending = false;
     std::vector<unsigned> guess;
 
-    State(Context& ctx, const Config& cfg, VkSampleCountFlagBits samples)
-        : context(ctx), extent(ctx, sizeof(pyramid::Constants), constants),
-          frame(ctx, sizeof(hidden::Constants), constants),
-          groups(ctx, sizeof(VkDispatchIndirectCommand), indirect) {
+    State(Context& ctx, const Config& cfg, VkSampleCountFlagBits samples) : context(ctx) {
         const auto device = ctx.device;
         first.create(ctx, cfg, samples == VK_SAMPLE_COUNT_4_BIT ? "depth-pyramid4" : "depth-pyramid",
                      {{0, uniform, compute}, {1, storage, compute}, {2, texture, compute}});
@@ -75,27 +80,38 @@ struct Visibility::State {
                       {6, storage, compute},
                       {7, storage, compute}});
         constexpr unsigned n = pyramid::MIPS;
-        pool = descriptorPool(device, n + 3, {{uniform, 2 * n + 3}, {storage, n + 9}, {texture, 1}});
-        testSet = allocate(device, pool, test.bindings);
-        prefixSet = allocate(device, pool, starts.bindings);
-        drawSet = allocate(device, pool, draws.bindings);
+        pool = descriptorPool(device, flights * (n + 3),
+                              {{uniform, flights * (2 * n + 3)},
+                               {storage, flights * (n + 9)},
+                               {texture, flights}});
         const auto stride = std::max(VkDeviceSize(16), ctx.properties.limits.minUniformBufferOffsetAlignment);
         levels = Buffer(ctx, stride * (n - 1), constants);
-        for (unsigned i = 0; i < n; ++i) {
-            mips[i] = allocate(device, pool, i ? reduce.bindings : first.bindings);
-            bindBuffer(device, mips[i], 0, uniform, extent);
-            if (i) {
-                const glm::uvec4 from(i - 1, 0, 0, 0);
-                levels.write(&from, sizeof(from), (i - 1) * stride);
-                bindBuffer(device, mips[i], 3, uniform, levels, (i - 1) * stride, sizeof(from));
-            }
+        for (unsigned i = 1; i < n; ++i) {
+            const glm::uvec4 from(i - 1, 0, 0, 0);
+            levels.write(&from, sizeof(from), (i - 1) * stride);
         }
-        for (const auto set : {testSet, prefixSet, drawSet})
-            bindBuffer(device, set, 0, uniform, frame);
+        for (auto& s : slots) {
+            s.extent = Buffer(ctx, sizeof(pyramid::Constants), constants);
+            s.frame = Buffer(ctx, sizeof(hidden::Constants), constants);
+            s.groups = Buffer(ctx, sizeof(VkDispatchIndirectCommand), indirect);
+            s.testSet = allocate(device, pool, test.bindings);
+            s.prefixSet = allocate(device, pool, starts.bindings);
+            s.drawSet = allocate(device, pool, draws.bindings);
+            for (unsigned i = 0; i < n; ++i) {
+                s.mips[i] = allocate(device, pool, i ? reduce.bindings : first.bindings);
+                bindBuffer(device, s.mips[i], 0, uniform, s.extent);
+                if (i)
+                    bindBuffer(device, s.mips[i], 3, uniform, levels, (i - 1) * stride, sizeof(glm::uvec4));
+            }
+            for (const auto set : {s.testSet, s.prefixSet, s.drawSet})
+                bindBuffer(device, set, 0, uniform, s.frame);
+        }
     }
     void grow(Buffer& b, VkDeviceSize bytes, VkBufferUsageFlags usage, bool local = false) {
         if (b.size >= bytes)
             return;
+        if (local)
+            context.wait();
         const auto limit = context.properties.limits.maxStorageBufferRange;
         detail::requireBuffer(bytes, limit, "Vulkan occlusion culling");
         const auto wanted = std::bit_ceil(bytes);
@@ -103,15 +119,22 @@ struct Visibility::State {
                    local ? Buffer::Placement::local : Buffer::Placement::mapped);
     }
     void collect() {
-        // Never wait on a visibility statistic. The device's normal frame
-        // fence protects the same allocation on the next prepare().
-        if (!pending || !context.finished())
-            return;
-        auto& eye = eyes.at(view);
-        eye.seen.resize(words);
-        bits.read(eye.seen.data(), 4 * words, 4 * hidden::SHOWS * words);
-        bits.read(eye.counts.data(), sizeof(eye.counts), 4 * hidden::PARTS * words);
-        pending = false;
+        // Never wait on a visibility statistic. Collect retired flights in
+        // submission order so a newer result for the same view wins.
+        std::array<unsigned, flights> order{};
+        for (unsigned i = 0; i < flights; ++i)
+            order[i] = i;
+        std::ranges::sort(order, {}, [&](unsigned i) { return slots[i].serial; });
+        for (unsigned i : order) {
+            auto& s = slots[i];
+            if (!s.pending || !context.finished(s.serial))
+                continue;
+            auto& eye = eyes.at(s.view);
+            eye.seen.resize(s.words);
+            s.bits.read(eye.seen.data(), 4 * s.words, 4 * hidden::SHOWS * s.words);
+            s.bits.read(eye.counts.data(), sizeof(eye.counts), 4 * hidden::PARTS * s.words);
+            s.pending = false;
+        }
     }
 };
 
@@ -120,55 +143,58 @@ Visibility::Visibility(Context& ctx, const Config& cfg, VkSampleCountFlagBits sa
 Visibility::~Visibility() = default;
 
 void Visibility::prepare(hidden::Plan& plan, unsigned view, const glm::mat4& vp, VkExtent2D viewport,
-                         bool reverse, const Image& depth) {
+                         bool reverse, const Image& depth, unsigned flight) {
     auto& p = *state;
     p.collect();
-    if (p.pending)
+    auto& s = p.slots[flight];
+    if (s.pending)
         throw std::logic_error("Visibility lists are still in flight");
-    p.view = view;
-    p.tested = unsigned(plan.boxes.size());
-    p.words = plan.words();
+    p.activeSlot = flight;
+    s.view = view;
+    s.tested = unsigned(plan.boxes.size());
+    s.words = plan.words();
     plan.expect(p.eyes.at(view).seen, p.guess);
-    p.size = pyramid::Pyramid({viewport.width, viewport.height});
+    s.size = pyramid::Pyramid({viewport.width, viewport.height});
     const glm::vec4 screen{float(viewport.width), float(viewport.height), reverse ? 1.f : 0.f, 0};
-    const pyramid::Constants extent{screen, p.size.mips};
-    const hidden::Constants data{vp, screen, {p.tested, p.words, 0, 0}, p.size.mips};
-    p.frame.write(&data, sizeof(data));
-    p.extent.write(&extent, sizeof(extent));
-    p.grow(p.farthest, 4ull * p.size.texels, input, true);
-    p.grow(p.boxes, p.tested * sizeof(hidden::Box), input);
-    p.grow(p.bits, 4 * p.guess.size(), input);
-    p.grow(p.prefixes, 16ull * p.words, input, true);
-    p.grow(p.expected, 4ull * plan.places(), vertex);
-    p.grow(p.commands, sizeof(hidden::Command) * plan.calls(), input);
+    const pyramid::Constants extent{screen, s.size.mips};
+    const hidden::Constants data{vp, screen, {s.tested, s.words, 0, 0}, s.size.mips};
+    s.frame.write(&data, sizeof(data));
+    s.extent.write(&extent, sizeof(extent));
+    p.grow(p.farthest, 4ull * s.size.texels, input, true);
+    p.grow(s.boxes, s.tested * sizeof(hidden::Box), input);
+    p.grow(s.bits, 4 * p.guess.size(), input);
+    p.grow(p.prefixes, 16ull * s.words, input, true);
+    p.grow(s.expected, 4ull * plan.places(), vertex);
+    p.grow(s.commands, sizeof(hidden::Command) * plan.calls(), input);
     p.grow(p.objects, 4ull * plan.places(), input | vertex, true);
     p.grow(p.args, sizeof(VkDrawIndexedIndirectCommand) * plan.calls(), input | indirect, true);
-    p.boxes.write(plan.boxes.data(), p.tested * sizeof(hidden::Box));
-    p.bits.write(p.guess.data(), 4 * p.guess.size());
+    s.boxes.write(plan.boxes.data(), s.tested * sizeof(hidden::Box));
+    s.bits.write(p.guess.data(), 4 * p.guess.size());
     const auto d = p.context.device;
-    bindTexture(d, p.mips[0], 2, depth.view);
-    for (unsigned i = 0; i < p.size.levels; ++i)
-        bindBuffer(d, p.mips[i], 1, storage, p.farthest);
-    bindBuffer(d, p.testSet, 1, storage, p.boxes);
-    bindBuffer(d, p.testSet, 2, storage, p.farthest);
-    bindBuffer(d, p.testSet, 4, storage, p.bits);
-    bindBuffer(d, p.prefixSet, 3, storage, p.prefixes);
-    bindBuffer(d, p.prefixSet, 4, storage, p.bits);
-    bindBuffer(d, p.drawSet, 3, storage, p.prefixes);
-    bindBuffer(d, p.drawSet, 5, storage, p.commands);
-    bindBuffer(d, p.drawSet, 6, storage, p.objects);
-    bindBuffer(d, p.drawSet, 7, storage, p.args);
+    bindTexture(d, s.mips[0], 2, depth.view);
+    for (unsigned i = 0; i < s.size.levels; ++i)
+        bindBuffer(d, s.mips[i], 1, storage, p.farthest);
+    bindBuffer(d, s.testSet, 1, storage, s.boxes);
+    bindBuffer(d, s.testSet, 2, storage, p.farthest);
+    bindBuffer(d, s.testSet, 4, storage, s.bits);
+    bindBuffer(d, s.prefixSet, 3, storage, p.prefixes);
+    bindBuffer(d, s.prefixSet, 4, storage, s.bits);
+    bindBuffer(d, s.drawSet, 3, storage, p.prefixes);
+    bindBuffer(d, s.drawSet, 5, storage, s.commands);
+    bindBuffer(d, s.drawSet, 6, storage, p.objects);
+    bindBuffer(d, s.drawSet, 7, storage, p.args);
 }
 
 void Visibility::draw(VkCommandBuffer cmd, hidden::Plan& plan, VkBuffer numbers, unsigned id, unsigned first,
                       unsigned count, unsigned copies) {
     auto& p = *state;
+    const auto& s = p.slots[p.activeSlot];
     const auto call = plan.ask(id, copies, first, count);
     using Way = hidden::Plan::Way;
     if (call.way == Way::nothing)
         return;
     const auto buffer = call.way == Way::direct   ? numbers
-                        : call.way == Way::listed ? p.expected.buffer
+                        : call.way == Way::listed ? s.expected.buffer
                                                   : p.objects.buffer;
     const VkDeviceSize offset = call.region * sizeof(unsigned);
     p.context.bindVertex(cmd, 1, buffer, offset, sizeof(uint32_t));
@@ -185,20 +211,30 @@ void Visibility::draw(VkCommandBuffer cmd, hidden::Plan& plan, VkBuffer numbers,
 
 void Visibility::encode(VkCommandBuffer cmd) {
     auto& p = *state;
-    for (unsigned i = 0; i < p.size.levels; ++i) {
-        const auto mip = p.size.mips[i];
+    const auto& s = p.slots[p.activeSlot];
+    if (p.context.inFlight()) {
+        VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        ready.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        ready.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd,
+                             stage | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
+                                 VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                             stage, 0, 1, &ready, 0, nullptr, 0, nullptr);
+    }
+    for (unsigned i = 0; i < s.size.levels; ++i) {
+        const auto mip = s.size.mips[i];
         const auto& kernel = i ? p.reduce : p.first;
-        dispatch(cmd, kernel.layout, kernel.program, p.mips[i], (mip.y + 7) / 8, (mip.z + 7) / 8);
+        dispatch(cmd, kernel.layout, kernel.program, s.mips[i], (mip.y + 7) / 8, (mip.z + 7) / 8);
         barrier(cmd);
     }
-    dispatch(cmd, p.test.layout, p.test.program, p.testSet, (p.tested + 63) / 64, 1);
+    dispatch(cmd, p.test.layout, p.test.program, s.testSet, (s.tested + 63) / 64, 1);
     barrier(cmd);
-    dispatch(cmd, p.starts.layout, p.starts.program, p.prefixSet, (p.words + 63) / 64, 1);
+    dispatch(cmd, p.starts.layout, p.starts.program, s.prefixSet, (s.words + 63) / 64, 1);
     barrier(cmd);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.draws.program);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.draws.layout, 0, 1, &p.drawSet, 0,
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.draws.layout, 0, 1, &s.drawSet, 0,
                             nullptr);
-    vkCmdDispatchIndirect(cmd, p.groups.buffer, 0);
+    vkCmdDispatchIndirect(cmd, s.groups.buffer, 0);
     barrier(cmd,
             VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT |
                 VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
@@ -210,16 +246,18 @@ void Visibility::encode(VkCommandBuffer cmd) {
 void Visibility::close(const hidden::Plan& plan) {
     // All mapped writes finish before vkQueueSubmit. The draw list is known
     // only after material runs have been recorded, so dispatch it indirectly.
-    auto& p = *state;
+    auto& s = state->slots[state->activeSlot];
     const VkDispatchIndirectCommand groups{unsigned(plan.commands.size()), 1, 1};
-    p.groups.write(&groups, sizeof(groups));
+    s.groups.write(&groups, sizeof(groups));
     if (!plan.commands.empty())
-        p.commands.write(plan.commands.data(), plan.commands.size() * sizeof(hidden::Command));
+        s.commands.write(plan.commands.data(), plan.commands.size() * sizeof(hidden::Command));
     if (!plan.list.empty())
-        p.expected.write(plan.list.data(), plan.list.size() * sizeof(unsigned));
+        s.expected.write(plan.list.data(), plan.list.size() * sizeof(unsigned));
 }
-void Visibility::submitted() {
-    state->pending = true;
+void Visibility::submitted(uint64_t serial) {
+    auto& s = state->slots[state->activeSlot];
+    s.serial = serial;
+    s.pending = true;
 }
 std::span<const unsigned> Visibility::counts(unsigned view) {
     state->collect();
@@ -227,10 +265,20 @@ std::span<const unsigned> Visibility::counts(unsigned view) {
 }
 uint64_t Visibility::bytes() const noexcept {
     const auto& p = *state;
+    uint64_t sum = p.levels.size + p.farthest.size + p.prefixes.size + p.objects.size + p.args.size;
+    for (const auto& s : p.slots)
+        for (const auto* b : {&s.extent, &s.frame, &s.groups, &s.boxes, &s.commands, &s.bits, &s.expected})
+            sum += b->size;
+    return sum;
+}
+uint64_t Visibility::extraBytes() const noexcept {
+    const auto& p = *state;
     uint64_t sum = 0;
-    for (const auto* b : {&p.extent, &p.frame, &p.levels, &p.groups, &p.farthest, &p.boxes, &p.commands,
-                          &p.bits, &p.prefixes, &p.expected, &p.objects, &p.args})
-        sum += b->size;
+    for (unsigned k = 1; k < State::flights; ++k) {
+        const auto& s = p.slots[k];
+        for (const auto* b : {&s.extent, &s.frame, &s.groups, &s.boxes, &s.commands, &s.bits, &s.expected})
+            sum += b->size;
+    }
     return sum;
 }
 } // namespace engine::gpu::vk

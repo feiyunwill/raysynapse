@@ -11,7 +11,7 @@ class OutlinePass {
     OutlinePass(Context&, const Config&, unsigned samples, const Geometry&, VkSampler, VkRenderPass overlay);
     [[nodiscard]] std::uint64_t bytes() const noexcept;
     void enableHdr(const Context&, const std::filesystem::path&, VkRenderPass);
-    void prepare(Context&, const detail::OutlineWork&, const detail::Constants&, const Geometry&,
+    void prepare(Context&, const detail::OutlineWork&, const detail::Constants&, const Buffer& instances,
                  const Image& history, glm::uvec2 largest, float white);
     template <class Draw>
     void encode(VkCommandBuffer cmd, const detail::OutlineWork& work, const Draw& emit) const {

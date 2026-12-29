@@ -19,8 +19,8 @@ void barrier(VkCommandBuffer cmd, VkPipelineStageFlags src, VkAccessFlags writes
 }
 } // namespace
 
-DiffusePass::DiffusePass(Context& ctx, const Config& config, const Buffer& constants,
-                         std::string_view airPrefix) {
+DiffusePass::DiffusePass(Context& ctx, const Config& config,
+                         std::span<const Buffer, Context::maxFlights> constants, std::string_view airPrefix) {
     const auto d = ctx.device;
     const Slot slots[]{{0, uniform, compute}, {1, storage, compute}, {2, storage, compute}};
     bindings = descriptorLayout(d, std::span(slots).first(airPrefix.empty() ? 2 : 3));
@@ -38,14 +38,17 @@ DiffusePass::DiffusePass(Context& ctx, const Config& config, const Buffer& const
         const auto path = config.shaderDirectory / (std::string(prefix) + names[i] + ".spv");
         kernels[i] = computePipeline(ctx, layout, shader(d, path));
     }
-    pool = descriptorPool(d, 1, {{uniform, 1}, {storage, 2}});
-    set = allocate(d, pool, bindings);
-    bindBuffer(d, set, 0, uniform, constants);
+    constexpr unsigned flights = Context::maxFlights;
+    pool = descriptorPool(d, flights, {{uniform, flights}, {storage, 2 * flights}});
+    for (unsigned k = 0; k < flights; ++k) {
+        sets[k] = allocate(d, pool, bindings);
+        bindBuffer(d, sets[k], 0, uniform, constants[k]);
+    }
 }
 
 const Buffer& DiffusePass::prepare(Context& ctx, const DiffuseWork& work, std::span<const uint32_t> words,
                                    VkDeviceSize required, VkDescriptorSet scene, const Buffer* cloudShadow,
-                                   const Buffer* skyShares, float skyScale) {
+                                   const Buffer* skyShares, float skyScale, unsigned flight) {
     constexpr std::array<uint32_t, 4> none{};
     if (words.empty())
         words = none;
@@ -64,14 +67,19 @@ const Buffer& DiffusePass::prepare(Context& ctx, const DiffuseWork& work, std::s
         required = (std::max)(required, VkDeviceSize(work.scratch + scratch));
     }
     detail::requireBuffer(required, limits.maxStorageBufferRange, "Vulkan lights and diffuse grid");
+    activeSlot = flight;
+    retained[flight].reset();
     // Keep the previous allocation alive until a successful submission and
-    // its fence. This includes the case where presentation aborts recording.
+    // its fence. Drain any in-flight readers before growing the shared buffer.
     next = live;
     if (!live || live->size < required) {
+        ctx.wait();
+        retained = {};
         constexpr auto usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         next = std::make_shared<Buffer>(ctx, required, usage, Buffer::Placement::local);
     }
+    auto& upload = uploads[flight];
     const auto bytes = words.size_bytes() + work.triangles.size_bytes();
     if (bytes > upload.size)
         upload = Buffer(ctx, std::bit_ceil(bytes), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
@@ -109,6 +117,7 @@ const Buffer& DiffusePass::prepare(Context& ctx, const DiffuseWork& work, std::s
             distant = work.grid + 4ull * (work.distantWord - work.offset);
         }
     }
+    const auto set = sets[flight];
     if (clearSky.buffer)
         bindBuffer(ctx.device, set, 2, storage, cloudShadow ? *cloudShadow : clearSky);
     bindBuffer(ctx.device, set, 1, storage, *next);
@@ -131,7 +140,7 @@ void DiffusePass::uploadLights(VkCommandBuffer cmd) const {
         vkCmdFillBuffer(cmd, next->buffer, kept, next->size - kept, 0);
         barrier(cmd, transfer, VK_ACCESS_TRANSFER_WRITE_BIT, transfer, VK_ACCESS_TRANSFER_WRITE_BIT);
     }
-    vkCmdCopyBuffer(cmd, upload.buffer, next->buffer, regions, copies.data());
+    vkCmdCopyBuffer(cmd, uploads[activeSlot].buffer, next->buffer, regions, copies.data());
     if (shares) {
         barrier(cmd, transfer, VK_ACCESS_TRANSFER_WRITE_BIT, transfer, VK_ACCESS_TRANSFER_WRITE_BIT);
         const VkBufferCopy ambient{0, distant, 64};
@@ -143,6 +152,7 @@ void DiffusePass::uploadLights(VkCommandBuffer cmd) const {
 void DiffusePass::encode(VkCommandBuffer cmd, const DiffuseWork& work) const {
     if (!work.offset || work.reuse || !work.cells)
         return;
+    const auto set = sets[activeSlot];
     const auto run = [&](Kernel kernel) {
         const auto groups = kernel >= wide ? work.cells : (work.cells + 63) / 64;
         dispatch(cmd, layout, kernels[kernel], set, groups, 1);

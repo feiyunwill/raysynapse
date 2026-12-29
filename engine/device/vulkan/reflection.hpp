@@ -9,10 +9,12 @@ namespace engine::gpu::vk {
 // the previous resolved colour and distance before lighting the current view.
 class ReflectionPass {
   public:
+    static constexpr unsigned flights = Context::maxFlights;
     ReflectionPass(Context&, const Config&, const Quality&, VkSampler clamp, VkImageView empty,
-                   VkDescriptorSetLayout sceneBindings, VkDescriptorSet scene, std::span<const Slot> slots,
-                   VkRenderPass, VkFormat depthType, VkImageUsageFlags depthUsage);
-    VkDescriptorSet surfaceSet{}, mirrorSet{};
+                   VkDescriptorSetLayout sceneBindings, std::span<const VkDescriptorSet, flights> scenes,
+                   std::span<const Slot> slots, VkRenderPass, VkFormat depthType,
+                   VkImageUsageFlags depthUsage);
+    std::array<VkDescriptorSet, flights> surfaceSets{}, mirrorSets{};
     [[nodiscard]] VkDeviceSize mirrorBytes(unsigned width, unsigned height) const noexcept;
 
     class Camera {
@@ -23,7 +25,7 @@ class ReflectionPass {
         [[nodiscard]] bool hasMirror() const noexcept { return bool(mirror); }
         bool prepare(ReflectionPass&, const render::Perspective&, const Effects&, detail::Constants&,
                      bool cut, bool accumulating, VkExtent2D viewport, unsigned write, const detail::Mirror&,
-                     VkImageView history);
+                     VkImageView history, VkDescriptorSet sceneSet, unsigned flight = 0);
         [[nodiscard]] VkImageView reflected() const noexcept { return result.view; }
         [[nodiscard]] bool reusesHistory() const noexcept { return usable; }
         void beginMirror(const ReflectionPass&, VkCommandBuffer, const detail::Mirror&) const;
@@ -48,7 +50,6 @@ class ReflectionPass {
 
   private:
     VkDevice device;
-    VkDescriptorSet sceneSet;
     VkSampler linear;
     VkImageView blank;
     VkRenderPass scenePass;
@@ -56,9 +57,9 @@ class ReflectionPass {
     VkSampleCountFlagBits samples;
     VkImageUsageFlags depthUsage;
     bool reversed, mirrored;
-    Buffer surfaceFrame, constants, mirrorFrame;
+    std::array<Buffer, flights> surfaceFrame, constants, mirrorFrame;
     Pool pool;
-    std::vector<VkCopyDescriptorSet> copies;
+    std::array<std::vector<VkCopyDescriptorSet>, flights> copies;
     SetLayout pyramidBindings, traceBindings, arguments, historyBindings;
     Layout pyramidLayout, traceLayout, tileLayout, historyLayout;
     Program first, reduce, reset, classify, trace, resolve;

@@ -4,6 +4,7 @@
 #include "ray-device.hpp"
 #include "diagnostics.hpp"
 #include "../../render/memory.hpp"
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
@@ -46,10 +47,12 @@ class OutputCheck {
     unsigned checks = 0;
 };
 
-// One recording and one submission at a time. A new recording waits for the
-// preceding submission. Wait explicitly before reusing its resources on the CPU.
+// Bounded in-flight submissions. Legacy begin() drains all flights before
+// slot 0; beginSlot() waits only for the target slot's previous fence.
 class Context final {
   public:
+    static constexpr unsigned maxFlights = 2;
+
     explicit Context(const Config& config, bool requestRays = false);
     ~Context();
     Context(const Context&) = delete;
@@ -78,9 +81,10 @@ class Context final {
     void bindVertex(VkCommandBuffer cmd, uint32_t slot, VkBuffer buffer, VkDeviceSize offset,
                     VkDeviceSize stride) const;
     [[nodiscard]] VkCommandBuffer begin();
+    [[nodiscard]] VkCommandBuffer beginSlot(unsigned slot);
     void markPass(const char* name) {
         if (diagnostics && recording)
-            diagnostics->pass(commands, name);
+            diagnostics->pass(flights[active].commands, name);
     }
     void describe(LostDevice& loss) const {
         if (diagnostics)
@@ -92,7 +96,12 @@ class Context final {
     void present(VkImage src, VkExtent2D extent);
     void submit();
     [[nodiscard]] bool finished() const;
+    [[nodiscard]] bool finished(std::uint64_t serial) const;
+    [[nodiscard]] bool inFlight() const noexcept;
+    [[nodiscard]] std::uint64_t submittedSerial() const noexcept { return lastSerial; }
     void wait();
+    void wait(std::uint64_t serial);
+    void waitSlot(unsigned slot);
     void resize(std::uint32_t width, std::uint32_t height);
     [[nodiscard]] OutputState evaluate(const Output& request);
 
@@ -115,10 +124,19 @@ class Context final {
     VkInstance instance = VK_NULL_HANDLE;
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     void (*destroySurface)(VkInstance, VkSurfaceKHR) noexcept = nullptr;
-    VkCommandPool pool = VK_NULL_HANDLE;
-    VkCommandBuffer commands = VK_NULL_HANDLE;
-    VkFence completed = VK_NULL_HANDLE;
-    bool pending = false;
+    struct Flight {
+        VkCommandPool pool = VK_NULL_HANDLE;
+        VkCommandBuffer commands = VK_NULL_HANDLE;
+        VkFence completed = VK_NULL_HANDLE;
+        VkSemaphore available = VK_NULL_HANDLE;
+        std::uint64_t serial = 0;
+        bool pending = false;
+        bool semaphoreDirty = false;
+    };
+    std::array<Flight, maxFlights> flights{};
+    unsigned active = 0;
+    std::uint64_t nextSerial = 1;
+    std::uint64_t lastSerial = 0;
     bool recording = false;
 
     struct Monitor;
@@ -128,7 +146,6 @@ class Context final {
     bool vsync = true, dirty = false;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     std::vector<VkImage> images;
-    VkSemaphore available = VK_NULL_HANDLE;
     // A submission fence does not cover the presentation engine. Only when
     // acquired again is an image's presentation semaphore safe to signal again.
     std::vector<VkSemaphore> ready;

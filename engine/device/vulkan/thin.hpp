@@ -43,8 +43,8 @@ class ThinForeground {
     ThinForeground(Context&, VkDescriptorSetLayout sceneLayout, VkDescriptorSet sceneSet,
                    std::span<const Slot> sceneSlots, VkDescriptorSetLayout resolveLayout,
                    std::span<const Slot> resolveSlots);
-    void prepare(VkDevice, const detail::Constants&, VkExtent2D display, bool split, VkDescriptorSet source,
-                 VkImageView result);
+    void prepare(VkDevice, const detail::Constants&, VkExtent2D display, bool split, VkDescriptorSet sceneSet,
+                 VkDescriptorSet source, VkImageView result);
 };
 
 struct ThinPass {

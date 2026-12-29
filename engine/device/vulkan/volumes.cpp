@@ -67,14 +67,28 @@ void cell(VkDevice device, VkDescriptorSet set, uint32_t slot, const Image& imag
     vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
 }
 
+bool hasValidFollow(const detail::VolumeJob& job, size_t lampCount) noexcept {
+    const unsigned count = unsigned(job.view.follow.x);
+    if (!count)
+        return false;
+    for (unsigned i = 0; i < count; ++i)
+        if (job.view.own[int(i)] >= lampCount)
+            return false;
+    return true;
+}
+
 struct Region {
+    struct FlightSets {
+        std::array<VkDescriptorSet, 2> advect{}, diverge{}, press{}, fly{}, measure{};
+        VkDescriptorSet voxels{}, project{}, settle{}, follow{}, illuminate{}, layer{}, march{}, join{},
+            streak{};
+    };
     glm::uvec3 cells{};
     std::array<Image, 2> velocity, gas, pressure, light;
     Image solids, pattern;
     Buffer sums, flames, sparks, upload;
     Pool pool;
-    std::array<VkDescriptorSet, 2> advect{}, diverge{}, press{}, fly{}, measure{};
-    VkDescriptorSet voxels{}, project{}, settle{}, follow{}, illuminate{}, layer{}, march{}, join{}, streak{};
+    std::array<FlightSets, Context::maxFlights> sets{};
     unsigned now = 0, pending = 0;
     uint64_t painted = UINT64_MAX, painting = UINT64_MAX;
     bool fresh = true, copy = false;
@@ -83,38 +97,47 @@ struct Region {
 struct Layers {
     VkExtent2D layer{}, view{};
     Image depth, radiance, bend, behind;
-    Framebuffer first, haze, smoke, over;
+    Framebuffer first, haze, smoke;
+    std::array<Framebuffer, Context::maxFlights> over;
     bool layered = false;
 };
 } // namespace
 
 struct VolumePass::State {
+    static constexpr unsigned flights = Context::maxFlights;
     Context& context;
     const Pages* pages;
-    const Buffer& frameBuffer;
+    std::array<const Buffer*, flights> frameBuffers{};
     const Image& normals;
     VkSampleCountFlagBits samples;
     glm::vec3 distant{};
     uint32_t stride, stepStride, viewStride;
-    Buffer constants, clearSky;
+    std::array<Buffer, flights> constants;
+    Buffer clearSky;
     const Buffer* shares{};
     Sampler clamp, repeat;
     Pass layerPass, scenePass, marchPass, joinPass;
     Kernel voxels, advect, diverge, pressure, project, fly, measure, settle, follow, illuminate;
     Kernel layer, copy, march, join, streak;
     Pool pool;
-    VkDescriptorSet picture{};
+    std::array<VkDescriptorSet, flights> picture{};
     std::vector<Region> regions;
     Layers layers;
     detail::VolumeFrame gas;
     VkExtent2D size{}, scaled{};
+    unsigned activeFlight = 0;
+    size_t lampCount = 0;
+    uint64_t serial = 0;
     bool advancing = false;
+    bool followLamps = false;
 
     State(Context& ctx, const Config& config, const Quality& quality, const Pages* shadow,
-          const Buffer& frame, const Image& sun)
-        : context(ctx), pages(shadow), frameBuffer(frame), normals(sun),
+          std::span<const Buffer, flights> frames, const Image& sun)
+        : context(ctx), pages(shadow), normals(sun),
           samples(quality.sceneSamples == 4 ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT),
           regions(quality.volumes) {
+        for (unsigned k = 0; k < flights; ++k)
+            frameBuffers[k] = &frames[k];
         if (!ctx.features.shaderStorageImageExtendedFormats || !ctx.features.independentBlend ||
             (quality.sceneSamples == 4 && !ctx.features.sampleRateShading))
             throw std::invalid_argument("Vulkan volumes require shaderStorageImageExtendedFormats, "
@@ -131,8 +154,9 @@ struct VolumePass::State {
         stepStride = align(sizeof(detail::VolumeStep));
         viewStride = align(sizeof(detail::VolumeView));
         stride = viewStride + turns * stepStride;
-        constants = Buffer(ctx, VkDeviceSize(stride) * quality.volumes,
-                           VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        for (unsigned k = 0; k < flights; ++k)
+            constants[k] = Buffer(ctx, VkDeviceSize(stride) * quality.volumes,
+                                  VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
         clamp = sampler(d, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
         repeat = sampler(d, VK_SAMPLER_ADDRESS_MODE_REPEAT);
         const std::string airPrefix = quality.weather ? "weather-" : quality.openSky ? "sky-" : "";
@@ -245,14 +269,15 @@ struct VolumePass::State {
                 {14, texture, fs},
                 {17, texture, fs},
                 {20, storage, vs}});
-        pool = descriptorPool(d, 1, {{texture, 1}});
-        picture = allocate(d, pool, copy.bindings);
+        pool = descriptorPool(d, flights, {{texture, flights}});
+        for (unsigned k = 0; k < flights; ++k)
+            picture[k] = allocate(d, pool, copy.bindings);
     }
 
     Region create(unsigned index, glm::uvec3 cells) const;
     void paint(Region&, const detail::VolumeJob&, const detail::VolumePlan&) const;
-    void resize(VkExtent2D extent, const Image& color);
-    void bind(Region&, const detail::VolumeJob&, const Image& depth, const Buffer& air) const;
+    void resize(VkExtent2D extent, const Image& color, unsigned flight);
+    void bind(Region&, const detail::VolumeJob&, const Image& depth, const Buffer& air, unsigned flight) const;
 };
 
 Region VolumePass::State::create(unsigned index, glm::uvec3 cells) const {
@@ -279,76 +304,84 @@ Region VolumePass::State::create(unsigned index, glm::uvec3 cells) const {
     s.sums = data(5 * 8 * 4);
     s.flames = data(10 * 16);
     s.sparks = data(detail::volumeSparkBytes);
-    s.pool = descriptorPool(
-        d, 19, {{dynamic, 10}, {uniform, 12}, {texture, 41}, {filter, 12}, {storage, 15}, {target, 12}});
-    const auto make = [&](const Kernel& kernel, bool stepping = false) {
-        const auto set = allocate(d, s.pool, kernel.bindings);
-        if (stepping)
-            bindBuffer(d, set, 0, dynamic, constants, index * stride + viewStride,
-                       sizeof(detail::VolumeStep));
-        else
-            bindBuffer(d, set, 13, uniform, constants, index * stride, sizeof(detail::VolumeView));
-        return set;
-    };
-    s.voxels = make(voxels, true);
-    bindSampler(d, s.voxels, 2, repeat);
-    bindStorageImage(d, s.voxels, 3, s.solids.view);
-    for (unsigned i = 0; i < 2; ++i) {
-        const auto move = s.advect[i] = make(advect, true);
-        const auto spark = s.fly[i] = make(fly, true);
-        for (const auto set : {move, spark}) {
-            cell(d, set, 1, s.velocity[0]);
-            cell(d, set, 2, s.gas[i]);
-            cell(d, set, 3, s.solids);
-            bindSampler(d, set, 4, clamp);
-        }
-        bindStorageImage(d, move, 5, s.velocity[1].view);
-        bindStorageImage(d, move, 6, s.gas[1 - i].view);
-        bindBuffer(d, spark, 5, storage, s.sparks);
+    s.pool = descriptorPool(d, 19 * flights,
+                            {{dynamic, 10 * flights},
+                             {uniform, 12 * flights},
+                             {texture, 41 * flights},
+                             {filter, 12 * flights},
+                             {storage, 15 * flights},
+                             {target, 12 * flights}});
+    for (unsigned k = 0; k < flights; ++k) {
+        auto& f = s.sets[k];
+        const auto make = [&](const Kernel& kernel, bool stepping = false) {
+            const auto set = allocate(d, s.pool, kernel.bindings);
+            if (stepping)
+                bindBuffer(d, set, 0, dynamic, constants[k], index * stride + viewStride,
+                           sizeof(detail::VolumeStep));
+            else
+                bindBuffer(d, set, 13, uniform, constants[k], index * stride, sizeof(detail::VolumeView));
+            return set;
+        };
+        f.voxels = make(voxels, true);
+        bindSampler(d, f.voxels, 2, repeat);
+        bindStorageImage(d, f.voxels, 3, s.solids.view);
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto move = f.advect[i] = make(advect, true);
+            const auto spark = f.fly[i] = make(fly, true);
+            for (const auto set : {move, spark}) {
+                cell(d, set, 1, s.velocity[0]);
+                cell(d, set, 2, s.gas[i]);
+                cell(d, set, 3, s.solids);
+                bindSampler(d, set, 4, clamp);
+            }
+            bindStorageImage(d, move, 5, s.velocity[1].view);
+            bindStorageImage(d, move, 6, s.gas[1 - i].view);
+            bindBuffer(d, spark, 5, storage, s.sparks);
 
-        const auto field = s.diverge[i] = make(diverge, true);
-        cell(d, field, 1, s.velocity[1]);
-        cell(d, field, 2, s.gas[1 - i]);
-        cell(d, field, 3, s.pressure[0]);
-        bindStorageImage(d, field, 4, s.pressure[1].view);
-        const auto sweep = s.press[i] = make(pressure, true);
-        cell(d, sweep, 1, s.pressure[1 - i]);
-        bindStorageImage(d, sweep, 2, s.pressure[i].view);
-        const auto total = s.measure[i] = make(measure);
-        cell(d, total, 14, s.gas[i]);
-        bindSampler(d, total, 15, clamp);
-        bindBuffer(d, total, 16, storage, s.sums);
+            const auto field = f.diverge[i] = make(diverge, true);
+            cell(d, field, 1, s.velocity[1]);
+            cell(d, field, 2, s.gas[1 - i]);
+            cell(d, field, 3, s.pressure[0]);
+            bindStorageImage(d, field, 4, s.pressure[1].view);
+            const auto sweep = f.press[i] = make(pressure, true);
+            cell(d, sweep, 1, s.pressure[1 - i]);
+            bindStorageImage(d, sweep, 2, s.pressure[i].view);
+            const auto total = f.measure[i] = make(measure);
+            cell(d, total, 14, s.gas[i]);
+            bindSampler(d, total, 15, clamp);
+            bindBuffer(d, total, 16, storage, s.sums);
+        }
+        f.project = make(project, true);
+        cell(d, f.project, 1, s.pressure[0]);
+        cell(d, f.project, 2, s.velocity[1]);
+        bindStorageImage(d, f.project, 3, s.velocity[0].view);
+        f.settle = make(settle);
+        bindBuffer(d, f.settle, 14, storage, s.sums);
+        bindBuffer(d, f.settle, 15, storage, s.flames);
+        f.follow = make(follow);
+        bindBuffer(d, f.follow, 14, storage, s.flames);
+        f.illuminate = make(illuminate);
+        bindBuffer(d, f.illuminate, 0, uniform, *frameBuffers[k]);
+        bindTexture(d, f.illuminate, 3, normals.view);
+        bindSampler(d, f.illuminate, 15, clamp);
+        bindBuffer(d, f.illuminate, 16, storage, s.flames);
+        bindStorageImage(d, f.illuminate, 17, s.light[0].view);
+        bindStorageImage(d, f.illuminate, 18, s.light[1].view);
+        if (pages)
+            pages->bind(f.illuminate, k);
+        f.layer = make(layer);
+        f.march = make(march);
+        bindBuffer(d, f.march, 0, uniform, *frameBuffers[k]);
+        bindSampler(d, f.march, 15, clamp);
+        cell(d, f.march, 17, s.velocity[0]);
+        cell(d, f.march, 18, s.light[0]);
+        cell(d, f.march, 19, s.light[1]);
+        f.join = make(join);
+        bindSampler(d, f.join, 15, clamp);
+        f.streak = make(streak);
+        bindBuffer(d, f.streak, 0, uniform, *frameBuffers[k]);
+        bindBuffer(d, f.streak, 20, storage, s.sparks);
     }
-    s.project = make(project, true);
-    cell(d, s.project, 1, s.pressure[0]);
-    cell(d, s.project, 2, s.velocity[1]);
-    bindStorageImage(d, s.project, 3, s.velocity[0].view);
-    s.settle = make(settle);
-    bindBuffer(d, s.settle, 14, storage, s.sums);
-    bindBuffer(d, s.settle, 15, storage, s.flames);
-    s.follow = make(follow);
-    bindBuffer(d, s.follow, 14, storage, s.flames);
-    s.illuminate = make(illuminate);
-    bindBuffer(d, s.illuminate, 0, uniform, frameBuffer);
-    bindTexture(d, s.illuminate, 3, normals.view);
-    bindSampler(d, s.illuminate, 15, clamp);
-    bindBuffer(d, s.illuminate, 16, storage, s.flames);
-    bindStorageImage(d, s.illuminate, 17, s.light[0].view);
-    bindStorageImage(d, s.illuminate, 18, s.light[1].view);
-    if (pages)
-        pages->bind(s.illuminate);
-    s.layer = make(layer);
-    s.march = make(march);
-    bindBuffer(d, s.march, 0, uniform, frameBuffer);
-    bindSampler(d, s.march, 15, clamp);
-    cell(d, s.march, 17, s.velocity[0]);
-    cell(d, s.march, 18, s.light[0]);
-    cell(d, s.march, 19, s.light[1]);
-    s.join = make(join);
-    bindSampler(d, s.join, 15, clamp);
-    s.streak = make(streak);
-    bindBuffer(d, s.streak, 0, uniform, frameBuffer);
-    bindBuffer(d, s.streak, 20, storage, s.sparks);
     return s;
 }
 
@@ -360,7 +393,8 @@ void VolumePass::State::paint(Region& s, const detail::VolumeJob& job, const det
     if (s.pattern.extent.width != n.x || s.pattern.extent.height != n.y) {
         s.pattern = Image(context, {n.x, n.y}, VK_FORMAT_R8_UNORM,
                           VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-        bindTexture(context.device, s.voxels, 1, s.pattern.view);
+        for (unsigned k = 0; k < flights; ++k)
+            bindTexture(context.device, s.sets[k].voxels, 1, s.pattern.view);
         s.painted = UINT64_MAX;
     }
     const auto& pixels = plan.pattern(job.slot);
@@ -373,7 +407,7 @@ void VolumePass::State::paint(Region& s, const detail::VolumeJob& job, const det
     s.copy = true;
 }
 
-void VolumePass::State::resize(VkExtent2D extent, const Image& color) {
+void VolumePass::State::resize(VkExtent2D extent, const Image& color, unsigned flight) {
     size = extent;
     const auto n = gas.layerScale;
     scaled = {(extent.width + n - 1) / n, (extent.height + n - 1) / n};
@@ -394,41 +428,46 @@ void VolumePass::State::resize(VkExtent2D extent, const Image& color) {
         next.haze = framebuffer(d, scenePass, next.view, std::array{next.behind.view});
         std::swap(layers, next);
     }
-    layers.over = framebuffer(d, joinPass, size, std::array{color.view});
+    layers.over[flight] = framebuffer(d, joinPass, size, std::array{color.view});
     layers.layered = false;
-    bindTexture(d, picture, 14, color.view);
+    bindTexture(d, picture[flight], 14, color.view);
 }
 
 void VolumePass::State::bind(Region& s, const detail::VolumeJob& job, const Image& depth,
-                             const Buffer& air) const {
+                             const Buffer& air, unsigned flight) const {
     const auto d = context.device;
+    const auto& f = s.sets[flight];
     const auto& latest = s.gas[s.pending];
-    cell(d, s.illuminate, 14, latest);
-    bindTexture(d, s.layer, 14, depth.view);
-    bindBuffer(d, s.march, 12, storage, air);
-    bindTexture(d, s.march, 14, layers.depth.view);
-    cell(d, s.march, 16, latest);
-    bindTexture(d, s.join, 14, depth.view);
-    bindTexture(d, s.join, 16, layers.depth.view);
-    bindTexture(d, s.join, 17, layers.radiance.view);
-    bindTexture(d, s.join, 18, layers.bend.view);
+    cell(d, f.illuminate, 14, latest);
+    bindTexture(d, f.layer, 14, depth.view);
+    bindBuffer(d, f.march, 12, storage, air);
+    bindTexture(d, f.march, 14, layers.depth.view);
+    cell(d, f.march, 16, latest);
+    bindTexture(d, f.join, 14, depth.view);
+    bindTexture(d, f.join, 16, layers.depth.view);
+    bindTexture(d, f.join, 17, layers.radiance.view);
+    bindTexture(d, f.join, 18, layers.bend.view);
     // Without heat shimmer the snapshot may never have been written.
-    bindTexture(d, s.join, 19, job.view.up.w > 0 ? layers.behind.view : layers.radiance.view);
-    bindBuffer(d, s.streak, 12, storage, air);
-    bindTexture(d, s.streak, 14, depth.view);
-    bindTexture(d, s.streak, 17, layers.radiance.view);
+    bindTexture(d, f.join, 19, job.view.up.w > 0 ? layers.behind.view : layers.radiance.view);
+    bindBuffer(d, f.streak, 12, storage, air);
+    bindTexture(d, f.streak, 14, depth.view);
+    bindTexture(d, f.streak, 17, layers.radiance.view);
 }
 
 VolumePass::VolumePass(Context& ctx, const Config& config, const Quality& quality, const Pages* pages,
-                       const Buffer& frame, const Image& normals)
-    : state(std::make_unique<State>(ctx, config, quality, pages, frame, normals)) {}
+                       std::span<const Buffer, Context::maxFlights> frames, const Image& normals)
+    : state(std::make_unique<State>(ctx, config, quality, pages, frames, normals)) {}
 VolumePass::~VolumePass() = default;
 
 void VolumePass::replacePages(const Pages& pages) {
     for (const auto& region : state->regions)
-        if (region.illuminate)
-            pages.bind(region.illuminate);
+        for (unsigned k = 0; k < State::flights; ++k)
+            if (region.sets[k].illuminate)
+                pages.bind(region.sets[k].illuminate, k);
     state->pages = &pages;
+}
+bool VolumePass::active() const noexcept {
+    return !state->gas.jobs.empty();
 }
 bool VolumePass::advancing() const noexcept {
     return state->advancing;
@@ -445,30 +484,68 @@ uint64_t VolumePass::bytes() const noexcept {
             sum += detail::volumeBytes(region.cells);
     return sum;
 }
+uint64_t VolumePass::extraBytes() const noexcept {
+    const auto& p = *state;
+    uint64_t sum = 0;
+    for (unsigned k = 1; k < State::flights; ++k)
+        sum += p.constants[k].size;
+    return sum;
+}
 
 void VolumePass::prepare(const VolumeWork& work, const detail::Constants& constants,
                          const render::Perspective& camera, const Lighting& light, const Effects& effects,
                          VkExtent2D extent, const Image& color, const Image& depth, const Buffer& lights,
                          const Buffer& air, bool fogged, const Buffer* cloudShadow,
-                         const Buffer* skyShares) try {
+                         const Buffer* skyShares, unsigned flight) try {
     auto& p = *state;
+    p.activeFlight = flight;
     p.shares = skyShares;
     p.gas.jobs.clear();
     p.advancing = false;
+    p.followLamps = false;
+    p.lampCount = work.lamps.size();
     if (!work.plan || work.plan->empty())
         return;
     if (!work.scene)
         throw std::logic_error("Vulkan volumes need the current scene for transparent draws");
     const bool shown = effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
     work.plan->frame(p.gas,
-                     detail::volumeScene(constants, camera, {extent.width, extent.height},
-                                         unsigned(p.samples),
+                     detail::volumeScene(constants, camera, {extent.width, extent.height}, unsigned(p.samples),
                                          light.ambient + p.distant * effects.environmentScale, fogged, shown,
                                          work.plan->reduced()),
                      work.lamps);
+    bool anyActive = false;
+    bool needsSync = false;
+    for (const auto& job : p.gas.jobs) {
+        const auto& s = p.regions.at(job.slot);
+        const bool regionResize = s.fresh || s.cells != job.cells;
+        const bool patternCopy =
+            job.voxels && !job.steps.empty() && s.painted != work.plan->patternVersion(job.slot);
+        needsSync |= regionResize || patternCopy;
+        if (regionResize || !job.steps.empty() || hasValidFollow(job, work.lamps.size()) || job.visible)
+            anyActive = true;
+    }
+    if (!anyActive) {
+        p.gas.jobs.clear();
+        p.gas.follows = false;
+        return;
+    }
+    if (p.gas.any()) {
+        const auto n = p.gas.layerScale;
+        const VkExtent2D scaled{(extent.width + n - 1) / n, (extent.height + n - 1) / n};
+        if (scaled.width > p.layers.layer.width || scaled.height > p.layers.layer.height ||
+            extent.width > p.layers.view.width || extent.height > p.layers.view.height)
+            needsSync = true;
+    }
+    if (needsSync)
+        p.context.wait(p.serial);
     if (p.gas.any())
-        p.resize(extent, color);
-    p.advancing = p.gas.follows;
+        p.resize(extent, color, flight);
+    for (const auto& job : p.gas.jobs)
+        if (hasValidFollow(job, work.lamps.size()))
+            p.followLamps = true;
+    p.advancing = p.followLamps;
+    auto& ubo = p.constants[flight];
     for (const auto& job : p.gas.jobs) {
         auto& s = p.regions.at(job.slot);
         if (s.cells != job.cells)
@@ -476,25 +553,29 @@ void VolumePass::prepare(const VolumeWork& work, const detail::Constants& consta
         if (job.steps.size() > turns)
             throw std::logic_error("Too many Vulkan volume steps");
         const auto at = job.slot * p.stride;
-        p.constants.write(&job.view, sizeof(job.view), at);
+        ubo.write(&job.view, sizeof(job.view), at);
         for (unsigned i = 0; i < job.steps.size(); ++i)
-            p.constants.write(&job.steps[i], sizeof(detail::VolumeStep),
-                              at + p.viewStride + i * p.stepStride);
+            ubo.write(&job.steps[i], sizeof(detail::VolumeStep),
+                      at + p.viewStride + i * p.stepStride);
         p.paint(s, job, *work.plan);
         s.pending = s.now ^ (unsigned(job.steps.size()) % 2);
-        bindBuffer(p.context.device, s.follow, 15, storage, lights);
-        bindBuffer(p.context.device, s.illuminate, 5, storage, lights);
+        const auto& f = s.sets[flight];
+        bindBuffer(p.context.device, f.follow, 15, storage, lights);
+        bindBuffer(p.context.device, f.illuminate, 5, storage, lights);
         if (p.clearSky.buffer)
-            bindBuffer(p.context.device, s.illuminate, 19, storage, cloudShadow ? *cloudShadow : p.clearSky);
+            bindBuffer(p.context.device, f.illuminate, 19, storage, cloudShadow ? *cloudShadow : p.clearSky);
         if (job.visible)
-            p.bind(s, job, depth, air);
+            p.bind(s, job, depth, air, flight);
         p.advancing |= !job.steps.empty() || s.fresh;
     }
 } catch (const OutOfMemory&) {
     // Drop the simulation as a whole. A failed partial allocation must not
     // leave one slot at a different resolution from the plan's next step.
     auto& p = *state;
+    p.context.wait();
+    p.serial = 0;
     p.advancing = false;
+    p.followLamps = false;
     p.gas.jobs.clear();
     p.layers = {};
     for (auto& region : p.regions)
@@ -504,9 +585,21 @@ void VolumePass::prepare(const VolumeWork& work, const detail::Constants& consta
 
 void VolumePass::step(VkCommandBuffer cmd) {
     auto& p = *state;
+    const unsigned flight = p.activeFlight;
+    // Order shared simulation images and buffers after any prior flight's reads or writes.
+    VkMemoryBarrier prior{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    prior.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    prior.dstAccessMask =
+        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd,
+                         VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                             stage | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         stage | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &prior, 0, nullptr, 0, nullptr);
+    bool anyInit = false;
     for (const auto& job : p.gas.jobs) {
         const auto& s = p.regions[job.slot];
         if (s.fresh) {
+            anyInit = true;
             const VkClearColorValue zero{};
             for (const auto* image : {&s.velocity[0], &s.velocity[1], &s.gas[0], &s.gas[1], &s.pressure[0],
                                       &s.pressure[1], &s.solids, &s.light[0], &s.light[1]}) {
@@ -517,6 +610,7 @@ void VolumePass::step(VkCommandBuffer cmd) {
                 vkCmdFillBuffer(cmd, buffer->buffer, 0, VK_WHOLE_SIZE, 0);
         }
         if (s.copy) {
+            anyInit = true;
             initialize(cmd, s.pattern, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
             VkBufferImageCopy copy{};
             copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -535,7 +629,8 @@ void VolumePass::step(VkCommandBuffer cmd) {
                                  &ready);
         }
     }
-    publish(cmd);
+    if (anyInit)
+        publish(cmd);
     const auto run = [&](const Kernel& kernel, VkDescriptorSet set, unsigned turn, glm::uvec3 groups) {
         const auto offset = turn * p.stepStride;
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kernel.layout, 0, 1, &set, 1, &offset);
@@ -553,43 +648,49 @@ void VolumePass::step(VkCommandBuffer cmd) {
                     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kernel.program);
                 bound = true;
                 const auto& s = p.regions[job.slot];
-                run(kernel, select(s, s.now ^ (turn & 1u)), turn, job.cells / 4u);
+                run(kernel, select(s.sets[flight], s.now ^ (turn & 1u)), turn, job.cells / 4u);
             }
             if (bound)
                 publish(cmd);
             return bound;
         };
         if (!turn)
-            over(p.voxels, [](const Region& s, unsigned) { return s.voxels; });
-        if (!over(p.advect, [](const Region& s, unsigned i) { return s.advect[i]; }))
+            over(p.voxels, [](const Region::FlightSets& f, unsigned) { return f.voxels; });
+        if (!over(p.advect, [](const Region::FlightSets& f, unsigned i) { return f.advect[i]; }))
             break;
-        over(p.diverge, [](const Region& s, unsigned i) { return s.diverge[i]; });
+        over(p.diverge, [](const Region::FlightSets& f, unsigned i) { return f.diverge[i]; });
         for (unsigned j = 0; j < sweeps; ++j)
-            over(p.pressure, [j](const Region& s, unsigned) { return s.press[j & 1u]; });
-        over(p.project, [](const Region& s, unsigned) { return s.project; });
+            over(p.pressure, [j](const Region::FlightSets& f, unsigned) { return f.press[j & 1u]; });
+        over(p.project, [](const Region::FlightSets& f, unsigned) { return f.project; });
     }
+    bool anySteps = false;
     for (const auto& job : p.gas.jobs) {
         if (job.steps.empty())
             continue;
+        anySteps = true;
         const auto& s = p.regions[job.slot];
+        const auto& f = s.sets[flight];
         if (job.view.sparks.x > 0) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.fly.program);
-            run(p.fly, s.fly[s.pending], unsigned(job.steps.size() - 1),
+            run(p.fly, f.fly[s.pending], unsigned(job.steps.size() - 1),
                 {(unsigned(job.view.sparks.x) + 63) / 64, 1, 1});
         }
         const auto n = (job.cells + 7u) / 8u;
-        dispatch(cmd, p.measure.layout, p.measure.program, s.measure[s.pending], n.x, n.y, n.z);
+        dispatch(cmd, p.measure.layout, p.measure.program, f.measure[s.pending], n.x, n.y, n.z);
     }
-    publish(cmd);
-    for (const auto& job : p.gas.jobs)
-        if (!job.steps.empty())
-            dispatch(cmd, p.settle.layout, p.settle.program, p.regions[job.slot].settle, 1, 1);
-    publish(cmd);
-    if (p.gas.follows) {
+    if (anySteps) {
+        publish(cmd);
+        for (const auto& job : p.gas.jobs)
+            if (!job.steps.empty())
+                dispatch(cmd, p.settle.layout, p.settle.program, p.regions[job.slot].sets[flight].settle, 1,
+                         1);
+        publish(cmd);
+    }
+    if (p.followLamps) {
         for (const auto& job : p.gas.jobs) {
-            if (job.view.follow.x <= 0)
+            if (!hasValidFollow(job, p.lampCount))
                 continue;
-            dispatch(cmd, p.follow.layout, p.follow.program, p.regions[job.slot].follow, 1, 1);
+            dispatch(cmd, p.follow.layout, p.follow.program, p.regions[job.slot].sets[flight].follow, 1, 1);
             // More than one fire may target the same lamp.
             publish(cmd);
         }
@@ -599,6 +700,7 @@ void VolumePass::step(VkCommandBuffer cmd) {
 
 void VolumePass::shine(VkCommandBuffer cmd) const {
     const auto& p = *state;
+    const unsigned flight = p.activeFlight;
     if (p.shares) {
         // The simulation may already have read these uniforms. Insert the
         // sky's current ambient estimate between simulation and lighting.
@@ -609,7 +711,7 @@ void VolumePass::shine(VkCommandBuffer cmd) const {
                 continue;
             const VkBufferCopy region{
                 64, VkDeviceSize(job.slot) * p.stride + offsetof(detail::VolumeView, ambient), 12};
-            vkCmdCopyBuffer(cmd, p.shares->buffer, p.constants.buffer, 1, &region);
+            vkCmdCopyBuffer(cmd, p.shares->buffer, p.constants[flight].buffer, 1, &region);
         }
         VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -619,24 +721,35 @@ void VolumePass::shine(VkCommandBuffer cmd) const {
                                  VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
                              0, 1, &ready, 0, nullptr, 0, nullptr);
     }
+    // Order shared light-volume writes after any prior flight's fragment reads.
+    VkMemoryBarrier prior{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    prior.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    prior.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, stage | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, stage, 0, 1, &prior, 0, nullptr,
+                         0, nullptr);
     for (const auto& job : p.gas.jobs) {
         if (!job.visible)
             continue;
         const auto n = (job.cells + 7u) / 8u;
-        dispatch(cmd, p.illuminate.layout, p.illuminate.program, p.regions[job.slot].illuminate, n.x, n.y,
-                 n.z);
+        dispatch(cmd, p.illuminate.layout, p.illuminate.program, p.regions[job.slot].sets[flight].illuminate,
+                 n.x, n.y, n.z);
     }
     publish(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 }
 
 void VolumePass::draw(VkCommandBuffer cmd, size_t begin, size_t end) {
     auto& p = *state;
+    const unsigned flight = p.activeFlight;
     auto& layer = p.layers;
     const auto& jobs = p.gas.jobs;
     std::vector<detail::VolumeRect> here;
+    size_t first = end;
     for (size_t i = begin; i < end; ++i)
-        if (jobs[i].visible)
+        if (jobs[i].visible) {
+            if (first == end)
+                first = i;
             here.push_back(jobs[i].rect);
+        }
     detail::joinRects(here);
     if (here.empty())
         return;
@@ -660,7 +773,7 @@ void VolumePass::draw(VkCommandBuffer cmd, size_t begin, size_t end) {
         detail::joinRects(all);
         beginPass(cmd, p.layerPass, layer.first, p.scaled, {}, false, -1);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layer.program);
-        use(p.layer, p.regions[jobs[begin].slot].layer);
+        use(p.layer, p.regions[jobs[first].slot].sets[flight].layer);
         for (const auto& rect : all)
             fill(rect.over(across));
         vkCmdEndRenderPass(cmd);
@@ -679,22 +792,22 @@ void VolumePass::draw(VkCommandBuffer cmd, size_t begin, size_t end) {
         if (!haze || job.view.up.w > 0)
             speaker = i;
         haze |= job.view.up.w > 0;
-        use(p.march, p.regions[job.slot].march);
+        use(p.march, p.regions[job.slot].sets[flight].march);
         fill(job.rect.over(across));
     }
     vkCmdEndRenderPass(cmd);
     if (haze) {
         beginPass(cmd, p.scenePass, layer.haze, p.size, {}, false, -1);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.copy.program);
-        use(p.copy, p.picture);
+        use(p.copy, p.picture[flight]);
         const glm::ivec2 bounds{int(p.size.width), int(p.size.height)};
         for (const auto& rect : here)
             fill({glm::max(rect.low - 26, glm::ivec2(0)), glm::min(rect.high + 26, bounds)});
         vkCmdEndRenderPass(cmd);
     }
-    beginPass(cmd, p.joinPass, layer.over, p.size, {}, false, -1);
+    beginPass(cmd, p.joinPass, layer.over[flight], p.size, {}, false, -1);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.join.program);
-    use(p.join, p.regions[jobs[speaker].slot].join);
+    use(p.join, p.regions[jobs[speaker].slot].sets[flight].join);
     for (const auto& rect : here)
         fill(rect);
     // Sparks may travel beyond the bounding box of the gas.
@@ -705,14 +818,16 @@ void VolumePass::draw(VkCommandBuffer cmd, size_t begin, size_t end) {
         if (!job.visible || job.view.sparks.x <= 0)
             continue;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.streak.program);
-        use(p.streak, p.regions[job.slot].streak);
+        use(p.streak, p.regions[job.slot].sets[flight].streak);
         vkCmdDraw(cmd, 6, unsigned(job.view.sparks.x), 0, 0);
     }
     vkCmdEndRenderPass(cmd);
 }
 
-void VolumePass::submitted() noexcept {
+void VolumePass::submitted(uint64_t serial) noexcept {
     auto& p = *state;
+    if (!p.gas.jobs.empty())
+        p.serial = serial ? serial : p.context.submittedSerial();
     for (const auto& job : p.gas.jobs) {
         auto& s = p.regions[job.slot];
         s.now = s.pending;

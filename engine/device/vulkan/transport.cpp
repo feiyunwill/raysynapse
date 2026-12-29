@@ -454,8 +454,6 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
                       FrameStats::Totals* stats) try {
     impl_->watch.require();
     auto& g = *impl_->geometry;
-    impl_->context.wait();
-    g.flush();
     const bool directView = packet.target == UINT32_MAX;
     impl_->followDisplay(directView);
     const auto slot = directView ? 0u : packet.target + 1;
@@ -470,6 +468,33 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
             packet.hidden.begin(0);
         }
     }
+    auto* picks = packet.store && packet.picked.active() ? impl_->picks.get() : nullptr;
+    const vk::UpscaleFrame scale{packet.upscaleDetailBias, packet.upscalePhaseCount, packet.clipPlanes};
+    const bool enlarged =
+        packet.upscalePrepared &&
+        (packet.upscale.active == UpscaleActive::fsr31 ||
+         (packet.upscale.active == UpscaleActive::single && packet.upscale.render != packet.upscale.output));
+    const bool shareDeform = bool(batch) && !(directView && packet.view.reset);
+    const bool hasExtension =
+        impl_->extension && (!packet.field.inputs.empty() || packet.field.copy.tag || effects.resolve.enabled);
+    const auto flightPlan = impl_->passes->beginFlight(
+        g, {.view = slot,
+            .directView = directView,
+            .shareDeform = shareDeform,
+            .computeBend = impl_->quality.computeBend,
+            .hasHud = directView && !impl_->hud.empty(),
+            .hasTrace = impl_->trace != nullptr,
+            .hasPicks = picks != nullptr,
+            .hasFeed = packet.feed != nullptr,
+            .enlarged = enlarged,
+            .hasDrops = packet.weather.drops.count != 0,
+            .hasShelter = packet.weather.shelter != nullptr,
+            .hasDebug = packet.debug.active(),
+            .hasOutline = packet.outline.active(),
+            .hasExtension = hasExtension,
+            .hasLastPass = directView && effects.lastPass != nullptr,
+            .openSkyEnabled = effects.openSky.enabled(),
+            .rayShadowsEnabled = effects.rayShadows.enabled});
     auto exposed = light;
     exposed.exposure = impl_->passes->beginExposure(slot, light.exposure, packet.hostCut, effects);
     auto frame =
@@ -491,18 +516,21 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     }
     if (reversedDepth)
         detail::reverseDepth(frame, packet.clipPlanes);
+    impl_->passes->configureTemporal(frame, slot, packet.temporal, packet.unchangedSurfaces,
+                                     packet.accumulate, packet.resetDetail, packet.recoverEdges);
+    if (!flightPlan.stagePending)
+        g.flush();
     if (g.deformation)
         g.deformation->prepare(impl_->context, g.skin, packet.bend, packet.pose, effects,
-                               packet.view.reset && (directView || !impl_->beside),
-                               bool(batch) && !(directView && packet.view.reset), !directView);
-    g.upload(packet.instances);
+                               packet.view.reset && (directView || !impl_->beside), shareDeform, !directView);
+    if (flightPlan.flight == 0)
+        g.upload(packet.instances);
+    else
+        impl_->passes->uploadInstances(flightPlan.flight, g, packet.instances);
     if (impl_->trace)
         impl_->trace->prepare(g, packet.instances, packet.masks);
     if (impl_->pages)
-        impl_->pages->prepare(packet.shadowWords, packet.changes);
-    impl_->passes->configureTemporal(frame, slot, packet.temporal, packet.unchangedSurfaces,
-                                     packet.accumulate, packet.resetDetail, packet.recoverEdges);
-    auto* picks = packet.store && packet.picked.active() ? impl_->picks.get() : nullptr;
+        impl_->pages->prepare(packet.shadowWords, packet.changes, flightPlan.flight);
     if (picks) {
         const auto plain =
             packet.picked.plain(packet.ranges.empty() ? g.draws : packet.ranges, packet.opaque);
@@ -511,11 +539,6 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     } else if (packet.feed) {
         impl_->picks->feed();
     }
-    const vk::UpscaleFrame scale{packet.upscaleDetailBias, packet.upscalePhaseCount, packet.clipPlanes};
-    const bool enlarged =
-        packet.upscalePrepared &&
-        (packet.upscale.active == UpscaleActive::fsr31 ||
-         (packet.upscale.active == UpscaleActive::single && packet.upscale.render != packet.upscale.output));
     impl_->passes->render(
         packet, frame, exposed, effects, g, {packet.casters, packet.rayLevels, packet.choices},
         directView ? &impl_->hud : nullptr, packet.lightWords, slot, stats, packet.effectCut,
@@ -523,8 +546,12 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
         vk::DiffuseWork{packet,
                         impl_->quality.diffuseGrid ? diffuseEnd(diffuseMost) : render::lights::MAX_BYTES},
         packet.camera, packet.captureFront(), packet.panes, &packet.hidden, packet.mirror, packet.mirrorDraws,
-        vk::VolumeWork{packet.volumes, packet.lamps, &impl_->scene}, impl_->extension.get(), packet.field,
-        packet.weather, picks, enlarged ? &scale : nullptr, &packet.temporal);
+        vk::VolumeWork{packet.volumes, packet.lamps, &impl_->scene}, impl_->extension.get(),
+        packet.field, packet.weather, picks, enlarged ? &scale : nullptr, &packet.temporal, flightPlan);
+    if (flightPlan.stagePending) {
+        g.pending.clear();
+        g.pendingBytes = 0;
+    }
     if (packet.volumes && !packet.volumes->empty())
         volumeLayer = impl_->passes->volumeLayer();
     const auto* sky = impl_->passes->sky();
