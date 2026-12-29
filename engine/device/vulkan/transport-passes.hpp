@@ -8,6 +8,7 @@
 
 namespace engine::gpu::vk {
 class Pages;
+class Visibility;
 // One light map for the current submission. Each camera keeps a separate
 // pair of histories. Wait, then upload the instances before calling render.
 class TransportPasses {
@@ -26,16 +27,23 @@ class TransportPasses {
     void reportTemporal(TemporalState&) const noexcept;
     void chargeViewStorage(RasterStorage&) const noexcept;
     [[nodiscard]] std::uint64_t extraTargetBytes(unsigned index) const noexcept;
+    [[nodiscard]] bool mirrorAvailable(unsigned target) const noexcept;
     float beginExposure(unsigned view, float gain, bool cut, const Effects&);
     [[nodiscard]] std::optional<ExposureReading> reading(unsigned view) const;
+    [[nodiscard]] LightPointState points() const;
+    [[nodiscard]] uint64_t pointBytes() const;
     [[nodiscard]] bool contactShadows() const;
     [[nodiscard]] unsigned contactLamps() const;
+    [[nodiscard]] Visibility* visibility() const;
     void render(const render::FramePacket<1>& packet, const detail::Constants& constants,
                 const Lighting& light, const Effects& effects, const Geometry& geometry,
                 const Hud* hud = nullptr, std::span<const uint32_t> lightWords = {}, unsigned view = 0,
                 FrameStats::Totals* stats = nullptr, bool effectCut = false,
                 std::span<const uint32_t> shadowWords = {}, const detail::DebugWork& debug = {},
-                const detail::OutlineWork& outline = {}, const DiffuseWork& bounce = {});
+                const detail::OutlineWork& outline = {}, const DiffuseWork& bounce = {},
+                const render::Perspective& eye = {}, bool captureFront = false,
+                std::span<const unsigned> panes = {}, hidden::Plan* plan = nullptr,
+                const detail::Mirror& mirror = {}, std::span<const unsigned> mirrorDraws = {});
     void present(const Hud&, glm::vec4 clear, const Geometry&);
     [[nodiscard]] const Image& display() const;
 

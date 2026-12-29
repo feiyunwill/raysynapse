@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Compile this same offscreen check against the native reference and Vulkan.
 #include "../../render/renderer.hpp"
-#include "../device.hpp"
+#include "test-scene.hpp"
 #include <cstdio>
 #include <filesystem>
 #include <stdexcept>
@@ -102,11 +102,11 @@ void checkHud(gpu::Device& device, render::Renderer<>& renderer, const fs::path&
     device.capture(output / "hud-retained.png");
 }
 
-void check(const fs::path& shaders, const fs::path& output) {
-    fs::create_directories(output);
+void check(gpu::Config config, const fs::path& output) {
     auto scene = cards();
     render::Renderer<> renderer{scene};
-    gpu::Device device(scene, {.width = 384, .height = 256, .shaderDirectory = shaders, .gpuCulling = true});
+    config.gpuCulling = true;
+    gpu::Device device(scene, config);
     std::printf("Adapter %s\n", device.adapter().c_str());
     const auto& original = prepare(renderer, 384, 256);
     device.render(original);
@@ -126,7 +126,9 @@ void check(const fs::path& shaders, const fs::path& output) {
     checkHud(device, renderer, output);
 
 #ifdef ENGINE_MATERIAL_MAPS
-    gpu::Device maps(scene, {.width = 384, .height = 256, .shaderDirectory = shaders, .materialMaps = true});
+    config.gpuCulling = false;
+    config.materialMaps = true;
+    gpu::Device maps(scene, config);
     const auto& packet = prepare(renderer, 384, 256);
     const render::Texture green{"green", 1, 1, 1, render::Format::srgb8, {0, 255, 0, 255}};
     const gpu::MaterialMap change{1, gpu::Channel::albedo, &green};
@@ -145,9 +147,8 @@ void check(const fs::path& shaders, const fs::path& output) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 3)
-        throw std::invalid_argument("Supply the staged shader directory and an output directory");
-    check(argv[1], argv[2]);
+    auto config = engine::gpu::test::captureConfig(argc, argv);
+    check(config, argv[2]);
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Forward capture failed. %s\n", error.what());

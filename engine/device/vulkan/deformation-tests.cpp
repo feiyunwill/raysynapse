@@ -98,10 +98,10 @@ void check(const gpu::Config& config, const fs::path& output) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 3)
-        throw std::invalid_argument("Supply the staged shader directory and an output directory");
-    std::filesystem::create_directories(argv[2]);
-    check({.width = 288, .height = 192, .shaderDirectory = argv[1]}, argv[2]);
+    auto config = engine::gpu::test::captureConfig(argc, argv);
+    config.width = 288;
+    config.height = 192;
+    check(config, argv[2]);
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Deformation test failed. %s\n", error.what());

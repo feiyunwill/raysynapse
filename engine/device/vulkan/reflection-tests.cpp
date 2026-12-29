@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: MIT
+// A red marker stands over a black metallic floor. Its reflected image
+// at y = -1 m comes from the previous resolved view, including in motion.
+#include "reflection-scene.hpp"
+#include <cstdio>
+#include <string>
+
+namespace {
+namespace gpu = engine::gpu;
+namespace fs = std::filesystem;
+using Technique = gpu::ReflectionTechnique;
+
+void check(const gpu::Config& config, const fs::path& output, unsigned samples) {
+    auto scene = gpu::test::markerOverFloor();
+    auto& marker = scene.nodes[1].local;
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .sceneSamples = samples,
+                            .photometric = true,
+                            .screenReflections = true,
+                            .reflectionTechnique = Technique::screen});
+    if (!pipeline.hasScreenReflections() || !pipeline.viewProfile().screenReflections)
+        throw std::runtime_error("Missing screen reflection reservation");
+    std::printf("%u-sample screen reflections on %s\n", samples, pipeline.adapter().c_str());
+    auto view = gpu::test::camera(config);
+    const gpu::Lighting light{.clear = {0, 0, 0, 1}, .ambient = glm::vec3(0), .radiance = glm::vec3(0)};
+    gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
+    const auto capture = [&](const char* name) {
+        pipeline.capture(output / ("reflection-" + std::to_string(samples) + "-" + name + ".png"));
+    };
+    const auto draw = [&](const char* name, bool enabled = true) {
+        pipeline.draw(view, light, effects);
+        const auto state = pipeline.reflectionState();
+        if (state.technique != (enabled ? Technique::screen : Technique::off) ||
+            state.draws != (enabled ? 1u : 0u) || state.triangles != (enabled ? 2u : 0u) ||
+            state.target != UINT32_MAX || state.plane != UINT32_MAX || state.probe || state.movingMirror)
+            throw std::runtime_error(std::string("Unexpected screen reflection path in ") + name);
+        capture(name);
+    };
+    draw("off", false);
+    effects.reflections = 1;
+    effects.screenReflections.quality = gpu::ReflectionQuality::high;
+    draw("cold");
+    draw("warm");
+    effects.screenReflections.thickness = 0;
+    try {
+        pipeline.draw(view, light, effects);
+        throw std::runtime_error("Accepted zero reflection thickness");
+    } catch (const std::invalid_argument&) {
+        effects.screenReflections.thickness = gpu::ScreenReflections{}.thickness;
+    }
+    capture("rejected");
+    draw("retained");
+    marker[3].x = .52f;
+    scene.updateWorld();
+    draw("move");
+    draw("settled");
+    effects.reflections = 0;
+    draw("disabled", false);
+    effects.reflections = 1;
+    draw("restart");
+    draw("again");
+
+    // Both dimensions are odd. No texels from the old pyramid can
+    // contribute to the first picture at the new size.
+    pipeline.resize(307, 209);
+    view.width = 307;
+    view.height = 209;
+    view.camera.aspect = float(view.width) / float(view.height);
+    draw("resize");
+    draw("resized");
+    effects.screenReflections = {};
+    pipeline.selectViews({});
+    draw("released", false);
+    pipeline.selectViews({.screenReflections = true});
+    draw("recreated");
+    draw("ready");
+}
+} // namespace
+
+int main(int argc, char** argv) try {
+    const auto config = engine::gpu::test::captureConfig(argc, argv);
+    for (const auto samples : {1u, 4u})
+        check(config, argv[2], samples);
+    return 0;
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "Screen reflections: %s\n", e.what());
+    return 1;
+}

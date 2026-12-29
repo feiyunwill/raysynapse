@@ -389,6 +389,8 @@ const char* detail::cullingObstacle(const Quality& quality, const render::Scene&
             return name;
 #ifdef __EMSCRIPTEN__
     const char* const program = "hidden-draws.wgsl";
+#elif defined(ENGINE_EXPERIMENTAL_VULKAN)
+    const char* const program = "hidden-draws.spv";
 #else
     const char* const program = "hidden-draws.dxil";
 #endif

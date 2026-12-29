@@ -29,6 +29,7 @@ class Deform {
     void prepare(Context&, const detail::SkinUpload&, const render::BendProfile&, const render::SkinNeed&,
                  const Effects&, bool reset, bool share);
     void encode(VkCommandBuffer, const Buffer& target) const;
+    [[nodiscard]] bool active() const { return !dispatches.empty(); }
     void committed();
     void resume(Deform& previous) noexcept {
         history = std::move(previous.history);

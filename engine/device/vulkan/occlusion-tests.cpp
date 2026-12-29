@@ -67,10 +67,7 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 3)
-        throw std::invalid_argument("Supply the staged shader directory and an output directory");
-    std::filesystem::create_directories(argv[2]);
-    const gpu::Config config{.width = 384, .height = 256, .shaderDirectory = argv[1]};
+    auto config = engine::gpu::test::captureConfig(argc, argv);
     check(config, argv[2], 1, false);
     check(config, argv[2], 4, false);
     check(config, argv[2], 1, true);

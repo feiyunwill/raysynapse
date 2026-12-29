@@ -2,6 +2,7 @@
 #include "transport-passes.hpp"
 #include "capture.hpp"
 #include "pages.hpp"
+#include "visibility.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
 #include "../../materials/environment.hpp"
@@ -34,8 +35,8 @@ void checkVulkan(const render::Scene& scene, const Quality& q) {
         unavailable("ray shadows");
     if (q.fogTile || q.volumes)
         unavailable("volumetric fog or volumes");
-    if (q.screenReflections || q.indirectSurfaces || !q.reflectionPlanes.empty())
-        unavailable("screen reflections or indirect surfaces");
+    if (q.indirectSurfaces)
+        unavailable("indirect surfaces");
     if (q.upscale)
         unavailable("vendor upscaling");
     if (q.resolve || q.field.enabled())
@@ -65,6 +66,7 @@ struct Pipeline::Impl {
     render::Scene& scene;
     Config config;
     Quality quality;
+    std::string cullingFallback;
     // The host may release its environment at constructor return. Keep the two
     // atlases available to build another raster profile or a replacement scene.
     std::optional<materials::Environment> environment, probe;
@@ -82,6 +84,11 @@ struct Pipeline::Impl {
     Impl(render::Scene& source, const Config& cfg, const Quality& options)
         : context(cfg), scene(source), config(cfg), quality(options) {
         config.vulkanSurface = nullptr;
+        if (const auto* reason = detail::cullingObstacle(quality, scene, config.shaderDirectory))
+            cullingFallback = reason;
+        else if (quality.differentialMotion)
+            cullingFallback = "Quality::differentialMotion";
+        quality.occlusionCulling = cullingFallback.empty();
         if (quality.environment)
             quality.environment = &environment.emplace(*quality.environment);
         if (quality.probeEnvironment)
@@ -134,6 +141,7 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
     bloomPyramid = quality.bloomPyramid;
     focusReserved = quality.focusBlur;
     outlineSamples = quality.outlineSamples;
+    screenReflections = quality.screenReflections;
     if (quality.diffuseGrid) {
         const auto scratch = std::max(detail::pointLayout(width, height).bytes(),
                                       detail::probeSnapshotBytes(fieldCount * fieldLevels));
@@ -143,11 +151,13 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
             distantLight = detail::environmentLobes(*quality.environment);
     }
     initShadows(scene, quality);
+    // Profile replacements outlive the caller's span.
+    impl_->quality.reflectionPlanes = planes;
     geometryAsked = quality.virtualGeometry != 0;
     if (geometryAsked)
         geometryReason = "Experimental Vulkan uses the ordinary detail levels";
-    if (quality.occlusionCulling)
-        cullingReason = "Experimental Vulkan uses view culling";
+    cullingAsked = impl_->passes->visibility() != nullptr;
+    cullingReason = impl_->cullingFallback;
     initializeUpscale(quality, false);
 }
 Pipeline::~Pipeline() = default;
@@ -303,15 +313,13 @@ void Pipeline::reportTemporal(TemporalState& state) const noexcept {
     impl_->passes->reportTemporal(state);
 }
 void Pipeline::configureViews(const ViewProfile& profile) {
-    if (profile.screenReflections)
-        unavailable("screen reflections");
     impl_->passes->configureViews(profile);
 }
 bool Pipeline::prepareDetail(unsigned target) {
     return impl_->passes->prepareDetail(target);
 }
-bool Pipeline::mirrorAvailable(unsigned) const noexcept {
-    return false;
+bool Pipeline::mirrorAvailable(unsigned target) const noexcept {
+    return impl_->passes->mirrorAvailable(target);
 }
 void Pipeline::applyOutput(const Output& o) {
     if (o.hdr == Hdr::always)
@@ -332,6 +340,17 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     impl_->context.wait();
     const bool directView = packet.target == UINT32_MAX;
     const auto slot = directView ? 0u : packet.target + 1;
+    if (packet.hidden.active()) {
+        // Decide from the actual raster extent. A smaller temporal view can
+        // still fit on a device which cannot hold the full output pyramid.
+        const pyramid::Pyramid pyramid({packet.temporal.width, packet.temporal.height});
+        if (4ull * pyramid.texels > std::min(limits().storage, limits().buffer)) {
+            auto& view = cullingViews.at(slot);
+            view.reason = "The depth pyramid exceeds the Vulkan buffer limit";
+            view.tested = false;
+            packet.hidden.begin(0);
+        }
+    }
     auto exposed = light;
     exposed.exposure = impl_->passes->beginExposure(slot, light.exposure, packet.hostCut, effects);
     auto frame =
@@ -359,15 +378,20 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
                                      packet.accumulate, packet.resetDetail);
     impl_->passes->render(packet, frame, exposed, effects, g, directView ? &impl_->hud : nullptr,
                           packet.lightWords, slot, stats, packet.effectCut, packet.shadowWords, packet.debug,
-                          packet.outline, vk::DiffuseWork{packet});
+                          packet.outline,
+                          vk::DiffuseWork{packet, impl_->quality.diffuseGrid ? diffuseEnd(diffuseMost)
+                                                                             : render::lights::MAX_BYTES},
+                          packet.camera, packet.captureFront(), packet.panes, &packet.hidden, packet.mirror,
+                          packet.mirrorDraws);
     g.skin.committed();
     activeDiffuse = !packet.diffuseOffset ? DiffuseTechnique::off
                     : packet.diffuseField ? DiffuseTechnique::probes
                                           : DiffuseTechnique::surface;
-    activePoints = {};
+    activePoints = impl_->passes->points();
     activeDiffuseBytes = packet.diffuseOffset && packet.diffuseField && !packet.diffuseReuse
                              ? detail::probeSnapshotBytes(packet.diffuseCells)
                              : 0;
+    activeDiffuseBytes = std::max(activeDiffuseBytes, impl_->passes->pointBytes());
     activeContact = impl_->passes->contactShadows();
     activeContactLamps = impl_->passes->contactLamps();
     if (g.deformation)
@@ -419,12 +443,17 @@ std::span<const clusters::Counts> Pipeline::geometryFinished(unsigned) const {
     return {};
 }
 const char* Pipeline::cullingWaits(unsigned) {
-    return cullingReason.c_str();
+    return impl_->passes->visibility() ? nullptr : impl_->cullingFallback.c_str();
 }
-std::span<const unsigned> Pipeline::cullingCounts(unsigned) const {
-    return {};
+std::span<const unsigned> Pipeline::cullingCounts(unsigned slot) const {
+    static constexpr std::array<unsigned, hidden::COUNTS> empty{};
+    if (auto* visibility = impl_->passes->visibility())
+        return visibility->counts(slot);
+    return empty;
 }
 std::uint64_t Pipeline::cullingBytes() const {
+    if (const auto* visibility = impl_->passes->visibility())
+        return visibility->bytes();
     return 0;
 }
 bool Pipeline::resizePages(unsigned count, unsigned size, bool optional) {

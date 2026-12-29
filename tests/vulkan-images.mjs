@@ -145,6 +145,59 @@ function baked(load) {
     throw new Error(`${open.path} the live lamp did not reach both squares`);
 }
 
+function lightPoints(load) {
+  // The card is 2.8 m from the eye. Check the lit receiver beside its inner
+  // edge, excluding the silhouette. The old position must clear at once.
+  function shade(off, on, side) {
+    const scale = on.height / 2.8;
+    const edge = Math.floor(on.width / 2 + side * (.58 - .26) * scale);
+    const row = Math.floor(on.height / 2 - .12 * scale);
+    let darker = 0;
+    for (let y = row - 23; y < row + 23; ++y) {
+      for (let gap = 2; gap < 18; ++gap) {
+        const x = edge - side * gap;
+        const i = 4 * (y * on.width + x) + 1;
+        if (off.data[i] - on.data[i] > 4) ++darker;
+      }
+      const old = Math.floor(on.width / 2 - side * .58 * scale);
+      const i = 4 * (y * on.width + old) + 1;
+      if (off.data[i] < 100 || Math.abs(off.data[i] - on.data[i]) > 2)
+        throw new Error(`${on.path} stale shade on the far receiver at (${old},${y})`);
+    }
+    if (darker < 70) throw new Error(`${on.path} only ${darker} pixels of shade beside the card`);
+  }
+  for (const samples of [1, 4]) {
+    const get = (name, ...size) => load(`points-${samples}-${name}`, ...size);
+    const off = get('off'), first = get('first');
+    compare(off, get('cold'), 0); // Per-pixel horizon shading reads the previous field.
+    compare(first, get('fallback'), 0);
+    compare(first, get('restored'), 0);
+    shade(off, first, 1);
+    shade(off, get('warm'), 1);
+    shade(get('clear'), get('move'), -1);
+    shade(get('small', 307, 209), get('resized', 307, 209), 1);
+    const dark = get('dark');
+    for (let i = 0; i < dark.data.length; i += 4)
+      if (Math.max(...dark.data.subarray(i, i + 3)) > 2)
+        throw new Error(`${dark.path} direct lighting or visible emitter`);
+    for (const name of ['probes', 'both', 'pixel', 'trace']) {
+      const image = get(name);
+      const i = 4 * (128 * image.width + 122);
+      if (image.data[i] - image.data[i + 2] < 35)
+        throw new Error(`${image.path} missing warm bounce on the left`);
+    }
+    if (samples === 1) {
+      const cut = get('cut', 641, 360), hold = get('hold', 641, 360);
+      for (const image of [cut, hold]) {
+        const wall = 4 * (180 * image.width + 222);
+        const card = 4 * (180 * image.width + 395);
+        if (image.data[wall] < 100 || image.data[wall] - image.data[card] < 60)
+          throw new Error(`${image.path} missing dark card or lit receiver`);
+      }
+    }
+  }
+}
+
 function diffuse(load) {
   const get = name => load('diffuse-' + name);
   const off = get('off'), shared = get('shared');
@@ -188,6 +241,88 @@ function diffuse(load) {
         if (control.data[i] - traced.data[i] > 4) ++darker;
       }
     if (darker < 70) throw new Error(`${traced.path} only ${darker} pixels of probe contact shade`);
+  }
+}
+
+// At 3 m, the vertical field is 3 m high. The red panel is at y=-.1,
+// and its virtual image lies at y=-1 across the floor at y=-.55.
+function checkMirror(image, marker, reflection) {
+  const { width, height, data } = image;
+  const x = side => Math.floor(width / 2 + side * .52 * height / 3);
+  checkPixel(image, x(marker), Math.floor(height * (.5 + .1 / 3)), [231, 0, 0, 255], 'red panel');
+  for (const side of [-1, 1]) {
+    let lit = 0;
+    const cy = Math.floor(height * (.5 + 1 / 3));
+    for (let y = cy - 8; y < cy + 8; ++y)
+      for (let u = x(side) - 8; u < x(side) + 8; ++u) {
+        const i = 4 * (y * width + u);
+        if (data[i] > 80 && data[i + 1] < 5 && data[i + 2] < 5) ++lit;
+      }
+    if (side === reflection ? lit < 200 : lit > 0)
+      throw new Error(`${image.path} unexpected reflection, ${lit} lit pixels near (${x(side)},${cy})`);
+  }
+}
+
+function reflections(load) {
+  for (const samples of [1, 4]) {
+    const get = name => load(`reflection-${samples}-${name}`);
+    const small = name => load(`reflection-${samples}-${name}`, 307, 209);
+    const off = get('off'), warm = get('warm'), disabled = get('disabled'), resize = small('resize');
+    compare(off, get('cold'), 0);
+    compare(warm, get('rejected'), 0);
+    compare(disabled, get('restart'), 0);
+    compare(resize, small('released'), 0);
+    compare(resize, small('recreated'), 0);
+    checkMirror(off, -1, 0);
+    checkMirror(warm, -1, -1);
+    checkMirror(get('retained'), -1, -1);
+    checkMirror(get('move'), 1, -1); // The shared trace reads the previous view.
+    checkMirror(get('settled'), 1, 1);
+    checkMirror(disabled, 1, 0);
+    checkMirror(get('again'), 1, 1);
+    checkMirror(resize, 1, 0);
+    checkMirror(small('resized'), 1, 1);
+    checkMirror(small('ready'), 1, 1);
+  }
+}
+
+function planar(load) {
+  for (const samples of [1, 4]) {
+    const get = name => load(`planar-${samples}-${name}`);
+    const off = get('off'), start = get('start');
+    compare(off, get('fallback'), 0); // Low uses screen tracing, cold after off.
+    compare(start, get('reset'), 0);
+    checkMirror(off, -1, 0);
+    for (const image of [get('first'), start, get('hold')]) checkMirror(image, -1, -1);
+    // The mirror camera sees the current marker, even on the first moved frame.
+    for (const name of ['move', 'compact', 'shift', 'settled']) checkMirror(get(name), 1, 1);
+    checkMirror(load(`planar-${samples}-resized`, 307, 209), 1, 1);
+  }
+}
+
+function hidden(load) {
+  for (const samples of [1, 4]) {
+    const pair = name => {
+      const get = mode => load(`hidden-${samples}-${mode}-${name}`, 192, 128);
+      const direct = get('off');
+      compare(direct, get('on'), 0);
+      return direct;
+    };
+    const left = pair('cold'), right = pair('move'), clear = pair('clear');
+    compare(left, pair('warm'), 0);
+    compare(right, pair('hold'), 0);
+    compare(left, pair('restored'), 0);
+    const wall = [188, 0, 0, 255], green = [0, 188, 0, 255], blue = [0, 0, 188, 255];
+    for (let tile = 0; tile < 32; ++tile) {
+      const x = 42 + (tile % 4) * 8, y = 29 + Math.floor(tile / 4) * 10;
+      checkPixel(left, x, y, wall, 'left occluder');
+      checkPixel(left, x + 84, y, blue, 'right tile');
+      checkPixel(right, x, y, green, 'newly visible left tile');
+      checkPixel(right, x + 84, y, wall, 'right occluder');
+      checkPixel(clear, x, y, green, 'uncovered left tile');
+      checkPixel(clear, x + 84, y, blue, 'uncovered right tile');
+    }
+    checkPixel(clear, 46, 29, [0, 0, 0, 255], 'gap between tiles');
   }
 }
 
@@ -527,6 +662,10 @@ function check(folder) {
   if (existsSync(join(folder, 'outline-1-off.png'))) outline(load);
   if (existsSync(join(folder, 'baked-off.png'))) baked(load);
   if (existsSync(join(folder, 'diffuse-off.png'))) diffuse(load);
+  if (existsSync(join(folder, 'points-1-off.png'))) lightPoints(load);
+  if (existsSync(join(folder, 'reflection-1-off.png'))) reflections(load);
+  if (existsSync(join(folder, 'planar-1-off.png'))) planar(load);
+  if (existsSync(join(folder, 'hidden-1-off-cold.png'))) hidden(load);
   if (existsSync(join(folder, 'pipeline-stock-off.png'))) pipeline(load);
   if (existsSync(join(folder, 'state-initial.png'))) state(folder, load);
   if (existsSync(join(folder, 'page-off.png'))) pages(load);

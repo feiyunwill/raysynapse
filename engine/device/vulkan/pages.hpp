@@ -12,6 +12,7 @@ class Pages {
     void bind(VkDescriptorSet) const;
     void rebind(const Geometry&) noexcept;
     void prepare(std::span<const uint32_t>, std::span<const render::shadows::Update>);
+    [[nodiscard]] bool changed() const;
     void encode(VkCommandBuffer, const render::FramePacket<1>&, const detail::Constants&, const Geometry&);
 
   private:

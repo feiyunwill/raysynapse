@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Exercise public Pipeline state changes on a private offscreen device.
-#include "../pipeline.hpp"
+#include "test-scene.hpp"
 #include <cmath>
 #include <array>
 #include <cstdio>
@@ -180,11 +180,11 @@ void versions(render::Scene& scene, const gpu::Config& config, const fs::path& o
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 3)
-        throw std::invalid_argument("Supply the staged shader directory and an output directory");
-    std::filesystem::create_directories(argv[2]);
+    auto config = engine::gpu::test::captureConfig(argc, argv);
+    config.width = 288;
+    config.height = 192;
+    config.trackMemory = true;
     auto scene = triangle();
-    const gpu::Config config{.width = 288, .height = 192, .shaderDirectory = argv[1], .trackMemory = true};
     editAndLose(scene, config, argv[2]);
     recreate(scene, config, argv[2]);
 #ifdef ENGINE_MATERIAL_MAPS

@@ -8,16 +8,17 @@ namespace engine::gpu::vk {
 // On the GPU it follows persistent probe and triangle fields instead.
 struct DiffuseWork {
     unsigned offset{}, cells{}, rounds{}, grid{}, scratch{}, destination{};
+    uint64_t fullPrefix{};
     bool wide{}, reuse{}, lampMoved{};
     std::span<const uint32_t> triangles;
 
     DiffuseWork() = default;
     template <class Packet>
-    explicit DiffuseWork(const Packet& frame)
+    DiffuseWork(const Packet& frame, uint64_t capacity)
         : offset(frame.diffuseOffset), cells(frame.diffuseCells), rounds(frame.diffuseField),
           grid(frame.diffuseBegin()), scratch(frame.pointsBegin()), destination(frame.diffuseDestination),
-          wide(frame.diffuseWide), reuse(frame.diffuseReuse), lampMoved(frame.lampMoved),
-          triangles(frame.diffuseUpload) {}
+          fullPrefix(capacity), wide(frame.diffuseWide), reuse(frame.diffuseReuse),
+          lampMoved(frame.lampMoved), triangles(frame.diffuseUpload) {}
 };
 
 class DiffusePass {

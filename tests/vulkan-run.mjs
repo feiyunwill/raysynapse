@@ -7,12 +7,14 @@ import {dirname, join, resolve} from 'node:path';
 import {parseArgs} from 'node:util';
 
 const profiles = ['compare', 'pipeline', 'state', 'pages', 'sky', 'output', 'deformation', 'occlusion',
-  'streaming', 'temporal', 'debug', 'outline', 'baked', 'diffuse'];
+  'streaming', 'temporal', 'debug', 'outline', 'baked', 'diffuse', 'reflections', 'hidden', 'planar',
+  'light-points'];
 const usage = `node tests/vulkan-run.mjs <vulkan-device-dir> <new-output-dir> [--d3d12 <device-dir>]
-  [--only <profile>] [--window] [--json]
+  [--only <profile>] [--window] [--timing] [--software] [--json]
 Profiles include ${profiles.join(', ')}.
 Supply directories containing engine-vulkan-* and shaders/. Build the selected targets first.
-The window check needs Windows. The D3D12 reference is optional. No builds or downloads.`;
+The window check needs Windows. The D3D12 reference is optional. No builds or downloads.
+Use --software for an offscreen Vulkan CPU diagnostic. Use --timing to check Vulkan profiler counters.`;
 const tool = file => join(import.meta.dirname, file);
 const exe = (dir, name) => join(dir, 'engine-vulkan-' + name + (process.platform === 'win32' ? '.exe' : ''));
 
@@ -28,6 +30,7 @@ function run(output, id, command, args) {
 function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, options: {
     d3d12: {type: 'string'}, only: {type: 'string'}, window: {type: 'boolean'},
+    software: {type: 'boolean'}, timing: {type: 'boolean'},
     json: {type: 'boolean'}, help: {type: 'boolean', short: 'h'},
   }});
   if (values.help) return console.log(usage);
@@ -44,6 +47,11 @@ function main() {
   const canonical = path => realpathSync.native(path).toLowerCase();
   if (builds.length === 2 && canonical(device) === canonical(builds[1][1]))
     throw new Error('Use separate build trees for the Vulkan and D3D12 executables.');
+  if (values.software && values.window)
+    throw new Error('Use --software for offscreen Vulkan checks without --window.');
+  const adapter = values.software ? ['--software'] : [];
+  if (values.timing && !existsSync(exe(device, 'timing')))
+    throw new Error('Build the missing engine-vulkan-timing target for Vulkan.');
   if (values.window && process.platform !== 'win32')
     throw new Error('The HWND and host callback check requires Windows.');
   for (const [api, dir] of builds) {
@@ -75,15 +83,18 @@ function main() {
     const captures = [];
     for (const [api, dir] of builds) {
       const folder = join(output, api, name);
-      run(output, api + '-' + name, exe(dir, name), [join(dir, 'shaders'), folder]);
+      run(output, api + '-' + name, exe(dir, name),
+        [join(dir, 'shaders'), folder, ...(api === 'vulkan' ? adapter : [])]);
       captures.push(folder);
     }
     const result = run(output, 'check-' + name, process.execPath, [tool('vulkan-images.mjs'), ...captures]);
     record(name, result.split('\n').at(-1));
   }
+  if (values.timing) record('timing', run(output, 'vulkan-timing', exe(device, 'timing'),
+    [join(device, 'shaders'), join(output, 'vulkan', 'timing'), ...adapter]));
   if (values.window) record('window', run(output, 'vulkan-window', exe(device, 'window'),
     [join(device, 'shaders'), join(output, 'vulkan', 'window')]));
-  const summary = JSON.stringify({output, builds: Object.fromEntries(builds), checks}, null, 2);
+  const summary = JSON.stringify({output, software: Boolean(values.software), builds: Object.fromEntries(builds), checks}, null, 2);
   writeFileSync(join(output, 'results.json'), summary + '\n');
   if (values.json) console.log(summary);
 }

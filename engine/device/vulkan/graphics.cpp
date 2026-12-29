@@ -104,10 +104,10 @@ Program computePipeline(VkDevice d, VkPipelineLayout layout, VkShaderModule modu
                          &info);
 }
 void dispatch(VkCommandBuffer cmd, VkPipelineLayout layout, VkPipeline pipeline, VkDescriptorSet set,
-              uint32_t x, uint32_t y) {
+              uint32_t x, uint32_t y, uint32_t z) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
-    vkCmdDispatch(cmd, x, y, 1);
+    vkCmdDispatch(cmd, x, y, z);
 }
 
 void storageTransition(VkCommandBuffer cmd, VkImage image, bool writing) {
@@ -127,14 +127,21 @@ void storageTransition(VkCommandBuffer cmd, VkImage image, bool writing) {
 
 Program graphics(VkDevice d, const Graphics& g) {
     // Both scene stages specialize the footprint of small blended emitters.
-    constexpr VkSpecializationMapEntry entry{12, 0, sizeof(VkBool32)};
-    constexpr VkBool32 enabled = VK_TRUE;
-    const VkSpecializationInfo emitter{1, &entry, sizeof(enabled), &enabled};
+    // The camera fragment program also selects its light path in constants.slang.
+    constexpr VkSpecializationMapEntry entries[] = {{12, 0, sizeof(VkBool32)},
+                                                    {14, sizeof(VkBool32), sizeof(uint32_t)}};
+    const uint32_t values[] = {VK_TRUE, g.cameraParts};
+    const VkSpecializationInfo emitter{1, entries, sizeof(values[0]), values};
+    const VkSpecializationInfo camera{g.emitter ? 2u : 1u, entries + (g.emitter ? 0 : 1), sizeof(values),
+                                      values};
     const VkPipelineShaderStageCreateInfo shaders[] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, g.vs,
          "main", g.emitter ? &emitter : nullptr},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, g.ps,
-         "main", g.emitter ? &emitter : nullptr}};
+         "main",
+         g.cameraParts ? &camera
+         : g.emitter   ? &emitter
+                       : nullptr}};
     using render::BakedLight;
     using render::Vertex;
     const VkVertexInputBindingDescription binding[] = {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX},
@@ -342,20 +349,30 @@ Pass colorPass(VkDevice d, VkFormat depth, VkImageLayout finalLayout, VkFormat f
                                    writes | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
                                    VK_DEPENDENCY_BY_REGION_BIT};
-    std::array dependencies{ready, load, ready, load, load, ready};
-    dependencies[2].srcSubpass = 1;
-    dependencies[3].dstSubpass = 2;
-    dependencies[4].srcSubpass = 1;
+    // A front capture, the depth pyramid and the camera can use the same
+    // attachments within one submission. Order automatic layout transitions
+    // after prior depth writes and compute reads, even when discarding contents.
+    const VkSubpassDependency reuse{VK_SUBPASS_EXTERNAL,
+                                    0,
+                                    stages | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                    stages,
+                                    writes | VK_ACCESS_SHADER_READ_BIT,
+                                    writes | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT};
+    std::array dependencies{reuse, ready, load, ready, load, load, ready};
+    dependencies[3].srcSubpass = 1;
     dependencies[4].dstSubpass = 2;
-    dependencies[5].srcSubpass = 2;
+    dependencies[5].srcSubpass = 1;
+    dependencies[5].dstSubpass = 2;
+    dependencies[6].srcSubpass = 2;
     const std::array single{attachments[0], attachments[2]};
     VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
     info.attachmentCount = colorCount + (depth != VK_FORMAT_UNDEFINED);
     info.pAttachments = dual ? attachments : single.data();
     info.subpassCount = invalidate ? 3 : split ? 2 : 1;
     info.pSubpasses = subpasses.data();
-    info.dependencyCount = invalidate ? 6 : split ? 3 : 1;
-    info.pDependencies = dependencies.data();
+    const bool usesDepth = depth != VK_FORMAT_UNDEFINED;
+    info.dependencyCount = (invalidate ? 6u : split ? 3u : 1u) + unsigned(usesDepth);
+    info.pDependencies = dependencies.data() + (usesDepth ? 0 : 1);
     return Pass::make(d, "Create Vulkan render pass", vkCreateRenderPass, &info);
 }
 Framebuffer framebuffer(VkDevice d, VkRenderPass pass, VkExtent2D extent,

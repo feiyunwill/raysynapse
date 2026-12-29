@@ -3,9 +3,13 @@
 #include "debug-draw.hpp"
 #include "hud.hpp"
 #include "occlusion.hpp"
+#include "light-points.hpp"
+#include "visibility.hpp"
 #include "outline.hpp"
 #include "output.hpp"
 #include "pages.hpp"
+#include "pass-timing.hpp"
+#include "reflection.hpp"
 #include "../fog.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
@@ -58,7 +62,8 @@ void clearSampled(VkCommandBuffer cmd, const Image& image, float alpha) {
     barrier.newLayout = sampled;
     barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0,
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
                          nullptr, 0, nullptr, 1, &barrier);
 }
 
@@ -92,6 +97,7 @@ struct DetailPair {
 
 struct TransportPasses::State {
     Context& context;
+    PassTimer timing{context};
     Pages* pages;
     std::filesystem::path directory;
     VkFormat depthType;
@@ -100,7 +106,8 @@ struct TransportPasses::State {
     Buffer constants, numbers, local, air;
     Image environment, atmosphere, emptyReflection, panorama;
     Sampler wrap, clamp;
-    Pass sunPass, scenePass, afterDepth, outputPass, feedPass;
+    Pass sunPass, scenePass, depthPass, afterDepth, outputPass, feedPass;
+    std::unique_ptr<Visibility> visibility;
     Pass windowOverlay, feedOverlay;
     std::unique_ptr<Contacts> contacts;
     SetLayout sunBindings, sceneBindings, resolveBindings, skyBindings;
@@ -111,12 +118,16 @@ struct TransportPasses::State {
     using Sides = std::array<Program, 2>;
     Sides light, solids, blends;
     std::optional<Sides> cutouts, integrated, alternate, invalidated, layers, maskedLayers;
-    std::optional<Sides> depth, holes;
+    std::optional<Sides> depth, holes, pointSolids;
     Program resolve, sky;
     std::unique_ptr<Occlusion> occlusion;
+    std::unique_ptr<LightPointPass> points;
+    LightPointState lastPoints{};
+    uint64_t lastPointBytes = 0;
     std::unique_ptr<DebugPass> debug;
     std::unique_ptr<OutlinePass> outlines;
     std::unique_ptr<DiffusePass> diffuse;
+    std::unique_ptr<ReflectionPass> reflections;
     ViewProfile profile;
     DetailPair fallbackLocks;
     VkDeviceSize lastDetail = 0;
@@ -132,6 +143,7 @@ struct TransportPasses::State {
         View monitor;
         std::array<Image, 2> history;
         DetailPair locks;
+        std::unique_ptr<ReflectionPass::Camera> reflection;
         std::array<Framebuffer, 2> frames;
         Framebuffer overlayFrame;
         Pool pool;
@@ -139,16 +151,16 @@ struct TransportPasses::State {
         unsigned write = 0;
         bool valid = false;
 
-        Camera(State& state, RenderTarget desc, bool display, VkDeviceSize perField = 0)
+        Camera(State& state, RenderTarget desc, bool display, VkDeviceSize perField = 0,
+               bool reserveMirror = false)
             : shape(desc), scene(state.context, {desc.width, desc.height}, state.scenePass, state.depthType,
-                                 state.samples, state.occlusion || state.contacts),
+                                 state.samples, state.occlusion || state.depthPass),
               locks(state.context, perField) {
             auto& ctx = state.context;
             const auto device = ctx.device;
             const auto extent = scene.a.extent;
-            if (state.contacts)
-                prepass =
-                    framebuffer(device, state.contacts->depthPass, extent, std::array{scene.depth.view});
+            if (state.depthPass)
+                prepass = framebuffer(device, state.depthPass, extent, std::array{scene.depth.view});
             const bool show = desc.material != UINT32_MAX;
             color = Image(ctx, extent, output,
                           display ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
@@ -181,6 +193,13 @@ struct TransportPasses::State {
                     bindTexture(device, set, 5, state.atmosphere.view);
             }
             bindDetail(state);
+            if (state.profile.screenReflections)
+                reflection = makeReflection(state, display || reserveMirror);
+        }
+
+        std::unique_ptr<ReflectionPass::Camera> makeReflection(State& state, bool reserveMirror) const {
+            return std::make_unique<ReflectionPass::Camera>(state.context, *state.reflections, scene.a,
+                                                            scene.b, history, reserveMirror);
         }
 
         bool supersampled() const noexcept {
@@ -243,11 +262,18 @@ struct TransportPasses::State {
         sunPass = colorPass(d, depthType, sampled, hdr, true);
         scenePass = colorPass(d, depthType, sampled, hdr, true, samples, split, split && lit,
                               quality.ambientOcclusion);
-        if (quality.contactShadows) {
-            contacts = std::make_unique<Contacts>(ctx, config, depthType, samples);
+        if (quality.occlusionCulling)
+            visibility = std::make_unique<Visibility>(ctx, config, samples);
+        if (quality.shadowPages && (quality.diffuseGrid || quality.ambientOcclusion) &&
+            !quality.differentialMotion)
+            points = std::make_unique<LightPointPass>(ctx, config, quality);
+        if (visibility || quality.contactShadows || points)
+            depthPass = depthOnlyPass(d, depthType, samples);
+        if (quality.contactShadows)
+            contacts = std::make_unique<Contacts>(ctx, config, samples);
+        if (contacts || points)
             afterDepth = colorPass(d, depthType, sampled, hdr, true, samples, split, split && lit,
                                    quality.ambientOcclusion, true);
-        }
         outputPass = colorPass(d, VK_FORMAT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, output, true,
                                VK_SAMPLE_COUNT_1_BIT, split);
         feedPass = colorPass(d, VK_FORMAT_UNDEFINED, sampled, output, true, VK_SAMPLE_COUNT_1_BIT, split);
@@ -358,6 +384,10 @@ struct TransportPasses::State {
         }
         if (quality.diffuseGrid)
             diffuse = std::make_unique<DiffusePass>(ctx, config, constants);
+        if (quality.screenReflections)
+            reflections =
+                std::make_unique<ReflectionPass>(ctx, config, quality, clamp, emptyReflection.view,
+                                                 sceneBindings, sceneSet, sceneSlots, scenePass, depthType);
         if (quality.outputPass)
             mapping = std::make_unique<OutputPass>(ctx, config, quality, resolveBindings, reconstructs());
     }
@@ -398,9 +428,14 @@ struct TransportPasses::State {
                          .compare = reversed ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL,
                          .bakedLight = quality.bakedLight};
         solids = pair(program);
-        if (contacts) {
+        if (points && quality.diffuseGrid) {
+            auto front = program;
+            front.cameraParts = detail::PART_ALL & ~detail::PART_PROBES;
+            pointSolids = pair(front);
+        }
+        if (depthPass) {
             auto first = program;
-            first.pass = contacts->depthPass;
+            first.pass = depthPass;
             first.ps = VK_NULL_HANDLE;
             first.dual = false;
             first.depthOnly = true;
@@ -483,28 +518,44 @@ struct TransportPasses::State {
         return detail::temporalBytes(history, shape.width, shape.height, limit, available);
     }
 
-    std::vector<VkDeviceSize> detailBudget(std::span<const RenderTarget> targets,
-                                           const ViewProfile& views) const {
+    struct Budget {
+        VkDeviceSize locks = 0;
+        bool mirror = false;
+    };
+    std::vector<Budget> detailBudget(std::span<const RenderTarget> targets, const ViewProfile& views) const {
         // The entire group shares a budget. Each sample has two RGBA16F surfaces
         // and depth, followed by two stock histories and a single-sample output.
         VkDeviceSize available = uint64_t(768) << 20;
         for (const auto& target : targets) {
-            const auto bytes = uint64_t(target.width) * target.height * (20u * unsigned(samples) + 20u);
+            auto bytes = uint64_t(target.width) * target.height * (20u * unsigned(samples) + 20u);
+            if (views.screenReflections)
+                bytes += detail::reflectionBytes(target.width, target.height);
             if (bytes > available)
                 throw std::length_error(
                     "HDR render targets exceed 768 MiB. Reduce their size, count or samples");
             available -= bytes;
         }
-        std::vector<VkDeviceSize> result(targets.size());
-        if (!reconstructs() || views.temporalScale == TemporalScale::off)
-            return result;
+        std::vector<Budget> result(targets.size());
         // Give every camera a chance at compact locks before spending any
         // surplus on the more expensive surface samples in target order.
-        for (const auto tier : {TemporalHistory::output, views.temporalHistory}) {
+        if (reconstructs() && views.temporalScale != TemporalScale::off) {
+            for (const auto tier : {TemporalHistory::output, views.temporalHistory}) {
+                for (size_t i = 0; i < targets.size(); ++i) {
+                    available += result[i].locks * 2;
+                    result[i].locks = detailBytes(targets[i], tier, available);
+                    available -= result[i].locks * 2;
+                }
+            }
+        }
+        // Mirrors are optional. A view without room for all attachments,
+        // histories and mip levels still has its ordinary screen-space trace.
+        if (views.screenReflections && reflections) {
             for (size_t i = 0; i < targets.size(); ++i) {
-                available += result[i] * 2;
-                result[i] = detailBytes(targets[i], tier, available);
-                available -= result[i] * 2;
+                const auto bytes = reflections->mirrorBytes(targets[i].width, targets[i].height);
+                if (bytes && bytes <= available) {
+                    available -= bytes;
+                    result[i].mirror = true;
+                }
             }
         }
         return result;
@@ -586,8 +637,8 @@ void TransportPasses::setTargets(std::span<const RenderTarget> targets, const Ge
     State::Feeds next;
     next.drawn.resize(targets.size());
     for (size_t i = 0; i < targets.size(); ++i) {
-        auto& camera =
-            next.cameras.emplace_back(std::make_unique<State::Camera>(p, targets[i], false, budget[i]));
+        auto& camera = next.cameras.emplace_back(
+            std::make_unique<State::Camera>(p, targets[i], false, budget[i].locks, budget[i].mirror));
         next.sources.push_back(camera->color.view);
     }
     next.monitors = next.bind(p.context, geometry);
@@ -617,9 +668,31 @@ void TransportPasses::configureViews(const ViewProfile& profile) {
     // Keep the entire old view set usable if allocating one of the new pairs fails.
     std::vector<std::optional<DetailPair>> update(cameras.size());
     for (size_t i = 0; i < cameras.size(); ++i)
-        if (cameras[i]->locks.bytes() != 2 * budget[i])
-            update[i].emplace(p.context, budget[i]);
+        if (cameras[i]->locks.bytes() != 2 * budget[i].locks)
+            update[i].emplace(p.context, budget[i].locks);
+    const bool switched = profile.screenReflections != p.profile.screenReflections;
+    std::unique_ptr<ReflectionPass::Camera> window;
+    std::vector<std::unique_ptr<ReflectionPass::Camera>> feeds(cameras.size());
+    if (profile.screenReflections) {
+        if (!p.reflections)
+            throw std::invalid_argument("Vulkan reflection profile requires Quality::screenReflections");
+        if (switched)
+            window = p.window->makeReflection(p, true);
+        for (size_t i = 0; i < cameras.size(); ++i) {
+            const auto& current = cameras[i]->reflection;
+            if (!current || current->hasMirror() != budget[i].mirror)
+                feeds[i] = cameras[i]->makeReflection(p, budget[i].mirror);
+        }
+    }
+    if (p.reflections) {
+        bindTexture(p.context.device, p.sceneSet, 14, p.emptyReflection.view);
+        bindTexture(p.context.device, p.sceneSet, 19, p.emptyReflection.view);
+    }
+    if (switched)
+        p.window->reflection = std::move(window);
     for (size_t i = 0; i < cameras.size(); ++i) {
+        if (switched || feeds[i])
+            cameras[i]->reflection = std::move(feeds[i]);
         if (update[i]) {
             cameras[i]->locks = std::move(*update[i]);
             cameras[i]->bindDetail(p);
@@ -686,7 +759,21 @@ void TransportPasses::chargeViewStorage(RasterStorage& totals) const noexcept {
 
 std::uint64_t TransportPasses::extraTargetBytes(unsigned index) const noexcept {
     const auto& cameras = state->feeds.cameras;
-    return index < cameras.size() ? cameras[index]->locks.bytes() : 0;
+    if (index >= cameras.size())
+        return 0;
+    const auto& camera = *cameras[index];
+    const auto& shape = camera.shape;
+    return camera.locks.bytes() +
+           (camera.reflection ? detail::reflectionBytes(shape.width, shape.height) : 0) +
+           (mirrorAvailable(index) ? state->reflections->mirrorBytes(shape.width, shape.height) : 0);
+}
+
+bool TransportPasses::mirrorAvailable(unsigned target) const noexcept {
+    const auto& feeds = state->feeds.cameras;
+    const auto* camera = target == UINT32_MAX    ? state->window.get()
+                         : target < feeds.size() ? feeds[target].get()
+                                                 : nullptr;
+    return camera && camera->reflection && camera->reflection->hasMirror();
 }
 
 void TransportPasses::edit(const Geometry& next, const std::function<void()>& commit) {
@@ -726,6 +813,13 @@ std::optional<ExposureReading> TransportPasses::reading(unsigned view) const {
     return state->mapping ? state->mapping->reading(view) : std::nullopt;
 }
 
+LightPointState TransportPasses::points() const {
+    return state->lastPoints;
+}
+uint64_t TransportPasses::pointBytes() const {
+    return state->lastPointBytes;
+}
+
 bool TransportPasses::contactShadows() const {
     return state->contacts && state->contacts->enabled();
 }
@@ -734,12 +828,18 @@ unsigned TransportPasses::contactLamps() const {
     return state->contacts ? state->contacts->lamps() : 0;
 }
 
+Visibility* TransportPasses::visibility() const {
+    return state->visibility.get();
+}
+
 void TransportPasses::render(const render::FramePacket<1>& packet, const detail::Constants& constants,
                              const Lighting&, const Effects& effects, const Geometry& geometry,
                              const Hud* hud, std::span<const uint32_t> lightWords, unsigned view,
                              FrameStats::Totals* stats, bool effectCut, std::span<const uint32_t> shadowWords,
                              const detail::DebugWork& debug, const detail::OutlineWork& outline,
-                             const DiffuseWork& bounce) {
+                             const DiffuseWork& bounce, const render::Perspective& eye, bool captureFront,
+                             std::span<const unsigned> panes, hidden::Plan* plan,
+                             const detail::Mirror& mirror, std::span<const unsigned> mirrorDraws) {
     auto& p = *state;
     auto& camera = view ? *p.feeds.cameras.at(view - 1) : *p.window;
     const auto extent = camera.color.extent;
@@ -761,24 +861,42 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (bounce.offset)
         frame.bounce.w = -float(bounce.grid / 4);
     frame.scene.x = float(p.samples);
-    // The probe snapshot area is available for contacts once the diffuse passes finish.
+    // Points reuse the probe snapshot after the update. Contact masks
+    // survive through the camera pass, so they must follow those points.
+    const detail::Holes cutOut(packet.instances, frame);
+    const auto limit = p.context.properties.limits.maxStorageBufferRange;
     const unsigned scratch = p.diffuse ? bounce.scratch : render::lights::MAX_BYTES;
-    const auto contactBytes =
-        p.contacts ? p.contacts->prepare(effects, frame, viewport, p.reversed, lightWords, shadowWords,
-                                         scratch, p.context.properties.limits.maxStorageBufferRange)
-                   : 0;
+    const auto pointBytes = p.points
+                                ? p.points->prepare(effects, frame, viewport, view != 0,
+                                                    !p.holes && std::ranges::any_of(packet.opaque, cutOut),
+                                                    bounce, scratch, bounce.fullPrefix, limit)
+                                : 0;
+    const auto points = p.points ? p.points->state() : LightPointState{};
+    const auto contactBytes = p.contacts
+                                  ? p.contacts->prepare(effects, frame, viewport, p.reversed, lightWords,
+                                                        shadowWords, scratch + unsigned(pointBytes), limit)
+                                  : 0;
+    const VkDeviceSize required = std::max<VkDeviceSize>(contactBytes, pointBytes ? scratch + pointBytes : 0);
     const Buffer* lights = &p.local;
     if (p.diffuse)
-        lights = &p.diffuse->prepare(p.context, bounce, lightWords, contactBytes, p.sceneSet);
+        lights = &p.diffuse->prepare(p.context, bounce, lightWords, required, p.sceneSet);
     else
-        p.writeLights(lightWords, contactBytes);
+        p.writeLights(lightWords, required);
+    if (pointBytes)
+        p.points->bind(camera.scene.depth, *lights);
     if (p.occlusion)
         camera.field.prepare(*p.occlusion, p.context, packet.view, frame, effects, effectCut || !camera.valid,
                              p.reversed, camera.scene.depth, camera.scene.b, p.sceneSet,
-                             bounce.rounds ? lights : nullptr, bounce.lampMoved);
+                             bounce.rounds ? lights : nullptr, bounce.lampMoved, points, scratch,
+                             mirror.index != UINT32_MAX);
     if (contactBytes)
         p.contacts->bind(camera.scene.depth, *lights);
     const bool linear = p.mapping && p.mapping->prepare(view, effects, frame, camera.color, camera.history);
+    const bool reflecting =
+        camera.reflection &&
+        camera.reflection->prepare(*p.reflections, eye, effects, frame, effectCut || !camera.valid,
+                                   packet.view.sampling == render::Sampling::temporal, viewport, camera.write,
+                                   mirror);
     if (debug.active()) {
         if (!p.debug)
             throw std::invalid_argument("Effects::debugDraw requires Quality::debugDraw");
@@ -805,14 +923,29 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const bool monitors = view && camera.shape.material == UINT32_MAX && !p.feeds.monitors.sets.empty();
     const auto& materials = monitors ? p.feeds.monitors.sets : geometry.current();
     const auto& ranges = packet.ranges.empty() ? geometry.draws : packet.ranges;
-    const auto cmd = p.context.begin();
-    if (!camera.valid)
+    auto* test = plan && plan->active() ? p.visibility.get() : nullptr;
+    if (test)
+        test->prepare(*plan, view, frame.vp, viewport, p.reversed, camera.scene.depth);
+    const auto cmd = p.timing.begin();
+    if (!camera.valid) {
+        p.timing.pass("Clear history");
         clearSampled(cmd, camera.history[1 - camera.write], 0);
-    if (p.diffuse)
+    }
+    if (p.diffuse) {
+        if (bounce.offset && !bounce.reuse && bounce.cells)
+            p.timing.pass("Bounce light");
+        else
+            p.timing.pass("Light uploads");
         p.diffuse->encode(cmd, bounce);
+    }
+    if (geometry.deformation && geometry.deformation->active())
+        p.timing.pass("Deformation");
     geometry.use(cmd);
-    if (p.pages)
+    if (p.pages && p.pages->changed()) {
+        p.timing.pass("Shadow pages");
         p.pages->encode(cmd, packet, frame, geometry);
+    }
+    bool testing = false;
     const auto draw = [&](std::span<const unsigned> ids, VkPipelineLayout layout,
                           const State::Sides& programs, FrameStats::Pass* counts) {
         FrameStats::encode(
@@ -824,24 +957,73 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                                         &materials.at(material), 0, nullptr);
             },
             [&](unsigned id, unsigned first, unsigned count, unsigned copies) {
-                vkCmdDrawIndexed(cmd, count, copies, first, 0, id);
+                if (testing)
+                    test->draw(cmd, *plan, p.numbers.buffer, id, first, count, copies);
+                else
+                    vkCmdDrawIndexed(cmd, count, copies, first, 0, id);
             });
     };
 
+    p.timing.pass("Reflective shadow map");
     beginPass(cmd, p.sunPass, p.sun->frame, p.sun->a.extent, {}, true);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sunLayout, 0, 1, &p.lightSet, 0, nullptr);
     draw(packet.shadows[0], p.sunLayout, p.light, nullptr);
     vkCmdEndRenderPass(cmd);
 
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sceneLayout, 0, 1, &p.sceneSet, 0,
-                            nullptr);
     constexpr VkDeviceSize first = 0;
     vkCmdBindVertexBuffers(cmd, 1, 1, &p.numbers.buffer, &first);
     if (geometry.baked.buffer)
         vkCmdBindVertexBuffers(cmd, 2, 1, &geometry.baked.buffer, &first);
-    const detail::Holes cutOut(packet.instances, frame);
-    if (contactBytes) {
-        p.contacts->begin(cmd, camera.prepass, viewport, p.reversed);
+    const auto drawSky = [&] {
+        // Same projection test as parallelProjection() in transport.slang.
+        const bool parallel = frame.vp[0].w == 0 && frame.vp[1].w == 0 && frame.vp[2].w == 0;
+        if (p.sky && !parallel && effects.measurement != Measurement::illuminance &&
+            !effects.finish.inspectsSurface()) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sky);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.skyLayout, 1, 1, &p.skySet, 0,
+                                    nullptr);
+            vkCmdDraw(cmd, 3, 1, p.reversed ? 3 : 0, 0);
+        }
+    };
+    if (reflecting) {
+        const auto capture = [&](std::span<const unsigned> ids) {
+            detail::drawOpaque(
+                ids, cutOut, p.solids, p.cutouts,
+                [&](auto part, const State::Sides& pair) { draw(part, p.sceneLayout, pair, nullptr); },
+                effects.jointFiltering ? &p.integrated.value() : nullptr);
+        };
+        const auto endCapture = [&] {
+            if (p.split) {
+                vkCmdNextSubpass(cmd, VK_SUBPASS_CONTENTS_INLINE);
+                vkCmdNextSubpass(cmd, VK_SUBPASS_CONTENTS_INLINE);
+            }
+            vkCmdEndRenderPass(cmd);
+        };
+        if (mirror.index != UINT32_MAX) {
+            p.timing.pass("Mirrored view");
+            camera.reflection->beginMirror(*p.reflections, cmd, mirror);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sceneLayout, 0, 1,
+                                    &p.reflections->mirrorSet, 0, nullptr);
+            capture(mirrorDraws);
+            drawSky();
+            endCapture();
+        }
+        p.timing.pass("Reflection surfaces");
+        beginPass(cmd, p.scenePass, camera.scene.frame, viewport, {}, true, p.reversed ? 0.f : 1.f);
+        if (captureFront) {
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sceneLayout, 0, 1,
+                                    &p.reflections->surfaceSet, 0, nullptr);
+            capture(packet.opaque);
+            capture(panes);
+        }
+        endCapture();
+        p.timing.pass("Trace reflections");
+        camera.reflection->encode(*p.reflections, cmd, camera.write, viewport);
+    }
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sceneLayout, 0, 1, &p.sceneSet, 0,
+                            nullptr);
+    const auto drawDepth = [&] {
+        beginDepth(cmd, p.depthPass, camera.prepass, viewport, p.reversed);
         // A per-sample cutout writes its depth only in the full camera pass.
         // There is no matching per-sample depth-only shader for those holes.
         auto* solid = &p.depth.value();
@@ -853,29 +1035,62 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             },
             nullptr, &solid);
         vkCmdEndRenderPass(cmd);
-        p.contacts->encode(cmd, camera.scene.depth);
+    };
+    if (test) {
+        // Only previously visible boxes and untested objects write depth.
+        // Test the others against this frame before drawing the full colour pass.
+        p.timing.pass("Visibility depth");
+        testing = true;
+        plan->enter(hidden::FIRST);
+        drawDepth();
+        p.timing.pass("Occlusion culling");
+        test->encode(cmd);
+        plan->enter(hidden::BOTH);
     }
-    beginPass(cmd, contactBytes ? p.afterDepth : p.scenePass, camera.scene.frame, viewport, {}, true,
+    const bool early = pointBytes || contactBytes;
+    if (early) {
+        p.timing.pass("Depth");
+        drawDepth();
+        if (pointBytes) {
+            p.timing.pass("Light points");
+            p.points->encode(cmd);
+            if (p.occlusion && camera.field.current()) {
+                p.timing.pass("Ambient occlusion");
+                camera.field.encode(*p.occlusion, cmd, viewport);
+            }
+        }
+        if (contactBytes) {
+            p.timing.pass("Contact shadows");
+            p.contacts->encode(cmd, camera.scene.depth);
+        } else
+            restoreDepth(cmd, camera.scene.depth);
+    }
+    p.timing.pass("Opaque");
+    beginPass(cmd, early ? p.afterDepth : p.scenePass, camera.scene.frame, viewport, {}, true,
               p.reversed ? 0.f : 1.f);
     const bool inspect = effects.finish.debug == Finish::layers;
     detail::drawOpaque(
-        packet.opaque, cutOut, inspect ? p.layers.value() : p.solids, inspect ? p.maskedLayers : p.cutouts,
+        packet.opaque, cutOut,
+        inspect         ? p.layers.value()
+        : points.probes ? p.pointSolids.value()
+                        : p.solids,
+        inspect ? p.maskedLayers : p.cutouts,
         [&](auto ids, const State::Sides& pair) {
             draw(ids, p.sceneLayout, pair, stats ? &stats->opaque : nullptr);
         },
         effects.jointFiltering && !inspect ? &p.integrated.value() : nullptr);
-    // Same projection test as parallelProjection() in transport.slang.
-    const bool parallel = frame.vp[0].w == 0 && frame.vp[1].w == 0 && frame.vp[2].w == 0;
-    if (p.sky && !parallel && effects.measurement != Measurement::illuminance &&
-        !effects.finish.inspectsSurface()) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sky);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.skyLayout, 1, 1, &p.skySet, 0,
-                                nullptr);
-        vkCmdDraw(cmd, 3, 1, p.reversed ? 3 : 0, 0);
+    if (test) {
+        testing = false;
+        plan->enter(hidden::NONE);
+        vkCmdBindVertexBuffers(cmd, 1, 1, &p.numbers.buffer, &first);
+        test->close(*plan);
     }
+    drawSky();
     const auto blended = [&](std::span<const unsigned> ids, const State::Sides& pair) {
         draw(ids, p.sceneLayout, pair, stats ? &stats->transparent : nullptr);
     };
+    if (!packet.transparent.empty())
+        p.timing.pass("Transparent");
     if (inspect)
         blended(packet.transparent, p.layers.value());
     if (p.split)
@@ -907,8 +1122,16 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     }
     vkCmdEndRenderPass(cmd);
 
-    if (p.occlusion)
+    if (p.occlusion && camera.field.active() && !camera.field.current()) {
+        p.timing.pass("Ambient occlusion");
         camera.field.encode(*p.occlusion, cmd, viewport);
+    }
+    if (linear)
+        p.timing.pass("Resolve and output");
+    else if (temporal)
+        p.timing.pass("Temporal resolve");
+    else
+        p.timing.pass("Resolve");
     if (temporal && camera.valid) {
         // A queue fence protects descriptor reuse. Make the previous resolve's
         // storage writes visible to this resolve as it exchanges the two fields.
@@ -933,26 +1156,36 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         // The resolve writes distance into history. End it before sampling that
         // image and blend only into display colour so history stays clean.
         vkCmdEndRenderPass(cmd);
-        if (outline.active())
+        if (outline.active()) {
+            p.timing.pass("Outlines");
             p.outlines->encode(cmd, outline, draw);
+        }
         beginPass(cmd, overlayTarget, camera.overlayFrame, extent, {}, false, -1.f);
         if (outline.active())
             p.outlines->draw(cmd, outline.area, extent);
-        if (debug.active())
+        if (debug.active()) {
+            p.timing.pass("Debug shapes");
             p.debug->draw(cmd);
+        }
     }
-    if (overlay)
+    if (overlay) {
+        p.timing.pass("HUD");
         overlay->draw(cmd, *hud);
+    }
     vkCmdEndRenderPass(cmd);
-    if (!view)
-        p.context.present(camera.color.image, extent);
-    p.context.submit();
+    p.timing.submit(view ? VK_NULL_HANDLE : camera.color.image, extent);
+    if (test)
+        test->submitted();
     if (p.diffuse)
         p.diffuse->submitted();
     if (linear)
         p.mapping->submitted(view);
     if (p.occlusion)
         camera.field.submitted(viewport);
+    if (camera.reflection)
+        camera.reflection->submitted();
+    p.lastPoints = points;
+    p.lastPointBytes = pointBytes;
     p.lastDetail = camera.locks.bytes();
     p.lastSupersampled = camera.supersampled();
     camera.valid = true;
@@ -967,7 +1200,8 @@ void TransportPasses::present(const Hud& hud, glm::vec4 clear, const Geometry& g
     p.context.wait();
     if (!hud.empty())
         p.prepareHud(hud, geometry);
-    const auto cmd = p.context.begin();
+    const auto cmd = p.timing.begin();
+    p.timing.pass(hud.empty() ? render::ProfileName("Clear") : render::ProfileName("HUD"));
     // The unused history on the write side can be cleared here. The last
     // resolved picture stays on the read side until the next camera draw.
     beginPass(cmd, p.outputPass, window.frames[window.write], window.color.extent, clear, true, -1.f);
@@ -976,7 +1210,6 @@ void TransportPasses::present(const Hud& hud, glm::vec4 clear, const Geometry& g
     if (!hud.empty())
         p.hud->draw(cmd, hud);
     vkCmdEndRenderPass(cmd);
-    p.context.present(window.color.image, window.color.extent);
-    p.context.submit();
+    p.timing.submit(window.color.image, window.color.extent);
 }
 } // namespace engine::gpu::vk

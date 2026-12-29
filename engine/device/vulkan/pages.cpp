@@ -47,7 +47,8 @@ struct Access {
 Access access(VkImageLayout layout) {
     switch (layout) {
     case read:
-        return {VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT};
+        return {VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_ACCESS_SHADER_READ_BIT};
     case depth:
         return {VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
@@ -193,6 +194,9 @@ void Pages::prepare(std::span<const uint32_t> words, std::span<const render::sha
     p.table.write(words.data(), words.size_bytes());
     p.transforms.resize(changes.size());
     p.changes = changes;
+}
+bool Pages::changed() const {
+    return !state->changes.empty();
 }
 void Pages::encode(VkCommandBuffer cmd, const render::FramePacket<1>&, const detail::Constants& frame,
                    const Geometry& geometry) {

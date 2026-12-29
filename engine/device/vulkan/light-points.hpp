@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "diffuse.hpp"
+#include "../transport.hpp"
+
+namespace engine::gpu::vk {
+// A 4x4 pixel block can hold points on two distinct surfaces. They live at
+// the end of the camera's light buffer, after the probe update is complete.
+class LightPointPass {
+    VkDevice device;
+    SetLayout bindings;
+    Layout layout;
+    Program place, probes, shade, smooth;
+    Sampler nearest;
+    Buffer uniforms;
+    Pool pool;
+    VkDescriptorSet set{};
+    bool reverse, partialDepth[2]{}; // Window and target cameras.
+    bool horizon{};
+    LightPointState selected;
+    VkExtent2D groups{};
+    VkDeviceSize required{};
+
+  public:
+    LightPointPass(Context&, const Config&, const Quality&);
+    // Called after the previous submission completes, before allocating the
+    // light buffer. Decide fit at full scene capacity so edits cannot toggle it.
+    [[nodiscard]] uint64_t prepare(const Effects&, const detail::Constants&, VkExtent2D viewport, bool target,
+                                   bool missingDepth, const DiffuseWork&, unsigned firstByte,
+                                   uint64_t fullPrefixBytes, uint64_t limit);
+    [[nodiscard]] LightPointState state() const { return selected; }
+    void bind(const Image& depth, const Buffer& lights);
+    // Between the complete depth prepass and any other consumer of that depth.
+    // Traced points are filtered separately by the camera's occlusion pass.
+    void encode(VkCommandBuffer) const;
+};
+} // namespace engine::gpu::vk

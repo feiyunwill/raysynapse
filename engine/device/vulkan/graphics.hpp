@@ -79,10 +79,12 @@ struct Graphics {
     bool preserveAlpha = false;
     bool markStencil = false;
     bool bakedLight = false;
+    uint32_t cameraParts = 0; // Zero leaves the fragment shader's default mask unchanged.
 };
 Program graphics(VkDevice device, const Graphics& g);
 Program computePipeline(VkDevice, VkPipelineLayout, VkShaderModule);
-void dispatch(VkCommandBuffer, VkPipelineLayout, VkPipeline, VkDescriptorSet, uint32_t x, uint32_t y);
+void dispatch(VkCommandBuffer, VkPipelineLayout, VkPipeline, VkDescriptorSet, uint32_t x, uint32_t y,
+              uint32_t z = 1);
 // Write a whole 2D image from compute, then sample from compute or a fragment shader.
 void storageTransition(VkCommandBuffer, VkImage, bool writing);
 constexpr VkFormat output = VK_FORMAT_R8G8B8A8_UNORM;

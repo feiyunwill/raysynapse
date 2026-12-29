@@ -4,6 +4,7 @@
 #include "../../render/encode.hpp"
 #include "cull.hpp"
 #include "hud.hpp"
+#include "pass-timing.hpp"
 #include <algorithm>
 #include <cstdio>
 
@@ -48,6 +49,7 @@ struct Views {
 
 struct Device::Impl {
     vk::Context context;
+    vk::PassTimer timing{context};
     vk::Geometry geometry;
     Config config;
     VkFormat depth;
@@ -179,9 +181,12 @@ struct Device::Impl {
         std::span<const unsigned> opaque = packet.opaque;
         if (packet.gpuDriven)
             opaque = culling->prepare(packet, geometry.skin.firstDraw());
-        const auto cmd = context.begin();
-        if (packet.gpuDriven)
+        const auto cmd = timing.begin();
+        if (packet.gpuDriven && culling->indirect()) {
+            timing.pass("Cull");
             culling->encode(cmd);
+        }
+        timing.pass("Forward");
         vk::beginPass(cmd, displayFrame ? display : sample, target.frame, size, light.clear);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &frame, 0, nullptr);
         geometry.use(cmd);
@@ -219,9 +224,7 @@ struct Device::Impl {
         emit(opaque, false, packet.gpuDriven && culling->indirect());
         emit(packet.transparent, true, false);
         vkCmdEndRenderPass(cmd);
-        if (displayFrame)
-            context.present(target.color.image, size);
-        context.submit();
+        timing.submit(displayFrame ? target.color.image : VK_NULL_HANDLE, size);
         geometry.skin.committed();
         if (displayFrame)
             rendered = true;
@@ -237,13 +240,13 @@ struct Device::Impl {
                                                     display);
             hud->prepare(overlay, size, views.sources, views.drawn);
         }
-        const auto cmd = context.begin();
+        const auto cmd = timing.begin();
+        timing.pass(overlay.empty() ? render::ProfileName("Clear") : render::ProfileName("HUD"));
         vk::beginPass(cmd, display, window->frame, size, clear);
         if (!overlay.empty())
             hud->draw(cmd, overlay);
         vkCmdEndRenderPass(cmd);
-        context.present(window->color.image, size);
-        context.submit();
+        timing.submit(window->color.image, size);
         rendered = true;
         stats = {recorded, overlay.size(), overlay.batches()};
         recorded = 0;
