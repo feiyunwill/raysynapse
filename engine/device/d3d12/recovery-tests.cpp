@@ -18,6 +18,7 @@
 #include <chrono>
 #include <climits>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -356,7 +357,7 @@ struct Posed {
     std::shared_ptr<ImageSource> source;
     std::optional<render::Skinning> skin;
     bool repeated;
-    Posed(const fs::path &path, bool direct, unsigned stride)
+    Posed(const fs::path &path, bool direct, unsigned stride, bool shortCast = false)
         : scene(assets::loadScene(path, {.deferTextureBytes = direct ? 1u : 0u})), repeated(stride != 64) {
         require(scene.vertices.size() == 4 && scene.draws.size() == 2 && scene.textures.size() == 1,
                 "Expected the studio card fixture");
@@ -370,10 +371,10 @@ struct Posed {
             require(!image.source && !image.bytes.empty(), "Expected an owned mip chain");
         }
         scene.deform = {2, 4};
-        constexpr unsigned at = (96u << 20) / sizeof(std::uint32_t) - 3;
+        const auto at = shortCast ? scene.indices.size() : (96u << 20) / sizeof(std::uint32_t) - 3;
         scene.indices.reserve(at + 12);
         scene.indices.resize(at);
-        const auto split = (32u << 20) / (64u + stride);
+        const auto split = shortCast ? 10u : (32u << 20) / (64u + stride);
         const auto posedVertexCount = (split + 5u) & ~1u;
         const auto half = posedVertexCount / 2;
         const auto fill = scene.vertices.front();
@@ -521,6 +522,72 @@ struct UploadTrial final : gpu::d3d12::Context {
     }
 };
 
+// Two seven-vertex actors share one set of rows. Exercise the deferred upload
+// and its retries on the same hardware as the large, constructor-time upload.
+void shortShared(Run &run, gpu::d3d12::Context &context, unsigned stride) {
+    using namespace gpu::d3d12;
+    Posed model(run.pack, true, stride, true);
+    auto &skin = *model.skin;
+    const auto bytes = skin.rest().size_bytes(), offset = skin.firstVertex() * sizeof(render::Vertex);
+    const auto payload = bytes + skin.weightRows() * stride;
+    SkinPass pass;
+    pass.create(context, run.config.shaderDirectory, skin, model.scene, false);
+    require(!context.memory().bytes && pass.direct() && skin.weightRows() == 7, "Small skin must defer its shared upload");
+    expect("Short skin reservation", pass.reserved(), payload);
+    const auto target = context.buffer(offset + bytes, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT,
+                                       L"Short skin target", D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    const auto result = context.buffer(bytes, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_HEAP_TYPE_READBACK, L"Short skin readback");
+    Slot::Posing frame;
+    std::vector<render::Vertex> previous;
+    const auto pose = [&](size_t upload, bool abandon = false) {
+        const auto allocator = context.allocator();
+        const auto list = context.commandList(*allocator.Get());
+        const bool motion = !upload; // Only the palette moves on this frame.
+        const auto job = pass.profile(motion, UINT32_MAX);
+        require(pass.encode(context, *list.Get(), frame, *target.Get(), offset, job, false, false, {}), "Missing short dispatch");
+        expect("Short skin staging bytes", frame.staging ? frame.staging->GetDesc().Width : 0,
+               upload ? upload + context.reach(D3D12_HEAP_TYPE_UPLOAD) : 0);
+        if (abandon) {
+            check(list->Close(), "Abandon unsubmitted skin copies");
+            return;
+        }
+        transition(*list.Get(), *target.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->CopyBufferRegion(result.Get(), 0, target.Get(), offset, bytes);
+        context.wait(context.submit(*list.Get()));
+        pass.committed();
+        context.diagnostics();
+        std::vector<float> rows(skin.joints() * render::Skinning::JOINT_FLOATS);
+        std::vector<render::Vertex> expected(skin.vertices());
+        skin.pack(rows);
+        skin.reference(rows, {}, false, expected);
+        const Mapping mapped(*result.Get(), {0, bytes});
+        for (size_t i = 0; i < expected.size(); ++i) {
+            render::Vertex got;
+            std::memcpy(&got, mapped.data() + i * sizeof(got), sizeof(got));
+            require(glm::length(got.position - expected[i].position) < 1e-5f, "Short skin position " + std::to_string(i));
+            if (motion)
+                require(glm::length(glm::vec3(got.color) - previous.at(i).position) < 1e-5f, "Short skin prior " + std::to_string(i));
+        }
+        previous = std::move(expected);
+    };
+    pose(payload, true);
+    pose(payload);
+    const auto moved = glm::translate(glm::mat4(1), {1.25f, 1.15f, 0});
+    const std::array pair{moved, glm::translate(moved, {0, .25f, 0})};
+    require(skin.setPalette(1, pair), "Move only the second actor");
+    pose(0);
+    const auto rest = skin.rest().last(7);
+    std::vector<render::Vertex> shape(rest.begin(), rest.end());
+    const render::SkinRun changed{2, 1};
+    for (unsigned i = 0; i < 2; ++i) {
+        shape[2].position.y += .125f;
+        require(skin.reshape(1, shape, std::span(&changed, 1)), "Reshape one repeated vertex");
+        if (!i)
+            pose(sizeof(render::Vertex), true);
+        pose(sizeof(render::Vertex));
+    }
+}
+
 void interruptedSetup(Run &run, const render::Skinning &skin) {
     using gpu::d3d12::SkinStorage;
     UploadTrial trial;
@@ -550,7 +617,14 @@ void interruptedSetup(Run &run, const render::Skinning &skin) {
         expect("Retry influence buffer bytes", retry.influences->GetDesc().Width, skin.weightRows() * skin.weightStride());
     }
     require(!trial.memory().bytes, "Retained storage after retry");
-    run.record << "{\"simulatedStagingRefusals\":1,\"interruptedAfterBatch\":1,\"retryBatches\":2}" << std::endl;
+    const auto before = trial.latest();
+    if (skin.sharedWeights())
+        shortShared(run, trial, unsigned(skin.weightStride()));
+    const auto submitted = trial.latest() - before;
+    expect("Short skin submissions", submitted, skin.sharedWeights() ? 4u : 0u);
+    require(!trial.memory().bytes, "Retained storage after short skin");
+    run.record << "{\"simulatedStagingRefusals\":1,\"interruptedAfterBatch\":1,\"retryBatches\":2,\"shortSharedSubmissions\":"
+               << submitted << "}" << std::endl;
 }
 
 void recovery(Run &run, unsigned cycles, bool lose, unsigned stride) {

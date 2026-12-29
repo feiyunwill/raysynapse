@@ -177,7 +177,12 @@ class Evidence:
             direct = i >= 0
             if i == 0:
                 self.stage("upload faults", 0)
-                self.expect(interruptedAfterBatch=1, simulatedStagingRefusals=1, retryBatches=2)
+                retry = self.expect(interruptedAfterBatch=1, simulatedStagingRefusals=1, retryBatches=2)
+                # Older manifests predate the deferred-upload check.
+                if "shortSharedSubmissions" in retry:
+                    done = retry["shortSharedSubmissions"]
+                    if type(done) is not int or done != (0 if stride == 64 else 4):
+                        raise ValueError("Incomplete short shared skin retry")
                 self.closed()
             label = {-1: "control", 0: "borrowed", 1: "recovered"}.get(i, "latest")
             self.stage(label, max(0, i))

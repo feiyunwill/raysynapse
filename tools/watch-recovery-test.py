@@ -67,7 +67,8 @@ class Fixture:
         for i, label in enumerate(["control", "borrowed", "recovered"] + ["latest"] * (cycles - 1), -1):
             if i == 0:
                 self.stage("upload faults", 0)
-                self.rows.append(dict(interruptedAfterBatch=1, simulatedStagingRefusals=1, retryBatches=2))
+                self.rows.append(dict(interruptedAfterBatch=1, simulatedStagingRefusals=1, retryBatches=2,
+                                      shortSharedSubmissions=0 if stride == 64 else 4))
                 self.closed()
             self.stage(label, max(0, i))
             if i > 0:
@@ -207,6 +208,13 @@ class Evidence(unittest.TestCase):
             with self.subTest(file=file), self.assertRaises(ValueError):
                 run = self.fixture()
                 (run.path.parent / file).write_bytes(b"corrupt")
+                run.read()
+
+    def test_deferred_upload(self):
+        for stride, wrong in ((32, 3), (48, 0), (64, 4)):
+            with self.subTest(stride=stride), self.assertRaisesRegex(ValueError, "short shared"):
+                run = self.fixture(stride=stride)
+                run.find("retryBatches", 2)["shortSharedSubmissions"] = wrong
                 run.read()
 
     def test_storage_and_read_counts(self):
