@@ -89,6 +89,21 @@ In each capture, check `sceneWidth` and `sceneHeight` for the actual scene viewp
 
 Try 50 for a lower resolution. Use 100 or omit `--render-percent` for native and omit `--output-history` to restore automatic history. Add `--route` to inspect camera motion and the sun switch. [Compare the measured costs](../../docs/progress.md#compare-reconstruction-costs) separately for these cases. On devices without compatible DXR, check for `probes` in place of `hardwareProbes`.
 
+### Time the walk without intermediate image copies
+
+First check the motion with the usual 34 pictures per mode. Repeat with `--last-only` for timing. This needs `--route`, `--timings` and the Windows timestamp build.
+
+```powershell
+$walk = '--eye 5.85 1.52 .1 --target -6.75 2.98 0 --sun .165 1 .34 --ambient 3.6 --energy 42 --width 960 --height 540 --warmup 32 --timings 3 --contact --texture-mips --filter-normals --dxr --luminance-shoulder --contrast 1.25 --taa --render-percent 50 --output-history --route'.Split(' ')
+& $player "$d/sponza.pack" "$d/pictures" @walk
+& $player "$d/sponza.pack" "$d/timed" @walk --last-only
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/timed"
+```
+
+With contact, expect six PNGs instead of 105. Each mode saves its warm still and tick 353. All 354 GPU samples, including cuts and lighting changes, count toward `gpuMs["contact.png"].fullWalk.total.p95`. The draw calls still wait for timestamps. Compare serialized GPU intervals on the same machine. They exclude loading, CPU work and presentation.
+
+In `report.json`, `lastOnly: true` keeps camera, lighting and history at the usual checkpoints with `file: null` for skipped pictures. The checker reads the final frame and omits spatial comparisons for this walk. For `--identical`, use the same capture mode twice. Omit `--last-only` when checking for flashes or missing details.
+
 ### Check a lossless change
 
 Repeat the command in a second build with the same settings, naming the new directory `scaled-new`. Compare the two runs before interpreting timings.
@@ -97,7 +112,7 @@ Repeat the command in a second build with the same settings, naming the new dire
 node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/scaled-new" --identical "$d/scaled"
 ```
 
-Expect `identicalImages` to equal three with contact or 105 with contact and the walk. The checker compares recorded settings, sampling, poses and decoded RGBA values. Actual times and byte counts can differ. Use two different directories, the same source pack and the same capture options, including the timing count. If a frame differs, compare the named PNGs and their neighbours. Omit `--identical` for intentional changes of lighting or resolution.
+Expect `identicalImages` to equal three with contact, 105 with the full walk or six with `--last-only` and contact. The checker compares recorded settings, sampling, poses and decoded RGBA values. Actual times and byte counts can differ. Use two different directories, the same source pack and the same capture options, including the timing count. If a frame differs, compare the named PNGs and their neighbours. Omit `--identical` for intentional changes of lighting or resolution.
 
 ## Compare nearby reflections
 

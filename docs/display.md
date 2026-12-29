@@ -262,12 +262,12 @@ pipeline.setShadowPages({.lights = {0}, .divisions = 1});
 
 A host that never calls these functions keeps the original path and never loads the HUD shaders.
 
-- **A target nobody draws costs only its memory.** Declare the view of a closed menu while loading, and opening it stalls nothing.
-- **Every view draws again.** Each `renderTo` repeats the directional light pass, the scene and the resolve. A 480 × 720 view of one character is [a small part of a frame](progress.md#show-a-live-view-in-the-hud). Shrink or refresh larger views less often first. [FramePacer and scaledTarget](../engine/device/pacing.hpp) help choose a size.
-- **First use.** The first `setTargets` loads the HUD program and allocates the images, so call it while loading. On Windows each changed set waits for the GPU.
-- **HUD.** Consecutive calls with the same source share one draw. A quad uploads 96 bytes a frame. `displayStats()` reports the last frame.
-- **Output pass shaders.** A target needs both `engine_stage_output` and `engine_stage_atmosphere` to stage the four atmosphere linear resolve programs. Call them in either order. Earlier files can remain in native build folders. Stage packages into dedicated folders to avoid shipping unused programs.
-- **Spotlight shadows.** A 512 px page is 1 MiB of depth. A reserved pool gives every view a larger surface shader, even with no light chosen, so leave `shadowPages` at zero unless you need it. On Direct3D 12 it can [save time](progress.md#what-the-shadows-of-lamps-cost).
+- **Idle views** cost memory only. Allocate closed menus during loading.
+- **Every `renderTo`** repeats directional lighting, scene rendering and resolve. A [480 × 720 character view](progress.md#show-a-live-view-in-the-hud) costs little. [FramePacer and scaledTarget](../engine/device/pacing.hpp) help size larger views. Refresh them less often if needed.
+- **First use.** Call `setTargets` during loading to allocate images and load the HUD program. Changing targets on Windows waits for the GPU.
+- **HUD.** Consecutive calls sharing a source use one draw. Each quad uploads 96 bytes per frame. Check `displayStats()` after drawing.
+- **Output pass shaders.** Stage the four linear atmosphere resolves with both `engine_stage_output` and `engine_stage_atmosphere`, in either order. Package from fresh folders to exclude stale native programs.
+- **Spotlight shadows.** Each 512 px depth page costs 1 MiB. Reserving pages enlarges every view's surface shader even without selected lights. Keep `shadowPages` at zero unless needed. On Direct3D 12 [pages can save time](progress.md#what-the-shadows-of-lamps-cost).
 
 <a id="memory-and-speed"></a>
 

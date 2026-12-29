@@ -7,9 +7,21 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { getBounds, NodeIO } from '@gltf-transform/core';
 import { PNG } from 'pngjs';
-import { timingSummary } from './timing.mjs';
+import { routeFile, timingSummary } from './timing.mjs';
 
 const script = fileURLToPath(new URL('./prepare.mjs', import.meta.url));
+
+test('Sponza timed walks can keep just the final capture while sampling every tick', () => {
+  const ticks = Array.from({ length: 354 }, (_, i) => i);
+  assert.deepEqual(ticks.map(t => routeFile('contact.png', t, 353, true)).filter(Boolean), ['contact-353.png']);
+  assert.equal(routeFile('off.png', 0, 353), 'off-000.png');
+  assert.equal(routeFile('probes.png', 225, 353, false), 'probes-225.png');
+  const routeGpuMs = ticks.map(t => ({ light: 1, total: t === 225 ? 9 : 2 }));
+  const result = timingSummary({ serializedGpuMs: [routeGpuMs[0]], routeGpuMs });
+  assert.equal(result.fullWalk.frames, 354);
+  assert.equal(result.worstTick, 225);
+  assert.equal(result.fullWalk.total.worst, 9);
+});
 
 test('Sponza timings separate the first draw from the walk and the warmed still', () => {
   const serializedGpuMs = [{ light: 1, total: 3 }, { light: 2, total: 5 }];

@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: MIT
+// A timed walk keeps its sampling checkpoints, even when it omits PNGs.
+export function routeFile(file, tick, lastTick, lastOnly) {
+  if (lastOnly && tick !== lastTick) return null;
+  return file.replace('.png', '-' + String(tick).padStart(3, '0') + '.png');
+}
+
 // The player times the still first. It discards the field before the walk.
 function distribution(samples, key) {
   const values = samples.map(sample => sample[key]).sort((a, b) => a - b);
