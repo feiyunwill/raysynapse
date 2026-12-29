@@ -2,8 +2,10 @@
 // Compare point contacts with the capture walk using the actual Slang kernels on the CPU.
 RWStructuredBuffer<uint> lightSet : register(u0);
 #define FIELD_ONLY 1
+#ifndef SKY_WALK
 #define HORIZON 1
 #define AT_POINTS 1
+#endif
 #include "diffuse-grid.slang"
 #ifdef CONTACT_QUERY
 // Feed known driver results into the real validation/fallback code. No DXR required.
@@ -79,7 +81,37 @@ void checkWalk() {
     tri(b+8u,1.);
     uint failures=0u;
     float3 from=float3(-.25,-.25,0.),d=float3(0.,0.,1.);
-#ifdef CONTACT_QUERY
+#ifdef SKY_WALK
+    // Broad sky, low support, the finer levels and the existing rim stay untouched.
+    if(fieldAperture(.8,.3,.1,.8,8.,1.)!=0. || fieldAperture(.8,.3,.005,.4,8.,1.)!=0. ||
+       fieldAperture(.8,.3,.005,.8,4.,1.)!=0. || fieldAperture(.8,.3,.005,.8,8.,1.)!=1.) ++failures;
+    for(int k=0;k<=100;++k) {
+        float tilt=float(k)*.01;
+        if(fieldAperture(tilt,.25,.005,.8,8.,1.)*fieldSkyRim(tilt,.25,.8,8.,1.)!=0.) ++failures;
+    }
+    if(fieldApertureTransmission(1.,.5)!=.125 || fieldApertureTransmission(1.,fieldSkyCorner)!=1. ||
+       fieldApertureTransmission(0.,0.)!=1.) ++failures;
+    // The box starts at 5.5 m. An any-hit box keeps the old ray limit,
+    // but an aperture ray needs the actual distance even on an early exit.
+    float limit=10.;
+    if(firstSurface(0u,miss,from,d,limit,false,2u,5.5)!=0u || limit!=5.5) ++failures;
+    // Neither the box nor the first triangle (4 m) proves the full shadow.
+    // The unfinished search must stay inconclusive.
+    limit=10.;
+    if(firstSurface(0u,miss,from,d,limit,false,5u,3.)!=miss-1u || limit!=4.) ++failures;
+    // A partial walk with no hit leaves the original distance untouched.
+    limit=10.;
+    if(firstSurface(0u,miss,from,d,limit,false,1u,3.)!=miss-1u || limit!=10.) ++failures;
+    limit=10.;
+    if(firstSurface(0u,miss,from,d,limit,false,6u,3.)!=1u || limit!=3.) ++failures;
+    // No hit in the flat part of the curve. Use the closest in either order.
+    for(uint i=0u;i<2u;++i) {
+        limit=10.;
+        if(firstSurface(0u,miss,from,d,limit,false,9u,1.)!=2u || limit!=2.) ++failures;
+        lightSet[top+16u+7u]=3u;
+        lightSet[top+24u+7u]=2u;
+    }
+#elif defined(CONTACT_QUERY)
     lightSet[0]=4u;
     lightSet[10]=1u;
     uint at=gridShape(0u,2u);

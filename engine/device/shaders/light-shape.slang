@@ -53,6 +53,20 @@ float fieldSkyRim(float tilt,float width,float narrow,float reach,float spacing)
 float fieldRimTransmission(float confidence,float relativeDistance) {
     return 1.-.875*confidence*(1.-smoothstep(.25,.5,relativeDistance));
 }
+// A probe can see a small skylight high above the horizon while a ceiling
+// hides it from the receiver. Only test narrow openings on the last grid.
+// The tilt ranges are disjoint so the extra walk never extends a rim ray.
+float fieldAperture(float tilt,float width,float mean,float narrow,float reach,float spacing) {
+    float confidence=smoothstep(.5,.7,narrow)*smoothstep(0.,.25,tilt);
+    confidence*=smoothstep(width+.0001,width+.125,tilt);
+    confidence*=1.-smoothstep(1./128.,1./64.,mean);
+    return confidence*smoothstep(4.*spacing,6.*spacing,reach);
+}
+// Fade from the distance to the corner of a face to half a cell diagonal.
+static const float fieldSkyCorner=.8660254;
+float fieldApertureTransmission(float confidence,float relativeDistance) {
+    return 1.-.875*confidence*(1.-smoothstep(fieldSkyReach,fieldSkyCorner,relativeDistance));
+}
 // After a solar power increase the first few updated directions need not
 // represent the whole reflection. Ramp back in once a majority is fresh.
 float fieldReflectionTrust(uint flags) {

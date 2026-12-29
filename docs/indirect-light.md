@@ -65,9 +65,9 @@ Restage [`diffuse-snapshot` and `diffuse-field` together](progress.md#reuse-geom
 
 In the [light room](../examples/light-room/README.md) press **6** twice for probes and **Space** to slide the block. Watch the wall. A covered probe can move outside the box and retrace its rays. Press **6** again for [traced contact](ambient-occlusion.md#contact-shadows-for-probes).
 
-[Check for sky leaks](../examples/sponza-gi/README.md#look-under-the-arcade) under static roofs. Views share unbaked probes for `Lighting::ambient` and environment light. Updates pause after 400 unchanged frames. Rapid [long jumps](progress.md#keep-light-in-its-own-room) can look dim until probes refill.
+[Check sky leaks](../examples/sponza-gi/README.md#look-under-the-arcade) beneath [small skylights](progress.md#check-a-skylight-above-the-horizon). Views share unbaked probes for `Lighting::ambient` and environment light. Updates pause after 400 unchanged frames. Rapid [long jumps](progress.md#keep-light-in-its-own-room) can look dim until probes refill.
 
-The renderer shares probes across nearby pixels using **light points**. Textures, normals and shadows retain full resolution. `pipeline.lightPoints()` reports the active path. Set `fx.lightPoints = engine::gpu::LightPoints::everyPixel;` to compare.
+**Light points** share probes across nearby pixels. Textures, normals and shadows retain full resolution. `pipeline.lightPoints()` reports the active path. Set `fx.lightPoints = engine::gpu::LightPoints::everyPixel;` to compare.
 
 ### Try hardware tracing for probes
 

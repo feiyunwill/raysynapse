@@ -46,7 +46,7 @@ bool triangleHit(uint at,float3 o,float3 d,float leave,inout float distance) {
     return true;
 }
 // All addresses in the triangle page exceed the reserved miss values.
-uint meshIntersection(uint root,float3 o,float3 v,float leave,inout float distance,inout uint visits,uint budget,bool anyHit=false) {
+uint meshIntersection(uint root,float3 o,float3 v,float leave,inout float distance,inout uint visits,uint budget,bool anyHit=false,float stopAt=-1.) {
     float3 inv=inverseDirection(v);
     uint closest=0u;
     uint node=root,stop=GRID[root+3u];
@@ -60,7 +60,7 @@ uint meshIntersection(uint root,float3 o,float3 v,float leave,inout float distan
             [loop] for(uint j=0u;j<triangles;++j)
                 if(triangleHit(first+9u*j,o,v,leave,distance)) {
                     closest=first+9u*j;
-                    if(anyHit) return closest;
+                    if(anyHit || distance<=stopAt) return closest;
                 }
         }
     }
@@ -150,7 +150,10 @@ uint pointTrace(uint base,uint self,float3 p,float3 d,inout float distance,uint 
 #endif
 // A light point can stop sooner. On exhaustion return the reserved
 // incomplete result even if the walk has found a hit so far.
-uint firstSurface(uint base,uint self,float3 p,float3 d,inout float distance,bool anyHit=false,uint cap=1024u) {
+// A distance fade can stop once all nearer hits give the same answer.
+// Only the nested software walk used for sky rays takes this shortcut.
+// Leave stopAt negative when a caller needs the actual closest hit.
+uint firstSurface(uint base,uint self,float3 p,float3 d,inout float distance,bool anyHit=false,uint cap=1024u,float stopAt=-1.) {
     if(!(distance>.0001)) return miss;
 #ifdef FLAT_CONTACT
 #ifdef CONTACT_QUERY
@@ -209,14 +212,15 @@ uint firstSurface(uint base,uint self,float3 p,float3 d,inout float distance,boo
             if(interval(o,inv,-b.radii(),b.radii(),distance,t)) {
                 if(anyHit) return id;
                 distance=max(t,0.);
+                if(distance<=stopAt) return id;
                 hit=id;
             }
             continue;
         }
-        uint triangle=meshIntersection(root,o,v,LEAVE(at),distance,visits,budget,anyHit);
+        uint triangle=meshIntersection(root,o,v,LEAVE(at),distance,visits,budget,anyHit,stopAt);
         if(triangle==65534u) return 65534u;
         if(triangle!=0u) {
-            if(anyHit) return id;
+            if(anyHit || distance<=stopAt) return id;
             hit=id;
         }
     }

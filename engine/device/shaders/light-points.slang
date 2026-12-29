@@ -110,20 +110,76 @@ float4 localRecord(uint at) { return asfloat(uint4(pointData[at],pointData[at+1u
 #define FIELD_ONLY 1
 #include "diffuse-rays.slang"
 #undef FIELD_ONLY
+// A point influences pixels up to four pixels away. Under jitter a
+// silhouette can cross an isolated sample at the edge of that footprint.
+// Cover the sample and its neighbours with a quad. Compare the departures
+// from the receiver plane to the width of one block at its depth. A slope
+// keeps its full shadow, a wider gap reduces the projected area we trust.
+float skySupport(Place place,float3 axis) {
+    float depth=parallelView()?1.:dot(place.p,occlusion.forward.xyz);
+    float span=4.*depth/occlusion.up.w;
+    float gap=span;
+    float2 bend=0.;
+    static const int2 step[4]={int2(4,0),int2(-5,0),int2(0,4),int2(0,-5)};
+    [loop] for(int j=0;j<4;++j) {
+        int2 px=place.pixel+step[j];
+        float4 depths=depthQuad(px);
+        float rise=0.;
+        [unroll] for(int k=0;k<4;++k) {
+            int2 at=clamp(px+int2(k&1,k>>1),int2(0),extent()-1);
+            if(!isSky(depths[k])) {
+                float offset=dot(positionAt(float2(at)+.5,depths[k])-place.p,place.n);
+                gap=max(gap,abs(offset));
+                rise-=.25*offset;
+            }
+        }
+        bend[j>>1]+=rise;
+    }
+    // A convex ridge can turn from facing away to facing the opening
+    // under a fraction of a pixel of jitter. Opposite samples cancel
+    // the slope. Estimate the second difference along the projected
+    // opening, ignoring the mixed term, and fade across half a block.
+    if(!parallelView()) axis-=place.p*(dot(axis,occlusion.forward.xyz)/max(depth,1.e-9));
+    float2 projected=float2(dot(axis,occlusion.right.xyz),dot(axis,occlusion.up.xyz));
+    float crest=dot(bend,projected*projected)/max(dot(projected,projected),1.e-9);
+    return min(square(span/max(gap,1.e-9)),1.-smoothstep(.5*span,span,crest));
+}
 // The probe may see the receiver and a skylight separately while a
 // ceiling blocks the path between them. The ceiling can be off screen.
 // Use the shared software tree even when probe capture uses inline queries.
-float pointSkyTransmission(uint base,float3 p,float3 n,float3 axis,float mean,float narrow,float reach) {
+float pointSkyTransmission(uint base,Place place,float3 axis,float mean,float narrow,float reach) {
+    float3 p=place.p+occlusion.eye.xyz,n=place.n;
     float size=length(axis);
     float3 d=axis/max(size,1.e-9);
     float tilt=dot(d,n);
     float width=fieldSkySpread(size,mean);
-    float confidence=fieldSkyRim(tilt,width,narrow,reach,fieldSpacing(base,0u));
-    if(confidence<.001 || reach<=.02) return 1.;
-    float distance=reach*.5;
-    uint id=firstSurface(base,miss,p+.006*n,d,distance,false,192u);
-    if(id>=miss-1u) return 1.;
-    return fieldRimTransmission(confidence,distance/reach);
+    float spacing=fieldSpacing(base,0u);
+    float rim=fieldSkyRim(tilt,width,narrow,reach,spacing);
+    float aperture=fieldAperture(tilt,width,mean,narrow,reach,spacing);
+    [branch] if(aperture>=.001) aperture*=skySupport(place,d);
+    if(max(rim,aperture)<.001 || reach<=.02) return 1.;
+    float distance=reach*(aperture>=.001?fieldSkyCorner:.5);
+    // A light change can discard the history that covered camera jitter.
+    // Aim the aperture query from the unjittered pixel on this same plane.
+    // Leave grazing faces, parallel views and all rim rays at their sample.
+    [branch] if(aperture>=.001 && !parallelView()) {
+        float3 v=place.p,f=occlusion.forward.xyz;
+        float3 centre=mul(occlusion.unproject,float4(0.,0.,.5,1.)).xyz;
+        float3 delta=dot(v,f)*(f-centre/max(dot(centre,f),1.e-6));
+        float cosEye=-dot(v+delta,n);
+        if(cosEye>.25*length(v)) {
+            float3 shift=delta+(v+delta)*(dot(delta,n)/cosEye);
+            if(length(shift)<.01*reach) p+=shift;
+        }
+    }
+    // A close-enough hit suffices for the aperture. Keep nearest hits for the rim.
+    uint id=firstSurface(base,miss,p+.006*n,d,distance,false,192u,aperture>=.001?fieldSkyReach*reach:-1.);
+    // The closest hit found so far is an upper bound on the true distance.
+    // A missed closer hit can only attenuate more. An unconfirmed query
+    // keeps the original distance and contributes zero new shadow.
+    if(id>=miss-1u && !(aperture>=.001 && distance<reach*fieldSkyCorner)) return 1.;
+    float ratio=distance/reach;
+    return min(fieldRimTransmission(rim,ratio),fieldApertureTransmission(aperture,ratio));
 }
 // A nearby hit could itself be the source of the reflection. Check only
 // the visible depth along the mean direction and take at most half away.
@@ -165,7 +221,7 @@ void pointPass(uint3 group:SV_DispatchThreadID) {
     float3 lobe=float3(dot(point.x.rgb,fieldGrey),dot(point.y.rgb,fieldGrey),dot(point.z.rgb,fieldGrey));
     float trust=fieldReflectionTrust(pointData[base+10u]);
     float bounce=pointBounceTransmission(place.p,place.n,float2(place.pixel)+.5,lobe,point.shape.x,point.reach,trust);
-    float sky=pointSkyTransmission(base,p,place.n,float3(point.x.w,point.y.w,point.z.w),point.mean.w,point.shape.y,point.reach);
+    float sky=pointSkyTransmission(base,place,float3(point.x.w,point.y.w,point.z.w),point.mean.w,point.shape.y,point.reach);
     // As with the range fit, fade the single direction out for sampled lamps.
     float4 mask=float4(lerp(bounce,1.,smoothstep(0.,.0625,point.shape.z)).xxx,sky);
     float4 rows[4]={point.mean*mask,point.x*mask,point.y*mask,point.z*mask};
