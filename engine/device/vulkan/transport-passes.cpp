@@ -307,19 +307,35 @@ struct TransportPasses::State {
         std::vector<uint8_t> drawn;
         Geometry::Bindings monitors;
 
-        Geometry::Bindings bind(Context& ctx, const Geometry& geometry) const {
+        std::vector<VkImageView> monitorViews(size_t materialCount) const {
             std::vector<VkImageView> views;
             for (const auto& camera : cameras) {
                 const auto slot = camera->shape.material;
                 if (slot == UINT32_MAX)
                     continue;
-                if (slot >= geometry.maps.size())
+                if (slot >= materialCount)
                     throw std::invalid_argument("Vulkan scene edit removes a render target material");
                 if (views.empty())
-                    views.resize(geometry.maps.size());
+                    views.resize(materialCount);
                 views[slot] = camera->monitor;
             }
-            return views.empty() ? Geometry::Bindings{} : geometry.bind(ctx, nullptr, {}, views);
+            return views;
+        }
+        Geometry::Bindings bind(Context& ctx, const Geometry& geometry,
+                                std::span<const render::MaterialMaps> maps,
+                                const TextureSet& textures) const {
+            const auto views = monitorViews(maps.size());
+            return views.empty() ? Geometry::Bindings{}
+                                 : geometry.bind(ctx, maps, textures, nullptr, {}, views);
+        }
+        Geometry::Bindings bind(Context& ctx, const Geometry& geometry) const {
+            return bind(ctx, geometry, geometry.maps, geometry.textures);
+        }
+        void update(Context& ctx, const Geometry& geometry, std::span<const unsigned> dirty,
+                    std::span<const VkImageView> views) const {
+            if (monitors.sets.empty() || dirty.empty())
+                return;
+            geometry.updateBindings(ctx, monitors, dirty, views);
         }
     } feeds;
     std::unique_ptr<OutputPass> mapping;
@@ -1181,37 +1197,47 @@ bool TransportPasses::mirrorAvailable(unsigned target) const noexcept {
     return camera && camera->reflection && camera->reflection->hasMirror();
 }
 
-void TransportPasses::edit(const Geometry& next, const std::function<void()>& commit) {
+void TransportPasses::edit(Geometry& geometry, const SceneEditSummary& summary,
+                           const std::function<void(bool)>& commit) {
     auto& p = *state;
-    p.context.wait();
+    const bool growNumbers = summary.drawCount > p.numbers.size / sizeof(uint32_t);
+    const bool wait = summary.waitRequired || p.rays != nullptr || growNumbers;
+    if (wait)
+        p.context.wait();
     Buffer larger;
-    if (next.draws.size() > p.numbers.size / sizeof(uint32_t))
-        larger = drawNumbers(p.context, next.draws.size());
-    auto monitors = p.feeds.bind(p.context, next);
-    // The edit may transfer ownership of the old instance allocation to next.
-    // Only the two persistent geometry descriptors depend on that transfer.
-    commit();
+    if (growNumbers) {
+        const auto wanted = std::bit_ceil((std::max)(summary.drawCount, size_t(256)));
+        const auto count = wanted > summary.drawCount + summary.drawCount / 2 ? summary.drawCount : wanted;
+        larger = drawNumbers(p.context, count);
+    }
+    Geometry::Bindings monitors;
+    std::vector<VkImageView> monitorViews;
+    if (summary.materialsGrew)
+        monitors = p.feeds.bind(p.context, geometry, summary.maps, *summary.textures);
+    else if (!summary.dirtyMaterials.empty() && !p.feeds.monitors.sets.empty())
+        monitorViews = p.feeds.monitorViews(summary.maps.size());
+    commit(wait);
     if (p.rays)
         p.rays->edited();
-    const VkDescriptorBufferInfo instances{next.instances.buffer, 0, next.instances.size};
-    VkWriteDescriptorSet sets[2]{};
-    sets[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    sets[0].dstSet = p.lightSet;
-    sets[0].dstBinding = 1;
-    sets[0].descriptorCount = 1;
-    sets[0].descriptorType = storage;
-    sets[0].pBufferInfo = &instances;
-    sets[1] = sets[0];
-    sets[1].dstSet = p.sceneSet;
-    vkUpdateDescriptorSets(p.context.device, 2, sets, 0, nullptr);
+    if (summary.instancesGrew) {
+        const VkDescriptorBufferInfo instances{geometry.instances.buffer, 0, geometry.instances.size};
+        VkWriteDescriptorSet sets[2]{};
+        sets[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        sets[0].dstSet = p.lightSet;
+        sets[0].dstBinding = 1;
+        sets[0].descriptorCount = 1;
+        sets[0].descriptorType = storage;
+        sets[0].pBufferInfo = &instances;
+        sets[1] = sets[0];
+        sets[1].dstSet = p.sceneSet;
+        vkUpdateDescriptorSets(p.context.device, 2, sets, 0, nullptr);
+    }
     if (larger.buffer)
         p.numbers = std::move(larger);
-    p.feeds.monitors = std::move(monitors);
-    p.hud.reset();
-    p.mappedHud.reset();
-    p.overlayHud.reset();
-    p.window->hdrHud.reset();
-    p.window->hdrOverlay.reset();
+    if (summary.materialsGrew)
+        p.feeds.monitors = std::move(monitors);
+    else if (!summary.dirtyMaterials.empty())
+        p.feeds.update(p.context, geometry, summary.dirtyMaterials, monitorViews);
 }
 
 float TransportPasses::beginExposure(unsigned view, float gain, bool cut, const Effects& effects) {

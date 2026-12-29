@@ -199,10 +199,10 @@ if (loads.poll() == assets::LoadStatus::ready)
 ## Cost
 
 - **Moving copies.** Thousands of moving copies cost about a millisecond of main-thread time a frame.
-- **Small changes.** A new material, a few hundred vertices or one copy more in every frame is fine.
-- **Growing.** Storage doubles when it runs out, and old buffers stay for a frame or two until the GPU is done. The frame that grows is longer, more so in a larger scene.
-- **One sync per batch.** Many blocks in one frame make it many times longer.
-- **GPU posing.** Each joint needs 48 bytes, or 96 with packed motion. For a crowd it takes a fraction of the CPU's frame time but reserves GPU memory. Edits can grow its buffers. Check the storage report's `skinning` count apart from scene bytes.
+- **Small changes.** A few hundred vertices or one more copy each frame is cheap. Experimental Vulkan defers in-place edits up to 4 MiB in call order ([device edit contract](../engine/device/README.md#edit-a-scene-under-its-pipeline)).
+- **Growing and replacements.** Storage doubles when full, keeping old buffers until GPU work finishes. Experimental Vulkan waits for the prior submission on growth, texture or material updates, skinning growth and ray shadows.
+- **One sync per batch.** Many blocks in one frame take longer.
+- **GPU posing.** Each joint uses 48 bytes, or 96 with packed motion. GPU skinning lowers crowd CPU work and reserves GPU memory. Check `skinning` bytes after edits.
 - **Mirrored copies.** The first mirrored copy of a static model adds one reversed set of indices to `indexBytes`, shared by all mirrored copies.
 - **Textures.** Models that bring the same image, or get it with `retexture`, share one until the last of them is unloaded.
 - **`objects()`** allocates only when called.
@@ -217,7 +217,7 @@ if (loads.poll() == assets::LoadStatus::ready)
 - **A model keeps the shape of its file.** Parts move separately only if the file animates them.
 - **GPU posing** poses at most 8,388,480 vertices at once. `stage.scene().vertices` keeps the rest pose. Use `stage.pick(ray)` for hit tests, or `stage.pick(ray, among)` to skip copies. [GPU skinning](skinning.md) is experimental and has not passed [qualification](qualification.md).
 - **Device buffers.** All vertices share one buffer. `pipeline.limits()` gives its largest size, 4 GB on Direct3D 12. In a browser the starter's [support.js](../examples/starter/template/host/web/support.js) asks for up to 1 GB. A page that asks for nothing gets 256 MB, about 4 million vertices.
-- **On D3D12 a HUD sprite** shows a scene texture only if the scene had it when the HUD was first used.
+- **HUD textures.** On D3D12 a HUD sprite shows a scene texture present at first HUD use. WebGPU and experimental Vulkan bind current textures on the next frame.
 - **No lights, cameras, sound or physics.** A [level](levels.md) brings lights and cameras.
 - **`pick` reads every triangle** of a copy whose box the ray crosses. Call it for a click or a shot, not hundreds of times a frame.
 - **Release the scene only after device work has retired.**

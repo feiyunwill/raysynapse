@@ -30,34 +30,101 @@ struct Geometry {
         std::vector<VkDescriptorSet> sets;
     };
     Bindings original, edited;
+    struct LobeKey {
+        std::array<int, render::MaterialLobes::mapCount> maps{};
+        bool active = false;
+        bool operator==(const LobeKey&) const = default;
+    };
+    std::vector<LobeKey> lobeKeys;
+    unsigned fallbackWhite = UINT32_MAX, fallbackFlat = UINT32_MAX, fallbackDirection = UINT32_MAX;
+    struct PendingWrite {
+        enum class Target : uint8_t { vertices, indices, baked, lamps };
+        Target target{};
+        size_t srcOffset{}, dstOffset{}, bytes{};
+    };
+    struct PendingBatch {
+        std::vector<std::byte> data;
+        std::vector<PendingWrite> ops;
+    };
+    std::vector<PendingBatch> pending;
+    size_t pendingBytes = 0;
     bool runs = false, useEdited = true;
     const std::vector<VkDescriptorSet>& current() const {
         return useEdited && !edited.sets.empty() ? edited.sets : original.sets;
     }
 
     Geometry(Context& context, render::Scene& scene, const Config& config, const Quality* quality = nullptr);
-    Geometry(Context& context, render::Scene& scene, const Geometry* previous);
+    void rememberLobes(const render::Scene& scene);
+    void flush();
     // Material descriptors are immutable for the life of a submission. Changing
     // a map builds a complete replacement before the old sets are retired.
+    Bindings bind(Context&, std::span<const render::MaterialMaps> materialMaps, const TextureSet& textureSet,
+                  const detail::MapSet* plan, const Config&,
+                  std::span<const VkImageView> monitors = {}) const;
     Bindings bind(Context&, const detail::MapSet* plan, const Config&,
                   std::span<const VkImageView> monitors = {}) const;
+    void updateBindings(Context&, const Bindings& target, std::span<const unsigned> dirty,
+                        std::span<const VkImageView> monitors = {}) const;
     void upload(std::span<const render::Instance> values);
     void use(VkCommandBuffer) const;
     void bindLight(VkCommandBuffer) const;
 };
-// Construct all replacement bindings first. The live buffers do not change
-// until the pass owner has also accepted the updated material table.
+struct SceneEditSummary {
+    bool waitRequired = false;
+    bool instancesGrew = false;
+    bool materialsGrew = false;
+    bool texturesChanged = false;
+    bool levelsOnly = false;
+    size_t drawCount = 0;
+    std::span<const unsigned> dirtyMaterials;
+    std::span<const render::MaterialMaps> maps;
+    const TextureSet* textures = nullptr;
+};
+// Validate and allocate all replacement resources first. The live geometry does
+// not change until the pass owner has also accepted the edit and invoked commit.
 class SceneUpdate {
     Context& context;
     Geometry& old;
-    Buffer uploads;
-    bool skinEdited{};
+    const render::Scene& scene;
+    detail::SkinUpload nextSkin;
+    Buffer uploads, nextVertices, nextIndices, nextBaked, nextLamps, nextInstances;
+    size_t nextVertexBytes{}, nextIndexBytes{}, nextBakedBytes{}, nextLampBytes{};
+    std::optional<TextureSet> nextTextures;
+    std::vector<render::MaterialMaps> nextMaps;
+    std::vector<unsigned> dirtyMaterials;
+    Geometry::Bindings nextOriginal;
+    std::shared_ptr<LobeMaps> nextLobes;
+    std::vector<Geometry::LobeKey> nextLobeKeys;
+    unsigned nextFallbackWhite = UINT32_MAX, nextFallbackFlat = UINT32_MAX,
+             nextFallbackDirection = UINT32_MAX;
+    std::unique_ptr<Deform> nextDeformation;
+    Geometry::PendingBatch deferred;
+    bool defer{}, waitRequired{}, moved{}, materialsGrew{}, lobesDirty{}, levelsOnly{}, skinEdited{};
     std::vector<VkBufferCopy> vertexCopies, indexCopies, bakedCopies, lampCopies;
 
   public:
-    std::unique_ptr<Geometry> next;
     SceneStorage storage;
     SceneUpdate(Context&, Geometry&, render::Scene&, const render::SceneEdit&, const Quality&, const Config&);
-    void commit();
+    [[nodiscard]] bool texturesChanged() const noexcept { return nextTextures.has_value(); }
+    [[nodiscard]] bool instancesGrew() const noexcept { return nextInstances.buffer != VK_NULL_HANDLE; }
+    [[nodiscard]] const TextureSet& textures() const noexcept {
+        return nextTextures ? *nextTextures : old.textures;
+    }
+    [[nodiscard]] std::span<const render::MaterialMaps> maps() const noexcept {
+        return nextMaps.empty() ? std::span<const render::MaterialMaps>(old.maps)
+                                : std::span<const render::MaterialMaps>(nextMaps);
+    }
+    [[nodiscard]] SceneEditSummary summary() const noexcept {
+        return {.waitRequired = waitRequired,
+                .instancesGrew = instancesGrew(),
+                .materialsGrew = materialsGrew,
+                .texturesChanged = texturesChanged(),
+                .levelsOnly = levelsOnly,
+                .drawCount = scene.draws.size(),
+                .dirtyMaterials = dirtyMaterials,
+                .maps = maps(),
+                .textures = &textures()};
+    }
+    void commit(bool waited);
 };
 } // namespace engine::gpu::vk

@@ -310,6 +310,18 @@ A large animated scene exposed repeated reads from host memory and duplicate all
 
 **Decision.** Keep Vulkan experimental and off by default. A separate application completed the same fixed replay on both Windows backends. The allocation changes reduced graphics memory and frame times. Reviewers saw small differences on bright moving edges and no major change to actors, lighting or overlays in the sampled frames. Capture-free frame times still trailed D3D12 substantially and peak working set exceeded the application's limit. Profile scene edits, command completion waits and uploads separately before proposing support. Require a fresh matched replay within budget and keep the original failure as a control. The Windows default remains D3D12 and the browser remains WebGPU-only.
 
+### Vulkan scene edit staging
+
+29 December 2026 · P1.5, P3.1, P3.5 · Experimental · [Previous controls](#vulkan-native-integration-checks) · [Scene edit contract](../engine/device/README.md#edit-a-scene-under-its-pipeline) · [Stage guide](stage.md)
+
+**Scene updates.** On experimental Vulkan, `Pipeline::edit` checks changed and added data before updating the live scene. When busy, in-place vertex, index and baked-light edits up to 4 MiB pending save a copy and apply in call order before the next draw or replacement. Idle devices write directly. Growth past capacity, texture, material, skinning or ray-shadow edits wait first and keep shadow and HUD bindings.
+
+**Checks.** Run the [streaming](../engine/device/vulkan/streaming-tests.cpp) and [shadow page](../engine/device/vulkan/page-tests.cpp) tests through the [comparison runner](../tests/vulkan-run.mjs) with `--only streaming` and `--only pages`, plus `--only baked`, `--only state`, `--only deformation` and `--only material`, to check call-order writes, growth after queued edits, rejected inputs and retained bindings against D3D12.
+
+**Checkpoint.** On top of `80ad9180`, eight CPU tests passed. Linux software Vulkan passed 164 captures with validation enabled, including the shadow page growth case. On a Windows RTX 4090, all 246 targeted image pairs passed the existing limits across streaming, state, baked lighting, deformation, hidden geometry, temporal filtering, materials and ray shadows.
+
+**Decision.** Keep Vulkan experimental. Both backends finished a matched 421-frame application replay. The cost of submitting scene edits dropped substantially. The capture-free Vulkan median still trailed D3D12 and the startup working set exceeded the application limit. Check the remaining draw time and allocation peak separately, then repeat the comparison with the same camera and settings. The full image review remains open.
+
 ## Measure the walk without intermediate copies
 
 29 December 2026 · Rendering P1.4 and P4.1 · Base `a78845f4` · [Run the walk](../examples/sponza-gi/README.md#time-the-walk-without-intermediate-image-copies) · [Earlier edge recovery](#keep-the-lit-ledge)

@@ -141,6 +141,72 @@ void check(const gpu::Config& config, const fs::path& output) {
     draw("growth");
     pipeline.renderTo(0, monitor, light, effects);
     draw("new-feed");
+
+    // Rebind an existing material to another resident texture without editing images.
+    scene.materials[0].albedo = 1;
+    const auto rebound = pipeline.edit({});
+    require(!rebound.uploaded && rebound.reserved == growth.reserved, "Unexpected upload on material rebind");
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    require(!rebound.grew, "Unexpected growth on material rebind");
+#endif
+    draw("rebound");
+    scene.materials[0].albedo = 0;
+    const auto restoredMap = pipeline.edit({});
+    require(!restoredMap.uploaded, "Unexpected upload on material restore");
+
+    // Queue multiple in-place edits immediately after a draw without waiting for capture,
+    // then verify FIFO overwrite order and that a subsequent growth preserves deferred writes.
+    pipeline.draw(view, light, effects);
+    scene.vertices[0].position.y = scene.vertices[1].position.y = 0.5f;
+    const auto queuedA = pipeline.edit({.vertices = {&bottom, 1}, .draws = {&left, 1}});
+    require(!queuedA.grew && queuedA.uploaded == 2 * sizeof(render::Vertex),
+            "Expected first queued vertex edit in place");
+    scene.vertices[0].position.y = scene.vertices[1].position.y = 0.f;
+    scene.indices[5] = 0;
+    const auto queuedB =
+        pipeline.edit({.vertices = {&bottom, 1}, .indices = {&corner, 1}, .draws = {&left, 1}});
+    require(!queuedB.grew && queuedB.uploaded == 2 * sizeof(render::Vertex) + sizeof(std::uint32_t),
+            "Expected second queued edit in place");
+    draw("queued");
+
+    // Restore left square, then queue an in-place edit followed by buffer growth that
+    // omits the earlier edited vertex range so growth must preserve the deferred write.
+    scene.vertices[0].position.y = scene.vertices[1].position.y = -1.f;
+    scene.indices[5] = 3;
+    pipeline.edit({.vertices = {&bottom, 1}, .indices = {&corner, 1}, .draws = {&left, 1}});
+    pipeline.draw(view, light, effects);
+    scene.vertices[0].position.y = scene.vertices[1].position.y = 0.f;
+    const auto beforeGrow = pipeline.edit({.vertices = {&bottom, 1}, .draws = {&left, 1}});
+    require(!beforeGrow.grew && beforeGrow.uploaded == 2 * sizeof(render::Vertex),
+            "Expected deferred edit before growth");
+    const auto extraFirst = std::uint32_t(scene.vertices.size());
+    const auto extraIndexFirst = std::uint32_t(scene.indices.size());
+    while (scene.vertices.size() * sizeof(render::Vertex) <= growth.reserved)
+        scene.vertices.insert(scene.vertices.end(), square.begin(), square.end());
+    scene.indices.insert(scene.indices.end(), {extraFirst, extraFirst + 1, extraFirst + 2, extraFirst,
+                                               extraFirst + 2, extraFirst + 3});
+    const Range appendedVertices{extraFirst, std::uint32_t(scene.vertices.size() - extraFirst)};
+    const Range appendedIndices{extraIndexFirst, 6};
+    const auto afterGrow =
+        pipeline.edit({.vertices = {&appendedVertices, 1}, .indices = {&appendedIndices, 1}});
+    require(afterGrow.grew && afterGrow.reserved > growth.reserved, "Expected growth after deferred edit");
+    draw("deferred-grow");
+
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    // Validate bounds on changed and appended index rows without rescanning unchanged indices.
+    const auto savedIndex = scene.indices[5];
+    scene.indices[5] = std::uint32_t(scene.vertices.size());
+    reject({.indices = {&corner, 1}}, "Accepted an out-of-range edited index");
+    scene.indices[5] = savedIndex;
+    scene.indices.push_back(std::uint32_t(scene.vertices.size()));
+    reject({}, "Accepted an out-of-range appended index");
+    scene.indices.pop_back();
+    scene.materials.push_back({.name = "extra-levels-only", .albedo = 0, .unlit = true});
+    reject(levels, "Accepted material growth in an image-only edit");
+    scene.materials.pop_back();
+#endif
+    draw("after-reject");
+
     std::printf("Partial updates: %llu vertex bytes, %llu index bytes, %u kept-image read\n",
                 static_cast<unsigned long long>(vertices.uploaded),
                 static_cast<unsigned long long>(indices.uploaded), kept->reads);

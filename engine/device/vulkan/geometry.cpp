@@ -4,12 +4,14 @@
 #include "../transcode.hpp"
 #include <algorithm>
 #include <bit>
+#include <cstring>
 
 namespace engine::gpu::vk {
 namespace {
 constexpr auto editableUsage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 constexpr auto vertexUsage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | editableUsage;
 constexpr auto indexUsage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT | editableUsage;
+constexpr size_t maxDeferredBytes = 4u << 20;
 
 struct BounceSky {
     uint32_t bounce;
@@ -28,8 +30,8 @@ bool allOpen(const render::Scene& scene, size_t first, size_t count) {
 }
 
 // Pack in bounded blocks, including when a single dense span covers the whole scene.
-template <class T>
-void splitRows(Buffer& buffer, size_t offset, const render::Scene& scene, size_t first, size_t count) {
+template <class T, class Sink>
+void splitRowsTo(Sink&& sink, size_t offset, const render::Scene& scene, size_t first, size_t count) {
     std::array<T, 1024> scratch;
     render::detail::writeBaked(scene, first, count, [&](size_t at, std::span<const render::BakedLight> rows) {
         while (!rows.empty()) {
@@ -40,7 +42,7 @@ void splitRows(Buffer& buffer, size_t offset, const render::Scene& scene, size_t
                 else
                     scratch[i] = {rows[i].bounce, rows[i].sky};
             }
-            buffer.write(scratch.data(), n * sizeof(T), offset + (at - first) * sizeof(T));
+            sink(scratch.data(), n * sizeof(T), offset + (at - first) * sizeof(T));
             rows = rows.subspan(n);
             at += n;
         }
@@ -49,25 +51,60 @@ void splitRows(Buffer& buffer, size_t offset, const render::Scene& scene, size_t
 
 // Decode only the requested rows. The callback uses absolute vertex IDs,
 // while each edit occupies a separate range in the staging buffer.
-void writeBakedRows(Buffer& buffer, size_t offset, const render::Scene& scene, size_t first, size_t count) {
+template <class Sink>
+void writeBakedRowsTo(Sink&& sink, size_t offset, const render::Scene& scene, size_t first, size_t count) {
     render::detail::writeBaked(scene, first, count, [&](size_t at, std::span<const render::BakedLight> rows) {
-        buffer.write(rows.data(), rows.size_bytes(), offset + (at - first) * sizeof(render::BakedLight));
+        sink(rows.data(), rows.size_bytes(), offset + (at - first) * sizeof(render::BakedLight));
     });
 }
+
+template <class T>
+void splitRows(Buffer& buffer, size_t offset, const render::Scene& scene, size_t first, size_t count) {
+    splitRowsTo<T>([&](const void* src, size_t n, size_t at) { buffer.write(src, n, at); }, offset, scene,
+                   first, count);
+}
+
+void writeBakedRows(Buffer& buffer, size_t offset, const render::Scene& scene, size_t first, size_t count) {
+    writeBakedRowsTo([&](const void* src, size_t n, size_t at) { buffer.write(src, n, at); }, offset, scene,
+                     first, count);
+}
+
+bool isRgba1x1(const render::Scene& scene, unsigned id, std::array<uint8_t, 4> pixel) {
+    if (id >= scene.textures.size())
+        return false;
+    const auto& t = scene.textures[id];
+    return t.format == render::Format::rgba8 && t.width == 1 && t.height == 1 && t.levels == 1 &&
+           std::ranges::equal(t.bytes, pixel);
+}
+
+bool isLobeDirection1x1(const render::Scene& scene, unsigned id) {
+    if (id >= scene.textures.size())
+        return false;
+    const auto& t = scene.textures[id];
+    static const auto bytes = render::lobeDirectionBytes();
+    return t.format == render::Format::rgba16f && t.width == 1 && t.height == 1 && t.levels == 1 &&
+           t.bytes == bytes;
+}
+
+unsigned findRgba1x1(const render::Scene& scene, std::array<uint8_t, 4> pixel) {
+    for (unsigned i = 0; i < scene.textures.size(); ++i)
+        if (isRgba1x1(scene, i, pixel))
+            return i;
+    throw std::invalid_argument("Keep the white and flat fallback maps the device appended");
+}
+
+unsigned findLobeDirection1x1(const render::Scene& scene) {
+    for (unsigned i = 0; i < scene.textures.size(); ++i)
+        if (isLobeDirection1x1(scene, i))
+            return i;
+    return UINT32_MAX;
+}
 } // namespace
-Geometry::Geometry(Context& context, render::Scene& scene, const Geometry* previous)
-    : owner(context), skin(previous ? previous->skin : detail::SkinUpload(scene)), draws(scene.draws),
-      source(scene) {
+
+Geometry::Geometry(Context& context, render::Scene& scene, const Config& config, const Quality* quality)
+    : owner(context), skin(scene), draws(scene.draws), source(scene) {
     vertexBytes = scene.vertices.size() * sizeof(render::Vertex);
     indexBytes = scene.indices.size() * sizeof(uint32_t);
-    if (previous) {
-        if (vertexBytes < previous->vertexBytes || indexBytes < previous->indexBytes ||
-            draws.size() < previous->draws.size() || scene.materials.size() < previous->maps.size())
-            throw std::invalid_argument("A scene can only grow under its device");
-        skin.rebind();
-        pictures = previous->pictures;
-        terrain = previous->terrain;
-    }
     if (draws.size() > context.properties.limits.maxStorageBufferRange / sizeof(render::Instance) ||
         scene.materials.size() > UINT32_MAX / 3 || scene.indices.size() > UINT32_MAX ||
         scene.vertices.size() > UINT32_MAX)
@@ -82,17 +119,16 @@ Geometry::Geometry(Context& context, render::Scene& scene, const Geometry* previ
     for (const auto index : scene.indices)
         if (index >= scene.vertices.size())
             throw std::invalid_argument("Vulkan index references a missing vertex");
+    twoSided.reserve(scene.materials.size());
     for (const auto& material : scene.materials)
         twoSided.push_back(material.doubleSided);
-    maps = previous ? render::boundMaterials(scene) : render::bindMaterials(scene);
+    maps = render::bindMaterials(scene);
+    fallbackWhite = findRgba1x1(scene, {255, 255, 255, 255});
+    fallbackFlat = findRgba1x1(scene, {128, 128, 255, 255});
     materials = descriptorLayout(context.device,
                                  {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT},
                                   {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT},
                                   {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT}});
-}
-
-Geometry::Geometry(Context& context, render::Scene& scene, const Config& config, const Quality* quality)
-    : Geometry(context, scene, nullptr) {
     textures = TextureSet(context, scene, config);
     // Empty scenes still need valid descriptor ranges and index/vertex bindings.
     auto upload = [&](auto& records, VkBufferUsageFlags usage) {
@@ -134,32 +170,98 @@ Geometry::Geometry(Context& context, render::Scene& scene, const Config& config,
     original = bind(context, nullptr, config);
 }
 
-Geometry::Bindings Geometry::bind(Context& context, const detail::MapSet* plan, const Config& config,
-                                  std::span<const VkImageView> monitors) const {
+void Geometry::rememberLobes(const render::Scene& scene) {
+    fallbackDirection = findLobeDirection1x1(scene);
+    lobeKeys.resize(scene.materials.size());
+    for (size_t i = 0; i < scene.materials.size(); ++i)
+        lobeKeys[i] = {scene.materials[i].lobes.maps(), scene.materials[i].lobes.active()};
+}
+
+void Geometry::flush() {
+    if (pending.empty())
+        return;
+    for (const auto& batch : pending) {
+        for (const auto& op : batch.ops) {
+            Buffer& target = op.target == PendingWrite::Target::vertices  ? vertices
+                             : op.target == PendingWrite::Target::indices ? indices
+                             : op.target == PendingWrite::Target::baked   ? baked
+                                                                          : lamps;
+            target.write(batch.data.data() + op.srcOffset, op.bytes, op.dstOffset);
+        }
+    }
+    pending.clear();
+    pendingBytes = 0;
+}
+
+Geometry::Bindings Geometry::bind(Context& context, std::span<const render::MaterialMaps> materialMaps,
+                                  const TextureSet& textureSet, const detail::MapSet* plan,
+                                  const Config& config, std::span<const VkImageView> monitors) const {
     Bindings next;
-    if (maps.empty())
+    if (materialMaps.empty())
         return next;
     const auto d = context.device;
     if (plan && !plan->images.empty()) {
-        (void)detail::measureResolvedMapSet(*plan, textures.stats.support, "Vulkan setMaterialMaps");
+        (void)detail::measureResolvedMapSet(*plan, textureSet.stats.support, "Vulkan setMaterialMaps");
         next.overlays = TextureSet(context, plan->images, config);
     }
-    const auto count = uint32_t(maps.size());
+    const auto count = uint32_t(materialMaps.size());
     next.pool = descriptorPool(d, count, {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 3 * count}});
-    next.sets.reserve(count);
+    std::vector<VkDescriptorSetLayout> layouts(count, materials);
+    next.sets.resize(count);
+    VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    alloc.descriptorPool = next.pool;
+    alloc.descriptorSetCount = count;
+    alloc.pSetLayouts = layouts.data();
+    check(vkAllocateDescriptorSets(d, &alloc, next.sets.data()), "Allocate Vulkan material descriptor sets");
+    std::vector<VkDescriptorImageInfo> infos(size_t(count) * 3);
+    std::vector<VkWriteDescriptorSet> writes(size_t(count) * 3);
     for (size_t i = 0; i < count; ++i) {
-        const auto set = allocate(d, next.pool, materials);
         for (unsigned j = 0; j < 3; ++j) {
-            VkImageView view = textures.images.at(maps[i][j]).view();
+            VkImageView view = textureSet.images.at(materialMaps[i][j]).view();
             if (plan && plan->table[i * 3 + j] != UINT32_MAX)
                 view = next.overlays.images.at(plan->table[i * 3 + j]).view();
             if (!j && !monitors.empty() && monitors[i])
                 view = monitors[i];
-            bindTexture(d, set, j, view);
+            const size_t k = i * 3 + j;
+            infos[k] = {VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            writes[k] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,   next.sets[i], j,      0, 1,
+                         VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,       &infos[k], nullptr,      nullptr};
         }
-        next.sets.push_back(set);
     }
+    vkUpdateDescriptorSets(d, uint32_t(writes.size()), writes.data(), 0, nullptr);
     return next;
+}
+
+Geometry::Bindings Geometry::bind(Context& context, const detail::MapSet* plan, const Config& config,
+                                  std::span<const VkImageView> monitors) const {
+    return bind(context, maps, textures, plan, config, monitors);
+}
+
+void Geometry::updateBindings(Context& context, const Bindings& target, std::span<const unsigned> dirty,
+                              std::span<const VkImageView> monitors) const {
+    if (dirty.empty() || target.sets.empty())
+        return;
+    const auto d = context.device;
+    constexpr size_t chunk = 32;
+    std::array<VkDescriptorImageInfo, chunk * 3> infos{};
+    std::array<VkWriteDescriptorSet, chunk * 3> writes{};
+    for (size_t base = 0; base < dirty.size(); base += chunk) {
+        const size_t count = std::min(chunk, dirty.size() - base);
+        for (size_t idx = 0; idx < count; ++idx) {
+            const auto m = dirty[base + idx];
+            const auto set = target.sets[m];
+            for (unsigned j = 0; j < 3; ++j) {
+                VkImageView view = textures.images[maps[m][j]].view();
+                if (!j && !monitors.empty() && monitors[m])
+                    view = monitors[m];
+                const size_t k = idx * 3 + j;
+                infos[k] = {VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                writes[k] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,   set,     j,      0, 1,
+                             VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,       &infos[k], nullptr, nullptr};
+            }
+        }
+        vkUpdateDescriptorSets(d, uint32_t(count * 3), writes.data(), 0, nullptr);
+    }
 }
 
 void Geometry::upload(std::span<const render::Instance> values) {
@@ -219,32 +321,207 @@ std::vector<VkBufferCopy> ranges(std::span<const render::SceneEdit::Range> chang
 }
 } // namespace
 
-SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& scene, const render::SceneEdit& edit,
-                         const Quality& quality, const Config& config)
-    : context(ctx), old(current), next(std::make_unique<Geometry>(ctx, scene, &current)) {
+SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& sourceScene,
+                         const render::SceneEdit& edit, const Quality& quality, const Config& config)
+    : context(ctx), old(current), scene(sourceScene), nextSkin(current.skin), levelsOnly(edit.levelsOnly) {
+    nextVertexBytes = scene.vertices.size() * sizeof(render::Vertex);
+    nextIndexBytes = scene.indices.size() * sizeof(uint32_t);
+    if (nextVertexBytes < old.vertexBytes || nextIndexBytes < old.indexBytes ||
+        scene.draws.size() < old.draws.size() || scene.materials.size() < old.maps.size() ||
+        scene.textures.size() < old.textures.images.size())
+        throw std::invalid_argument("A scene can only grow under its device");
+    if (levelsOnly && (nextVertexBytes != old.vertexBytes || nextIndexBytes != old.indexBytes ||
+                       scene.draws.size() != old.draws.size() || scene.materials.size() != old.maps.size() ||
+                       !edit.vertices.empty() || !edit.indices.empty() || !edit.draws.empty()))
+        throw std::invalid_argument("SceneEdit::levelsOnly takes images alone");
+    if (scene.draws.size() > ctx.properties.limits.maxStorageBufferRange / sizeof(render::Instance) ||
+        scene.materials.size() > UINT32_MAX / 3 || scene.indices.size() > UINT32_MAX ||
+        scene.vertices.size() > UINT32_MAX)
+        throw std::length_error("Scene exceeds Vulkan geometry or descriptor limits");
+    if (!levelsOnly) {
+        nextSkin.rebind();
+        for (const auto& draw : scene.draws) {
+            if (draw.material >= scene.materials.size() || draw.node >= scene.nodes.size() ||
+                draw.firstIndex > scene.indices.size() ||
+                draw.indexCount > scene.indices.size() - draw.firstIndex)
+                throw std::invalid_argument("Vulkan draw references a missing material, node or index range");
+        }
+    }
+
     size_t bytes = 0;
     vertexCopies = ranges(edit.vertices, scene.vertices.size(), sizeof(render::Vertex), bytes);
     indexCopies = ranges(edit.indices, scene.indices.size(), sizeof(uint32_t), bytes);
+    if (!levelsOnly) {
+        // Previously uploaded indices stay valid because vertices only grow.
+        // Validate only changed and newly appended index rows.
+        const size_t oldIndexCount = old.indexBytes / sizeof(uint32_t);
+        for (const auto& copy : indexCopies) {
+            const size_t first = size_t(copy.dstOffset) / sizeof(uint32_t);
+            const size_t end = std::min(oldIndexCount, first + size_t(copy.size) / sizeof(uint32_t));
+            for (size_t i = first; i < end; ++i)
+                if (scene.indices[i] >= scene.vertices.size())
+                    throw std::invalid_argument("Vulkan index references a missing vertex");
+        }
+        for (size_t i = oldIndexCount; i < scene.indices.size(); ++i)
+            if (scene.indices[i] >= scene.vertices.size())
+                throw std::invalid_argument("Vulkan index references a missing vertex");
+    }
     if (quality.bakedLight) {
         const auto stride = old.lampBytes ? sizeof(BounceSky) : sizeof(render::BakedLight);
-        next->bakedBytes = scene.vertices.size() * stride;
+        nextBakedBytes = scene.vertices.size() * stride;
         bakedCopies = ranges(edit.vertices, scene.vertices.size(), stride, bytes);
         if (old.lampBytes) {
             const bool varying =
                 old.lampBytes > sizeof(Lamps) || std::ranges::any_of(edit.vertices, [&](auto r) {
                     return r.count && !allOpen(scene, r.first, r.count);
                 });
-            next->lampBytes = (varying ? scene.vertices.size() : 1) * sizeof(Lamps);
+            nextLampBytes = (varying ? scene.vertices.size() : 1) * sizeof(Lamps);
             if (varying)
                 lampCopies = ranges(edit.vertices, scene.vertices.size(), sizeof(Lamps), bytes);
         }
     }
     storage.uploaded = bytes;
-    next->textures = old.textures.edit(ctx, scene, config, edit.textures, storage.uploaded);
-    if (quality.lobes)
-        next->lobes = std::make_shared<LobeMaps>(ctx, scene, next->textures, config, old.lobes.get());
-    next->original = next->bind(ctx, nullptr, config);
-    if (bytes) {
+
+    // Validate texture IDs and material bindings before touching GPU resources.
+    const bool editTextures = scene.textures.size() > old.textures.images.size() || !edit.textures.empty();
+    std::vector<uint8_t> replaced;
+    if (editTextures) {
+        if (scene.textures.size() > UINT32_MAX)
+            throw std::invalid_argument("A scene cannot shrink or overflow its texture table");
+        replaced.assign(scene.textures.size(), 0);
+        for (const auto id : edit.textures) {
+            if (id >= scene.textures.size() || replaced[id])
+                throw std::invalid_argument("List each edited texture once");
+            replaced[id] = 1;
+        }
+        for (size_t id = old.textures.images.size(); id < scene.textures.size(); ++id)
+            if (!replaced[id])
+                throw std::invalid_argument("List every appended texture");
+    }
+
+    unsigned fallbackWhite = old.fallbackWhite;
+    unsigned fallbackFlat = old.fallbackFlat;
+    if (editTextures || !isRgba1x1(scene, fallbackWhite, {255, 255, 255, 255}) ||
+        !isRgba1x1(scene, fallbackFlat, {128, 128, 255, 255})) {
+        fallbackWhite = findRgba1x1(scene, {255, 255, 255, 255});
+        fallbackFlat = findRgba1x1(scene, {128, 128, 255, 255});
+    }
+    nextFallbackWhite = fallbackWhite;
+    nextFallbackFlat = fallbackFlat;
+    materialsGrew = scene.materials.size() > old.maps.size();
+    for (size_t m = 0; m < scene.materials.size(); ++m) {
+        const auto& mat = scene.materials[m];
+        for (const int index : {mat.albedo, mat.normal, mat.orm})
+            if (index < -1 || (index >= 0 && size_t(index) >= scene.textures.size()))
+                throw std::invalid_argument("Invalid material texture");
+        const render::MaterialMaps row{mat.albedo < 0 ? fallbackWhite : unsigned(mat.albedo),
+                                       mat.normal < 0 ? fallbackFlat : unsigned(mat.normal),
+                                       mat.orm < 0 ? fallbackWhite : unsigned(mat.orm)};
+        const bool grown = m >= old.maps.size();
+        const bool changed = grown || row != old.maps[m];
+        const bool imageChanged = editTextures && (replaced[row[0]] || replaced[row[1]] || replaced[row[2]]);
+        if (changed) {
+            if (nextMaps.empty()) {
+                nextMaps = old.maps;
+                nextMaps.resize(scene.materials.size());
+            }
+            nextMaps[m] = row;
+        }
+        if (changed || imageChanged)
+            dirtyMaterials.push_back(unsigned(m));
+    }
+
+    if (quality.lobes) {
+        const bool fallbacksOk = !editTextures && old.lobes &&
+                                 old.lobeKeys.size() == scene.materials.size() &&
+                                 fallbackWhite == old.fallbackWhite && fallbackFlat == old.fallbackFlat &&
+                                 isLobeDirection1x1(scene, old.fallbackDirection);
+        if (!fallbacksOk) {
+            lobesDirty = true;
+            if (editTextures && old.lobes && old.lobeKeys.size() == scene.materials.size() &&
+                fallbackWhite == old.fallbackWhite && fallbackFlat == old.fallbackFlat &&
+                old.fallbackDirection != UINT32_MAX && findLobeDirection1x1(scene) == old.fallbackDirection &&
+                !replaced[fallbackWhite] && !replaced[fallbackFlat] && !replaced[old.fallbackDirection]) {
+                lobesDirty = false;
+                for (size_t m = 0; m < scene.materials.size(); ++m) {
+                    const Geometry::LobeKey key{scene.materials[m].lobes.maps(),
+                                                scene.materials[m].lobes.active()};
+                    if (key != old.lobeKeys[m]) {
+                        lobesDirty = true;
+                        break;
+                    }
+                    if (key.active) {
+                        for (const int id : key.maps)
+                            if (id >= 0 && (size_t(id) >= scene.textures.size() || replaced[id])) {
+                                lobesDirty = true;
+                                break;
+                            }
+                        if (lobesDirty)
+                            break;
+                    }
+                }
+            }
+        } else {
+            for (size_t m = 0; m < scene.materials.size(); ++m) {
+                const Geometry::LobeKey key{scene.materials[m].lobes.maps(),
+                                            scene.materials[m].lobes.active()};
+                if (key != old.lobeKeys[m]) {
+                    lobesDirty = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (editTextures)
+        nextTextures = old.textures.edit(ctx, scene, config, edit.textures, storage.uploaded);
+    if (quality.lobes && lobesDirty) {
+        nextLobes = std::make_shared<LobeMaps>(ctx, scene, textures(), config, old.lobes.get());
+        nextFallbackDirection = findLobeDirection1x1(scene);
+        nextLobeKeys.resize(scene.materials.size());
+        for (size_t m = 0; m < scene.materials.size(); ++m)
+            nextLobeKeys[m] = {scene.materials[m].lobes.maps(), scene.materials[m].lobes.active()};
+    }
+    if (materialsGrew)
+        nextOriginal = old.bind(ctx, maps(), textures(), nullptr, config);
+
+    const auto grow = [&](Buffer& buffer, const Buffer& prior, size_t required, VkBufferUsageFlags usage) {
+        if (required <= prior.size)
+            return;
+        // A little spare room avoids reallocating for each appended mesh.
+        const auto wanted = std::bit_ceil(required);
+        const auto capacity = wanted > required + required / 2 ? required : wanted;
+        buffer = Buffer(ctx, capacity, usage);
+        storage.grew = true;
+    };
+    grow(nextVertices, old.vertices, nextVertexBytes, vertexUsage | RayDevice::input(ctx.rayQueries));
+    grow(nextIndices, old.indices, nextIndexBytes, indexUsage | RayDevice::input(ctx.rayQueries));
+    grow(nextBaked, old.baked, nextBakedBytes, vertexUsage);
+    grow(nextLamps, old.lamps, nextLampBytes, vertexUsage);
+    const auto instanceBytes = scene.draws.size() * sizeof(render::Instance);
+    if (instanceBytes > old.instances.size) {
+        const auto wanted = std::bit_ceil(instanceBytes);
+        const auto capacity = wanted > instanceBytes + instanceBytes / 2 ? instanceBytes : wanted;
+        const auto maxRange = size_t(ctx.properties.limits.maxStorageBufferRange);
+        nextInstances = Buffer(ctx, std::min(capacity, maxRange), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        storage.grew = true;
+    }
+    storage.reserved = (nextVertices.buffer ? nextVertices.size : old.vertices.size) +
+                       (nextIndices.buffer ? nextIndices.size : old.indices.size) +
+                       (nextBaked.buffer ? nextBaked.size : old.baked.size) +
+                       (nextLamps.buffer ? nextLamps.size : old.lamps.size);
+    storage.grew |= materialsGrew || textures().images.size() > old.textures.images.size();
+    // Fixed actors keep their buffers, including any previous positions. Only
+    // an editable setup can move or grow its tail, always with separate output.
+    skinEdited = quality.skinning && !levelsOnly;
+    if (skinEdited && (!old.deformation || !old.deformation->fits(nextSkin))) {
+        nextDeformation = std::make_unique<Deform>(ctx, config, quality, scene, nextSkin);
+        storage.skinning = nextDeformation->skinBytes();
+    } else if (old.deformation)
+        storage.skinning = old.deformation->skinBytes();
+
+    moved = nextVertices.buffer || nextIndices.buffer || nextBaked.buffer || nextLamps.buffer;
+    if (moved && bytes) {
         uploads = Buffer(ctx, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
         const auto pack = [&](const auto& data, const auto& copies) {
             const auto source = std::as_bytes(std::span(data));
@@ -268,44 +545,66 @@ SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& scene, 
             splitRows<Lamps>(uploads, size_t(copy.srcOffset), scene, size_t(copy.dstOffset) / sizeof(Lamps),
                              size_t(copy.size) / sizeof(Lamps));
     }
-    const auto grow = [&](Buffer& buffer, const Buffer& prior, size_t required, VkBufferUsageFlags usage) {
-        if (required <= prior.size)
-            return;
-        // A little spare room avoids reallocating for each appended mesh.
-        const auto wanted = std::bit_ceil(required);
-        const auto capacity = wanted > required + required / 2 ? required : wanted;
-        buffer = Buffer(ctx, capacity, usage);
-        storage.grew = true;
-    };
-    grow(next->vertices, old.vertices, next->vertexBytes, vertexUsage | RayDevice::input(ctx.rayQueries));
-    grow(next->indices, old.indices, next->indexBytes, indexUsage | RayDevice::input(ctx.rayQueries));
-    grow(next->baked, old.baked, next->bakedBytes, vertexUsage);
-    grow(next->lamps, old.lamps, next->lampBytes, vertexUsage);
-    const auto instanceBytes = next->draws.size() * sizeof(render::Instance);
-    if (instanceBytes > old.instances.size) {
-        next->instances = Buffer(ctx, instanceBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-        storage.grew = true;
+
+    waitRequired = moved || texturesChanged() || !dirtyMaterials.empty() || lobesDirty || instancesGrew() ||
+                   nextDeformation != nullptr || (bytes && old.pendingBytes + bytes > maxDeferredBytes);
+    if (!waitRequired) {
+        const bool idle = ctx.finished();
+        if (!idle && bytes) {
+            defer = true;
+            deferred.data.resize(bytes);
+            deferred.ops.reserve(vertexCopies.size() + indexCopies.size() + bakedCopies.size() +
+                                 lampCopies.size());
+            const auto stageRaw = [&](Geometry::PendingWrite::Target target, const auto& data,
+                                      const auto& copies) {
+                const auto source = std::as_bytes(std::span(data));
+                for (const auto& copy : copies) {
+                    std::memcpy(deferred.data.data() + size_t(copy.srcOffset),
+                                source.data() + size_t(copy.dstOffset), size_t(copy.size));
+                    deferred.ops.push_back(
+                        {target, size_t(copy.srcOffset), size_t(copy.dstOffset), size_t(copy.size)});
+                }
+            };
+            stageRaw(Geometry::PendingWrite::Target::vertices, scene.vertices, vertexCopies);
+            stageRaw(Geometry::PendingWrite::Target::indices, scene.indices, indexCopies);
+            const auto stageMem = [&](const void* src, size_t n, size_t at) {
+                std::memcpy(deferred.data.data() + at, src, n);
+            };
+            for (const auto& copy : bakedCopies) {
+                if (old.lampBytes)
+                    splitRowsTo<BounceSky>(stageMem, size_t(copy.srcOffset), scene,
+                                           size_t(copy.dstOffset) / sizeof(BounceSky),
+                                           size_t(copy.size) / sizeof(BounceSky));
+                else
+                    writeBakedRowsTo(stageMem, size_t(copy.srcOffset), scene,
+                                     size_t(copy.dstOffset) / sizeof(render::BakedLight),
+                                     size_t(copy.size) / sizeof(render::BakedLight));
+                deferred.ops.push_back({Geometry::PendingWrite::Target::baked, size_t(copy.srcOffset),
+                                        size_t(copy.dstOffset), size_t(copy.size)});
+            }
+            for (const auto& copy : lampCopies) {
+                splitRowsTo<Lamps>(stageMem, size_t(copy.srcOffset), scene,
+                                   size_t(copy.dstOffset) / sizeof(Lamps), size_t(copy.size) / sizeof(Lamps));
+                deferred.ops.push_back({Geometry::PendingWrite::Target::lamps, size_t(copy.srcOffset),
+                                        size_t(copy.dstOffset), size_t(copy.size)});
+            }
+        }
     }
-    storage.reserved = (next->vertices.buffer ? next->vertices.size : old.vertices.size) +
-                       (next->indices.buffer ? next->indices.size : old.indices.size) +
-                       (next->baked.buffer ? next->baked.size : old.baked.size) +
-                       (next->lamps.buffer ? next->lamps.size : old.lamps.size);
-    storage.grew |=
-        next->maps.size() > old.maps.size() || next->textures.images.size() > old.textures.images.size();
-    // Fixed actors keep their buffers, including any previous positions. Only
-    // an editable setup can move or grow its tail, always with separate output.
-    skinEdited = quality.skinning && !edit.levelsOnly;
-    if (skinEdited && !old.deformation->fits(next->skin)) {
-        next->deformation = std::make_unique<Deform>(ctx, config, quality, scene, next->skin);
-        storage.skinning = next->deformation->skinBytes();
-    } else if (old.deformation)
-        storage.skinning = old.deformation->skinBytes();
+
+    // Reserve host containers before commit so in-place metadata updates cannot throw.
+    if (!levelsOnly) {
+        old.draws.reserve(scene.draws.size());
+        old.twoSided.reserve(scene.materials.size());
+    }
+    if (defer)
+        old.pending.reserve(old.pending.size() + 1);
 }
 
-void SceneUpdate::commit() {
-    const bool moved =
-        next->vertices.buffer || next->indices.buffer || next->baked.buffer || next->lamps.buffer;
-    if (uploads.buffer || moved) {
+void SceneUpdate::commit(bool waited) {
+    if (moved) {
+        if (!waited)
+            context.wait();
+        old.flush();
         const auto cmd = context.begin();
         const auto copy = [&](const Buffer& from, const Buffer& to, VkDeviceSize bytes) {
             if (!to.buffer || !bytes)
@@ -323,47 +622,114 @@ void SceneUpdate::commit() {
                                  &ready, 0, nullptr, 0, nullptr);
         };
         order();
-        copy(old.vertices, next->vertices, old.vertexBytes);
-        copy(old.indices, next->indices, old.indexBytes);
-        copy(old.baked, next->baked, old.bakedBytes);
+        copy(old.vertices, nextVertices, old.vertexBytes);
+        copy(old.indices, nextIndices, old.indexBytes);
+        copy(old.baked, nextBaked, old.bakedBytes);
         // Promotion must preserve the previous white masks, even for
         // rows modified on the CPU but omitted from this edit.
-        if (next->lamps.buffer && old.lampBytes == sizeof(Lamps))
-            vkCmdFillBuffer(cmd, next->lamps.buffer, 0, VK_WHOLE_SIZE, UINT32_MAX);
+        if (nextLamps.buffer && old.lampBytes == sizeof(Lamps))
+            vkCmdFillBuffer(cmd, nextLamps.buffer, 0, VK_WHOLE_SIZE, UINT32_MAX);
         else
-            copy(old.lamps, next->lamps, old.lampBytes);
-        if (uploads.buffer && moved)
+            copy(old.lamps, nextLamps, old.lampBytes);
+        if (uploads.buffer)
             order();
         const auto patch = [&](const Buffer& prior, const Buffer& larger, const auto& copies) {
             if (!copies.empty())
                 vkCmdCopyBuffer(cmd, uploads.buffer, larger.buffer ? larger.buffer : prior.buffer,
                                 uint32_t(copies.size()), copies.data());
         };
-        patch(old.vertices, next->vertices, vertexCopies);
-        patch(old.indices, next->indices, indexCopies);
-        patch(old.baked, next->baked, bakedCopies);
-        patch(old.lamps, next->lamps, lampCopies);
+        patch(old.vertices, nextVertices, vertexCopies);
+        patch(old.indices, nextIndices, indexCopies);
+        patch(old.baked, nextBaked, bakedCopies);
+        patch(old.lamps, nextLamps, lampCopies);
         ready.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1,
                              &ready, 0, nullptr, 0, nullptr);
         context.submit();
         context.wait();
+        if (nextVertices.buffer)
+            old.vertices = std::move(nextVertices);
+        if (nextIndices.buffer)
+            old.indices = std::move(nextIndices);
+        if (nextBaked.buffer)
+            old.baked = std::move(nextBaked);
+        if (nextLamps.buffer)
+            old.lamps = std::move(nextLamps);
+    } else if (defer && !waited) {
+        old.pendingBytes += deferred.data.size();
+        old.pending.push_back(std::move(deferred));
+    } else if (defer) {
+        old.flush();
+        for (const auto& op : deferred.ops) {
+            Buffer& target = op.target == Geometry::PendingWrite::Target::vertices  ? old.vertices
+                             : op.target == Geometry::PendingWrite::Target::indices ? old.indices
+                             : op.target == Geometry::PendingWrite::Target::baked   ? old.baked
+                                                                                    : old.lamps;
+            target.write(deferred.data.data() + op.srcOffset, op.bytes, op.dstOffset);
+        }
+    } else if (!vertexCopies.empty() || !indexCopies.empty() || !bakedCopies.empty() || !lampCopies.empty()) {
+        if (!waited)
+            context.wait();
+        old.flush();
+        const auto writeRaw = [&](Buffer& target, const auto& data, const auto& copies) {
+            const auto source = std::as_bytes(std::span(data));
+            for (const auto& copy : copies)
+                target.write(source.data() + size_t(copy.dstOffset), size_t(copy.size),
+                             size_t(copy.dstOffset));
+        };
+        writeRaw(old.vertices, scene.vertices, vertexCopies);
+        writeRaw(old.indices, scene.indices, indexCopies);
+        for (const auto& copy : bakedCopies)
+            if (old.lampBytes)
+                splitRows<BounceSky>(old.baked, size_t(copy.dstOffset), scene,
+                                     size_t(copy.dstOffset) / sizeof(BounceSky),
+                                     size_t(copy.size) / sizeof(BounceSky));
+            else
+                writeBakedRows(old.baked, size_t(copy.dstOffset), scene,
+                               size_t(copy.dstOffset) / sizeof(render::BakedLight),
+                               size_t(copy.size) / sizeof(render::BakedLight));
+        for (const auto& copy : lampCopies)
+            splitRows<Lamps>(old.lamps, size_t(copy.dstOffset), scene, size_t(copy.dstOffset) / sizeof(Lamps),
+                             size_t(copy.size) / sizeof(Lamps));
+    } else if (waited) {
+        old.flush();
     }
-    if (!next->vertices.buffer)
-        next->vertices = std::move(old.vertices);
-    if (!next->indices.buffer)
-        next->indices = std::move(old.indices);
-    if (!next->baked.buffer)
-        next->baked = std::move(old.baked);
-    if (!next->lamps.buffer)
-        next->lamps = std::move(old.lamps);
-    if (!next->instances.buffer)
-        next->instances = std::move(old.instances);
-    if (!next->deformation) {
-        next->deformation = std::move(old.deformation);
-        if (skinEdited)
-            next->deformation->edited();
-    } else if (old.deformation)
-        next->deformation->resume(*old.deformation);
+
+    if (nextInstances.buffer)
+        old.instances = std::move(nextInstances);
+    old.vertexBytes = nextVertexBytes;
+    old.indexBytes = nextIndexBytes;
+    old.bakedBytes = nextBakedBytes;
+    old.lampBytes = nextLampBytes;
+    old.fallbackWhite = nextFallbackWhite;
+    old.fallbackFlat = nextFallbackFlat;
+    if (nextTextures)
+        old.textures = std::move(*nextTextures);
+    if (!nextMaps.empty())
+        old.maps = std::move(nextMaps);
+    if (materialsGrew)
+        old.original = std::move(nextOriginal);
+    else if (!dirtyMaterials.empty())
+        old.updateBindings(context, old.original, dirtyMaterials);
+    if (lobesDirty) {
+        old.lobes = std::move(nextLobes);
+        old.lobeKeys = std::move(nextLobeKeys);
+        old.fallbackDirection = nextFallbackDirection;
+    }
+    if (!levelsOnly) {
+        old.skin.rebind();
+        old.draws.assign(scene.draws.begin(), scene.draws.end());
+        old.runs = scene.instanceRuns;
+        old.twoSided.resize(scene.materials.size());
+        for (size_t i = 0; i < scene.materials.size(); ++i)
+            old.twoSided[i] = scene.materials[i].doubleSided;
+    }
+    if (nextDeformation) {
+        if (old.deformation)
+            nextDeformation->resume(*old.deformation);
+        old.deformation = std::move(nextDeformation);
+    } else if (skinEdited && old.deformation) {
+        old.deformation->edited();
+    }
 }
 } // namespace engine::gpu::vk

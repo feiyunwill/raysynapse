@@ -129,6 +129,20 @@ void check(const gpu::Config& config, const fs::path& output, gpu::PageFilter fi
     pipeline.selectRaster(pipeline.rasterProfile(), 1, 5, 512);
     if (!draw("feed-restored").updates)
         throw std::runtime_error("Restored pages did not update");
+
+    // Grow the scene's instance buffer while shadow pages are active so Pages::rebind
+    // must update its instance descriptor before the next shadow pass draws.
+    scene.nodes.push_back({"extra", -1, scene.nodes[2].local});
+    scene.nodes.back().local[3] = {-.95f, -.45f, .65f, 1};
+    scene.draws.push_back({3, 1, 0, 6, {-1, -1, 0}, {1, 1, 0}});
+    scene.updateWorld();
+    const auto grown = pipeline.edit({});
+    if (!grown.grew)
+        throw std::runtime_error("Appended caster did not grow instance storage");
+    pipeline.draw(view, light, effects, casters);
+    const auto afterGrow = pipeline.shadowStats();
+    if (!afterGrow.updates || afterGrow.draws < 3 || afterGrow.fallbacks)
+        throw std::runtime_error("Shadow pages did not redraw with the grown instance buffer");
 }
 } // namespace
 

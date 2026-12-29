@@ -169,8 +169,10 @@ struct Pipeline::Impl {
         if (tracePrograms(quality, config.shaderDirectory))
             trace = vk::RayTransport::create(context, *geometry, quality);
         detail::resolveShadowFallback(quality, bool(trace));
-        if (quality.lobes)
+        if (quality.lobes) {
             geometry->lobes = std::make_shared<vk::LobeMaps>(context, scene, geometry->textures, config);
+            geometry->rememberLobes(scene);
+        }
         if (!quality.hostPictures.empty())
             geometry->pictures = std::make_shared<vk::Pictures>(context, quality.hostPictures);
         if (std::ranges::find(quality.shaders, terrainLayersShader) != quality.shaders.end())
@@ -323,6 +325,7 @@ void Pipeline::resize(unsigned w, unsigned h) try {
 bool Pipeline::switchRaster() try {
     impl_->watch.require();
     impl_->context.wait();
+    impl_->geometry->flush();
     return impl_->raster.attempt(direct.upscale.get(), {width, height}, [&] {
         auto q = impl_->quality;
         q.shadowResolution = spareRaster->shadowResolution;
@@ -348,15 +351,17 @@ SceneStorage Pipeline::store(const render::SceneEdit& edit) try {
         throw std::logic_error("Scene edits need raster rendering without compute bends or map replacement");
     impl_->watch.require();
     checkVulkan(impl_->scene, impl_->quality);
-    impl_->context.wait();
     vk::SceneUpdate update(impl_->context, *impl_->geometry, impl_->scene, edit, impl_->quality,
                            impl_->config);
-    auto modes = hudModes(update.next->textures);
-    impl_->passes->edit(*update.next, [&] { update.commit(); });
-    if (impl_->pages)
-        impl_->pages->rebind(*update.next);
-    impl_->geometry = std::move(update.next);
-    impl_->modes = std::move(modes);
+    const auto summary = update.summary();
+    std::vector<uint8_t> modes;
+    if (summary.texturesChanged)
+        modes = hudModes(update.textures());
+    impl_->passes->edit(*impl_->geometry, summary, [&](bool waited) { update.commit(waited); });
+    if (summary.instancesGrew && impl_->pages)
+        impl_->pages->rebind(*impl_->geometry);
+    if (summary.texturesChanged)
+        impl_->modes = std::move(modes);
     return update.storage;
 } catch (const DeviceLost& e) {
     impl_->watch.stop(e);
@@ -366,6 +371,7 @@ void Pipeline::setMaterialMaps(std::span<const MaterialMap> maps) try {
     impl_->watch.require();
     auto& g = *impl_->geometry;
     impl_->context.wait();
+    g.flush();
     if (maps.empty())
         g.edited = {};
     else {
@@ -449,6 +455,7 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     impl_->watch.require();
     auto& g = *impl_->geometry;
     impl_->context.wait();
+    g.flush();
     const bool directView = packet.target == UINT32_MAX;
     impl_->followDisplay(directView);
     const auto slot = directView ? 0u : packet.target + 1;
@@ -623,6 +630,7 @@ std::uint64_t Pipeline::cullingBytes() const {
 bool Pipeline::resizePages(unsigned count, unsigned size, bool optional) try {
     impl_->watch.require();
     impl_->context.wait();
+    impl_->geometry->flush();
     auto q = impl_->quality;
     q.shadowPages = count;
     q.pageSize = size;

@@ -104,6 +104,24 @@ function streaming(load) {
   }
   checkPixel(growth, 56, 40, clear, 'monitor retained across growth');
   checkPixel(updated, 56, 40, yellow, 'new square in refreshed monitor');
+  const rebound = get('rebound'), queued = get('queued'), deferredGrow = get('deferred-grow');
+  const green = [0, 188, 0, 255];
+  for (const image of [rebound, queued, deferredGrow]) {
+    checkPixel(image, 288, 128, green, 'unchanged right square');
+    checkPixel(image, 192, 128, yellow, 'unchanged centre square');
+    checkPixel(image, 32, 40, blue, 'retained monitor left square');
+    checkPixel(image, 56, 40, yellow, 'retained monitor centre square');
+  }
+  checkPixel(rebound, 72, 128, green, 'rebound left square');
+  checkPixel(rebound, 120, 128, green, 'rebound left square right half');
+  checkPixel(rebound, 96, 152, green, 'rebound left square lower half');
+  checkPixel(queued, 96, 152, clear, 'queued lower half removed');
+  checkPixel(queued, 64, 96, clear, 'queued second triangle removed');
+  checkPixel(queued, 128, 116, blue, 'queued FIFO vertex overwrite and restored material');
+  checkPixel(deferredGrow, 96, 152, clear, 'deferred vertex edit preserved across growth');
+  checkPixel(deferredGrow, 64, 96, blue, 'restored second triangle across growth');
+  checkPixel(deferredGrow, 128, 116, blue, 'kept first triangle across growth');
+  compare(deferredGrow, get('after-reject'), 0);
 }
 
 function openSky(load, clearOnly, switched = false) {
