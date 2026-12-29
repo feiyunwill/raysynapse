@@ -19,8 +19,11 @@
 
 namespace engine::render {
 class Skinning;
+struct SkinRun;
 namespace detail {
 inline void writeSkinWeights(std::byte*, const Skinning&, std::size_t, std::size_t);
+inline void writeStoredSkinWeights(std::byte*, const Skinning&, std::size_t, std::size_t);
+template <class F> void visitSkinBlocks(const Skinning&, SkinRun, F&&);
 }
 // Up to eight joint influences per vertex. Zero weights need no valid joint.
 // Positive weights must reference a joint of the same actor and sum to 1
@@ -450,8 +453,8 @@ class Skinning {
         std::call_once(expand, [&] {
             flat.resize(vertices());
             auto* next = flat.data();
-            visitWeights(0, vertices(), [&](std::span<const SkinInfluence> rows, std::uint32_t shift) {
-                for (const auto& row : rows)
+            visitBlocks(0, vertices(), [&](SkinRun piece, std::uint32_t stored, std::uint32_t shift) {
+                for (const auto& row : std::span(influences_).subspan(stored, piece.count))
                     *next++ = rebased(row, shift);
             });
         });
@@ -660,21 +663,27 @@ class Skinning {
         return row;
     }
     friend void detail::writeSkinWeights(std::byte*, const Skinning&, std::size_t, std::size_t);
-    template <class Send> void visitWeights(std::size_t first, std::size_t count, Send&& send) const {
+    friend void detail::writeStoredSkinWeights(std::byte*, const Skinning&, std::size_t, std::size_t);
+    template <class F> friend void detail::visitSkinBlocks(const Skinning&, SkinRun, F&&);
+    void writeRows(std::byte* to, std::size_t first, std::size_t count, std::uint32_t shift) const;
+    template <class F> void visitBlocks(std::size_t first, std::size_t count, F&& visit) const {
         if (first > vertices() || count > vertices() - first)
             throw std::out_of_range("Skinning weights outside tail");
-        const auto rows = std::span(influences_);
+        if (!count)
+            return;
+        // The entire tail fits MAX_VERTICES, including every stored offset.
+        auto at = static_cast<std::uint32_t>(first);
+        const auto end = static_cast<std::uint32_t>(first + count);
         if (blocks.empty()) {
-            send(rows.subspan(first, count), 0);
+            visit(SkinRun{at, end - at}, at, 0u);
             return;
         }
-        auto b = std::prev(std::ranges::upper_bound(blocks, first, {}, &WeightBlock::first));
-        while (count) {
+        auto b = std::prev(std::ranges::upper_bound(blocks, at, {}, &WeightBlock::first));
+        while (at < end) {
             const auto next = std::next(b);
-            const auto n = std::min(count, (next == blocks.end() ? vertices() : next->first) - first);
-            send(rows.subspan(b->stored + first - b->first, n), b->shift);
-            first += n;
-            count -= n;
+            const auto until = next == blocks.end() ? end : std::min(end, next->first);
+            visit(SkinRun{at, until - at}, b->stored + (at - b->first), b->shift);
+            at = until;
             b = next;
         }
     }
@@ -864,41 +873,59 @@ constexpr std::size_t skinCapacity(std::size_t count, std::size_t held, bool edi
     return std::min(limit, std::max(minimum, std::bit_ceil(count)));
 }
 
-// Pack directly into an upload range, including ranges that start inside an
-// actor. A fixed setup can reshape vertices but cannot change its weights.
+// Each piece keeps its vertex offset in the tail. Its first stored weight row
+// may differ. Add shift in joints to the palette base for both poses. Without
+// sharing, even a run that crosses actors needs just one dispatch.
+template <class F> void visitSkinBlocks(const Skinning& setup, SkinRun run, F&& visit) {
+    setup.visitBlocks(run.first, run.count, visit);
+}
+
+// One row per stored influence, in weightRows() coordinates. No expanded copy.
+inline void writeStoredSkinWeights(std::byte* to, const Skinning& setup, std::size_t first, std::size_t count) {
+    if (first > setup.weightRows() || count > setup.weightRows() - first)
+        throw std::out_of_range("Skinning weights outside stored rows");
+    if (count)
+        setup.writeRows(to, first, count, 0);
+}
+
+// One row per vertex, including ranges that start inside a repeated actor.
 inline void writeSkinWeights(std::byte* to, const Skinning& setup, std::size_t first, std::size_t count) {
-    if (!count)
-        return;
-    setup.visitWeights(first, count, [&](std::span<const SkinInfluence> source, std::uint32_t shift) {
-        if (!setup.packedJoints) {
-            std::memcpy(to, source.data(), source.size_bytes());
-            to += source.size_bytes();
-            return;
-        }
-        for (const auto& f : source) {
-            if (!setup.compactWeights()) {
-                static_assert(Skinning::MAX_JOINTS <= 65536);
-                SkinPairs row;
-                for (unsigned j = 0; j < 4; ++j)
-                    row.joints[j] = (f.joints[2 * j] + shift) | ((f.joints[2 * j + 1] + shift) << 16);
-                std::memcpy(row.weights, f.weights, sizeof(row.weights));
-                std::memcpy(to, &row, sizeof(row));
-                to += sizeof(row);
-                continue;
-            }
-            SkinFour out;
-            unsigned slot = 0;
-            for (unsigned j = 0; j < 8; ++j)
-                if (f.weights[j] > 0) {
-                    out.joints[slot] = f.joints[j] + shift;
-                    out.weights[slot++] = f.weights[j];
-                }
-            std::memcpy(to, &out, sizeof(out));
-            to += sizeof(out);
-        }
+    setup.visitBlocks(first, count, [&](SkinRun piece, std::uint32_t stored, std::uint32_t shift) {
+        setup.writeRows(to + (piece.first - first) * setup.weightStride(), stored, piece.count, shift);
     });
 }
 } // namespace detail
+
+// Stored and expanded uploads have the same packing. Only expanded uploads
+// fold a repeated actor's palette shift into its indices.
+inline void Skinning::writeRows(std::byte* to, std::size_t first, std::size_t count, std::uint32_t shift) const {
+    const auto source = std::span(influences_).subspan(first, count);
+    if (!packedJoints) {
+        std::memcpy(to, source.data(), source.size_bytes());
+        return;
+    }
+    for (const auto& f : source) {
+        if (!compactWeights()) {
+            static_assert(Skinning::MAX_JOINTS <= 65536);
+            detail::SkinPairs row;
+            for (unsigned j = 0; j < 4; ++j)
+                row.joints[j] = (f.joints[2 * j] + shift) | ((f.joints[2 * j + 1] + shift) << 16);
+            std::memcpy(row.weights, f.weights, sizeof(row.weights));
+            std::memcpy(to, &row, sizeof(row));
+            to += sizeof(row);
+            continue;
+        }
+        detail::SkinFour out;
+        unsigned slot = 0;
+        for (unsigned j = 0; j < 8; ++j)
+            if (f.weights[j] > 0) {
+                out.joints[slot] = f.joints[j] + shift;
+                out.weights[slot++] = f.weights[j];
+            }
+        std::memcpy(to, &out, sizeof(out));
+        to += sizeof(out);
+    }
+}
 
 // Per-device GPU skinning state, owned by one pipeline. plan() packs a frame
 // against the last successful submission and committed() adopts it after the

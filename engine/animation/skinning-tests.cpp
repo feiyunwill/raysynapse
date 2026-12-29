@@ -439,6 +439,114 @@ void sharedWeights(bool fifth) {
             "Reusing weights must validate every actor's joint count");
 }
 
+// A, B, A, C, B. The last unique block starts after a repeat. The last
+// repeat borrows an actor whose palette already starts above zero.
+void storedWeights(bool fifth) {
+    using Skin = render::Skinning;
+    using render::SkinRun;
+    using render::detail::visitSkinBlocks;
+    using render::detail::writeStoredSkinWeights;
+    constexpr uint32_t first[]{0, 3, 7, 10, 11, 15}, stored[]{0, 3, 0, 7, 3}, shift[]{0, 0, 11, 0, 13};
+    constexpr uint32_t joints[]{5, 6, 5, 2, 6}, count = 15;
+    render::Scene scene;
+    scene.vertices.assign(4 + count, vertex({0, 0, 0}, 0));
+    scene.draws.resize(6);
+    scene.deform = {1, 4};
+    std::array<render::SkinWeights, 8> source{};
+    for (uint32_t i = 0; i < source.size(); ++i)
+        source[i].weights[7] = 1, source[i].joints[7] = i == 7 ? 1 : i % 5;
+    source[3] = {{1, 0, 4, 0, 2, 3, 0, 5}, {.125f, 0, .25f, 0, fifth ? .125f : 0.f, .25f, 0, fifth ? .25f : .375f}};
+    std::array<render::SkinActor, 5> actors{};
+    for (uint32_t i = 0; i < actors.size(); ++i) {
+        const auto n = first[i + 1] - first[i];
+        actors[i] = {std::span(scene.vertices).subspan(4 + first[i], n), std::span(source).subspan(stored[i], n),
+                     joints[i], 4 + first[i]};
+    }
+    const Skin shared(scene, actors, Skin::Rest::scene, Skin::Output::scene, Skin::Weights::compact);
+    const Skin full(scene, actors);
+    const auto stride = shared.weightStride();
+    require(shared.weightRows() == source.size() && stride == (fifth ? 48u : 32u), "One upload per distinct span");
+    std::array<std::byte, 8 * 48 + 1> bytes;
+    bytes.fill(std::byte{0xab});
+    writeStoredSkinWeights(bytes.data(), shared, 0, 2);
+    writeStoredSkinWeights(bytes.data() + 2 * stride, shared, 2, 6);
+    require(bytes[8 * stride] == std::byte{0xab}, "Stored uploads stop after the last row");
+
+    // Check each possible clipped run against independent, unshared global indices.
+    for (uint32_t start = 0; start <= count; ++start) {
+        for (auto end = start; end <= count; ++end) {
+            uint32_t at = start;
+            visitSkinBlocks(shared, {start, end - start}, [&](SkinRun piece, uint32_t row, uint32_t base) {
+                require(piece.first == at && at < end, "Nonempty pieces in tail order");
+                uint32_t actor = 0;
+                while (first[actor + 1] <= at)
+                    ++actor;
+                require(piece.count == std::min(first[actor + 1], end) - at &&
+                            row == stored[actor] + at - first[actor] && base == shift[actor],
+                        "Clip storage and preserve the original actor's palette offset");
+                for (uint32_t k = 0; k < piece.count; ++k) {
+                    const auto* data = bytes.data() + (row + k) * stride;
+                    const auto ref = full.influence(at + k);
+                    if (fifth) {
+                        render::detail::SkinPairs packed;
+                        std::memcpy(&packed, data, sizeof(packed));
+                        for (unsigned j = 0; j < 8; ++j) {
+                            const auto joint = (packed.joints[j / 2] >> (16 * (j % 2))) & 0xffffu;
+                            require(joint + base == ref.joints[j] && packed.weights[j] == ref.weights[j],
+                                    "Paired palette lookup matches expanded weights");
+                        }
+                    } else {
+                        render::detail::SkinFour packed;
+                        std::memcpy(&packed, data, sizeof(packed));
+                        unsigned slot = 0;
+                        for (unsigned j = 0; j < 8; ++j)
+                            if (ref.weights[j] > 0) {
+                                require(slot < 4 && packed.joints[slot] + base == ref.joints[j] &&
+                                            packed.weights[slot] == ref.weights[j],
+                                        "Four-slot palette lookup matches expanded weights");
+                                ++slot;
+                            }
+                    }
+                }
+                at += piece.count;
+            });
+            require(at == end, "Every requested vertex reached exactly once");
+        }
+    }
+
+    // Distinct backing spans and ordinary 64-byte rows need no split, even across actors.
+    auto other = source;
+    actors[2].weights = std::span(other).first(3);
+    actors[4].weights = std::span(other).subspan(3, 4);
+    const Skin unique(scene, actors, Skin::Rest::copy, Skin::Output::separate, Skin::Weights::compact);
+    for (const auto* skin : {&unique, &full}) {
+        unsigned visits = 0;
+        visitSkinBlocks(*skin, {2, 11}, [&](SkinRun piece, uint32_t row, uint32_t base) {
+            ++visits;
+            require(piece == SkinRun{2, 11} && row == 2 && !base, "Flat upload preserves the entire run");
+        });
+        require(visits == 1 && !skin->sharedWeights(), "One dispatch for flat weights");
+        std::array<std::byte, count * 64> direct{}, expanded{};
+        writeStoredSkinWeights(direct.data(), *skin, 2, 11);
+        render::detail::writeSkinWeights(expanded.data(), *skin, 2, 11);
+        require(direct == expanded, "Stored and expanded bytes agree for flat weights");
+    }
+    const auto rejectsRange = [](const auto& operation) {
+        try {
+            operation();
+        } catch (const std::out_of_range&) {
+            return;
+        }
+        throw std::runtime_error("Accepted a weight range outside its coordinate space");
+    };
+    writeStoredSkinWeights(nullptr, shared, 8, 0);
+    rejectsRange([&] { writeStoredSkinWeights(bytes.data(), shared, 7, 2); });
+    rejectsRange([&] { writeStoredSkinWeights(bytes.data(), shared, 1, std::numeric_limits<size_t>::max()); });
+    const auto unexpected = [](SkinRun, uint32_t, uint32_t) { throw std::runtime_error("Partial visit of invalid range"); };
+    rejectsRange([&] { visitSkinBlocks(shared, {count - 1, 2}, unexpected); });
+    rejectsRange([&] { visitSkinBlocks(shared, {UINT32_MAX, 2}, unexpected); });
+}
+
 void sceneRest(engine::render::Skinning::Output destination) {
     using Skinning = render::Skinning;
     Fixture f;
@@ -1221,6 +1329,8 @@ int main() try {
     destinations();
     sharedWeights(false);
     sharedWeights(true);
+    storedWeights(false);
+    storedWeights(true);
     for (const auto output : {engine::render::Skinning::Output::separate, engine::render::Skinning::Output::scene}) {
         compactWeights(output);
         sceneRest(output);

@@ -20,11 +20,17 @@ struct SkinStorage {
     // Otherwise a compact setup just above it would round up to twice its size.
     static constexpr size_t threshold = limit / (sizeof(render::Vertex) + sizeof(render::SkinInfluence));
 
+    // A fixed cast only uploads the original rows. Repeated actors select
+    // them by rebasing their root views. Editable casts keep room for growth.
+    static size_t weightCapacity(const render::Skinning& setup, size_t count) {
+        return setup.editable() ? count : setup.weightRows();
+    }
+
     static SkinStorage allocate(auto& context, size_t count, const render::Skinning& setup) {
         return {
             context.buffer(count * sizeof(render::Vertex), D3D12_RESOURCE_STATE_COMMON,
                            D3D12_HEAP_TYPE_DEFAULT, L"Skin rest vertices"),
-            context.buffer(count * setup.weightStride(), D3D12_RESOURCE_STATE_COMMON,
+            context.buffer(weightCapacity(setup, count) * setup.weightStride(), D3D12_RESOURCE_STATE_COMMON,
                            D3D12_HEAP_TYPE_DEFAULT, L"Skin influences"),
             setup.output() == render::Skinning::Output::scene
                 ? Resource{}
@@ -59,17 +65,20 @@ struct SkinStorage {
             }
             const auto count = std::min(batch, rest.size() - first);
             const auto vertices = rest.subspan(first, count);
+            const auto weights = first < setup.weightRows() ? std::min(count, setup.weightRows() - first) : 0;
             {
                 const Mapping mapped(*staging.Get());
                 std::memcpy(mapped.data(), vertices.data(), vertices.size_bytes());
-                render::detail::writeSkinWeights(mapped.data() + vertices.size_bytes(), setup, first, count);
+                if (weights)
+                    render::detail::writeStoredSkinWeights(mapped.data() + vertices.size_bytes(), setup, first, weights);
             }
             // Both buffers decay to COMMON between submissions. The next copy
             // or the first dispatch promotes them for the access it needs.
             list->CopyBufferRegion(data.source.Get(), first * sizeof(render::Vertex),
                                    staging.Get(), 0, vertices.size_bytes());
-            list->CopyBufferRegion(data.influences.Get(), first * setup.weightStride(),
-                                   staging.Get(), vertices.size_bytes(), count * setup.weightStride());
+            if (weights)
+                list->CopyBufferRegion(data.influences.Get(), first * setup.weightStride(),
+                                       staging.Get(), vertices.size_bytes(), weights * setup.weightStride());
             context.wait(context.submit(*list.Get()));
         }
         context.diagnostics();
@@ -186,8 +195,11 @@ class SkinPass {
     // Bytes the device holds for rest vertices, influences and results once the next frame
     // has made room for the setup.
     [[nodiscard]] UINT64 reserved() const {
-        return setup ? UINT64(room(setup->vertices())) * ((direct() ? 1 : 2) * sizeof(render::Vertex) + setup->weightStride())
-                     : 0;
+        if (!setup)
+            return 0;
+        const auto count = room(setup->vertices());
+        return UINT64(count) * (direct() ? 1 : 2) * sizeof(render::Vertex) +
+               UINT64(SkinStorage::weightCapacity(*setup, count)) * setup->weightStride();
     }
 
     // Call after the fence wait of the slot that submits `list` (Slot::begin), with that
@@ -235,22 +247,45 @@ class SkinPass {
         }
         list.SetComputeRootSignature(root.Get());
         list.SetPipelineState((plan.kept ? posed : pipeline).Get());
-        list.SetComputeRootShaderResourceView(1, source->GetGPUVirtualAddress());
-        list.SetComputeRootShaderResourceView(2, influences->GetGPUVirtualAddress());
-        list.SetComputeRootShaderResourceView(3, palette.GetGPUVirtualAddress());
+        const bool sharedWeights = !setup->editable() && setup->weightRows() < job.count;
+        const auto rest = source->GetGPUVirtualAddress(), weights = influences->GetGPUVirtualAddress();
+        const auto joints = palette.GetGPUVirtualAddress();
+        const auto result = direct() ? destination.GetGPUVirtualAddress() + offset : scratch->GetGPUVirtualAddress();
         // Both targets decay to COMMON between submissions. Prefix edits also
         // return to COMMON. The first dispatch promotes the buffer to UAV.
-        list.SetComputeRootUnorderedAccessView(4, direct() ? destination.GetGPUVirtualAddress() + offset
-                                                           : scratch->GetGPUVirtualAddress());
+        constexpr auto vertexSize = sizeof(render::Vertex);
+        constexpr auto jointSize = render::Skinning::JOINT_FLOATS * sizeof(float);
+        static_assert(jointSize % D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT == 0);
+        const auto bind = [&](UINT64 first, UINT64 stored, UINT64 shift) {
+            list.SetComputeRootShaderResourceView(1, rest + first * vertexSize);
+            list.SetComputeRootShaderResourceView(2, weights + stored * setup->weightStride());
+            list.SetComputeRootShaderResourceView(3, joints + shift * jointSize);
+            list.SetComputeRootUnorderedAccessView(4, result + first * vertexSize);
+        };
+        if (!sharedWeights)
+            bind(0, 0, 0);
         const auto motion = job.motion;
         for (std::size_t i = 0; i < plan.runs.size(); ++i) {
             const auto& run = plan.runs[i];
             if (i && i == plan.kept && pipeline != posed)
                 list.SetPipelineState(pipeline.Get());
             job.motion = motion | (i < plan.kept ? 2u : 0u);
-            job.first = run.first, job.count = run.count;
-            list.SetComputeRoot32BitConstants(0, sizeof(job) / 4, &job, 0);
-            list.Dispatch((run.count + 127u) / 128u, 1, 1);
+            const auto dispatch = [&](render::SkinRun slice) {
+                job.first = slice.first, job.count = slice.count;
+                list.SetComputeRoot32BitConstants(0, sizeof(job) / 4, &job, 0);
+                list.Dispatch((slice.count + 127u) / 128u, 1, 1);
+            };
+            if (!sharedWeights) {
+                dispatch(run);
+                continue;
+            }
+            // Indices already include the first owner's palette base. Moving
+            // the palette view by the difference selects this actor in both
+            // current and prior rows, even for a run clipped inside an actor.
+            render::detail::visitSkinBlocks(*setup, run, [&](render::SkinRun piece, UINT stored, UINT shift) {
+                bind(piece.first, stored, shift);
+                dispatch({0, piece.count});
+            });
         }
         if (direct())
             return true;
@@ -296,12 +331,14 @@ class SkinPass {
             total += piece.count;
         const auto vertexBytes = sizeof(render::Vertex), weightBytes = setup->weightStride();
         const bool sendWeights = updates.needsWeights(*setup, capacity);
+        // Fixed weights are sent once, on a complete first upload or its retry.
+        const auto weightRows = !sendWeights ? 0 : setup->editable() ? total : setup->weightRows();
         Resource staging;
         SkinStorage next;
         size_t nextCapacity = capacity;
         // Allocate everything before recording, so a failure leaves this pass as it was.
         if (total)
-            staging = context.buffer(total * (vertexBytes + (sendWeights ? weightBytes : 0)), D3D12_RESOURCE_STATE_GENERIC_READ,
+            staging = context.buffer(total * vertexBytes + weightRows * weightBytes, D3D12_RESOURCE_STATE_GENERIC_READ,
                                      D3D12_HEAP_TYPE_UPLOAD, L"Skin payload staging");
         if (count > capacity) {
             nextCapacity = room(count);
@@ -335,10 +372,10 @@ class SkinPass {
                 at += piece.count * vertexBytes;
                 if (!sendWeights)
                     continue;
-                render::detail::writeSkinWeights(mapped.data() + at, *setup, piece.first, piece.count);
-                list.CopyBufferRegion(influences.Get(), piece.first * weightBytes, staging.Get(), at,
-                                      piece.count * weightBytes);
-                at += piece.count * weightBytes;
+                const auto n = setup->editable() ? piece.count : weightRows;
+                render::detail::writeStoredSkinWeights(mapped.data() + at, *setup, piece.first, n);
+                list.CopyBufferRegion(influences.Get(), piece.first * weightBytes, staging.Get(), at, n * weightBytes);
+                at += n * weightBytes;
             }
             frame.staging = std::move(staging);
         }

@@ -387,6 +387,10 @@ struct Posed {
                     weights[i].weights = {.5f, .125f, 0, .125f, 0, .125f, 0, .125f};
                 else
                     weights[i].weights = {.5f, .25f, .125f, .125f};
+                // Both repeated spans have odd length. A global row offset
+                // instead of an actor-local one changes the second card.
+                if (i % 2)
+                    std::swap(weights[i].weights[0], weights[i].weights[3]);
             } else {
                 weights[i].weights[0] = 1.f;
                 weights[i].joints[0] = i >= split;
@@ -424,6 +428,7 @@ struct Posed {
         require(skin->borrowsRest() == direct, "Unexpected rest storage");
         require(skin->weightStride() == (direct ? stride : 64u) && skin->sharedWeights() == (direct && repeated),
                 "Unexpected skin weight storage");
+        expect("Fixed weight rows", skin->weightRows(), direct && repeated ? half : posedVertexCount);
         scene.poser = &*skin;
         pose(false);
     }
@@ -542,6 +547,7 @@ void interruptedSetup(Run &run, const render::Skinning &skin) {
         const auto retry = SkinStorage::initial(trial, skin);
         require(retry.source && retry.influences && !retry.scratch && trial.latest() == start + 3 && trial.finished(trial.latest()),
                 "Retry did not complete both batches");
+        expect("Retry influence buffer bytes", retry.influences->GetDesc().Width, skin.weightRows() * skin.weightStride());
     }
     require(!trial.memory().bytes, "Retained storage after retry");
     run.record << "{\"simulatedStagingRefusals\":1,\"interruptedAfterBatch\":1,\"retryBatches\":2}" << std::endl;
@@ -646,7 +652,8 @@ void recovery(Run &run, unsigned cycles, bool lose, unsigned stride) {
                 model.pose(true);
                 shot(1, "moved");
                 const auto storage = p.edit({});
-                const auto skinBytes = std::uint64_t(model.skin->vertices()) * (direct ? 64u + stride : 192u);
+                const auto skinBytes = std::uint64_t(model.skin->vertices()) * (direct ? 64u : 128u) +
+                                       model.skin->weightRows() * model.skin->weightStride();
                 expect("Retiring bytes after capture", storage.retiring, std::uint64_t(0));
                 expect("Fixed skin storage bytes", storage.skinning, skinBytes);
                 run.record << "{\"skinBytes\":" << skinBytes << ",\"weightStride\":" << model.skin->weightStride()

@@ -207,9 +207,10 @@ class Evidence:
                     raise ValueError("Missing or changed mesh storage on retry")
                 shot(0, "retried")
             shot(1, "moved")
-            self.expect(weightStride=stride if direct else 64, vertices=vertices,
-                        weightRows=vertices // 2 if direct and stride != 64 else vertices,
-                        skinBytes=vertices * (64 + stride if direct else 192), fileReads=i * 4 + 3 if direct else 0)
+            rows = vertices // 2 if direct and stride != 64 else vertices
+            storage = vertices * 64 + rows * stride if direct else vertices * 192
+            self.expect(weightStride=stride if direct else 64, vertices=vertices, weightRows=rows,
+                        skinBytes=storage, fileReads=i * 4 + 3 if direct else 0)
             self.memory()
             for width, height in ((320, 180), (640, 360)):
                 for age in range(3):

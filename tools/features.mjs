@@ -64,7 +64,7 @@ const rows = [
   ['Move a mouth with a voice','speech','All','','From the sound alone, in any language. A file is listened to once, beside the game. Sixteen speak at once.'],
   ['Swing hair, tails and straps','swinging-parts','All','','Needs joints along the part. Stays out of the body and pushes nothing. Capes need cloth, which is to do.'],
   ['Repeat an imported assembly','meshes#repeat-an-imported-assembly','Opt-in','','Use instanceStatic before binding. Copies share geometry and surface data, with their own nodes and draws.'],
-  ['Skin on the device','skinning','Opt-in','Q.skinning','Fixed setups can borrow rest vertices, share CPU weights and pose straight into the scene. Compact weights take 32 bytes per GPU vertex with up to four active slots, otherwise 48. Default weights take 64. WebGPU needs separate output for misaligned tails.'],
+  ['Skin on the device','skinning','Opt-in','Q.skinning','Fixed setups can borrow rest vertices, share CPU and Direct3D 12 weights and pose straight into the scene. Compact weights take 32 bytes per row with up to four active slots, otherwise 48. Default weights take 64. WebGPU needs separate output for misaligned tails.'],
   ['Render another view','game-api','Opt-in','P.setTargets','Reserve render targets and retain histories per view. Each extra camera repeats its draws.'],
   ['Edit the scene','stage','All','P.edit','Synchronise changes before draw. Replacement may allocate and retire buffers. `Pipeline::limits()` gives the largest buffer: 4 GB on Windows, up to 1 GB in a browser.'],
   ['Order triangles explicitly','game-api','Opt-in','P.setTriangleOrder','Supply a valid order for the mesh. Uploads scale with index count.'],

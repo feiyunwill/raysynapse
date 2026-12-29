@@ -92,7 +92,7 @@ class Fixture:
             shot(1, "moved")
             self.rows.append(dict(vertices=vertices, weightStride=stride if i >= 0 else 64,
                                   weightRows=vertices // 2 if i >= 0 and stride != 64 else vertices,
-                                  skinBytes=vertices * (64 + stride if i >= 0 else 192),
+                                  skinBytes={32: 27962400, 48: 26364624, 64: 33554944}[stride] if i >= 0 else vertices * 192,
                                   fileReads=i * 4 + 3 if i >= 0 else 0))
             self.memory()
             for width, height in ((320, 180), (640, 360)):
@@ -210,6 +210,12 @@ class Evidence(unittest.TestCase):
                 run.read()
 
     def test_storage_and_read_counts(self):
+        for stride in (32, 48):
+            with self.subTest(stride=stride), self.assertRaisesRegex(ValueError, "skinBytes"):
+                run = self.fixture(stride=stride)
+                row = run.find("weightStride", stride)
+                row["skinBytes"] = row["vertices"] * (64 + stride)  # Expanded per-actor upload.
+                run.read()
         for key in ("weightStride", "weightRows", "skinBytes", "vertices", "fileReads"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 run = self.fixture(stride=48)
