@@ -106,6 +106,52 @@ float square(float t) { return t*t; }
 float4 localRecord(uint at) { return asfloat(uint4(pointData[at],pointData[at+1u],pointData[at+2u],pointData[at+3u])); }
 #include "body-shade.slang"
 #include "diffuse-grid.slang"
+// Use the camera traversal rules. A rest pose is not an occluder here.
+#define FIELD_ONLY 1
+#include "diffuse-rays.slang"
+#undef FIELD_ONLY
+// The probe may see the receiver and a skylight separately while a
+// ceiling blocks the path between them. The ceiling can be off screen.
+// Use the shared software tree even when probe capture uses inline queries.
+float pointSkyTransmission(uint base,float3 p,float3 n,float3 axis,float mean,float narrow,float reach) {
+    float size=length(axis);
+    float3 d=axis/max(size,1.e-9);
+    float tilt=dot(d,n);
+    float width=fieldSkySpread(size,mean);
+    float confidence=fieldSkyRim(tilt,width,narrow,reach,fieldSpacing(base,0u));
+    if(confidence<.001 || reach<=.02) return 1.;
+    float distance=reach*.5;
+    uint id=firstSurface(base,miss,p+.006*n,d,distance,false,192u);
+    if(id>=miss-1u) return 1.;
+    return fieldRimTransmission(confidence,distance/reach);
+}
+// A nearby hit could itself be the source of the reflection. Check only
+// the visible depth along the mean direction and take at most half away.
+// Start at the actual depth sample so the projection follows camera jitter.
+float pointBounceTransmission(float3 p,float3 n,float2 pixel,float3 axis,float narrow,float reach) {
+    float3 d=axis/max(length(axis),1.e-9);
+    float confidence=smoothstep(.25,.65,narrow)*smoothstep(0.,.25,dot(d,n));
+    if(confidence<.001 || reach<=.02) return 1.;
+    float3 forward=occlusion.forward.xyz;
+    float depth=dot(p,forward),along=dot(d,forward);
+    float3 tangent=parallelView()?d:d-p*(along/max(.0001,depth));
+    float2 projected=float2(dot(tangent,occlusion.right.xyz),-dot(tangent,occlusion.up.xyz))*occlusion.up.w;
+    float bias=.005+.001*depth;
+    float screen=0.;
+    [loop] for(int j=1;j<=8;++j) {
+        float t=reach*float(j)/16.;
+        float z=depth+t*along;
+        if(z<=.001) break;
+        float2 at=pixel+projected*(t/(parallelView()?1.:z));
+        if(any(at<0.)||any(at>=occlusion.size.xy)) break;
+        float hit=depthAt(int2(at));
+        if(isSky(hit)) continue;
+        float3 delta=positionAt(float2(int2(at))+.5,hit)-p;
+        float gap=t*along-dot(delta,forward);
+        screen=max(screen,fieldScreenBlocker(gap,dot(delta,n),bias,reach,float(j)/16.));
+    }
+    return 1.-.5*confidence*screen;
+}
 [shader("compute")][numthreads(8,8,1)]
 void pointPass(uint3 group:SV_DispatchThreadID) {
     int3 id=int3(group);
@@ -116,7 +162,12 @@ void pointPass(uint3 group:SV_DispatchThreadID) {
     float3 p=place.p+occlusion.eye.xyz;
     FieldLight light=fieldLight(base,p,place.n,toEye(place.p),point);
     uint at=pointWord(id);
-    float4 rows[4]={point.mean,point.x,point.y,point.z};
+    float3 lobe=float3(dot(point.x.rgb,fieldGrey),dot(point.y.rgb,fieldGrey),dot(point.z.rgb,fieldGrey));
+    float bounce=pointBounceTransmission(place.p,place.n,float2(place.pixel)+.5,lobe,point.shape.x,point.reach);
+    float sky=pointSkyTransmission(base,p,place.n,float3(point.x.w,point.y.w,point.z.w),point.mean.w,point.shape.y,point.reach);
+    // As with the range fit, fade the single direction out for sampled lamps.
+    float4 mask=float4(lerp(bounce,1.,smoothstep(0.,.0625,point.shape.z)).xxx,sky);
+    float4 rows[4]={point.mean*mask,point.x*mask,point.y*mask,point.z*mask};
     [unroll] for(uint i=0u;i<4u;++i) {
         // Half floats hold up to 65504. Brighter light than that would come back as infinity.
         uint4 h=f32tof16(clamp(rows[i],-65000.,65000.));

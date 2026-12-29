@@ -92,6 +92,17 @@ void shapeSample(uint3 id:SV_DispatchThreadID) {
                             fieldRemaining(1.,0.,1.,1.,false),fieldRemaining(1.,.16,1.,1.,true));
         results[674]=float4(fieldRemaining(1.,0.,0.,1.,true),fieldRemaining(1.,0.,1.,0.,true),
                             fieldRemaining(1.,0.,1.,.5,true),fieldRemaining(1.,.02,.02,1.,true));
+        // A narrow sky with its centre a quarter of the way up the face.
+        // Compare a broad sky, one high above the horizon and one behind it.
+        results[675]=float4(fieldSkyRim(.25,.5,.75,4.,1.),fieldSkyRim(.25,.5,.4,4.,1.),
+                            fieldSkyRim(.75,.5,.75,4.,1.),fieldSkyRim(-.1,.5,.75,4.,1.));
+        results[676]=float4(fieldSkyRim(.25,.5,.75,0.,1.),fieldSkyRim(.25,.5,.75,2.,1.),
+                            fieldSkyRim(.25,.5,.75,3.,1.),fieldSkyRim(.25,0.,1.,4.,1.));
+        results[677]=float4(fieldRimTransmission(1.,.25),fieldRimTransmission(1.,.375),
+                            fieldRimTransmission(1.,.5),fieldRimTransmission(0.,0.));
+        // A local blocker, the receiver itself, a foreground and a gap behind the sample.
+        results[678]=float4(fieldScreenBlocker(.08,.1,.01,1.,.25),fieldScreenBlocker(.08,0.,.01,1.,.25),
+                            fieldScreenBlocker(.3,.1,.01,1.,.25),fieldScreenBlocker(-.1,.1,.01,1.,.25));
     }
     // The same world normal after either winding. Test the front, back,
     // a tangent and a ray just across the tangent for all four flag pairs.

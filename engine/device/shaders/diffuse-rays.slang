@@ -67,7 +67,9 @@ uint meshIntersection(uint root,float3 o,float3 v,float leave,inout float distan
     return node<stop?65534u:closest;
 }
 
-uint firstSurface(uint base,uint self,float3 p,float3 d,inout float distance,bool anyHit=false) {
+// A light point can stop sooner. On exhaustion return the reserved
+// incomplete result even if the walk has found a hit so far.
+uint firstSurface(uint base,uint self,float3 p,float3 d,inout float distance,bool anyHit=false,uint cap=1024u) {
     if(!(distance>.0001)) return miss;
 #ifdef DIFFUSE_QUERY
     RayDesc ray={p,.0001,d,distance};
@@ -84,7 +86,7 @@ uint firstSurface(uint base,uint self,float3 p,float3 d,inout float distance,boo
     float3 worldInv=inverseDirection(d);
     uint top=GRID[base+9u],end=GRID[base+4u];
     uint visits=0u;
-    uint budget=(GRID[base+10u]&4u)!=0u?1024u:256u;
+    uint budget=min(cap,(GRID[base+10u]&4u)!=0u?1024u:256u);
     [loop] while(top<end && visits<budget) {
         ++visits;
         uint next=GRID[top+3u],leaf=GRID[top+7u];

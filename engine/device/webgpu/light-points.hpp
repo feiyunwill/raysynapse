@@ -50,7 +50,7 @@ class LightPointPass {
         };
         kind.place = program(four ? "point-place4" : "point-place");
         if (probes)
-            kind.probes = program("point-probes");
+            kind.probes = program(four ? "point-probes4" : "point-probes");
         if (occlusion) {
             kind.shade = program(four ? "point-shade4" : "point-shade");
             kind.smooth = program("point-smooth");

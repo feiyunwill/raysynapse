@@ -14,7 +14,7 @@ int main() {
         float limit;
     } cases[lights] = {{"even light", .003f}, {"half a sky", .02f}, {"a tilted opening", .05f}, {"ground under a sky", .02f}, {"two openings", .25f}};
     constexpr unsigned faces = 2 * lights * normals + 12;
-    std::vector<Vector<float, 4>> results(faces + 23);
+    std::vector<Vector<float, 4>> results(faces + 27);
     GlobalParams_0 buffers{{results.data(), results.size()}};
     ComputeVaryingInput groups{{0, 0, 0}, {lights, normals, 1}};
     shapeSample(&groups, nullptr, &buffers);
@@ -89,6 +89,12 @@ int main() {
     const auto &levels = results[faces + 21], &border = results[faces + 22];
     failures += !(std::abs(levels.x - .1f) < 1.e-6f && levels.y == levels.x && levels.z == 1 && levels.w == 1);
     failures += !(border.x == 1 && border.y == 1 && std::abs(border.z - .55f) < 1.e-6f && border.w > border.z && border.w < 1);
+    const auto &rim = results[faces + 23], &rimFade = results[faces + 24];
+    const auto &sky = results[faces + 25], &screen = results[faces + 26];
+    failures += !(rim.x == 1 && rim.y == 0 && rim.z == 0 && rim.w == 0);
+    failures += !(rimFade.x == 0 && rimFade.y == 0 && rimFade.z == .5f && rimFade.w == 0);
+    failures += !(sky.x == .125f && sky.y == .5625f && sky.z == 1 && sky.w == 1);
+    failures += !(screen.x == 1 && screen.y == 0 && screen.z == 0 && screen.w == 0);
     if (!failures) std::puts("light-shape: passed");
     return failures != 0;
 }

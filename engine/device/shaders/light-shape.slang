@@ -27,6 +27,25 @@ float fieldSkyCrossing(float3 hit,float3 normal,float range,float3 direction,flo
 float fieldSkySpread(float size,float mean) {
     return sqrt(max(0.,2.-2.*size/max(mean,1.e-6)));
 }
+// A narrow patch of sky can straddle the horizon even though its centre is
+// above the receiver. Limit the extra test to that rim, on the two coarser
+// grids. On the finer grids the depth planes already reach the local detail.
+float fieldSkyRim(float tilt,float width,float narrow,float reach,float spacing) {
+    float confidence=smoothstep(.5,.7,narrow)*smoothstep(0.,.25,tilt);
+    confidence*=1.-smoothstep(.5*width,width+.0001,tilt);
+    return confidence*smoothstep(2.*spacing,4.*spacing,reach);
+}
+// The axis of the opening is only one ray. Keep some light even on a hit.
+float fieldRimTransmission(float confidence,float relativeDistance) {
+    return 1.-.875*confidence*(1.-smoothstep(.25,.5,relativeDistance));
+}
+// The view sees a surface short of the sample by gap, and above the
+// receiving plane by height. Reject a distant foreground or the plane itself.
+float fieldScreenBlocker(float gap,float height,float bias,float reach,float stepFraction) {
+    float mask=smoothstep(bias,bias+.04*reach,gap)*(1.-smoothstep(.1*reach,.25*reach,gap));
+    mask*=smoothstep(bias,bias+.05*reach,height);
+    return mask*(1.-smoothstep(.25,.625,stepFraction));
+}
 float fieldSkyTransmission(float crossing,float narrow) {
     // Discount isolated taps near an edge. A broad sky has no single opening to test.
     return 1.-smoothstep(.25,.75,narrow)*saturate(crossing*crossing);

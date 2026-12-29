@@ -94,6 +94,12 @@ node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/opposite"
 
 Open `opposite/probes.png` and `opposite/contact.png`. Inspect the creases in the center and the stone above them. Check for [lost detail, light leaks and dark seams](../../docs/progress.md#light-both-sides-of-a-sheet). Use a fresh directory for each run.
 
+### Check the vault
+
+Use the same `opposite` run. Compare the stone near (578, 104) above the red drape and (368, 8) at the top of the frame. The ceiling blocks the sky, but reflected light should still reveal the stone. The wall at (908, 14) still gets excess light from the floor. See [measurements and remaining defects](../../docs/progress.md#check-a-skylight-from-the-surface).
+
+Confirm `lightPoints.probes` is true for `probes.png` in `report.json`. If a shader is missing, rebuild the example and copy its complete `shaders` directory beside the new player. Keep `off.png` as the control.
+
 ## Replay a light change
 
 From the same directory as the still test, run

@@ -295,6 +295,7 @@ struct FieldLight {
 };
 // What the probes give a place as light from all sides, turned to a normal later. See points.slang.
 struct FieldPoint {
+    float reach; // Local to the fill pass. The spacings blended here, in metres.
     float4 mean,x,y,z; // Light, and the open share of the sky in w.
     float3 shape; // How narrow the light and the open sky are, and the emitters' share. See fieldShape.
 };
@@ -363,6 +364,7 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
     FieldMoments spread[2],spreadGuess[2];
     [unroll] for(int b=0;b<2;++b) spread[b].squares=spread[b].mixed=spreadGuess[b].squares=spreadGuess[b].mixed=0.;
     float lampsAll=0.,lampsGuess=0.;
+    point.reach=0.;
 #endif
     [loop] for(uint level=0u;level<fieldLevels;++level) {
         float s=fieldSpacing(base,level);
@@ -516,6 +518,8 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
             spreadGuess[m].squares+=spreadAround[m].squares*fade;
             spreadGuess[m].mixed+=spreadAround[m].mixed*fade;
         }
+        // A blind fallback and the open sky supply no local scale.
+        point.reach+=s*share;
         lampsAll+=lampsAround*part;
         lampsGuess+=lampsAround*fade;
 #endif
