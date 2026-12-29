@@ -1,6 +1,6 @@
 # Load packs from memory or in the background
 
-Load a scene or a character from a file or from bytes you own, and decode the next level away from the frame while the current one keeps drawing. A failed load never touches the running scene.
+Load scenes and characters from files or memory. [Stream native texture levels](../engine/assets/README.md#stream-pack-mip-levels-in-stage) with `streamTextureBytes` or prepare an entire level in the background.
 
 ## Use it
 
@@ -240,6 +240,7 @@ Keep drawing a loading state until the new scene is ready.
 - **Browser builds are single-threaded by default.** Without `-pthread`, `assets::Stream` runs on the main thread, so browser District still transcodes there.
 - **ETC2-only devices get RGBA8.** UASTC to ETC2 misses the quality bar on mipmaps, so those adapters upload uncompressed RGBA8. `TextureStats::fallbackReason` reports `"ETC2 RGBA8 falls below quality bar on mipmaps; using uncompressed RGBA8"`.
 - **Path overloads, pack formats and limits are unchanged.** `SCENE002` / `SKIN0002` (v2) and `SCENE001` / `SKIN0001` (v1) packs load. Packs written before compressed textures (`Format` 0 to 4) load identically.
+- **Direct3D 12 sharing scope.** Sharing covers owned 2D textures. It skips 1×1 placeholders, volumes, deferred sources and streamed images. Editing one slot gives it a separate resource.
 
 ## When it fails
 

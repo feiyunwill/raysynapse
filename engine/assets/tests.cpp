@@ -3,10 +3,15 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <iostream>
 #include <iterator>
+#ifndef __EMSCRIPTEN__
+#include <chrono>
+#include <thread>
+#endif
 
 namespace {
 using namespace engine::assets;
@@ -213,6 +218,442 @@ void verifyFiltered(const std::filesystem::path& directory) {
     }
 }
 
+void verifyStreamPack(const std::filesystem::path& directory) {
+    using engine::render::Format;
+    using engine::render::clusters::Source;
+
+    struct TexSpec {
+        std::string name;
+        uint32_t width, height, levels;
+        Format format;
+        uint8_t seed;
+    };
+    struct MatSpec {
+        std::string name;
+        int32_t albedo, normal, orm;
+    };
+    const std::vector<TexSpec> texSpecs{
+        {"Tex0", 16, 16, 5, Format::srgb8, 1},
+        {"T1", 16, 16, 5, Format::rgba8, 2},
+        {"B2", 32, 16, 6, Format::bc7srgb, 3},
+        {"UnalignedBC7", 12, 12, 4, Format::bc7, 4},
+        {"OneLevel", 16, 16, 1, Format::rgba8, 5},
+        {"Unused", 16, 16, 5, Format::srgb8, 6},
+    };
+    const std::vector<MatSpec> matSpecs{
+        {"M0", 0, 1, -1},
+        {"M1", 2, 3, 4},
+    };
+
+    const auto buildPack = [&](bool withLobe, std::vector<std::size_t>& payloadOffsets,
+                               std::vector<std::vector<uint8_t>>& expectedTex) {
+        std::vector<uint8_t> out;
+        const auto pushBytes = [&](const void* ptr, std::size_t n) {
+            const auto at = out.size();
+            out.resize(at + n);
+            if (n)
+                std::memcpy(out.data() + at, ptr, n);
+        };
+        const auto pushU32 = [&](uint32_t v) { pushBytes(&v, sizeof(v)); };
+        const auto pushI32 = [&](int32_t v) { pushBytes(&v, sizeof(v)); };
+        const auto pushF32 = [&](float v) { pushBytes(&v, sizeof(v)); };
+        const auto pushStr = [&](std::string_view s) {
+            pushU32(static_cast<uint32_t>(s.size()));
+            pushBytes(s.data(), s.size());
+        };
+
+        pushBytes("SCENE002", 8);
+        pushU32(2u); // version
+        pushU32(0u); // requiredFeatures
+        pushU32(0u); // headerFlags
+        pushStr(""); // toolRevision
+
+        pushU32(1u); // nodes
+        pushU32(1u); // draws
+        pushU32(static_cast<uint32_t>(matSpecs.size()));
+        pushU32(static_cast<uint32_t>(texSpecs.size()));
+        pushU32(3u); // vertices
+        pushU32(3u); // indices
+
+        // Node 0: odd name length forces odd byte alignment for subsequent texture payloads.
+        pushStr("R");
+        pushI32(-1);
+        const glm::mat4 identity(1.f);
+        pushBytes(&identity, sizeof(identity));
+
+        // Draw 0
+        const engine::render::Draw draw{0u, 0u, 0u, 3u, glm::vec3(0.f), glm::vec3(1.f, 1.f, 0.f)};
+        pushBytes(&draw, sizeof(draw));
+
+        // Materials
+        for (const auto& m : matSpecs) {
+            pushStr(m.name);
+            const glm::vec4 base(1.f);
+            const glm::vec3 emissive(0.f);
+            pushBytes(&base, sizeof(base));
+            pushBytes(&emissive, sizeof(emissive));
+            pushF32(0.5f); // roughness
+            pushF32(0.f);  // metallic
+            pushF32(1.f);  // normalScale
+            pushF32(0.f);  // cutoff
+            pushI32(m.albedo);
+            pushI32(m.normal);
+            pushI32(m.orm);
+            pushU32(0u); // blend
+            pushU32(0u); // doubleSided
+        }
+
+        // Vertices and indices
+        const std::array<engine::render::Vertex, 3> verts{{
+            {{0.f, 0.f, 0.f}, {0.f, 0.f, 1.f}, {0.f, 0.f}, {1.f, 0.f, 0.f, 1.f}, {1.f, 1.f, 1.f, 1.f}},
+            {{1.f, 0.f, 0.f}, {0.f, 0.f, 1.f}, {1.f, 0.f}, {1.f, 0.f, 0.f, 1.f}, {1.f, 1.f, 1.f, 1.f}},
+            {{0.f, 1.f, 0.f}, {0.f, 0.f, 1.f}, {0.f, 1.f}, {1.f, 0.f, 0.f, 1.f}, {1.f, 1.f, 1.f, 1.f}},
+        }};
+        pushBytes(verts.data(), sizeof(verts));
+        const std::array<uint32_t, 3> indices{0u, 1u, 2u};
+        pushBytes(indices.data(), sizeof(indices));
+
+        payloadOffsets.clear();
+        expectedTex.clear();
+        for (const auto& t : texSpecs) {
+            pushStr(t.name);
+            pushU32(t.width);
+            pushU32(t.height);
+            pushU32(static_cast<uint32_t>(t.format));
+            pushU32(t.levels);
+            payloadOffsets.push_back(out.size());
+            const auto size = static_cast<std::size_t>(engine::render::textureByteSize(t.format, t.width, t.height, t.levels));
+            std::vector<uint8_t> pixels(size);
+            for (std::size_t i = 0; i < size; ++i)
+                pixels[i] = static_cast<uint8_t>((i * 131u + static_cast<std::size_t>(t.seed) * 37u + (i >> 8)) & 0xffu);
+            pushBytes(pixels.data(), pixels.size());
+            expectedTex.push_back(std::move(pixels));
+        }
+
+        if (!withLobe) {
+            pushU32(0u);
+        } else {
+            pushU32(2u);
+            pushBytes("LOBE", 4);
+            pushU32(1u);   // chunkVersion
+            pushU32(0u);   // flags
+            pushU32(100u); // byteLength: 4 + 96
+            pushU32(1u);   // records
+            pushU32(0u);   // material 0
+            const std::array<float, 17> factors{1.f, 1.5f, 0.f, 1.f, 1.f, 1.f, 0.f, 0.f, 0.f,
+                                                0.f, 0.f,  1.f, 1.f, 1.f, 1.f, 0.f, 0.f};
+            for (float f : factors)
+                pushU32(std::bit_cast<uint32_t>(f));
+            pushI32(0); // transmissionMap -> texture 0
+            for (int i = 0; i < 5; ++i)
+                pushI32(-1);
+
+            pushBytes("COAT", 4);
+            pushU32(1u);  // chunkVersion
+            pushU32(0u);  // flags
+            pushU32(32u); // byteLength: 4 + 28
+            pushU32(1u);  // records
+            pushU32(0u);  // material 0
+            for (float f : {1.f, 0.25f, 1.f})
+                pushU32(std::bit_cast<uint32_t>(f));
+            pushI32(1); // coatMap -> texture 1
+            pushI32(-1);
+            pushI32(-1);
+        }
+        return out;
+    };
+
+    const auto writeBytes = [](const std::filesystem::path& file, const std::vector<uint8_t>& data) {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+        require(out.good(), "Cannot write stream pack test fixture");
+    };
+
+    const auto packPath = directory / "raysynapse-stream-inline.pack";
+    const auto lobePath = directory / "raysynapse-stream-inline-lobe.pack";
+    const auto truncPath = directory / "raysynapse-stream-inline-trunc.pack";
+    const auto missingPath = directory / "raysynapse-stream-inline-missing.pack";
+    const auto corruptPath = directory / "raysynapse-stream-inline-corrupt.pack";
+    const auto replacePath = directory / "raysynapse-stream-inline-replace.pack";
+    const auto asidePath = directory / "raysynapse-stream-inline-aside.pack";
+    struct Cleanup {
+        std::array<std::filesystem::path, 7> files;
+        ~Cleanup() {
+            std::error_code ec;
+            for (const auto& f : files)
+                std::filesystem::remove(f, ec);
+        }
+    } cleanup{{packPath, lobePath, truncPath, missingPath, corruptPath, replacePath, asidePath}};
+
+    std::vector<std::size_t> offsets;
+    std::vector<std::vector<uint8_t>> expectedTex;
+    const auto packData = buildPack(false, offsets, expectedTex);
+    require(offsets.size() == texSpecs.size() && (offsets[0] % 4) == 1 && (offsets[1] % 4) == 3 && (offsets[2] % 4) == 1,
+            "Expected odd byte offsets for streamed test textures");
+    writeBytes(packPath, packData);
+
+    const auto baseline = loadScene(packPath, {.validateSurface = true});
+    require(baseline.textures.size() == texSpecs.size(), "Unexpected texture count in stream fixture");
+    for (std::size_t i = 0; i < texSpecs.size(); ++i)
+        require(!baseline.textures[i].finer && !baseline.textures[i].source && baseline.textures[i].bytes == expectedTex[i],
+                "Default load must keep all textures fully resident");
+
+    // Byte input always keeps owned bytes even when streamTextureBytes is set.
+    const auto fromMem = loadScene(std::as_bytes(std::span(packData)), {.validateSurface = true, .streamTextureBytes = 84});
+    for (std::size_t i = 0; i < texSpecs.size(); ++i)
+        require(!fromMem.textures[i].finer && !fromMem.textures[i].source && fromMem.textures[i].bytes == expectedTex[i],
+                "Byte input must keep textures fully resident");
+
+#ifdef __EMSCRIPTEN__
+    const auto webScene = loadScene(packPath, {.validateSurface = true, .streamTextureBytes = 84});
+    for (std::size_t i = 0; i < texSpecs.size(); ++i)
+        require(!webScene.textures[i].finer && !webScene.textures[i].source && webScene.textures[i].bytes == expectedTex[i],
+                "Browser build must keep textures fully resident");
+#else
+    const auto pollRead = [](Source& src, uint64_t at, uint32_t words, std::vector<uint32_t>& out) {
+        src.ask(at, words);
+        for (int tries = 0; tries < 5000; ++tries) {
+            const auto state = src.take(at, out);
+            if (state != Source::State::reading)
+                return state;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return Source::State::reading;
+    };
+
+    const auto restoreExact = [&](const engine::render::Texture& tex) {
+        require(tex.finer && tex.finer->source && !tex.source, "Expected streamed texture with FinerLevels");
+        const auto& finer = *tex.finer;
+        // Queue all levels first to exercise concurrent multi-level async requests on one shared source.
+        for (const auto& away : finer.away)
+            finer.source->ask(away.at, away.words);
+        std::vector<uint8_t> restored;
+        for (const auto& away : finer.away) {
+            std::vector<uint32_t> words;
+            Source::State state = Source::State::reading;
+            for (int tries = 0; tries < 5000; ++tries) {
+                state = finer.source->take(away.at, words);
+                if (state != Source::State::reading)
+                    break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            require(state == Source::State::ready && words.size() == away.words &&
+                        engine::render::clusters::checksum(words) == away.sum,
+                    "Streamed mip level did not arrive with matching checksum");
+            const auto raw = std::as_bytes(std::span<const uint32_t>(words));
+            const auto at = restored.size();
+            restored.resize(at + raw.size());
+            std::memcpy(restored.data() + at, raw.data(), raw.size());
+        }
+        restored.insert(restored.end(), tex.bytes.begin(), tex.bytes.end());
+        return restored;
+    };
+
+    // 1. Two odd-offset uncompressed textures + block-aligned BC7 stream over ONE shared Source;
+    //    unaligned BC7, single-level and unreferenced textures stay fully resident.
+    {
+        const auto streamed = loadScene(packPath, {.validateSurface = true, .streamTextureBytes = 84});
+        const auto& t0 = streamed.textures[0];
+        const auto& t1 = streamed.textures[1];
+        const auto& t2 = streamed.textures[2];
+        require(t0.finer && t1.finer && t2.finer && !t0.source && !t1.source && !t2.source,
+                "Eligible textures must stream into FinerLevels");
+        require(t0.finer->source == t1.finer->source && t0.finer->source == t2.finer->source,
+                "Streamed textures from one pack must share one Source");
+        require(t0.width == 4 && t0.height == 4 && t0.levels == 3 && t0.bytes.size() == 84 &&
+                    t0.finer->width == 16 && t0.finer->height == 16 && t0.finer->levels == 5 &&
+                    t0.finer->away.size() == 2 && t0.finer->bc7.empty(),
+                "Wrong resident tail or FinerLevels metadata for texture 0");
+        require(t1.width == 4 && t1.height == 4 && t1.levels == 3 && t1.bytes.size() == 84 &&
+                    t1.finer->width == 16 && t1.finer->height == 16 && t1.finer->levels == 5 &&
+                    t1.finer->away.size() == 2 && t1.finer->bc7.empty(),
+                "Wrong resident tail or FinerLevels metadata for texture 1");
+        require(t2.width == 8 && t2.height == 4 && t2.levels == 4 && t2.bytes.size() == 80 &&
+                    t2.finer->width == 32 && t2.finer->height == 16 && t2.finer->levels == 6 &&
+                    t2.finer->away.size() == 2,
+                "Block texture must keep block-aligned resident tail");
+        for (const std::size_t idx : {std::size_t{3}, std::size_t{4}, std::size_t{5}})
+            require(!streamed.textures[idx].finer && !streamed.textures[idx].source &&
+                        streamed.textures[idx].bytes == expectedTex[idx],
+                    "Ineligible texture must stay fully resident");
+
+        require(restoreExact(t0) == expectedTex[0], "Texture 0 roundtrip bytes differ");
+        require(restoreExact(t1) == expectedTex[1], "Texture 1 roundtrip bytes differ");
+        require(restoreExact(t2) == expectedTex[2], "Texture 2 roundtrip bytes differ");
+
+        // Taken reads are forgotten; dropped reads (including rapid churn) are forgotten; out-of-bounds/wrong-size fail.
+        std::vector<uint32_t> scratch;
+        require(t0.finer->source->take(t0.finer->away[0].at, scratch) == Source::State::none,
+                "Taken range must be forgotten");
+        t0.finer->source->drop(999999u); // Dropping an absent key is a safe no-op.
+        for (int churn = 0; churn < 128; ++churn) {
+            t0.finer->source->ask(t0.finer->away[0].at, t0.finer->away[0].words);
+            t1.finer->source->ask(t1.finer->away[0].at, t1.finer->away[0].words);
+            t0.finer->source->drop(t0.finer->away[0].at);
+            t1.finer->source->drop(t1.finer->away[0].at);
+        }
+        require(t0.finer->source->take(t0.finer->away[0].at, scratch) == Source::State::none &&
+                    t1.finer->source->take(t1.finer->away[0].at, scratch) == Source::State::none,
+                "Dropped ranges must be forgotten");
+        require(restoreExact(t0) == expectedTex[0] && restoreExact(t1) == expectedTex[1],
+                "Ranges must remain readable after repeated drop cancellation");
+        require(pollRead(*t0.finer->source, 999999u, 4u, scratch) == Source::State::failed &&
+                    !t0.finer->source->error().empty(),
+                "Out-of-bounds range must fail");
+        require(pollRead(*t0.finer->source, t0.finer->away[0].at, t0.finer->away[0].words + 1u, scratch) ==
+                        Source::State::failed &&
+                    !t0.finer->source->error().empty(),
+                "Mismatched range length must fail");
+    }
+
+    // 2. Target of 1 byte releases down to 1x1 for uncompressed and stops at 8x4 for 32x16 BC7.
+    {
+        const auto tiny = loadScene(packPath, {.streamTextureBytes = 1});
+        require(tiny.textures[0].width == 1 && tiny.textures[0].height == 1 && tiny.textures[0].levels == 1 &&
+                    tiny.textures[0].bytes.size() == 4 && tiny.textures[0].finer->away.size() == 4,
+                "Uncompressed texture should release all mips above 1x1");
+        require(tiny.textures[2].width == 8 && tiny.textures[2].height == 4 && tiny.textures[2].levels == 4 &&
+                    tiny.textures[2].finer->away.size() == 2,
+                "Block texture must not release past block-aligned tail");
+        require(restoreExact(tiny.textures[0]) == expectedTex[0], "Full-chain 1x1 tail roundtrip differs");
+        require(restoreExact(tiny.textures[2]) == expectedTex[2], "Block-limited tail roundtrip differs");
+    }
+
+    // 3. Large target keeps all textures resident; deferTextureBytes and pages take precedence.
+    {
+        const auto resident = loadScene(packPath, {.streamTextureBytes = 100000});
+        for (std::size_t i = 0; i < texSpecs.size(); ++i)
+            require(!resident.textures[i].finer && resident.textures[i].bytes == expectedTex[i],
+                    "Textures within target must stay resident");
+
+        auto deferred = loadScene(packPath, {.deferTextureBytes = 1, .streamTextureBytes = 84});
+        for (std::size_t i = 0; i < texSpecs.size(); ++i) {
+            require(deferred.textures[i].source && deferred.textures[i].bytes.empty() && !deferred.textures[i].finer,
+                    "deferTextureBytes must remain unaffected when streamTextureBytes is also set");
+            deferred.textures[i].materialize();
+            require(deferred.textures[i].bytes == expectedTex[i], "Deferred materialize bytes differ");
+        }
+
+        struct DummyPages final : Source {
+            void ask(uint64_t, uint32_t) override {}
+            State take(uint64_t, std::vector<uint32_t>&) override { return State::failed; }
+            void drop(uint64_t) override {}
+            std::string error() const override { return {}; }
+        };
+        const auto withPages =
+            loadScene(packPath, {.pages = std::make_shared<DummyPages>(), .streamTextureBytes = 84});
+        for (std::size_t i = 0; i < texSpecs.size(); ++i)
+            require(!withPages.textures[i].finer && !withPages.textures[i].source &&
+                        withPages.textures[i].bytes == expectedTex[i],
+                    "options.pages must suppress inline pack streaming");
+    }
+
+    // 4. LOBE- and COAT-referenced textures are restored fully resident while non-lobe sibling still streams.
+    {
+        std::vector<std::size_t> lobeOffsets;
+        std::vector<std::vector<uint8_t>> lobeExpected;
+        const auto lobeData = buildPack(true, lobeOffsets, lobeExpected);
+        writeBytes(lobePath, lobeData);
+        const auto lobed = loadScene(lobePath, {.streamTextureBytes = 84});
+        require(!lobed.textures[0].finer && lobed.textures[0].bytes == lobeExpected[0],
+                "Lobe-referenced texture must stay fully resident with original bytes");
+        require(!lobed.textures[1].finer && lobed.textures[1].bytes == lobeExpected[1],
+                "Coat-referenced texture must stay fully resident with original bytes");
+        require(lobed.textures[2].finer && restoreExact(lobed.textures[2]) == lobeExpected[2],
+                "Non-lobe sibling texture must still stream cleanly");
+    }
+
+    // 5. Truncation and cancellation are honored during initial streaming read.
+    {
+        std::vector<uint8_t> shortMid(packData.begin(), packData.begin() + static_cast<std::ptrdiff_t>(offsets[0] + 100));
+        writeBytes(truncPath, shortMid);
+        rejects([&] { (void)loadScene(truncPath, {.streamTextureBytes = 84}); });
+        std::vector<uint8_t> shortEnd(packData.begin(), packData.end() - 1);
+        writeBytes(truncPath, shortEnd);
+        rejects([&] { (void)loadScene(truncPath, {.streamTextureBytes = 84}); });
+
+        std::atomic<bool> stop{true};
+        CancelScope cancel(stop);
+        bool cancelled = false;
+        try {
+            (void)loadScene(packPath, {.streamTextureBytes = 84});
+        } catch (const Cancelled&) {
+            cancelled = true;
+        }
+        require(cancelled, "Cancellation must interrupt inline streaming pack load");
+    }
+
+    // 6. Missing pack file after load fails streaming reads and keeps resident tail intact.
+    {
+        writeBytes(missingPath, packData);
+        const auto scene = loadScene(missingPath, {.streamTextureBytes = 84});
+        const auto& t0 = scene.textures[0];
+        const auto keptTail = t0.bytes;
+        std::filesystem::remove(missingPath);
+        std::vector<uint32_t> words;
+        require(pollRead(*t0.finer->source, t0.finer->away[0].at, t0.finer->away[0].words, words) ==
+                        Source::State::failed &&
+                    t0.finer->source->error().find("raysynapse-stream-inline-missing") != std::string::npos,
+                "Missing pack must fail streaming read and name the file");
+        require(t0.bytes == keptTail, "Failed read must preserve resident tail");
+    }
+
+    // 7. In-place byte corruption (same size) and post-load truncation both fail streaming reads.
+    {
+        writeBytes(corruptPath, packData);
+        const auto scene = loadScene(corruptPath, {.streamTextureBytes = 84});
+        const auto& t0 = scene.textures[0];
+        const auto& t1 = scene.textures[1];
+        {
+            std::fstream mutate(corruptPath, std::ios::binary | std::ios::in | std::ios::out);
+            require(mutate.good(), "Cannot open pack copy for corruption test");
+            mutate.seekp(static_cast<std::streamoff>(offsets[1] + 17));
+            const char flipped = static_cast<char>(packData[offsets[1] + 17] ^ 0x5au);
+            mutate.write(&flipped, 1);
+            mutate.flush();
+            require(mutate.good(), "Cannot flip byte in pack copy");
+        }
+        std::vector<uint32_t> words;
+        require(pollRead(*t1.finer->source, t1.finer->away[0].at, t1.finer->away[0].words, words) ==
+                        Source::State::failed &&
+                    !t1.finer->source->error().empty(),
+                "Corrupt pack must fail streaming read");
+
+        std::vector<uint8_t> cut(packData.begin(), packData.begin() + static_cast<std::ptrdiff_t>(offsets[0]));
+        writeBytes(corruptPath, cut);
+        require(pollRead(*t0.finer->source, t0.finer->away[0].at, t0.finer->away[0].words, words) ==
+                        Source::State::failed &&
+                    !t0.finer->source->error().empty(),
+                "Post-load truncated pack must fail streaming read");
+    }
+
+    // 8. Renaming the pack aside and placing a same-size, same-timestamp replacement at its path fails identity check.
+    {
+        std::error_code ec;
+        std::filesystem::remove(asidePath, ec);
+        writeBytes(replacePath, packData);
+        const auto origTime = std::filesystem::last_write_time(replacePath);
+        const auto scene = loadScene(replacePath, {.streamTextureBytes = 84});
+        const auto& t0 = scene.textures[0];
+        const auto keptTail = t0.bytes;
+        std::filesystem::rename(replacePath, asidePath);
+        auto swapData = packData;
+        swapData[offsets[0] + 13] ^= 0xa5u;
+        writeBytes(replacePath, swapData);
+        std::filesystem::last_write_time(replacePath, origTime);
+        require(std::filesystem::file_size(replacePath) == packData.size() &&
+                    std::filesystem::last_write_time(replacePath) == origTime,
+                "Replacement fixture must preserve size and timestamp");
+        std::vector<uint32_t> words;
+        require(pollRead(*t0.finer->source, t0.finer->away[0].at, t0.finer->away[0].words, words) ==
+                        Source::State::failed &&
+                    t0.finer->source->error().find("Missing or changed texture pack") != std::string::npos,
+                "Same-size same-timestamp path replacement must fail streaming read");
+        require(t0.bytes == keptTail, "Failed replacement read must preserve resident tail");
+    }
+#endif
+}
+
 void verifyPlain(const std::filesystem::path& path) {
     const auto plain = loadScene(path);
     require(plain.textures.empty() && plain.materials.size() == 1 && plain.materials[0].albedo == -1 &&
@@ -266,14 +707,14 @@ static void verifyLobes(const std::filesystem::path& dir) {
     // is on UV1 and stays -1.
     for (const auto* name : {"maps-fast.pack", "maps-compressed.pack"}) {
         const auto maps = loadScene(dir / name);
-        const auto& cloth = std::ranges::find(maps.materials, "Patterned cloth", &engine::render::Material::name)->lobes;
+        const auto& mappedCloth = std::ranges::find(maps.materials, "Patterned cloth", &engine::render::Material::name)->lobes;
         const auto& lacquer =
             std::ranges::find(maps.materials, "Patterned lacquer", &engine::render::Material::name)->lobes;
-        require(cloth.transmissionMap >= 0 && cloth.sheenColourMap >= 0 && cloth.sheenRoughnessMap >= 0 &&
+        require(mappedCloth.transmissionMap >= 0 && mappedCloth.sheenColourMap >= 0 && mappedCloth.sheenRoughnessMap >= 0 &&
                     lacquer.specularMap >= 0 && lacquer.specularColourMap >= 0 && lacquer.anisotropyMap == -1 &&
-                    cloth.specularMap == -1,
+                    mappedCloth.specularMap == -1,
                 "Lobe maps");
-        require(maps.textures[size_t(cloth.sheenColourMap)].format != maps.textures[size_t(cloth.transmissionMap)].format,
+        require(maps.textures[size_t(mappedCloth.sheenColourMap)].format != maps.textures[size_t(mappedCloth.transmissionMap)].format,
                 "Colour and linear lobe maps share a format");
         std::ifstream input(dir / name, std::ios::binary);
         std::string bytes(std::istreambuf_iterator<char>(input), {});
@@ -324,6 +765,7 @@ int main(int argc, char** argv) try {
     }
     engine::assets::require(argc == 2 || argc == 3, "Expected one or two scene pack paths");
     verify(argv[1]);
+    verifyStreamPack(std::filesystem::path(argv[1]).parent_path());
     if (argc == 3)
         verifyPlain(argv[2]);
     return 0;

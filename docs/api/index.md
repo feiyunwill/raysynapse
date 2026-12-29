@@ -24,7 +24,7 @@ Conventions: right-handed +Y up, metres, radians, linear RGB radiance, W moves t
 | [characters](characters.md) | `engine::physics` | 265 | Characters that walk, ragdolls that flinch, fall and get up, cars, bikes and tanks, walls that fall to pieces and water that carries. Part of the physics module. |
 | [physics](physics.md) | `engine::physics` | 354 | Bodies, shapes, layers, triggers, contacts, joints, rays and sweeps, and levels that are solid. |
 | [sound](sound.md) | `engine::sound` | 307 | Mixer that plays files by name on Windows and in the browser: voices, groups, fades, places, the listener, state and problems. |
-| [assets](assets.md) | `engine::assets + engine::assets-stream` | 86 | Synchronous pack reading (`loadScene`), cancellation scopes and non-blocking background `Stream<T>`. |
+| [assets](assets.md) | `engine::assets + engine::assets-stream` | 87 | Synchronous pack reading (`loadScene`), cancellation scopes and non-blocking background `Stream<T>`. |
 | [gameplay](gameplay.md) | `engine::render` | 69 | Fixed-topology pooled `game::World`, per-actor `Style` and BVH-accelerated `Picker` for custom loops. |
 | [debug](debug.md) | `engine::render` | 401 | A profiler for the game and the graphics card, a console and a log, what fills the memory, pause and single steps, what a picked object is, shapes and words in the world, the layers of a picture, and the report of a stopped graphics card. |
 

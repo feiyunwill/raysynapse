@@ -2,6 +2,12 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Stream existing local packs (29 December 2026)
+
+[Native Stage loads](../engine/assets/README.md#stream-pack-mip-levels-in-stage) can keep the smaller mip levels and fetch finer ones from an immutable pack without reimporting it. This is opt-in. The loader still reads the full chains once. Keep the pack available until the final request and reconstruction are complete.
+
+A nine-image CPU fixture streamed seven chains from a single pack, including six at byte offsets that were not word aligned. The initial resident pixel payload fell from 5,597,756 to 453,180 bytes. All seven chains fully resident occupied 5,242,772 bytes. During 200 changes in demand, the peak for those chains was 2,391,956 bytes under a 2,400,000-byte limit. The run saw 369 evictions and 516 promotions. All 885 comparisons of resident mip bytes, cancellations and final reconstructions passed. The measured median and P95 to full detail after a switch were 15.70 and 16.41 ms, with a 31.65 ms maximum. These include the test's sleep between polls. The sample measures host payload and scheduling. It excludes GPU uploads and cannot establish first-frame visual quality or physical memory savings.
+
 ## Duplicate texture uploads on D3D12 (29 December 2026)
 
 A new pipeline can share exact copies of an owned 2D image. It checks the input and target format, extent and mip count, then compares every original mip byte before sharing. A sampled fingerprint narrows the search. If a bucket fills, additional candidates upload separately. Deferred images, streaming chains, 1×1 defaults and volume images keep separate resources. Transcoding still runs before the comparison. Each texture retains its own logical slot and metadata.
