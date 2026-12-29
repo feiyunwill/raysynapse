@@ -421,6 +421,19 @@ float3 supersample(Reconstruction r,float2 pixel) {
     int2 base=int2(floor(delta));
     float2 fraction=frac(delta);
     bool reusable=frame.temporal.x>0. && (r.anchor.x>0. || r.outline.x>0.);
+#ifndef WEB
+    // The four child centres move together. Their overlapping 4x4 cubic
+    // footprints cover a single 5x5 tile. Keep it packed until use. DXIL
+    // folds the indices below to constants. Keep direct reads on WebGPU.
+    uint2 tile[25];
+    [ForceUnroll] for(int t=0;t<25;++t) tile[t]=uint2(0);
+    [branch] if(reusable) {
+        [ForceUnroll] for(int t=0;t<25;++t) {
+            int2 p=clamp(int2(pixel)*2+base+int2(t%5,t/5)-1,0,int2(fine)-1);
+            tile[t]=priorDetail[first+detailIndex(p,fine)];
+        }
+    }
+#endif
     [unroll] for(int i=0;i<4;++i) {
         int2 sub=int2(pixel)*2+int2(i%2,i/2);
         float2 uv=(float2(sub)+.5)/fine;
@@ -439,8 +452,14 @@ float3 supersample(Reconstruction r,float2 pixel) {
             float support=0.;
             [unroll] for(int k=0;k<4;++k) {
                 int2 step=int2(k%2,k/2);
+#ifdef WEB
                 int2 p=clamp(sub+base+step,0,int2(fine)-1);
                 float4 tap=unpackDetail(priorDetail[first+detailIndex(p,fine)]);
+#else
+                // Bilinear support starts one row and one column in.
+                int index=6+i%2+i/2*5+step.x+step.y*5;
+                float4 tap=unpackDetail(tile[index]);
+#endif
                 float2 w=1.-abs(float2(step)-fraction);
                 inner[k]=tap.rgb;
                 if(fits(r,tap.w)) {
@@ -463,8 +482,13 @@ float3 supersample(Reconstruction r,float2 pixel) {
                         cubic+=inner[step.y*2+step.x-3]*weight;
                         continue;
                     }
+#ifdef WEB
                     int2 p=clamp(sub+base+step-1,0,int2(fine)-1);
                     float4 tap=unpackDetail(priorDetail[first+detailIndex(p,fine)]);
+#else
+                    int index=i%2+i/2*5+step.x+step.y*5;
+                    float4 tap=unpackDetail(tile[index]);
+#endif
                     whole=whole && fits(r,tap.w);
                     cubic+=tap.rgb*weight;
                 }

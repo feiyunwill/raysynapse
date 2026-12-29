@@ -13,6 +13,10 @@
 #if !defined(MATERIAL) && !defined(RAY)
 #define SURFACE_SAMPLES 1
 #endif
+// Group the stock sun quadrature on the native cascaded grid camera.
+#if defined(DIFFUSE_GRID) && defined(CENTER_PAGES) && !defined(LOBES) && !defined(SCATTER) && !defined(SAMPLE_CUTOUTS) && !defined(ATMOSPHERE) && !defined(RAY) && !defined(WEB) && !defined(MATERIAL) && !defined(JOINT_FILTER)
+#define SUN_ROWS
+#endif
 #include "mesh.slang"
 #include "cutaway.slang"
 #ifdef BAKED_LIGHT
@@ -1464,7 +1468,15 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
     }
 #ifdef FILTER_VISIBLE_SUN
     [branch] if(sunShare!=0. && holds(PART_RARE) && frame.reserved[1].z>0 && a.surface.z>0 && any(frame.radiance.rgb>0))
-        direct=key*keyFootprint(s,a,i.normal,i.tangent,i.uv,du,dv,front,v,frame.direction.xyz)*sunShare;
+    {
+#ifdef SUN_ROWS
+        // Without a brush or coat, discard both branches before the first sample.
+        [branch] if(a.detail.z<=0. && all(a.detail.xy==0.))
+            direct=key*keyFootprint(s,a,i.normal,i.tangent,i.uv,du,dv,front,v,frame.direction.xyz,true)*sunShare;
+        else
+#endif
+            direct=key*keyFootprint(s,a,i.normal,i.tangent,i.uv,du,dv,front,v,frame.direction.xyz)*sunShare;
+    }
 #undef FILTER_VISIBLE_SUN
 #endif
 #ifdef BAKED_LIGHT

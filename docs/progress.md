@@ -2,6 +2,41 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Keep the ceiling shadow steady
+
+29 December 2026 · Rendering P4.1 · Base `579801f1` · [Previous measurements](#check-the-support-for-a-small-skylight) · [Walk](../examples/sponza-gi/README.md#replay-a-light-change)
+
+A ray could run out of work a few nodes before finding the ceiling. At an opening the first 192 visits keep full weight. Over 64 more, raise the minimum distance used for attenuation from the near limit to the far limit. Keep the strongest confirmed shadow. Stop when no later hit can beat it. This estimates visibility only. Closest-hit rays still require an actual distance. See [Laine on bounded occlusion](https://users.aalto.fi/~laines9/publications/laine2010egsr_paper.pdf), [Restart Trail](https://research.nvidia.com/sites/default/files/pubs/2010-06_Restart-Trail-for/laine2010hpg_paper.pdf), [Embree](https://github.com/RenderKit/embree/blob/master/kernels/bvh/bvh_traverser1.h) and [pbrt](https://github.com/mmp/pbrt-v4/blob/master/src/pbrt/cpu/aggregates.cpp). The confidence rule is experimental. A flat walk matched the nested trial across 91 frames and cost less on this scene. The [fixture](../tools/light-shape/contact.slang) covers partial results and the start, middle and end of the fade.
+
+- Use the previous 960 × 540 route, standard display, on DXR and software probes. At tick 192, linear luminance error against the diffuse estimate on 103 blocked sites fell from 0.003295 to 0.003256 on DXR and 0.003257 on software. Four improved and none worsened. Mean light was still 0.005535 on DXR against 0.002303 estimated. Error held at 0.012731 on 108 open sites.
+- In the upper gallery from tick 165 to 192, excess jumps over four luma codes against the original control fell from 75 to 42. The largest connected group shrank from 11 pixels to eight. At (504,128) the step fell from eight to four. Compared directly to the last revision, ten steps grew by more than four. Inspect (492,137) on tick 167. Across the previous 76 triples, no reversal grew by more than four codes. A second angular sample reduced blocked error further but added three large steps and another ray. Reject it.
+- The [sunlit cloth](#keep-detail-in-sunlit-fabric) keeps the 25 normal and roughness samples. The native cascaded grid camera groups five taps at a time and skips the coat and brush work on plain materials. [GGX](https://www.cs.cornell.edu/~srm/publications/EGSR07-btdf.pdf), [masking](https://jcgt.org/published/0003/02/03/paper.pdf), [Filament](https://github.com/google/filament/blob/main/shaders/src/surface_shading_model_standard.fs) and [HDRP](https://github.com/Unity-Technologies/Graphics/blob/master/Packages/com.unity.render-pipelines.high-definition/Runtime/Material/Lit/Lit.hlsl) informed the split. The isolated change moved four colour channels by one code per still. A forced simplification failed on both coated and brushed surfaces.
+
+The independent review still found pink highlights, mottling in the gallery and bright jumping threads when sun returns. At (606,328) the excursion remains 126 codes. Keep the switches and experimental status. Next test extra geometric coverage at the reset, with no new reversals and no loss of weave.
+
+## Compare reconstruction costs
+
+29 December 2026 · Rendering P1.4 and P4.1 · Base `579801f1` · [Run the comparison](../examples/sponza-gi/README.md#measure-reconstruction-cost) · [Previous contact timing](#look-past-a-close-back-face)
+
+The four fine history samples share motion. D3D12 now reads their overlapping cubic neighbourhood once, at most 25 packed entries instead of 64. Each sample still checks its own depth and support. Direct reads stay on WebGPU. A shortcut for exact zero displacement saved little because raster positions still move slightly. Dropping motion would break reprojection. The shared reads held 534 of 534 PNGs across native, scaled and smaller histories including cuts, motion and software probes. See [Yang et al.](https://www.leiy.cc/publications/TAA/TemporalAA.pdf), [minimal neural TAA](https://cg.ivd.kit.edu/publications/2023/neuraltaa/2023_neuraltaa.pdf), [FSR2 reprojection](https://github.com/GPUOpen-Effects/FidelityFX-FSR2/blob/master/src/ffx-fsr2-api/shaders/ffx_fsr2_reproject.h) and [TSR history](https://dev.epicgames.com/documentation/en-us/unreal-engine/temporal-super-resolution-in-unreal-engine).
+
+RTX 4090, driver 616.92, Release D3D12. Sponza hardware probes with contact, 1920 × 1080 output, 128 warmup frames per mode and three interleaved runs of 160 each. Pooled serialized GPU milliseconds include the view and resolve, excluding readback and presentation. All 72 pre-timing PNGs matched their pilots, including the reverse-order retest. Values below include the combined lighting and reconstruction changes.
+
+| Scene and history | Median | p95 | p99 | Worst | Above 3 ms | Tracked MB |
+|---|---:|---:|---:|---:|---:|---:|
+| Previous native, reverse order | 4.100 | 5.301 | 6.109 | 29.250 | 480 | 1232 |
+| Native, reverse order | 3.900 | 4.939 | 5.455 | 6.767 | 480 | 1232 |
+| Previous 67%, fine | 3.075 | 3.885 | 4.083 | 4.588 | 414 | 1215 |
+| 67%, fine | 2.856 | 3.540 | 3.803 | 3.966 | 108 | 1215 |
+| 67%, output | 2.501 | 3.251 | 3.716 | 4.270 | 61 | 1082 |
+| 67%, output with experimental neural filter | 2.574 | 3.335 | 3.703 | 4.237 | 70 | 1100 |
+
+Native medians first went from 4.083 to 3.927. Probes alone reached 2.947 with an unexplained 61.781 ms outlier. Reversing the order gave 2.938 with a 5.186 maximum. In a separate single 354-tick replay including cold start, native contact went from 4.365 to 3.983 median. The 67% fine path reached 2.931 with p95 4.293 and a cold 11.576. It exceeded 3 ms on 161 ticks. These counters do not establish a lead over the [2.91 ms Lumen busy time](#trace-the-selected-meshes).
+
+Against the matched 1080p Lumen still, mean absolute RGB8 differences were 8.124 before and 8.123 after at native, 8.344 at 67% fine and 8.754 with output history. The largest change is cost. The [room](../examples/kit-check/README.md) held 40 native D3D12 and 144 single-frame Chromium WebGPU controls on the same adapter. A 67% browser test originally expected full-size contact dispatch and compared different history ages. At 515 × 290 the automatic path traces per pixel. Resetting both controls together cleared the discrepancy. Browser Sponza and other devices remain unqualified.
+
+**Neural experiment only.** A private 113-parameter luminance filter trained on one 540p RaySynapse pair. It ran on the GPU after reconstruction and stayed out of history. It brought the compact error against native from 2.638 to 1.909 and against Lumen to 8.386. The fine conventional path reached 1.637 against native. The filter added 0.073 ms and about 18 MB to the compact view. In a separate dense trial it helped moving Sponza, but stopped reversals over four codes rose from 303 to 620 and error in a second moving room increased from 0.633 to 0.688. Spatial gates and correction history failed to resolve both. Keep weights out of the player. Test motion and depth before the output pass against the same conventional controls.
+
 ## Check the support for a small skylight
 
 29 December 2026 · Rendering P4.1 · Base `8bf1b9c5` · [Previous test](#check-a-skylight-above-the-horizon) · [Repeat the aisle camera](../examples/sponza-gi/README.md#compare-hardware-and-software)
