@@ -1,6 +1,6 @@
 # Build and install
 
-For an existing project, [install RaySynapse with vcpkg, Conan 2 or CMake](distribution.md). Follow this page to build the full renderer checkout and its tools.
+For a native C++23 application, [install the CMake SDK](distribution.md#direct-cmake-and-fetchcontent) or [add the engine from source](#integrate-with-cmake). Both work without Node.js. The game starter, web build and authoring tools have separate prerequisites.
 
 [Open the hosted viewer](https://raysynapse.com/viewer/) for a quick look. Download the [release and checksums](https://github.com/georgevibing/raysynapse/releases/tag/v0.1.0-alpha.14) to work locally.
 
@@ -88,19 +88,28 @@ Expect `Opaque draws: 1` from `first-frame`. Run `make help` to list all targets
 
 ## Integrate with CMake
 
-Add `engine/` to your application and enable only the modules you need. CMake reuses an existing `glm::glm` target or fetches hash-pinned GLM `1.0.3`.
+Start with a C++23 compiler and CMake 3.28 or newer. Copy `engine/` into your project or point `RAYSYNAPSE_ROOT` at its parent. CMake reuses an existing `glm::glm` target or fetches hash-pinned GLM `1.0.3`.
+
+For CPU frame preparation, link `engine::render` alone. From the checkout, run this [first frame](../examples/first-frame/CMakeLists.txt) without a GPU, shader compiler, Node.js or Python.
+
+```sh
+cmake -S examples/first-frame -B out/frame -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DENGINE_BUILD_SAMPLE=OFF
+cmake --build out/frame --config Release --target first-frame
+ctest --test-dir out/frame -C Release -R "^first-frame$" -V --no-tests=error
+```
+
+Look for `Opaque draws: 1`. This prepares a draw list in memory. To see pixels on Windows, add the Direct3D 12 device and put `slangc` on your build machine's PATH. The following lines assume you have already defined an executable called `my_player` and want the [forward Device](../engine/device/README.md).
 
 ```cmake
 set(RAYSYNAPSE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../raysynapse" CACHE PATH "RaySynapse directory")
 set(ENGINE_BUILD_DEVICE ON)
-set(ENGINE_BUILD_ASSETS ON)
 add_subdirectory("${RAYSYNAPSE_ROOT}/engine" renderer)
 
-target_link_libraries(my_player PRIVATE engine::device engine::assets)
-engine_stage_pipeline(my_player)
+target_link_libraries(my_player PRIVATE engine::device)
+engine_stage_forward(my_player)
 ```
 
-For CPU-only frame preparation, omit both options and shader staging and link `engine::render` as shown in [examples/first-frame/CMakeLists.txt](../examples/first-frame/CMakeLists.txt).
+Use `-DBUILD_TESTING=OFF -DENGINE_BUILD_SAMPLE=OFF` for the library alone. Keep the staged `shaders` directory beside the player and pass its path in `Config::shaderDirectory`, as in [first draw](../examples/installed/main.cpp). With the [installed device](distribution.md#draw-on-hardware) you can stage the forward shaders without a local Slang compiler. For `Pipeline`, use `engine_stage_pipeline(my_player)` and the [staging helpers](../engine/device/README.md) for your chosen features.
 
 The [module list](../engine/README.md#choose-modules) covers every CMake target, its dependencies and the flags to set **before** `add_subdirectory`. Use the [starter build](../examples/starter/template/CMakeLists.txt) for a complete example with an animated character, text and photometric shaders. [Choose a rendering path](game-api.md) before combining features.
 
@@ -120,7 +129,7 @@ A game that never sets `ReadOptions::deriveThinFeatures` can leave out its code 
 
 ## Qualification and limitations
 
-- Hardware runs are confirmed only on an NVIDIA GeForce RTX 4090 under Windows Direct3D 12, Windows Vulkan and desktop Chromium WebGPU. Integrated GPUs, other discrete GPU architectures, physical Linux GPUs, non-Chromium browsers, physical Android phones and HDR displays on Vulkan remain unverified.
-- Direct3D 12 targets Windows x64 (feature level 12.0, Shader Model 6.5, optional inline DXR 1.1). Native Vulkan is a selectable C++ backend enabled with `-DENGINE_VULKAN=ON` (legacy alias `-DENGINE_EXPERIMENTAL_VULKAN=ON`) and is exercised on Windows RTX 4090 hardware plus offscreen Linux software (WSL llvmpipe). WebGPU runs the raster path only in browsers. macOS builds cover the portable CPU libraries and tests only.
+- The production target is the NVIDIA GeForce RTX 4090 on Windows. The [device coverage table](devices.md#where-it-runs) lists the separate browser checks, including Safari and Chromium on Apple M5, and the remaining hardware gaps.
+- Direct3D 12 targets Windows x64 (feature level 12.0, Shader Model 6.5, optional inline DXR 1.1). Native Vulkan is a selectable C++ backend enabled with `-DENGINE_VULKAN=ON` (legacy alias `-DENGINE_EXPERIMENTAL_VULKAN=ON`) and is exercised on Windows RTX 4090 hardware plus offscreen Linux software (WSL llvmpipe). WebGPU runs the raster path in browsers. Native macOS builds cover the portable CPU libraries and tests only.
 - Photometric lighting, physical sky, shadow page caching, normal and joint filtering, live material map replacement (`ENGINE_MATERIAL_MAPS`), GPU visibility culling and Streamline reconstruction are experimental opt-ins disabled by default. APIs, shader layouts and `SCENE001` pack formats may change during alpha.
 - This preview makes no claims of production readiness, cross-GPU stability or visual parity between Direct3D 12 and WebGPU.

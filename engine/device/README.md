@@ -4,6 +4,8 @@ Start with [the starter frame loop](../../examples/starter/template/main.cpp) fo
 
 Link `engine::device` for [Direct3D 12](d3d12/README.md) on Windows, [WebGPU](webgpu/README.md) with Emscripten or [native Vulkan](#try-vulkan). Choose the API that fits your frame loop.
 
+For native C++, the [installed device example](../../examples/installed/README.md) uses precompiled shaders. A [source build](https://raysynapse.com/docs/overview/#integrate-with-cmake) needs Slang on the build machine. Neither path requires Node.js or Python for ordinary native rendering. For WebGPU, Emscripten builds the player and Node.js processes the generated WGSL. The starter and contributor commands also use Node.js.
+
 | API | Supply each frame | Rendering |
 |---|---|---|
 | [Device](device.hpp) | A prepared `FramePacket<>` and optional lighting | Forward pass with depth, material maps, direct light and blending |
@@ -298,7 +300,7 @@ Both paths use vertex colour, base colour, tangent normals, packed occlusion, ro
 
 Set `Quality::lobes` and call `engine_stage_lobes(my_player)` to draw [glass, cloth and brushed metal](../../docs/surfaces.md#glass-cloth-and-brushed-metal) from `Material::lobes` in a photometric raster Pipeline. Off by default. With it each view keeps a scene colour of `8 × width × height × 4/3` bytes, and the copy into it runs only in frames with a transmissive surface. The forward Device draws the stock surface.
 
-Choose `Quality` at construction. `Tracing::raster` is the default. `automatic` selects DXR 1.1 on supporting Windows hardware and raster elsewhere. `required` throws when unavailable, including on WebGPU. Read `adapter()` and `tracing()` to confirm selection. Shader, device and allocation errors propagate to the host. `shadowResolution` defaults to 1024 and accepts 32–8192 subject to device limits and available memory.
+Choose `Quality` at construction. `Tracing::raster` is the default. `automatic` can select DXR 1.1 on D3D12 or [ray queries on Vulkan](#try-vulkan) when the hardware, shaders and selected settings support them. Otherwise it uses raster lighting. `required` throws when unavailable, including on WebGPU. Read `adapter()` and `tracing()` to confirm selection. Shader, device and allocation errors propagate to the host. `shadowResolution` defaults to 1024 and accepts 32–8192 subject to device limits and available memory.
 
 Set [Effects](pipeline.hpp) per frame. Use finite nonnegative strengths and distances.
 

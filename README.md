@@ -48,7 +48,9 @@
 
 ## Quick start
 
-You need [Node.js 24](https://nodejs.org) and Git. For Windows add Visual Studio 2022 or newer with *Desktop development with C++*. For the browser add [the web toolchain](examples/starter/README.md#what-you-need) and desktop Chromium.
+**Adding rendering to a native C++ project?** Use the [CMake SDK](docs/distribution.md#direct-cmake-and-fetchcontent) without Node.js. [Draw a triangle](examples/installed/README.md) with its stock shaders.
+
+**Starting a game?** The starter uses [Node.js 24](https://nodejs.org) and Git. For Windows add Visual Studio 2022 or newer with *Desktop development with C++*. For the browser add [the web toolchain](examples/starter/README.md#what-you-need) and desktop Chromium.
 
 ```sh
 git clone https://github.com/georgevibing/raysynapse.git

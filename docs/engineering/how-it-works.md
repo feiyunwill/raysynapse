@@ -2,6 +2,10 @@
 
 The feature guides say what you get, how to turn it on, what it costs and where it stops. This page keeps the rest: how each technique works, why it was chosen and what its settings do inside. Measured results are in [the feature measurements](measurements.md) and [the test log](../progress.md).
 
+## Native installation
+
+The [native consumer](../../packaging/README.md#check-the-windows-native-consumers) selects one device per installation. The producer compiles the stock programs with Slang. The installed staging helpers resolve them relative to the moved prefix and copy the requested groups beside the application. This keeps the compiler out of a consumer that uses the supplied programs. Changing the shader source or defining a custom program needs a compiler again. The CPU render target needs neither a device nor shader staging.
+
 ## Upscaling
 
 Guide: [Upscaling](../upscaling.md). Reach, Windows runtime files and outstanding measurements are in [the technical record](upscaling.md).

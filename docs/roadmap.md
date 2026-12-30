@@ -8,7 +8,7 @@
 
 The [residency and recovery checks](progress.md#track-live-allocations-across-reloads) are in progress. [Fixed actors](skinning.md#share-weights) can share full weights and immutable rest vertices. Keep separate output by default pending the [production protocol](qualification.md). Check first use of offscreen histories and promotion of baked lamp shares when measuring edits.
 
-Follow [distribution by language](distribution.md#distribution-tracker) for the adoption P0.1 package work. The [test log](progress.md#install-the-c-sdk) records which installers, examples and players passed.
+Follow [distribution by language](distribution.md#distribution-tracker) for the adoption P0.1 package work. The [test log](progress.md#install-the-c-sdk) records which installers, examples and players passed. See the [native CMake checks](progress.md#build-native-consumers-without-scripting-tools) for source and relocated installations.
 
 **Build a good-looking game in C++ and let someone play it on Windows or in the browser.** Developers should be able to start with their own character, trust what the viewer shows, keep playing through an edit and ship a reproducible build. The same renderer must let an experienced team control memory, uploads, camera history and passes directly.
 

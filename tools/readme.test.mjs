@@ -82,6 +82,9 @@ test('the README has one code block: the commands that start a game', () => {
   assert.ok(block.trim().split('\n').length <= 5, 'the starting commands grew past five lines');
   const quick = sections().find(s => s.title === 'Quick start');
   assert.ok(quick.body.includes('```sh'), 'the commands belong in Quick start');
+  const setup = quick.body.split('```sh')[0];
+  assert.match(setup, /\]\(docs\/distribution\.md[^)]*\)/, 'show native consumers the SDK before the starter');
+  assert.match(setup, /without Node[\s\S]*starter[\s\S]*Node\.js 24[\s\S]*Git/i);
 });
 
 test('the README shows the pinned set of real captures, each described', () => {

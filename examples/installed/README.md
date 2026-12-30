@@ -1,6 +1,6 @@
 # Draw with an installed RaySynapse package
 
-Copy this directory into an empty project. You need CMake 3.28 or newer, a C++23 toolchain and a RaySynapse installation with the **device** component and GLM for that target. Each platform and backend needs a separate installation. The example uses only the package and its stock shaders. There are no models to import.
+Copy this directory into an empty project. You need CMake 3.28 or newer, a C++23 toolchain and a RaySynapse installation with the **device** component and GLM for that target. Each platform and backend needs a separate installation. The example uses only the package and its stock shaders. The native D3D12 and Vulkan builds need no Node.js, Python or local shader compiler. The [WebGPU build](#browser-webgpu) needs Emscripten.
 
 The [CMake project](CMakeLists.txt) requests `RaySynapse::device` and calls `engine_stage_forward(first-draw)`. [The C++ host](main.cpp) keeps the triangle alive while the renderer and device use it. It submits a single frame using the default lighting. Look for an amber tip above a pink and cyan base on a dark background.
 

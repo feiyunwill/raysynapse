@@ -2,6 +2,16 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Build native consumers without scripting tools
+
+30 December 2026. Adoption P0.1–P0.3 and P1.1–P1.3. See [the Windows check](../packaging/README.md#check-the-windows-native-consumers) and [the installed example](../examples/installed/README.md). Use a separate Release build for each API. The C++ consumer takes either a copy of the engine or a moved installation. The starter and browser build have separate tool requirements.
+
+The Windows x64 check kept the system, MSVC 19.51, Windows SDK, CMake 3.28.2 and Ninja on PATH. The source device build received Slang 2026.24 by absolute path. GLM 1.0.3 was available locally. Neither consumer needed Node.js or Python. The installed player used the precompiled forward and HUD programs. Check the Ninja commands, compiler dependencies and executable imports as well as the actual subprocesses. A control that ran Node.js by absolute path was visible in the process trace even with Node.js off PATH.
+
+The initial installation included five Vulkan fixture headers, including `test-scene.hpp`. The consumer check rejected it. Excluding those fixtures reduced the installed header set from 326 to 321. The Vulkan program check inspected the declarations in 1,012 SPIR-V modules. It cannot establish which modules ran.
+
+Both CPU programs reported `Opaque draws: 1`. On an NVIDIA GeForce RTX 4090, driver 616.92, the source and installed players produced byte-identical 960 × 540 triangle images within each API. Comparing D3D12 to Vulkan, one channel in one pixel differed by one code out of 255. These results cover the native example only. [Full qualification](qualification.md) remains open.
+
 ## Keep the device boundary visible
 
 30 December 2026. Rendering P3.4 and P3.5, adoption P0.1, P1.2 and P1.3 and the Agent kit. The [architecture contract](../ARCHITECTURE.md) maps current owners and reserved private modules. The SDK installer excludes those modules. The three starter guides continue to describe the consuming application.

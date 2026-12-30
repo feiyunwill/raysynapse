@@ -29,6 +29,7 @@ endforeach()
 install(DIRECTORY ${_rs_dirs} DESTINATION "${_rs_headers}"
         FILES_MATCHING PATTERN "*.hpp" PATTERN "*.inl" PATTERN "*.def" REGEX "sound/(web|third-party)$|(input|save)/web$|navigation/recast$" EXCLUDE
         REGEX "device/(rhi|graph|passes)(/|$)" EXCLUDE
+        REGEX "device/vulkan/(test-scene|test-sky|hdr-tests|cluster-panel|reflection-scene)[.]hpp$" EXCLUDE
         REGEX "input/(backend|table|hid|hid-windows).hpp$|physics/internal.hpp$|save/(pack|storage).hpp$|navigation/(map|walkers|tile|notes|sort|test-scenes).hpp$|text/test-font.hpp$" EXCLUDE)
 if(TARGET engine-sound) # The library contains two readers of sound files.
     install(FILES sound/third-party/LICENSE.txt DESTINATION "${_rs_data}/licenses" RENAME sound.txt)

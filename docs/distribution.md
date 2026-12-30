@@ -1,6 +1,6 @@
 # Install the C++ SDK
 
-Use the C++ SDK in the [current release](https://github.com/georgevibing/raysynapse/releases/tag/v0.1.0-alpha.14) to add rendering to an application. You need CMake 3.28 or newer and a C++23 toolchain. The default package prepares frames on the CPU and depends only on GLM. Enable **device** for a visible result. If you want a ready-made game with input, assets and live editing, [start a game](../examples/starter/README.md) instead.
+Use the C++ SDK in the [current release](https://github.com/georgevibing/raysynapse/releases/tag/v0.1.0-alpha.14) to add rendering to an application. The [native CMake path](#direct-cmake-and-fetchcontent) uses CMake 3.28 or newer, a C++23 toolchain and GLM. It works without Node.js or Python. The default package prepares frames on the CPU. Enable **device** for a visible result. The [game starter](../examples/starter/README.md) uses Node.js 24 and Git.
 
 ## Start with vcpkg
 
@@ -130,17 +130,19 @@ Now add `raysynapse/0.1.0-alpha.14` to your application's requirements and use C
 
 ## Direct CMake and FetchContent
 
-The named [archive and checksums](https://github.com/georgevibing/raysynapse/releases/tag/v0.1.0-alpha.14) contain the library, two small examples and Conan recipe. From the extracted folder with GLM installed, run
+Download the C++ SDK archive ending in `-sdk.tar.gz` and verify it against the [release checksums](https://github.com/georgevibing/raysynapse/releases/tag/v0.1.0-alpha.14). The archive contains the library, two small examples and a Conan recipe. With GLM installed, run these commands from the extracted directory. Add any [module switches](../engine/README.md#choose-modules) to the first command.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DRAYSYNAPSE_INSTALL=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DENGINE_BUILD_SAMPLE=OFF -DRAYSYNAPSE_INSTALL=ON
 cmake --build build --config Release
 cmake --install build --config Release --prefix ./sdk
 ```
 
-To build a [Vulkan SDK](../examples/installed/README.md#vulkan-on-linux-or-windows) on Windows or Linux, install the Vulkan development headers and loader, put `slangc` on PATH and add `-DENGINE_VULKAN=ON` to the first command. Use a separate build directory and install prefix for each backend. The [desktop and Android hosts](../examples/vulkan/README.md) are in the full source download.
+For **Windows Direct3D 12**, put `slangc` on PATH and add `-DENGINE_BUILD_DEVICE=ON` to the first command. To build a [Vulkan SDK](../examples/installed/README.md#vulkan-on-linux-or-windows) on Windows or Linux, install the Vulkan development headers and loader, put `slangc` on PATH and use `-DENGINE_VULKAN=ON`. Use a separate build directory and install prefix for each backend. The [desktop and Android hosts](../examples/vulkan/README.md) are in the full source download.
 
-Add the absolute path to `sdk` to the consumer's `CMAKE_PREFIX_PATH` and use the same `find_package` call. Supply the [module switches](../engine/README.md#choose-modules) when configuring the SDK. With FetchContent, use the public Git tag `v0.1.0-alpha.14`, set `SOURCE_SUBDIR engine` and link the existing `engine::render` target. Source builds retain their pinned dependency downloads.
+Move the entire `sdk` directory to its final location. Add its absolute path to the consumer's `CMAKE_PREFIX_PATH` and use the same `find_package` call. With a device build, copy [first draw](../examples/installed/README.md) to a fresh directory and follow the steps for your backend. Expect an adapter name and a 960 × 540 triangle in `frame.png`. The stock forward shaders are precompiled. Building your own surface shaders or terrain layers still needs Slang.
+
+With FetchContent, use the public Git tag `v0.1.0-alpha.14`, set `SOURCE_SUBDIR engine` and link the existing `engine::render` target. Source builds retain their pinned dependency downloads.
 
 ## Recovery and upgrades
 

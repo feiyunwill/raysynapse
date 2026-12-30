@@ -4,6 +4,8 @@ For a playable character use the [starter](../examples/starter/README.md). To br
 
 ## Choose modules
 
+A native C++23 game can use [CMake directly](https://raysynapse.com/docs/overview/#integrate-with-cmake) without Node.js or Python. CPU frame preparation uses GLM. For hardware rendering, use a matching device SDK with staged shaders or provide Slang when building from source. The [game starter](https://raysynapse.com/docs/starter/), asset tools and WebGPU build have their own prerequisites.
+
 For an [installed C++ SDK](../docs/distribution.md), use `find_package(RaySynapse CONFIG REQUIRED COMPONENTS render)` and link `RaySynapse::render`. Each library in the table has the same suffix in the installed namespace. Use `RaySynapse_COMPONENTS` to see which modules were built. [First frame](../examples/first-frame/CMakeLists.txt) supports both modes. Keep the existing `engine::` names when adding the engine as a subdirectory.
 
 To produce an SDK, configure with `-DRAYSYNAPSE_INSTALL=ON -DBUILD_TESTING=OFF` and the desired module switches. Supply GLM via CMake, nlohmann/json 3.12 for JSON support and the stb_truetype header for text. Missing requested dependencies stop configuration. Build the default target before `cmake --install` so [stock shaders](device/README.md) are ready. Keep the entire prefix together and rebuild the package for each toolchain. Optional vendor upscaling headers stay local (`ENGINE_ENABLE_STREAMLINE`, `ENGINE_ENABLE_FSR_SIGNED`).

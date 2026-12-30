@@ -10,6 +10,23 @@ These scripts make the files a release attaches. The procedure is [Maintain a re
 | [candidate.mjs](candidate.mjs) | Installs the SDK archive of `HEAD` with vcpkg and Conan and builds a consumer with each, with the device module on Windows. Needs Conan 2, Ninja and `VCPKG_ROOT` |
 | [examples.mjs](examples.mjs) | Makes the two vcpkg projects from the [install guide](../docs/distribution.md), pinned to `HEAD` |
 | [test.cmake](test.cmake) | Installs the SDK, moves it and builds a separate project. A missing device must be refused by name |
+| [native.cmake](native.cmake) | Checks CPU, Direct3D 12 and Vulkan consumers from source and a moved installation without Node.js or Python |
+
+## Check the Windows native consumers
+
+Use an x64 Visual Studio developer PowerShell with CMake 3.28+, Ninja, GLM and Slang. From the repository root, build a Release SDK with the default install layout. Point `glm_DIR` at the directory containing `glmConfig.cmake` and `glm` at the matching source tree. Put `slangc` on PATH for the first command.
+
+```powershell
+cmake -S engine -B out/native-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release -DENGINE_BUILD_DEVICE=ON -DBUILD_TESTING=OFF -DENGINE_BUILD_SAMPLE=OFF -DRAYSYNAPSE_INSTALL=ON -Dglm_DIR=C:/deps/share/glm
+cmake --build out/native-sdk
+cmake -Dproducer=out/native-sdk -Dglm=out/core/_deps/glm-src -P packaging/native.cmake
+```
+
+The check restricts PATH in its own process. It copies only the engine and consumer sources, moves the SDK and builds the same programs both ways. Only the device build from source receives the shader compiler. Expect `Opaque draws: 1` twice and identical staged forward and HUD shaders. Inspect `commands.txt`, `deps.txt` and `imports.txt` in the four printed build directories for unexpected tools, includes or libraries.
+
+For Vulkan, use a second build directory throughout, add `-DENGINE_VULKAN=ON` to the configure command and install Vulkan headers and the loader library. The check reuses the locations found when building the SDK. It compares SPIR-V on Vulkan and DXIL on D3D12.
+
+To exercise hardware on Windows, add `-Dhardware=ON` before `-P`. This runs both first draws with the restricted PATH and compares the two [triangle images](../examples/installed/README.md#windows-d3d12) byte for byte. Check the printed adapter name and inspect the images under `dx-source` and `dx-sdk` or `vk-source` and `vk-sdk`. If the device component or a shader is missing, rebuild the default SDK target with the options above and repeat in a fresh directory.
 
 ## What each file holds
 
