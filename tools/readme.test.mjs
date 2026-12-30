@@ -160,7 +160,7 @@ test('the README states platform support accurately', () => {
   const platforms = sections().find(s => s.title === 'Platforms').body;
   assert.match(platforms, /Direct3D 12/);
   assert.match(platforms, /WebGPU/);
-  assert.match(platforms, /Native Vulkan/);
+  assert.match(platforms, /Native Vulkan \| Supported/);
   assert.ok(platforms.includes('docs/devices.md#where-it-runs'), 'Platforms links device coverage');
   assert.doesNotMatch(readme, /experimental.{0,25}vulkan|vulkan.{0,25}experimental/i,
     'README must not label Vulkan as experimental');

@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>A C++23 renderer for real-time 3D games.</b><br>
-  Ship on Windows with Direct3D 12 and in the browser with WebGPU. Select native Vulkan on Windows, Linux and Android.
+  RaySynapse supports Direct3D 12 on Windows, WebGPU in browsers and native Vulkan on Windows, Linux and Android.
 </p>
 
 <p align="center">
@@ -64,7 +64,7 @@ In PowerShell use `./dev.cmd`. Add `--web` to play in the browser, and run `./de
 
 ## Features
 
-Everything runs on both Direct3D 12 and WebGPU. A new game starts with the first column. You turn on the second when a scene needs it.
+The starter uses Direct3D 12 or WebGPU. See [Vulkan features and fallbacks](docs/features.md) for native builds. The first column shows the defaults.
 
 | | In every new game | Turn on when you need it |
 |---|---|---|
