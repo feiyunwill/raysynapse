@@ -19,12 +19,9 @@ class Deform {
     size_t vertices{}, joints{}, destination{}, stride{}, kept{};
     uint64_t seen{};
     bool planned{}, retained{}, holds{}, inScene{};
-    struct Dispatch {
-        render::SkinRun run;
-        uint32_t stored{}, shift{};
-    };
-    std::vector<Dispatch> dispatches;
-    std::vector<render::SkinRun> copies;
+    VkBuffer directTarget{};
+    std::vector<unsigned> dispatches;
+    std::vector<VkBufferCopy> copies;
     std::vector<std::byte> packed;
 
     void reserve(Context&, size_t count);
@@ -34,7 +31,7 @@ class Deform {
     Deform(Context&, const Config&, const Quality&, const render::Scene&, const detail::SkinUpload&,
            const Buffer* sceneOutput = nullptr);
     void prepare(Context&, const detail::SkinUpload&, const render::BendProfile&, const render::SkinNeed&,
-                 const Effects&, bool reset, bool share, bool target);
+                 const Effects&, bool reset, bool share, bool target, const Buffer& stream);
     void encode(VkCommandBuffer, const Buffer& target) const;
     [[nodiscard]] bool active() const { return !dispatches.empty(); }
     [[nodiscard]] bool direct() const noexcept { return inScene; }

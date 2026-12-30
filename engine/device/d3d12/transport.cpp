@@ -1,6 +1,7 @@
 #include "../transport.hpp"
 #include "../camera-names.hpp"
 #include "../passes/stream.hpp"
+#include "../passes/deform.hpp"
 #include "../passes/pages.hpp"
 #include "../passes/lighting.hpp"
 #include "../passes/transparency.hpp"
@@ -2996,7 +2997,8 @@ struct Pipeline::Impl {
         }
         // Reject CPU tail revisions and unsupported packing before recording.
         const auto skinning = skins.profile(effects.packedMotion, effects.firstPackedDraw);
-        if (skinning.count)
+        const passes::deform::View poseView(posed, offscreen != nullptr, packet.view.reset, beside);
+        if (skinning.count || packet.bend.count)
             (void)skin.bindPose();
         const std::span<const render::Instance> rows = packet.instances;
         const passes::stream::Frame streams(skin, rows, geometry.draws.size(), geometry.vbv.SizeInBytes,
@@ -3335,16 +3337,11 @@ struct Pipeline::Impl {
         bool deformed = packet.bend.count != 0;
         if (skinning.count || deformed) {
             const TimedPass pass(list, skinning.count ? "Skinning" : "Bend");
-            (void)skin.bindPose();
             // A skipped still pose keeps the resident tail and the current BLAS.
-            // The views of one window frame share the pose the first of them wrote. A window that starts
-            // again poses once more, because it shows no motion then. A render target that starts again
-            // beside a window must not take the motion from it.
-            if (skinning.count)
-                deformed = (!posed || (!offscreen && packet.view.reset)) &&
-                           skins.encode(context, list, slot.posing, *geometry.vertices.Get(), skin.offset(), skinning,
-                                        packet.view.reset && !(offscreen && beside), offscreen != nullptr, packet.pose);
-            else
+            if (skinning.count) {
+                deformed = poseView.owns(skinning.count) && skins.encode(context, list, slot.posing, *geometry.vertices.Get(),
+                    skin.offset(), skinning, poseView.reset, offscreen != nullptr, packet.pose);
+            } else
                 bends.encode(list, *geometry.vertices.Get(), skin.offset(), packet.bend, false);
             if (deformed)
                 transition(list, *geometry.vertices.Get(),
@@ -4635,7 +4632,8 @@ struct Pipeline::Impl {
                                              !shaded || !reflecting, packet.mirror);
         }
         skin.committed();
-        skins.committed();
+        if (poseView.owns(skinning.count))
+            skins.committed();
         posed = offscreen != nullptr;
         beside = beside || !offscreen;
         if (!delivery.presents()) {

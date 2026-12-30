@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "../passes/rays.hpp"
+#include "../passes/deform.hpp"
 #include "transport-passes.hpp"
 #include "device-watch.hpp"
 #include "raster-switch.hpp"
@@ -478,13 +479,13 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
         packet.upscalePrepared &&
         (packet.upscale.active == UpscaleActive::fsr31 ||
          (packet.upscale.active == UpscaleActive::single && packet.upscale.render != packet.upscale.output));
-    const bool shareDeform = bool(batch) && !(directView && packet.view.reset);
+    const passes::deform::View pose(bool(batch), !directView, packet.view.reset, impl_->beside);
     const bool hasExtension =
         impl_->extension && (!packet.field.inputs.empty() || packet.field.copy.tag || effects.resolve.enabled);
     const auto flightPlan = impl_->passes->beginFlight(
         g, {.view = slot,
             .directView = directView,
-            .shareDeform = shareDeform,
+            .shareDeform = pose.share,
             .computeBend = impl_->quality.computeBend,
             .hasHud = directView && !impl_->hud.empty(),
             .hasTrace = impl_->trace != nullptr,
@@ -526,7 +527,7 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
         g.flush();
     if (g.deformation)
         g.deformation->prepare(impl_->context, g.skin, packet.bend, packet.pose, effects,
-                               packet.view.reset && (directView || !impl_->beside), shareDeform, !directView);
+                               pose.reset, pose.share, !directView, g.vertices);
     if (impl_->trace)
         impl_->trace->prepare(g, packet.instances, packet.masks);
     if (impl_->pages)

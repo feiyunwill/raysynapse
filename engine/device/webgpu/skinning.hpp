@@ -1,7 +1,9 @@
 #pragma once
 
 #include "scene-pass.hpp"
-#include "../../render/skinning.hpp"
+#include "../passes/deform.hpp"
+#include "skin-storage.hpp"
+#include "submission-check.hpp"
 #include "timing.hpp"
 #include <algorithm>
 #include <array>
@@ -20,8 +22,9 @@ namespace engine::webgpu {
 // submissions.
 class SkinPass {
     wgpu::ComputePipeline pipeline;
-    wgpu::Buffer source, influences, palette, profileBuffer, output;
-    std::vector<wgpu::BindGroup> groups; // One for each run. They differ in the profile they read.
+    using Storage = SkinStorage<wgpu::Buffer, wgpu::BindGroup>;
+    Storage storage;
+    SubmissionCheck allocation;
     std::vector<std::byte> profiles;
     size_t profileStride{};
     const render::Skinning* setup{};
@@ -33,6 +36,7 @@ class SkinPass {
     // Empty when disabled and while a setup holds no vertices. Validates the frame before
     // any command is recorded.
     [[nodiscard]] render::SkinProfile profile(bool packedMotion, unsigned firstPackedDraw) const {
+        allocation.check("Unconfirmed WebGPU skinning allocation. Recreate the pipeline");
         return setup && setup->vertices() ? setup->profile(packedMotion, firstPackedDraw) : render::SkinProfile{};
     }
 
@@ -56,7 +60,7 @@ class SkinPass {
         // A fixed tail never moves or grows. ScenePass owns this buffer. Never
         // retire it through the skinning scratch allocator.
         if (directOutput) {
-            output = directOutput;
+            storage.current.output = directOutput;
             inScene = true;
         }
     }
@@ -86,43 +90,40 @@ class SkinPass {
                 const render::SkinNeed& need) {
         if (!setup)
             throw std::invalid_argument("Invalid skinning frame");
-        const auto bytes = size_t(job.count) * sizeof(render::Vertex);
         const auto extent = destination.GetSize();
-        if (offset > extent || offset % sizeof(render::Vertex) || bytes > extent - offset)
-            throw std::invalid_argument("Invalid skinning target");
-        if (inScene && (destination.Get() != output.Get() || offset != setup->firstVertex() * sizeof(render::Vertex)))
+        if (inScene && (destination.Get() != storage.current.output.Get() || offset != setup->firstVertex() * sizeof(render::Vertex)))
             throw std::invalid_argument("Direct skinning requires the original scene tail");
-        // A cut on one camera must not erase the other cameras' shared pose.
-        const bool holds = job.count <= capacity;
-        const auto plan = history.plan(*setup, job, reset && !(retained && shared), retained && holds, &need, holds);
+        namespace df = gpu::passes::deform;
+        const df::Pose work(*setup, history, job, need, reset, shared, retained, job.count <= capacity, offset, extent);
+        const auto& plan = work.plan;
         if (!plan.dispatch)
             return false;
-        sync(queue, plan.current.size_bytes() * 2, plan.runs.size());
+        sync(queue, work);
+        const auto& held = storage.current;
         // Still frames write only the current rows. The kernel skips prior rows.
         const auto half = plan.current.size_bytes();
-        queue.WriteBuffer(palette, 0, plan.current.data(), half);
+        queue.WriteBuffer(held.palette, 0, plan.current.data(), half);
         if (!plan.prior.empty())
-            queue.WriteBuffer(palette, half, plan.prior.data(), half);
-        const auto motion = job.motion;
-        for (size_t i = 0; i < plan.runs.size(); ++i) {
-            job.motion = motion | (i < plan.kept ? 2u : 0u);
-            job.first = plan.runs[i].first, job.count = plan.runs[i].count;
-            std::memcpy(profiles.data() + i * profileStride, &job, sizeof(job));
-        }
-        queue.WriteBuffer(profileBuffer, 0, profiles.data(), plan.runs.size() * profileStride);
+            queue.WriteBuffer(held.palette, half, plan.prior.data(), half);
+        size_t used = 0;
+        work.each(df::Rows::expanded, [&](const df::Dispatch& call) {
+            std::memcpy(profiles.data() + used, &call.profile, sizeof(call.profile));
+            used += profileStride;
+        });
+        queue.WriteBuffer(held.profile, 0, profiles.data(), used);
         auto pass = beginPass(encoder, wgpu::ComputePassDescriptor{.label = "Skinning"});
         pass.SetPipeline(pipeline);
-        for (size_t i = 0; i < plan.runs.size(); ++i) {
-            pass.SetBindGroup(0, groups[i]);
-            pass.DispatchWorkgroups((plan.runs[i].count + 127u) / 128u, 1, 1);
-        }
+        size_t i = 0;
+        work.each(df::Rows::expanded, [&](const df::Dispatch& call) {
+            pass.SetBindGroup(0, storage.groups[i++]);
+            pass.DispatchWorkgroups(call.groups, 1, 1);
+        });
         pass.End();
         if (inScene)
             return true;
-        constexpr uint64_t stride = sizeof(render::Vertex);
-        for (const auto& run : plan.runs)
-            encoder.CopyBufferToBuffer(output, run.first * stride, destination, offset + run.first * stride,
-                                       run.count * stride);
+        work.copies([&](gpu::rhi::CopyRegion copy) {
+            encoder.CopyBufferToBuffer(held.output, copy.source, destination, copy.destination, copy.bytes);
+        });
         return true;
     }
     // Call beside SkinUpload::committed() after a successful submission.
@@ -151,85 +152,52 @@ class SkinPass {
                                     std::to_string(skinning.vertices()) + " vertices and " +
                                     std::to_string(skinning.joints()) + " joints");
     }
-    // Bring rest vertices, influences and palette room up to date before this frame's
-    // dispatch. Queue writes land before the commands of the encoder that follows them.
-    void sync(const wgpu::Queue& queue, size_t rows, size_t runs) {
+    // Build the full set before publishing any replacement. A late browser
+    // refusal is different from a synchronous allocation or binding failure.
+    void reserve(const gpu::passes::deform::Pose& work, size_t count) {
         using namespace wgpu;
-        const auto rest = setup->rest();
-        const auto stride = setup->weightStride();
-        const auto count = rest.size();
+        const auto runs = work.plan.runs.size();
+        const auto rows = work.plan.current.size_bytes() * 2;
+        const auto limit = size_t(std::min<uint64_t>(SIZE_MAX, limits.maxBufferSize) / profileStride);
+        if (runs > limit)
+            throw std::length_error("Too many visible skinning runs");
+        const auto profileBytes = runs * profileStride;
+        const bool rebind = profileBytes > profiles.size() || rows > paletteBytes || count > capacity;
+        if (!rebind && runs <= storage.groups.size())
+            return;
+        std::vector<std::byte> profilesNext;
+        if (profileBytes > profiles.size())
+            profilesNext.resize(std::min(std::bit_ceil(runs), limit) * profileStride);
+        const auto nextCapacity = room(count);
+        const auto nextPalette = render::detail::skinCapacity(rows, paletteBytes, setup->editable(), 0,
+            size_t(std::min<uint64_t>(SIZE_MAX, limits.maxStorageBufferBindingSize)));
         const auto allocate = [&](BufferUsage usage, uint64_t bytes) {
             BufferDescriptor desc{.label = "Skinning", .usage = usage, .size = bytes};
-            return gpu.CreateBuffer(&desc);
+            auto buffer = gpu.CreateBuffer(&desc);
+            if (!buffer || buffer.GetSize() < bytes)
+                throw std::runtime_error("WebGPU skinning allocation failed");
+            return buffer;
         };
-        bool rebind = groups.empty();
-        if (runs * profileStride > profiles.size()) {
-            profiles.resize(std::bit_ceil(runs) * profileStride);
-            gpu.replace(profileBuffer, allocate(BufferUsage::Uniform | BufferUsage::CopyDst, profiles.size()));
-            rebind = true;
-        }
-        if (rows > paletteBytes) {
-            const auto bytes = render::detail::skinCapacity(rows, paletteBytes, setup->editable(), 0,
-                                                            size_t(limits.maxStorageBufferBindingSize));
-            gpu.replace(palette, allocate(BufferUsage::Storage | BufferUsage::CopyDst, bytes));
-            paletteBytes = bytes;
-            rebind = true;
-        }
-        if (!synced || seen != setup->layout() || count > capacity) {
-            bool whole = !synced;
+        const auto make = [&](Storage::Set& next) {
+            const auto data = BufferUsage::Storage | BufferUsage::CopyDst;
+            if (!profilesNext.empty())
+                next.profile = allocate(BufferUsage::Uniform | BufferUsage::CopyDst, profilesNext.size());
+            if (nextPalette > paletteBytes)
+                next.palette = allocate(data, nextPalette);
             if (count > capacity) {
-                const auto size = room(count);
-                // Written whole from the CPU copy. A copy between buffers would run after the
-                // queue writes below and put old rows over new ones.
-                const auto data = BufferUsage::Storage | BufferUsage::CopyDst;
-                gpu.replace(source, allocate(data, uint64_t(size) * sizeof(render::Vertex)));
-                gpu.replace(influences, allocate(data, uint64_t(size) * stride));
+                const auto bytes = uint64_t(nextCapacity) * sizeof(render::Vertex);
+                next.source = allocate(data, bytes);
+                next.influences = allocate(data, uint64_t(nextCapacity) * setup->weightStride());
                 if (!inScene)
-                    gpu.replace(output, allocate(BufferUsage::Storage | BufferUsage::CopySrc, uint64_t(size) * sizeof(render::Vertex)));
-                capacity = size;
-                rebind = whole = true;
+                    next.output = allocate(BufferUsage::Storage | BufferUsage::CopySrc, bytes);
             }
-            std::vector<std::byte> packed;
-            const auto send = [&](uint32_t first, uint32_t n) {
-                if (first >= count)
-                    return;
-                n = uint32_t(std::min<size_t>(n, count - first));
-                queue.WriteBuffer(source, uint64_t(first) * sizeof(render::Vertex), rest.data() + first,
-                                  size_t(n) * sizeof(render::Vertex));
-                // Queue writes survive an abandoned encoder. Fixed weights only
-                // need the first upload to these buffers, even if the change
-                // log expired and we must resend the entire rest stream.
-                if (!whole && !setup->editable())
-                    return;
-                if (stride == sizeof(render::SkinInfluence) && !setup->sharedWeights()) {
-                    const auto weights = setup->influences();
-                    queue.WriteBuffer(influences, uint64_t(first) * stride, weights.data() + first, size_t(n) * stride);
-                    return;
-                }
-                // WriteBuffer copies before returning. Reuse at most one MiB of
-                // packing space even for a whole-tail upload or recovery.
-                const auto limit = uint32_t((1u << 20) / stride);
-                if (packed.empty())
-                    packed.resize(std::min<size_t>(count, limit) * stride);
-                while (n) {
-                    const auto batch = std::min(n, limit);
-                    render::detail::writeSkinWeights(packed.data(), *setup, first, batch);
-                    queue.WriteBuffer(influences, uint64_t(first) * stride, packed.data(), size_t(batch) * stride);
-                    first += batch;
-                    n -= batch;
-                }
-            };
-            if (whole || !setup->changes(seen, send))
-                send(0, uint32_t(count));
-            seen = setup->layout();
-            synced = true;
-        }
-        if (rebind)
-            groups.clear();
-        while (groups.size() < runs) {
-            std::array entries{bind(0, profileBuffer), bind(1, source), bind(2, influences), bind(3, palette),
-                               bind(4, output)};
-            entries[0].offset = groups.size() * profileStride;
+            work.check(gpu::passes::deform::Rows::expanded, {next.source.GetSize(), next.influences.GetSize(),
+                next.palette.GetSize(), inScene ? count * sizeof(render::Vertex) : next.output.GetSize()});
+        };
+        const auto group = [&](const Storage::Set& next, size_t i) {
+            std::array entries{bind(0, next.profile), bind(1, next.source), bind(2, next.influences),
+                               bind(3, next.palette), bind(4, next.output)};
+            entries[0].offset = i * profileStride;
             entries[0].size = sizeof(render::SkinProfile);
             if (inScene) {
                 entries[4].offset = uint64_t(setup->firstVertex()) * sizeof(render::Vertex);
@@ -238,8 +206,61 @@ class SkinPass {
             const BindGroupDescriptor bindings{.layout = pipeline.GetBindGroupLayout(0),
                                                .entryCount = entries.size(),
                                                .entries = entries.data()};
-            groups.push_back(gpu.CreateBindGroup(&bindings));
-        }
+            return gpu.CreateBindGroup(&bindings);
+        };
+        allocation.observe(gpu, [&] {
+            storage.replace(runs, rebind, make, group, [&](const Buffer& old) { gpu.retire(old); });
+        });
+        if (!profilesNext.empty())
+            profiles.swap(profilesNext);
+        paletteBytes = nextPalette;
+        if (count > capacity)
+            synced = false;
+        capacity = nextCapacity;
+    }
+
+    // Queue writes survive an abandoned encoder. Fixed weights only need the
+    // first upload to these buffers, even when the change log expires.
+    void sync(const wgpu::Queue& queue, const gpu::passes::deform::Pose& work) {
+        const auto rest = setup->rest();
+        const auto count = rest.size();
+        const auto stride = setup->weightStride();
+        const bool whole = !synced || count > capacity;
+        const bool edited = whole || seen != setup->layout();
+        const bool flat = stride == sizeof(render::SkinInfluence) && !setup->sharedWeights();
+        const auto limit = uint32_t((1u << 20) / stride);
+        std::vector<std::byte> packed;
+        if (edited && (whole || setup->editable()) && !flat)
+            packed.resize(std::min<size_t>(count, limit) * stride);
+        reserve(work, count);
+        if (!edited)
+            return;
+        const auto& held = storage.current;
+        const auto send = [&](uint32_t first, uint32_t n) {
+            if (first >= count)
+                return;
+            n = uint32_t(std::min<size_t>(n, count - first));
+            queue.WriteBuffer(held.source, uint64_t(first) * sizeof(render::Vertex), rest.data() + first,
+                              size_t(n) * sizeof(render::Vertex));
+            if (!whole && !setup->editable())
+                return;
+            if (flat) {
+                queue.WriteBuffer(held.influences, uint64_t(first) * stride,
+                                  setup->influences().data() + first, size_t(n) * stride);
+                return;
+            }
+            while (n) {
+                const auto batch = std::min(n, limit);
+                render::detail::writeSkinWeights(packed.data(), *setup, first, batch);
+                queue.WriteBuffer(held.influences, uint64_t(first) * stride, packed.data(), size_t(batch) * stride);
+                first += batch;
+                n -= batch;
+            }
+        };
+        if (whole || !setup->changes(seen, send))
+            send(0, uint32_t(count));
+        seen = setup->layout();
+        synced = true;
     }
 };
 } // namespace engine::webgpu

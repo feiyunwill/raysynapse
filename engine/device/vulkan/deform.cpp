@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "deform.hpp"
+#include "../passes/deform.hpp"
 #include <algorithm>
 #include <cstring>
 
@@ -106,9 +107,10 @@ Deform::Deform(Context& ctx, const Config& config, const Quality& quality, const
         bindBuffer(device, set, 2, storage, influences);
         bindBuffer(device, set, 3, storage, palette);
     }
-    if (inScene)
+    if (inScene) {
+        directTarget = sceneOutput->buffer;
         bindBuffer(device, set, 4, storage, *sceneOutput, destination, bytes);
-    else
+    } else
         bindBuffer(device, set, actors ? 4u : 2u, storage, result);
     reserve(ctx, 1);
 }
@@ -139,32 +141,49 @@ void Deform::reserve(Context& ctx, size_t count) {
 }
 
 void Deform::prepare(Context& ctx, const detail::SkinUpload& skin, const render::BendProfile& bend,
-                     const render::SkinNeed& need, const Effects& effects, bool reset, bool share, bool target) {
+                     const render::SkinNeed& need, const Effects& effects, bool reset, bool share, bool target,
+                     const Buffer& stream) {
     dispatches.clear();
     copies.clear();
     planned = false;
-    if (actors && !fits(skin))
+    if (actors && (!fits(skin) || (inScene && directTarget != stream.buffer)))
         throw std::invalid_argument("Call Pipeline::edit after changing the Vulkan skinning setup");
     if (!vertices)
         return;
     (void)skin.bindPose();
     if (!actors) {
-        (void)bend.groups(vertices, vertices);
+        const passes::deform::Bend work(bend, vertices, vertices, destination + bend.outputBase * vertex, stream.size);
+        copies.push_back({work.copy.source, work.copy.destination, work.copy.bytes});
+        dispatches.push_back(work.groups);
         profiles.write(&bend, sizeof(bend));
-        copies.push_back({bend.outputBase, bend.count});
-        dispatches.push_back({copies.front()});
         return;
     }
     auto job = actors->profile(effects.packedMotion, effects.firstPackedDraw);
     if (share)
         return;
-    // A feed reset cannot cut the shared body motion seen by the window.
-    // After growth the last palette survives but the separate output does not.
-    const auto plan = history.plan(*actors, job, reset && !(retained && target), retained && holds,
-                                   &need, holds);
+    const passes::deform::Pose work(*actors, history, job, need, reset, target, retained, holds, destination, stream.size);
+    const auto& plan = work.plan;
     planned = true;
     if (!plan.dispatch)
         return;
+    work.check(passes::deform::Rows::stored, {rest.size, influences.size, palette.size,
+                                             inScene ? stream.size - destination : result.size});
+    if (!inScene)
+        work.copies([&](rhi::CopyRegion copy) { copies.push_back({copy.source, copy.destination, copy.bytes}); });
+    kept = 0;
+    work.each(passes::deform::Rows::stored, [&](const passes::deform::Dispatch& call) {
+        if (dispatches.size() >= UINT32_MAX / stride)
+            throw std::length_error("Too many visible skinning runs");
+        const auto start = dispatches.size() * stride;
+        if (start + stride > packed.size())
+            packed.resize(start + stride);
+        const Profile profile{call.profile, call.rest, call.weights, call.shift};
+        std::memcpy(packed.data() + start, &profile, sizeof(profile));
+        dispatches.push_back(call.groups);
+        if (call.profile.motion & 2)
+            kept = dispatches.size();
+    });
+    reserve(ctx, dispatches.size());
     // Reshaping an actor can change the rest pose between edits. Copy only
     // ranges whose revision changed since this device's previous upload.
     if (seen != actors->layout()) {
@@ -181,49 +200,24 @@ void Deform::prepare(Context& ctx, const detail::SkinUpload& skin, const render:
             upload(0, uint32_t(vertices));
         seen = actors->layout();
     }
-    // Keep transfer ranges whole. A clipped run may span several actors
-    // whose shared input rows and palette shifts differ.
-    if (!inScene)
-        copies.assign(plan.runs.begin(), plan.runs.end());
-    kept = 0;
-    for (size_t i = 0; i < plan.runs.size(); ++i) {
-        render::detail::visitSkinBlocks(*actors, plan.runs[i],
-                                        [&](render::SkinRun piece, uint32_t stored, uint32_t shift) {
-                                            dispatches.push_back({piece, stored, shift});
-                                        });
-        if (i < plan.kept)
-            kept = dispatches.size();
-    }
-    reserve(ctx, dispatches.size());
     const auto half = plan.current.size_bytes();
     palette.write(plan.current.data(), half);
     if (!plan.prior.empty())
         palette.write(plan.prior.data(), half, half);
-    const bool sharedRest = actors->restRows() < vertices;
-    packed.resize(dispatches.size() * stride);
-    const auto motion = job.motion;
-    for (size_t i = 0; i < dispatches.size(); ++i) {
-        const auto& d = dispatches[i];
-        job.motion = motion | (i < kept ? 2u : 0u);
-        job.first = d.run.first;
-        job.count = d.run.count;
-        const Profile profile{job, sharedRest ? d.stored : job.first, d.stored, d.shift};
-        std::memcpy(packed.data() + i * stride, &profile, sizeof(profile));
-    }
-    profiles.write(packed.data(), packed.size());
+    profiles.write(packed.data(), dispatches.size() * stride);
 }
 
 void Deform::encode(VkCommandBuffer cmd, const Buffer& target) const {
     if (dispatches.empty())
         return;
-    if (destination > target.size || vertices * vertex > target.size - destination)
+    if ((inScene && directTarget != target.buffer) || destination > target.size || vertices * vertex > target.size - destination)
         throw std::logic_error("Deformation tail lies outside the uploaded geometry");
     for (size_t i = 0; i < dispatches.size(); ++i) {
         if (!i || (!retained && i == kept))
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, retained || i < kept ? posed : program);
         const auto offset = uint32_t(i * stride);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 1, &offset);
-        vkCmdDispatch(cmd, (dispatches[i].run.count + 127u) / 128u, 1, 1);
+        vkCmdDispatch(cmd, dispatches[i], 1, 1);
     }
     VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     ready.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -240,10 +234,8 @@ void Deform::encode(VkCommandBuffer cmd, const Buffer& target) const {
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &ready,
                          0, nullptr, 0, nullptr);
-    for (const auto& run : copies) {
-        const VkBufferCopy copy{run.first * vertex, destination + run.first * vertex, run.count * vertex};
+    for (const auto& copy : copies)
         vkCmdCopyBuffer(cmd, result.buffer, target.buffer, 1, &copy);
-    }
     ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     ready.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1,

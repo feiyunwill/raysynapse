@@ -2,7 +2,7 @@
 
 #include "own.hpp"
 #include "scene-pass.hpp"
-#include "../../render/bend.hpp"
+#include "../passes/deform.hpp"
 #include "timing.hpp"
 #include <stdexcept>
 
@@ -54,19 +54,14 @@ class BendPass {
                 const wgpu::Buffer& destination, size_t field, size_t offset,
                 const render::BendProfile& job) const {
         const auto& slot = slots.at(field);
-        const auto groups = job.groups(vertices, capacity);
-        const auto bytes = size_t(job.count) * sizeof(render::Vertex);
-        const auto extent = destination.GetSize();
-        if (offset > extent || offset % sizeof(render::Vertex) || bytes > extent - offset)
-            throw std::invalid_argument("Invalid bend target");
+        const gpu::passes::deform::Bend work(job, vertices, capacity, offset, destination.GetSize());
         queue.WriteBuffer(slot.field, 0, &job, sizeof(job));
         auto pass = beginPass(encoder, wgpu::ComputePassDescriptor{.label = "Bend"});
         pass.SetPipeline(pipeline);
         pass.SetBindGroup(0, slot.group);
-        pass.DispatchWorkgroups(groups, 1, 1);
+        pass.DispatchWorkgroups(work.groups, 1, 1);
         pass.End();
-        encoder.CopyBufferToBuffer(output, job.outputBase * sizeof(render::Vertex), destination, offset,
-                                   bytes);
+        encoder.CopyBufferToBuffer(output, work.copy.source, destination, work.copy.destination, work.copy.bytes);
     }
 };
 } // namespace engine::webgpu

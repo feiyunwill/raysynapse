@@ -1,7 +1,7 @@
 #pragma once
 
 #include "pipeline.hpp"
-#include "../../render/bend.hpp"
+#include "../passes/deform.hpp"
 #include "../../render/scene.hpp"
 #include <array>
 #include <cstring>
@@ -54,11 +54,7 @@ class BendPass {
     // COPY_DEST to readable-state barrier and subsequent BLAS refits.
     void encode(List& list, ID3D12Resource& destination, UINT64 offset, const render::BendProfile& job,
                 bool reuseScratch) const {
-        const auto groups = job.groups(vertices, capacity);
-        const auto bytes = UINT64(job.count) * sizeof(render::Vertex);
-        const auto extent = destination.GetDesc().Width;
-        if (offset > extent || offset % sizeof(render::Vertex) || bytes > extent - offset)
-            throw std::invalid_argument("Invalid bend target");
+        const passes::deform::Bend work(job, vertices, capacity, offset, destination.GetDesc().Width);
         // Buffers decay to COMMON between direct queue submissions. Order
         // repeated use in one submission after the previous range copy.
         if (reuseScratch)
@@ -69,11 +65,10 @@ class BendPass {
         list.SetComputeRoot32BitConstants(0, sizeof(job) / 4, &job, 0);
         list.SetComputeRootShaderResourceView(1, bind->GetGPUVirtualAddress());
         list.SetComputeRootUnorderedAccessView(2, scratch->GetGPUVirtualAddress());
-        list.Dispatch(groups, 1, 1);
+        list.Dispatch(work.groups, 1, 1);
         transition(list, *scratch.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                    D3D12_RESOURCE_STATE_COPY_SOURCE);
-        list.CopyBufferRegion(&destination, offset, scratch.Get(),
-                              UINT64(job.outputBase) * sizeof(render::Vertex), bytes);
+        list.CopyBufferRegion(&destination, work.copy.destination, scratch.Get(), work.copy.source, work.copy.bytes);
     }
 
   private:

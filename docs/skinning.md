@@ -247,6 +247,7 @@ For palette playback, `animation::Player::bindPose(rig)` keeps joints and clip s
 
 ## When it fails
 
+- **WebGPU cannot grow the skinning buffers.** If the allocation or binding call throws immediately, the renderer keeps the previous buffers and groups together. Release unused resources and retry the draw with matching scene and pose data. If a later device error reports `Unconfirmed WebGPU skinning allocation`, recreate the pipeline from that data before drawing again.
 - **The setup throws `std::invalid_argument`.** It names non-finite rest data, positive weights on out-of-range joints (zero-weight slots need no valid joint), negative or non-finite weights, sums outside 1 ± 0.001, gaps, overlaps, a missing tail, more than 65535 × 128 vertices or more than 65536 joints. `add` throws the same way and leaves the setup as it was.
 - **Borrowed rest vertices differ.** Construction rejects even a colour or tangent difference. Match the bytes or omit `Rest::scene`. If the tail or its revision changed later, restore the original scene or create a new setup from the matching data. Give `reference` a separate output buffer.
 - **`writePose` returns `GpuPose::invalid`.** A wrong rig, even of the same size, an unbound player or a non-finite pose. Reject the frame and fix the input.

@@ -3,6 +3,7 @@
 #include "../passes/rays.hpp"
 #include "../passes/field.hpp"
 #include "../passes/stream.hpp"
+#include "../passes/deform.hpp"
 #include "../passes/pages.hpp"
 #include "../passes/lighting.hpp"
 #include "../passes/transparency.hpp"
@@ -2959,7 +2960,8 @@ fn gone(p: vec3<f32>) -> f32 {
         checkMaps();
         // Reject CPU tail revisions and unsupported packing before acquiring.
         const auto skinning = skins.profile(effects.packedMotion, effects.firstPackedDraw);
-        if (skinning.count)
+        const passes::deform::View poseView(display.recorded != 0, target != nullptr, packet.view.reset, beside);
+        if (skinning.count || packet.bend.count)
             (void)skin.bindPose();
         // Which program draws a surface, with and without its lobes.
         const detail::LobeRoute route = effects.disableLobes ? detail::LobeRoute{} : detail::LobeRoute{lobeProgram, lobedHosts};
@@ -3023,9 +3025,8 @@ fn gone(p: vec3<f32>) -> f32 {
                 queue.WriteBuffer(localData, output.offset, words.data(), words.size_bytes());
             });
         }
-        if (packet.bend.count)
-            (void)skin.bindPose();
-        const st::Frame streams(skin, packet.instances, draws.size(), vertices.GetSize(), instances.GetSize());
+        const st::Frame streams(skin, packet.instances, draws.size(), vertices.GetSize(), instances.GetSize(),
+                                skinning.count || packet.bend.count);
         for (const auto& range : streams.skin)
             queue.WriteBuffer(vertices, range.offset, range.bytes.data(), range.bytes.size());
         if (reverse)
@@ -3274,13 +3275,9 @@ fn gone(p: vec3<f32>) -> f32 {
                               0, &postFrame, sizeof(postFrame));
         }
         const auto snapshotBytes = solveDiffuse(encoder, bounceWork, !packet.diffuseOffset || packet.diffuseReuse);
-        // An unchanged still pose records nothing. The views of one window frame share the pose the
-        // first of them wrote. A window that starts again poses once more, because it shows no motion
-        // then. A render target that starts again beside a window must not take the motion from it.
         if (skinning.count) {
-            if (!display.recorded || (!target && packet.view.reset))
-                (void)skins.encode(queue, encoder, vertices, skin.offset(), skinning,
-                                   packet.view.reset && !(target && beside), target != nullptr, packet.pose);
+            if (poseView.owns(skinning.count))
+                (void)skins.encode(queue, encoder, vertices, skin.offset(), skinning, poseView.reset, target != nullptr, packet.pose);
         } else if (packet.bend.count)
             bends.encode(queue, encoder, vertices, 0, skin.offset(), packet.bend);
         if (pageTable)
@@ -4136,7 +4133,8 @@ fn gone(p: vec3<f32>) -> f32 {
             layersMade.insert(wanted);
         layer = {};
         skin.committed();
-        skins.committed();
+        if (poseView.owns(skinning.count))
+            skins.committed();
         lastHistoryBytes = fsr ? upPart->status().bytes : images.temporal.bytes;
         lastSupersampled = images.temporal.supersampled;
         images.write = 1 - images.write;

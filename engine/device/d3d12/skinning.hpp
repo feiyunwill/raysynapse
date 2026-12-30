@@ -2,7 +2,7 @@
 
 #include "pipeline.hpp"
 #include "slot.hpp"
-#include "../../render/skinning.hpp"
+#include "../passes/deform.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -218,11 +218,7 @@ class SkinPass {
                               const render::SkinNeed& need) {
         if (!setup)
             throw std::invalid_argument("Invalid skinning frame");
-        const auto bytes = UINT64(job.count) * sizeof(render::Vertex);
         const auto desc = destination.GetDesc();
-        const auto extent = desc.Width;
-        if (offset > extent || offset % sizeof(render::Vertex) || bytes > extent - offset)
-            throw std::invalid_argument("Invalid skinning target");
         static_assert(sizeof(render::Vertex) % D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT == 0);
         if (direct() && (!(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) ||
                          offset != UINT64(setup->firstVertex()) * sizeof(render::Vertex) ||
@@ -231,20 +227,20 @@ class SkinPass {
         // The slot's last submission has completed, so nothing still reads these.
         frame.retired.clear();
         frame.staging.Reset();
-        // A cut on one camera must not erase the other cameras' shared pose.
         const bool holds = job.count <= capacity;
-        const auto plan = history.plan(*setup, job, reset && !(retained && shared), retained && holds, &need, holds);
+        const passes::deform::Pose work(*setup, history, job, need, reset, shared, retained, holds, offset, desc.Width);
+        const auto& plan = work.plan;
         if (!plan.dispatch)
             return false;
         const auto rows = plan.current.size_bytes() * 2;
         if (!frame.palette || frame.palette->GetDesc().Width < rows)
             frame.palette = context.buffer(setup->editable() ? std::bit_ceil(rows) : rows, D3D12_RESOURCE_STATE_GENERIC_READ,
                                            D3D12_HEAP_TYPE_UPLOAD, L"Skin palette");
-        sync(context, list, frame);
         auto& palette = *frame.palette.Get();
         {
             // Still frames upload only the current rows. The kernel skips prior rows.
             const Mapping mapped(palette);
+            sync(context, list, frame, work, desc.Width - offset);
             std::memcpy(mapped.data(), plan.current.data(), plan.current.size_bytes());
             if (!plan.prior.empty())
                 std::memcpy(mapped.data() + plan.current.size_bytes(), plan.prior.data(),
@@ -252,7 +248,7 @@ class SkinPass {
         }
         list.SetComputeRootSignature(root.Get());
         list.SetPipelineState((plan.kept ? posed : pipeline).Get());
-        const bool sharedWeights = !setup->editable() && setup->weightRows() < job.count;
+        const bool sharedWeights = work.rebase();
         const auto rest = source->GetGPUVirtualAddress(), weights = influences->GetGPUVirtualAddress();
         const auto joints = palette.GetGPUVirtualAddress();
         const auto result = direct() ? destination.GetGPUVirtualAddress() + offset : scratch->GetGPUVirtualAddress();
@@ -261,46 +257,34 @@ class SkinPass {
         constexpr auto vertexSize = sizeof(render::Vertex);
         constexpr auto jointSize = render::Skinning::JOINT_FLOATS * sizeof(float);
         static_assert(jointSize % D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT == 0);
-        const bool sharedRest = setup->restRows() < job.count;
-        const auto bind = [&](UINT64 first, UINT64 stored, UINT64 shift) {
-            list.SetComputeRootShaderResourceView(1, rest + (sharedRest ? stored : first) * vertexSize);
+        const auto bind = [&](UINT64 first, UINT64 restFirst, UINT64 stored, UINT64 shift) {
+            list.SetComputeRootShaderResourceView(1, rest + restFirst * vertexSize);
             list.SetComputeRootShaderResourceView(2, weights + stored * setup->weightStride());
             list.SetComputeRootShaderResourceView(3, joints + shift * jointSize);
             list.SetComputeRootUnorderedAccessView(4, result + first * vertexSize);
         };
         if (!sharedWeights)
-            bind(0, 0, 0);
-        const auto motion = job.motion;
-        for (std::size_t i = 0; i < plan.runs.size(); ++i) {
-            const auto& run = plan.runs[i];
-            if (i && i == plan.kept && pipeline != posed)
+            bind(0, 0, 0, 0);
+        bool reading = plan.kept != 0;
+        work.each(passes::deform::Rows::stored, [&](passes::deform::Dispatch call) {
+            if (reading && !(call.profile.motion & 2) && pipeline != posed) {
                 list.SetPipelineState(pipeline.Get());
-            job.motion = motion | (i < plan.kept ? 2u : 0u);
-            const auto dispatch = [&](render::SkinRun slice) {
-                job.first = slice.first, job.count = slice.count;
-                list.SetComputeRoot32BitConstants(0, sizeof(job) / 4, &job, 0);
-                list.Dispatch((slice.count + 127u) / 128u, 1, 1);
-            };
-            if (!sharedWeights) {
-                dispatch(run);
-                continue;
+                reading = false;
             }
-            // Indices already include the first owner's palette base. Moving
-            // the palette view by the difference selects this actor in both
-            // current and prior rows, even for a run clipped inside an actor.
-            render::detail::visitSkinBlocks(*setup, run, [&](render::SkinRun piece, UINT stored, UINT shift) {
-                bind(piece.first, stored, shift);
-                dispatch({0, piece.count});
-            });
-        }
+            if (sharedWeights) {
+                bind(call.profile.first, call.rest, call.weights, call.shift);
+                call.profile.first = 0; // Root views already start at the clipped piece.
+            }
+            list.SetComputeRoot32BitConstants(0, sizeof(call.profile) / 4, &call.profile, 0);
+            list.Dispatch(call.groups, 1, 1);
+        });
         if (direct())
             return true;
         transition(list, *scratch.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                    D3D12_RESOURCE_STATE_COPY_SOURCE);
-        constexpr auto stride = UINT64(sizeof(render::Vertex));
-        for (const auto& run : plan.runs)
-            list.CopyBufferRegion(&destination, offset + run.first * stride, scratch.Get(), run.first * stride,
-                                  run.count * stride);
+        work.copies([&](rhi::CopyRegion copy) {
+            list.CopyBufferRegion(&destination, copy.destination, scratch.Get(), copy.source, copy.bytes);
+        });
         return true;
     }
     // Call beside SkinUpload::committed() after a successful submission.
@@ -325,11 +309,17 @@ class SkinPass {
     }
     // Bring rest vertices and influences up to date inside this frame's commands. Buffers
     // idle in COMMON between submissions, so the copies below promote them.
-    void sync(Context& context, List& list, Frame& frame) {
+    void sync(Context& context, List& list, Frame& frame, const passes::deform::Pose& work, UINT64 available) {
         const auto rest = setup->rest();
         const auto count = rest.size();
-        if (updates.submitted && updates.submitted->layout == setup->layout() && count <= capacity)
+        const auto validate = [&](const Resource& vertices, const Resource& weights, const Resource& result) {
+            work.check(passes::deform::Rows::stored, {vertices->GetDesc().Width, weights->GetDesc().Width,
+                frame.palette->GetDesc().Width, direct() ? available : result->GetDesc().Width});
+        };
+        if (updates.submitted && updates.submitted->layout == setup->layout() && count <= capacity) {
+            validate(source, influences, scratch);
             return;
+        }
         const bool whole = updates.plan(*setup);
         const auto& pieces = updates.pieces;
         size_t total = 0;
@@ -355,6 +345,13 @@ class SkinPass {
             next = SkinStorage::allocate(context, nextCapacity, *setup);
             frame.retired.reserve(frame.retired.size() + 3);
         }
+        if (next.source)
+            validate(next.source, next.influences, next.scratch);
+        else
+            validate(source, influences, scratch);
+        std::optional<Mapping> mapped;
+        if (total)
+            mapped.emplace(*staging.Get());
         bool written = total != 0;
         if (next.source) {
             const auto kept = whole ? 0 : std::min(updates.submitted->count, count);
@@ -373,17 +370,16 @@ class SkinPass {
             updates.submitted.reset(); // The new buffers need a full upload if this list is abandoned.
         }
         if (total) {
-            const Mapping mapped(*staging.Get());
             size_t at = 0;
             for (const auto& piece : pieces) {
                 const auto rows = sharedRest ? restRows : piece.count;
-                render::detail::writeStoredSkinRest(mapped.data() + at, *setup, piece.first, rows);
+                render::detail::writeStoredSkinRest(mapped->data() + at, *setup, piece.first, rows);
                 list.CopyBufferRegion(source.Get(), piece.first * vertexBytes, staging.Get(), at, rows * vertexBytes);
                 at += rows * vertexBytes;
                 if (!sendWeights)
                     continue;
                 const auto n = setup->editable() ? piece.count : weightRows;
-                render::detail::writeStoredSkinWeights(mapped.data() + at, *setup, piece.first, n);
+                render::detail::writeStoredSkinWeights(mapped->data() + at, *setup, piece.first, n);
                 list.CopyBufferRegion(influences.Get(), piece.first * weightBytes, staging.Get(), at, n * weightBytes);
                 at += n * weightBytes;
             }
