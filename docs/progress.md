@@ -6,6 +6,10 @@
 
 30 December 2026. Rendering P1.4–P1.6 and P2.3. The [camera pass](../engine/device/passes/mixed.hpp) checks depth, colour and history identity before recording contact shadows and opaque work. It chooses the contact dispatches, depth operations and whether the picture feeds another camera or the window. Run `ctest -R engine-mixed-schedule-tests` in the build tree. CPU checks include reversed depth, two views, multisampling, overlapping inputs, missing outputs and retry. Next compare the receiver and contact views, including a refused presentation, on each adapter.
 
+## Choose ray queries before recording the camera
+
+30 December 2026. Rendering P4.1 and P3.5. The [ray plan](../engine/device/passes/rays.hpp) selects queries or raster, admits geometry and checks scratch regions and dispatch grids. If no eligible lamp remains, the raster view can still use contact shadows. WebGPU refuses a required ray camera before it opens a surface. Run `ctest -R engine-rays-schedule-tests` and the kit's browser options check. Compare actual rays, active shadow counts and raster fallback on hardware before sign-off.
+
 ## Order shadow pages and diffuse work
 
 30 December 2026. Rendering P4.1 and P3.5. The [page plan](../engine/device/passes/pages.hpp) orders static casters, cached copies and moving casters within each cluster selection. The [lighting plan](../engine/device/passes/lighting.hpp) checks the light list and tree upload ranges, controls probe reuse and picks light points or per-pixel evaluation. Build `engine-lighting-schedule-tests` and run `ctest -R engine-lighting-schedule-tests`. Next verify retained shadows and moving casters, cuts and probe fallback on each device.

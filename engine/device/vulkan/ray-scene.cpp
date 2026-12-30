@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "ray-scene.hpp"
 #include "ray-device.hpp"
+#include "../passes/rays.hpp"
 #include "../../render/lobes.hpp"
 #include <algorithm>
 #include <cmath>
@@ -21,8 +22,6 @@ constexpr auto inputUsage =
     addressable | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
 constexpr auto bottom = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
 constexpr auto top = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-constexpr uint64_t triangleBudget = 500'000;
-constexpr unsigned retryDelay = 300;
 
 VkDeviceSize aligned(VkDeviceSize value, VkDeviceSize alignment) {
     if (value > UINT64_MAX - (alignment - 1))
@@ -243,8 +242,7 @@ struct RayScene::State {
     void objects() {
         for (size_t i = 0; i < visible.size(); ++i)
             visible[i].accelerationStructureReference = owners[i]->location;
-        rebuild = !scene.ready || !builds.empty() || visible.size() != previous.size() ||
-                  std::memcmp(previous.data(), visible.data(), visible.size() * sizeof(Object)) != 0;
+        rebuild = passes::rays::rebuild(!scene.ready || !builds.empty(), visible, previous);
         if (!rebuild)
             return;
         scene.ready = false;
@@ -278,13 +276,15 @@ struct RayScene::State {
         // One concurrent batch of independent meshes. The TLAS can reuse
         // their scratch after an acceleration-structure build barrier.
         const VkDeviceSize alignment = context.rays.limits.minAccelerationStructureScratchOffsetAlignment;
-        VkDeviceSize bytes = 0;
+        passes::rays::Scratch layout(alignment);
         for (auto& job : builds) {
-            job.offset = job.tree == &scene ? 0 : aligned(bytes, alignment);
             const auto peak = full ? (std::max)(job.scratch, job.refit) : job.scratch;
-            bytes = (std::max)(bytes, plus(job.offset, peak));
+            const auto offset = layout.place(peak, job.tree == &scene);
+            if (!offset)
+                throw OutOfMemory("Vulkan ray-query scratch too large");
+            job.offset = *offset;
         }
-        const auto needed = plus((std::max)(bytes, VkDeviceSize(1)), alignment - 1);
+        const auto needed = plus((std::max)(layout.peak(), std::uint64_t(1)), alignment - 1);
         if (scratch.size < needed) {
             require(needed);
             scratch = Buffer(context, needed, scratchUsage, Buffer::Placement::local);
@@ -390,7 +390,7 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
         const State::Key key{draw.firstIndex, draw.indexCount, animated};
         auto it = p.trees.find(key);
         if (it == p.trees.end()) {
-            if (scheduled && scheduled + faces > triangleBudget) {
+            if (!passes::rays::admit(scheduled, faces)) {
                 partial = true;
                 continue;
             }
@@ -442,7 +442,7 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
     return result;
 } catch (const OutOfMemory&) {
     state->clear();
-    state->wait = retryDelay;
+    state->wait = passes::rays::retryDelay;
     return {.full = true, .reason = "Insufficient device memory for Vulkan ray queries"};
 }
 

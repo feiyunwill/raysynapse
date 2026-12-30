@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "ray-shadow-pass.hpp"
 #include "ray-device.hpp"
+#include "../passes/rays.hpp"
 
 namespace engine::gpu::vk {
 namespace {
@@ -72,8 +73,12 @@ struct Masks {
         const auto info = table.info();
         bindings = SetLayout::make(device, "Create Vulkan ray cutout bindings", vkCreateDescriptorSetLayout, &info);
         layout = pipelineLayout(device, {base, bindings});
-        first = computePipeline(ctx, layout, shader(device, directory / "ray-first-cut.spv"));
-        edge = computePipeline(ctx, layout, shader(device, directory / "ray-edge-cut.spv"));
+        const auto masked = [&](passes::rays::Kernel kernel) {
+            const auto name = std::string(passes::rays::program(kernel, 1, true)) + ".spv";
+            return computePipeline(ctx, layout, shader(device, directory / name));
+        };
+        first = masked(passes::rays::Kernel::first);
+        edge = masked(passes::rays::Kernel::edge);
         wrap = sampler(device, VK_SAMPLER_ADDRESS_MODE_REPEAT);
         pool = descriptorPool(device, 1, {{storage, 3}, {filter, 1}, {texture, count}});
         set = allocate(device, pool, bindings);
@@ -118,22 +123,22 @@ struct RayShadowPass::State {
     Buffer constants, work;
     SetLayout bindings;
     Layout layout;
-    std::array<Program, 4> kernels;
+    std::array<Program, passes::rays::order.size()> kernels;
+    unsigned samples;
     Pool pool;
     VkDescriptorSet set{};
-    VkExtent2D groups{};
+    passes::rays::Shadows batch{};
     std::filesystem::path directory;
     std::unique_ptr<Masks> masks;
     std::string_view obstacle;
     bool checked{}, holes{};
 
     State(Context& ctx, const Config& config, const Quality& quality)
-        : context(ctx), scene(ctx), directory(config.shaderDirectory) {
+        : context(ctx), scene(ctx), samples(quality.sceneSamples), directory(config.shaderDirectory) {
 #if ENGINE_VULKAN_RAY_QUERY
         for (const auto& name : quality.shaders)
             solidHosts.push_back(detail::neverDiscards(config.shaderDirectory, name) &&
                                  !detail::movesVertices(config.shaderDirectory, name));
-        const auto samples = quality.sceneSamples;
         constexpr auto acceleration = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
         const auto device = ctx.device;
         bindings = descriptorLayout(device, {{0, uniform, compute},
@@ -142,10 +147,10 @@ struct RayShadowPass::State {
                                              {3, acceleration, compute},
                                              {4, storage, compute}});
         layout = pipelineLayout(device, {bindings});
-        const std::array names{samples == 4 ? "ray-depth4.spv" : "ray-depth.spv", "ray-first.spv",
-                               "ray-edge.spv", "ray-smooth.spv"};
-        for (size_t i = 0; i < names.size(); ++i)
-            kernels[i] = computePipeline(ctx, layout, shader(device, directory / names[i]));
+        for (auto k : passes::rays::order) {
+            const auto name = std::string(passes::rays::program(k, samples)) + ".spv";
+            kernels[unsigned(k)] = computePipeline(ctx, layout, shader(device, directory / name));
+        }
         pool = descriptorPool(device, 1, {{uniform, 1}, {texture, 1}, {storage, 2}, {acceleration, 1}});
         set = allocate(device, pool, bindings);
         constants = Buffer(ctx, sizeof(detail::RayFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
@@ -162,7 +167,7 @@ RayShadowPass::RayShadowPass(Context& ctx, const Config& config, const Quality& 
     if (!hardware)
         fallback = "Vulkan ray queries and acceleration structures are unavailable";
     else if (!q.shadowPages)
-        fallback = "Rays need shadow pages. Set Quality::sunCascades or Quality::shadowPages";
+        fallback = passes::rays::noPages;
     else if (q.directionalRefinement || q.differentialMotion || q.jointFiltering)
         fallback = "Vulkan ray shadows need centre pages without differential motion or joint filtering";
     else
@@ -186,17 +191,14 @@ VkDeviceSize RayShadowPass::prepare(const Geometry& geometry, std::span<const re
     if (!state)
         return 0;
     const auto shown = detail::raysShown(effects, frame, pages);
-    last.reason = "This view has no shadow that rays could draw";
+    last.reason = passes::rays::noLight;
     if (!shown.any())
         return 0;
     auto& p = *state;
     const auto [width, height] = extent;
     const auto limit = p.context.properties.limits.maxStorageBufferRange;
-    // The second shade word holds intermediate edge data even with only
-    // the sun. Work keeps two words of samples and one of depth per pixel.
-    const auto required = first + detail::contactBytes(width, height, true);
-    const auto bytes = VkDeviceSize(width) * height * 3 * sizeof(uint32_t);
-    if (required > limit || bytes > limit) {
+    const auto batch = passes::rays::layout(width, height, p.samples, first, limit);
+    if (!batch) {
         last.reason = "Ray shadow buffers exceed Vulkan maxStorageBufferRange";
         return 0;
     }
@@ -210,7 +212,7 @@ VkDeviceSize RayShadowPass::prepare(const Geometry& geometry, std::span<const re
     const auto casting = p.scene.prepare(geometry, instances, inputs, p.solidHosts, effects, packed, p.obstacle);
     prepared = true;
     if (!casting.ready) {
-        last.reason = casting.reason.empty() ? "The trees of the scene are being built" : casting.reason;
+        last.reason = casting.reason.empty() ? passes::rays::building : casting.reason;
         return 0;
     }
     p.holes = !casting.cuts.empty();
@@ -224,9 +226,9 @@ VkDeviceSize RayShadowPass::prepare(const Geometry& geometry, std::span<const re
             return 0;
         }
     }
-    if (bytes > p.work.size) {
+    if (batch->scratch > p.work.size) {
         try {
-            p.work = Buffer(p.context, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Buffer::Placement::local);
+            p.work = Buffer(p.context, batch->scratch, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Buffer::Placement::local);
         } catch (const OutOfMemory&) {
             last.reason = "Not enough Vulkan memory for ray shadow samples";
             return 0;
@@ -235,12 +237,13 @@ VkDeviceSize RayShadowPass::prepare(const Geometry& geometry, std::span<const re
     unsigned count{};
     const auto ray = detail::rayView(frame, effects, shown, lights, pages, width, height, reverse, first / 4,
                                      casting.mapped, count);
-    if (!shown.sun && !count)
+    const auto selected = passes::rays::shadows(effects.rayShadows.enabled, {}, shown.sun, count);
+    if (!selected.drawn)
         return 0;
     p.constants.write(&ray, sizeof(ray));
-    p.groups = {(width + 7) / 8, (height + 7) / 8};
-    last = {.drawn = true, .lamps = count};
-    return required;
+    p.batch = *batch;
+    last = selected;
+    return batch->coverage.offset + batch->coverage.size;
 }
 
 void RayShadowPass::bind(const Image& depth, const Buffer& lights, std::span<const VkDescriptorSet> materials) {
@@ -263,16 +266,16 @@ void RayShadowPass::build(VkCommandBuffer cmd) const {
 
 void RayShadowPass::encode(VkCommandBuffer cmd) const {
     const auto& p = *state;
-    for (size_t i = 0; i < p.kernels.size(); ++i) {
-        if (p.holes && (i == 1 || i == 2)) {
+    p.batch.record(p.holes, [&](passes::rays::Step step, rhi::Extent groups) {
+        if (step.cutouts) {
             const auto& masks = *p.masks;
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, masks.layout, 1, 1, &masks.set, 0,
-                                    nullptr);
-            dispatch(cmd, masks.layout, i == 1 ? masks.first : masks.edge, p.set, p.groups.width, p.groups.height);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, masks.layout, 1, 1, &masks.set, 0, nullptr);
+            dispatch(cmd, masks.layout, step.kernel == passes::rays::Kernel::first ? masks.first : masks.edge,
+                     p.set, groups.width, groups.height);
         } else
-            dispatch(cmd, p.layout, p.kernels[i], p.set, p.groups.width, p.groups.height);
-        publish(cmd, i + 1 == p.kernels.size());
-    }
+            dispatch(cmd, p.layout, p.kernels[unsigned(step.kernel)], p.set, groups.width, groups.height);
+        publish(cmd, step.final());
+    });
 }
 
 void RayShadowPass::submitted() noexcept {

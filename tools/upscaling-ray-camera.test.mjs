@@ -150,21 +150,33 @@ test('compiled ray depth and denoising use the same bounded render-size grid',
     }
   });
 
-function renderExtent(pipeline, native, rays) {
+function renderExtent(pipeline, native, rays, recipe, vulkan) {
   assert.match(pipeline, /output.temporal.width = output.upscale.render.width;\s*output.temporal.height = output.upscale.render.height;/);
-  assert.match(native, /rayShadows.prepare\(context, packet.temporal.width, packet.temporal.height\)/);
+  assert.match(native, /rayBatch = passes::rays::layout\(packet.temporal.width,\s*packet.temporal.height, samples, contactBegin,/);
+  assert.match(native, /rayShadows.prepare\(context, \*rayBatch\)/);
   assert.match(native, /rayPlan = detail::rayView\([^;]+packet.temporal.width,\s*packet.temporal.height,/);
-  assert.match(native, /contactBytes\(packet.temporal.width, packet.temporal.height, true\)/);
-  assert.match(native, /rayShadows.record\([^;]+depth,[^;]+rayPlan\)/);
-  assert.match(rays, /UINT64\(width\) \* height \* 12/);
-  assert.match(rays, /Dispatch\(\(frame.layout.y \+ 7\) \/ 8, \(frame.layout.z \+ 7\) \/ 8, 1\)/);
+  assert.match(native, /reserveLight\(rayBatch->coverage.offset \+ rayBatch->coverage.size\)/);
+  assert.match(native, /rayShadows.record\([^;]+depth,[^;]+\*rayBatch, rayPlan\)/);
+  assert.match(recipe, /pixels = std::uint64_t\(width\) \* height;/);
+  assert.match(recipe, /scratch = 12 \* pixels;/);
+  assert.match(recipe, /coverage\{firstByte, 8 \* pixels\}/);
+  assert.match(recipe, /\{\(width \+ 7\) \/ 8, \(height \+ 7\) \/ 8\}/);
+  assert.match(rays, /batch\.scratch/);
+  assert.match(rays, /batch.record\(scene.cutouts\(\),[\s\S]+Dispatch\(groups.width, groups.height, 1\)/);
+  assert.match(vulkan, /const auto \[width, height\] = extent;\s*[^;]+;\s*const auto batch = passes::rays::layout\(width, height, p.samples, first, limit\)/);
+  assert.match(vulkan, /p.work = Buffer\(p.context, batch->scratch,/);
+  assert.match(vulkan, /p.batch = \*batch;[\s\S]+p.batch.record\(p.holes,[\s\S]+groups.width, groups.height\)/);
 }
 test('ray depth, work and denoising follow the render extent before reconstruction', () => {
   const pipeline = read('engine/device/pipeline.hpp'), native = read('engine/device/d3d12/transport.cpp');
-  const rays = read('engine/device/d3d12/ray-shadows.hpp');
-  renderExtent(pipeline, native, rays);
+  const rays = read('engine/device/d3d12/ray-shadows.hpp'), recipe = read('engine/device/passes/rays.hpp');
+  const vulkan = read('engine/device/vulkan/ray-shadow-pass.cpp');
+  renderExtent(pipeline, native, rays, recipe, vulkan);
   assert.throws(() => renderExtent(pipeline, native.replace(
-    'rayShadows.prepare(context, packet.temporal.width, packet.temporal.height)', 'rayShadows.prepare(context, viewWidth, viewHeight)'), rays));
+    'layout(packet.temporal.width, packet.temporal.height, samples, contactBegin', 'layout(viewWidth, viewHeight, samples, contactBegin'),
+  rays, recipe, vulkan));
+  assert.throws(() => renderExtent(pipeline, native, rays, recipe.replace('12 * pixels', '8 * pixels'), vulkan));
+  assert.throws(() => renderExtent(pipeline, native, rays, recipe, vulkan.replace('batch->scratch,', 'bytes,')));
   assert.ok(native.indexOf('rayShadows.record(') < native.indexOf('unsent.upscaleTicket = upPart->encode('));
   assert.match(read('engine/device/ray-shadows.hpp'), /f.eye = \{eye, float\(2 \* glm::length\(down\) \/ height\)\};\s*f.layout = \{first, width, height, 0\}/);
 });

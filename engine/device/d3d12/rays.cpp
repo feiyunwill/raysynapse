@@ -1,4 +1,5 @@
 #include "rays.hpp"
+#include "../passes/rays.hpp"
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
@@ -80,7 +81,8 @@ bool Rays::tryCreate(Context& context, const Geometry& geometry, std::span<const
     const auto indexCount = compact ? indices.size() : geometry.ibv.SizeInBytes / sizeof(uint32_t);
     std::vector<Build> builds;
     builds.reserve(geometry.draws.size());
-    UINT64 storageBytes = 0, scratchBytes = 0, largest = 0, refitBytes = 0;
+    UINT64 storageBytes = 0, scratchBytes = 0, largest = 0;
+    passes::rays::Scratch refitLayout(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
     for (UINT index = 0; index < geometry.draws.size(); ++index) {
         const auto& draw = compact ? draws[index] : geometry.draws[index];
         const auto& rule = policy[index];
@@ -107,8 +109,10 @@ bool Rays::tryCreate(Context& context, const Geometry& geometry, std::span<const
         if (build.animated) {
             if (!size.UpdateScratchDataSizeInBytes)
                 throw std::runtime_error("Invalid DXR refit size");
-            refits.push_back({build.shape, storageBytes, refitBytes});
-            refitBytes += aligned(size.UpdateScratchDataSizeInBytes);
+            const auto offset = refitLayout.place(aligned(size.UpdateScratchDataSizeInBytes));
+            if (!offset)
+                throw std::runtime_error("DXR refit scratch exceeds addressable memory");
+            refits.push_back({build.shape, storageBytes, *offset});
         }
         build.resultOffset = storageBytes;
         storageBytes += aligned(size.ResultDataMaxSizeInBytes);
@@ -119,6 +123,7 @@ bool Rays::tryCreate(Context& context, const Geometry& geometry, std::span<const
     if (builds.empty())
         throw std::invalid_argument("DXR requires at least one included draw");
     // Build in smaller batches while the compact index upload is resident.
+    const auto refitBytes = refitLayout.peak();
     const auto budget = std::min(scratchBytes, std::max<UINT64>(largest, (compact ? 4 : 32) * 1024 * 1024));
     top.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
     top.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;

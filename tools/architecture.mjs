@@ -38,6 +38,7 @@ const owners = new Map([
   ['engine/device/passes/volume.hpp', 'Volume simulation'],
   ['engine/device/passes/pages.hpp', 'Shadow pages'],
   ['engine/device/passes/lighting.hpp', 'Diffuse lighting'],
+  ['engine/device/passes/rays.hpp', 'Ray tracing'],
   ['engine/device/passes/fog.hpp', 'Fog'],
   ['engine/device/passes/weather.hpp', 'Weather'],
 ]);

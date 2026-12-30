@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "../ray-shadows.hpp"
+#include "../rhi/types.hpp"
+#include <array>
+#include <bit>
+#include <cstring>
+#include <optional>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+namespace engine::gpu::passes::rays {
+
+// Full camera transport is independent of the optional shadow queries of
+// the raster camera. Never silently downgrade a required transport.
+enum class Route { raster, queries, refused };
+[[nodiscard]] constexpr Route select(Tracing request, bool supported) {
+    if (request == Tracing::raster)
+        return Route::raster;
+    if (supported)
+        return Route::queries;
+    return request == Tracing::required ? Route::refused : Route::raster;
+}
+
+[[nodiscard]] inline bool transport(Tracing request, const char* obstacle) {
+    const auto route = select(request, obstacle == nullptr);
+    if (route == Route::refused)
+        throw std::runtime_error(obstacle);
+    return route == Route::queries;
+}
+
+inline void browser(Tracing request) {
+    if (select(request, false) == Route::refused)
+        throw std::invalid_argument("Inline ray queries are unavailable on WebGPU");
+}
+
+// Incremental shadows admit one oversized mesh so the queue can progress.
+// Native memory limits can still refuse the entire request.
+inline constexpr std::uint64_t triangleBudget = 500'000;
+inline constexpr unsigned retryDelay = 300;
+[[nodiscard]] constexpr bool admit(std::uint64_t used, std::uint64_t triangles) {
+    return !used || (used < triangleBudget && triangles <= triangleBudget - used);
+}
+
+// Scratch for independent bottom-level builds cannot overlap. The top-level
+// build may start at zero only after a build-to-build visibility barrier.
+class Scratch {
+  public:
+    explicit Scratch(std::uint64_t alignment) : mask(alignment - 1) {
+        if (!std::has_single_bit(alignment))
+            throw std::invalid_argument("Invalid ray scratch alignment");
+    }
+    [[nodiscard]] std::optional<std::uint64_t> place(std::uint64_t bytes, bool top = false) {
+        if (sealed)
+            throw std::logic_error("Cannot append ray builds after the top level");
+        if (!top && end > UINT64_MAX - mask)
+            return {};
+        const auto offset = top ? 0 : (end + mask) & ~mask;
+        if (bytes > UINT64_MAX - offset)
+            return {};
+        end = std::max(end, offset + bytes);
+        sealed = top;
+        return offset;
+    }
+    [[nodiscard]] std::uint64_t peak() const { return end; }
+
+  private:
+    std::uint64_t mask, end = 0;
+    bool sealed = false;
+};
+
+// Compare fully populated native instance records, including masks and
+// acceleration addresses. A refit can change bounds at an unchanged address.
+template<class Record>
+[[nodiscard]] bool rebuild(bool invalid, const std::vector<Record>& current, const std::vector<Record>& previous) {
+    static_assert(std::is_trivially_copyable_v<Record>);
+    return invalid || current.size() != previous.size() ||
+           (!current.empty() && std::memcmp(current.data(), previous.data(), current.size() * sizeof(Record)) != 0);
+}
+
+inline constexpr std::string_view noLight = "This view has no shadow that rays could draw";
+inline constexpr std::string_view building = "The trees of the scene are being built";
+inline constexpr std::string_view noPages = "Rays need shadow pages. Set Quality::sunCascades or Quality::shadowPages";
+
+// Scene construction can proceed while shadow maps are still active.
+// Report a query only when at least one selected light survives filtering.
+[[nodiscard]] inline RayShadowState shadows(bool requested, std::string_view obstacle, bool sun, unsigned lamps) {
+    if (!requested)
+        return {};
+    if (!obstacle.empty())
+        return {.reason = obstacle};
+    if (!sun && !lamps)
+        return {.reason = noLight};
+    return {.drawn = true, .lamps = lamps};
+}
+
+// Both techniques write the same camera words. Wait for actual light
+// selection, since a candidate lamp may turn out to miss this view.
+[[nodiscard]] inline bool contact(bool requested, const RayShadowState& selected) {
+    return requested && !selected.drawn;
+}
+
+// Copy camera depth to scratch, run primary and edge queries, then filter
+// the shadow words for the raster camera. Only queries need alpha cutouts.
+enum class Kernel { depth, first, edge, smooth };
+inline constexpr std::array order{Kernel::depth, Kernel::first, Kernel::edge, Kernel::smooth};
+
+[[nodiscard]] constexpr const char* program(Kernel kernel, unsigned samples, bool cuts = false) {
+    switch (kernel) {
+    case Kernel::depth: return samples == 4 ? "ray-depth4" : "ray-depth";
+    case Kernel::first: return cuts ? "ray-first-cut" : "ray-first";
+    case Kernel::edge: return cuts ? "ray-edge-cut" : "ray-edge";
+    case Kernel::smooth: return "ray-smooth";
+    }
+    throw std::invalid_argument("Unknown ray shadow program");
+}
+
+struct Step {
+    Kernel kernel;
+    bool cutouts;
+    [[nodiscard]] bool final() const { return kernel == order.back(); }
+};
+
+struct Shadows {
+    rhi::ByteRange coverage;
+    std::uint64_t scratch;
+    rhi::Extent groups;
+    unsigned samples;
+
+    template<class Emit>
+    void record(bool cuts, Emit&& emit) const {
+        for (auto k : order)
+            emit(Step{k, cuts && (k == Kernel::first || k == Kernel::edge)}, groups);
+    }
+};
+
+// One packed coverage word and one intermediate edge word per pixel. Two
+// samples and depth consume three more words in a separate scratch buffer.
+[[nodiscard]] inline std::optional<Shadows> layout(unsigned width, unsigned height, unsigned samples,
+                                                    std::uint64_t firstByte, std::uint64_t limit) {
+    if ((samples != 1 && samples != 4) || !width || !height || width > 8u * 65535 || height > 8u * 65535 || firstByte % 4)
+        return {};
+    const auto pixels = std::uint64_t(width) * height;
+    const rhi::ByteRange coverage{firstByte, 8 * pixels};
+    const auto scratch = 12 * pixels;
+    if (!coverage.fits(limit) || scratch > limit || pixels > UINT32_MAX / 3 ||
+        (firstByte + coverage.size) / 4 > UINT32_MAX)
+        return {};
+    return Shadows{coverage, scratch, {(width + 7) / 8, (height + 7) / 8}, samples};
+}
+
+} // namespace engine::gpu::passes::rays

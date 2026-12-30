@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "../passes/rays.hpp"
 #include "transport-passes.hpp"
 #include "device-watch.hpp"
 #include "raster-switch.hpp"
@@ -44,10 +45,8 @@ bool tracePrograms(const Quality& q, const std::filesystem::path& directory) {
     if (std::filesystem::exists(directory / camera) &&
         (!q.sampleCutouts || std::filesystem::exists(directory / (prefix + "coverage-ray-ps.spv"))))
         return true;
-    if (q.tracing == Tracing::required)
-        throw std::runtime_error("Required Vulkan ray transport shaders are missing. Call "
-                                 "engine_stage_ray_transport for the target");
-    return false;
+    return passes::rays::transport(q.tracing, "Required Vulkan ray transport shaders are missing. Call "
+                                              "engine_stage_ray_transport for the target");
 }
 
 std::vector<uint8_t> hudModes(const vk::TextureSet& textures) {

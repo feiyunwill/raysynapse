@@ -7,6 +7,7 @@
 #include "hud.hpp"
 #include "occlusion.hpp"
 #include "ray-shadow-pass.hpp"
+#include "../passes/rays.hpp"
 #include "ray-transport.hpp"
 #include "light-points.hpp"
 #include "visibility.hpp"
@@ -1653,7 +1654,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const auto rayBytes = p.rays ? p.rays->prepare(geometry, packet.instances, rayInputs, effects, frame,
                                                    viewport, p.reversed, lightWords, shadowWords, shadow)
                                  : 0;
-    const auto contactBytes = p.contacts && !rayBytes
+    const auto contactBytes = passes::rays::contact(bool(p.contacts), rayShadows())
                                   ? p.contacts->prepare(effects, frame, viewport, p.reversed, lightWords,
                                                         shadowWords, shadow, limit, flight)
                                   : 0;

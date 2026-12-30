@@ -229,7 +229,7 @@ if(BUILD_TESTING)
     add_executable(engine-field-schedule-tests device/passes/field.cpp device/graph/plan.cpp
                    device/tests/passes/field-tests.cpp)
     target_link_libraries(engine-field-schedule-tests PRIVATE engine::render)
-    foreach(family IN ITEMS sky volume weather mixed lighting)
+    foreach(family IN ITEMS sky volume weather mixed lighting rays)
         add_executable(engine-${family}-schedule-tests device/tests/passes/${family}-tests.cpp)
         target_link_libraries(engine-${family}-schedule-tests PRIVATE engine::render)
     endforeach()
@@ -255,7 +255,7 @@ if(BUILD_TESTING)
                           engine-focus-schedule-tests engine-field-schedule-tests engine-forward-schedule-tests
                           engine-particle-schedule-tests engine-stream-schedule-tests engine-visibility-schedule-tests
                           engine-sky-schedule-tests engine-volume-schedule-tests engine-weather-schedule-tests
-                          engine-mixed-schedule-tests engine-lighting-schedule-tests)
+                          engine-mixed-schedule-tests engine-lighting-schedule-tests engine-rays-schedule-tests)
         target_compile_features(${test} PRIVATE cxx_std_23)
         if(EMSCRIPTEN)
             target_compile_options(${test} PRIVATE -fexceptions)

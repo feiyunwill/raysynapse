@@ -1,5 +1,6 @@
 #include "../transport.hpp"
 #include "../passes/weather.hpp"
+#include "../passes/rays.hpp"
 #include "../passes/field.hpp"
 #include "../passes/stream.hpp"
 #include "../passes/pages.hpp"
@@ -739,9 +740,6 @@ struct Pipeline::Impl final : MapScene {
         detail::checkPicturesRead(cfg.shaderDirectory, quality);
         detail::checkBaked(scene, quality.bakedLight);
         bakedLight = quality.bakedLight; // Before uploadScene.
-        detail::resolveShadowFallback(quality, false);
-        if (quality.tracing == Tracing::required)
-            throw std::invalid_argument("Inline ray queries are unavailable on WebGPU");
         shaderDirectory = cfg.shaderDirectory;
         for (const unsigned samples : {1u, 4u})
             depthSamples[samples == 4] = quality.sceneSamples == samples ||
@@ -4100,6 +4098,8 @@ fn gone(p: vec3<f32>) -> f32 {
 Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
     : upscaleRequestedSamples(quality.sceneSamples),
       upscalePreparedOffRaster(detail::startRaster(detail::prepareQuality(quality, scene.thin.empty()))), impl_([&] {
+          passes::rays::browser(quality.tracing);
+          detail::resolveShadowFallback(quality, false);
           if (config.trackMemory)
               webgpu::Watch::followMemory();
           return std::make_unique<Impl>(scene, config, quality);
@@ -4698,9 +4698,7 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
                     : packet.diffuseField ? DiffuseTechnique::probes : DiffuseTechnique::surface;
     activePoints = impl_->lastPoints;
     activeContact = impl_->lastContact;
-    activeRays = {};
-    if (effects.rayShadows.enabled)
-        activeRays.reason = "A browser cannot trace rays yet";
+    activeRays = passes::rays::shadows(effects.rayShadows.enabled, "A browser cannot trace rays yet", false, 0);
     activeContactLamps = impl_->lastContactLamps;
     activeScatter = impl_->lastScatter;
     activeLayer = impl_->lastLayer;

@@ -1326,10 +1326,8 @@ struct Pipeline::Impl {
         shaderDirectory = config.shaderDirectory;
         airName = d3d12::airPrefix(quality);
         vsync = config.vsync;
-        detail::resolveShadowFallback(quality, context.raytracing);
-        const bool trace = quality.tracing != Tracing::raster && context.raytracing;
-        if (!trace && quality.tracing == Tracing::required)
-            throw std::runtime_error("Required DXR 1.1 unavailable");
+        const bool trace = passes::rays::transport(quality.tracing, context.raytracing ? nullptr : "Required DXR 1.1 unavailable");
+        detail::resolveShadowFallback(quality, trace);
 #ifdef ENGINE_STUDIO_BENCHMARK
         if (quality.benchmark)
             for (auto& timer : timestamps)
@@ -3056,7 +3054,6 @@ struct Pipeline::Impl {
         const auto traced = rayShadows.created() && !rays && states.paged ? detail::raysShown(effects, frame, packet.shadowWords)
                                                                           : detail::ContactLights{};
         // The trees of a new scene come in over some frames. The shadow maps draw until they are there.
-        lastRays = {};
         d3d12::RayScene::Look casting;
         if (traced.any())
             casting = rayShadows.scene.look(context, scene, geometry, packet.instances, packet.casters, packet.rayLevels,
@@ -3074,34 +3071,36 @@ struct Pipeline::Impl {
                                                 return mesh != render::clusters::NONE && !scene.clusters.meshes[mesh]->away.empty() ? Caster::maps : Caster::rays;
                                             },
                                             [&] { return localHeadroom(); });
-        bool tracing = traced.any() && casting.ready;
-        if (tracing)
+        std::optional<passes::rays::Shadows> rayBatch;
+        if (traced.any() && casting.ready)
+            rayBatch = passes::rays::layout(packet.temporal.width, packet.temporal.height, samples, contactBegin, UINT64_MAX);
+        if (rayBatch)
             try {
-                rayShadows.prepare(context, packet.temporal.width, packet.temporal.height);
-                reserveLight(contactBegin + detail::contactBytes(packet.temporal.width, packet.temporal.height, true));
+                rayShadows.prepare(context, *rayBatch);
+                reserveLight(rayBatch->coverage.offset + rayBatch->coverage.size);
             } catch (const DeviceLost&) {
                 throw;
             } catch (const std::runtime_error&) { // As without memory for the trees.
                 rayShadows.scene.pause();
-                casting.full = true, tracing = false;
+                casting.full = true;
+                rayBatch.reset();
             }
-        const bool contact = touching.any() && !tracing;
         detail::ContactPlan contactPlan;
         detail::RayFrame rayPlan;
-        if (tracing) {
-            unsigned count = 0;
+        unsigned lamps = 0;
+        if (rayBatch)
             rayPlan = detail::rayView(frame, effects, traced, packet.lightWords, packet.shadowWords, packet.temporal.width,
-                                      packet.temporal.height, reverse, unsigned(contactBegin / 4), casting.mapped, count);
-            tracing = traced.sun || count; // No lamp may reach the view.
-            if (tracing)
-                lastRays = {.drawn = true, .lamps = count};
-        }
-        if (effects.rayShadows.enabled && !tracing)
-            lastRays.reason = !rayShadows.created()               ? "This graphics card cannot trace rays, or Quality::rayShadows is off"
-                              : !states.paged                     ? "Rays need shadow pages. Set Quality::sunCascades or Quality::shadowPages"
-                              : casting.full                      ? "The graphics card has too little free memory for rays"
-                              : traced.any() && !casting.ready    ? "The trees of the scene are being built"
-                                                                  : "This view has no shadow that rays could draw";
+                                      packet.temporal.height, reverse, unsigned(contactBegin / 4), casting.mapped, lamps);
+        const std::string_view obstacle =
+            !rayShadows.created() ? "This graphics card cannot trace rays, or Quality::rayShadows is off"
+            : !states.paged ? passes::rays::noPages
+            : casting.full ? "The graphics card has too little free memory for rays"
+            : traced.any() && !casting.ready ? passes::rays::building
+            : traced.any() && !rayBatch ? "Ray shadow coverage exceeds DXR buffer limits"
+                                         : std::string_view{};
+        lastRays = passes::rays::shadows(effects.rayShadows.enabled, obstacle, traced.sun, lamps);
+        const bool tracing = lastRays.drawn;
+        const bool contact = passes::rays::contact(touching.any(), lastRays);
         if (points || contact || packet.diffuseOffset) {
             if (points && !lightPoints.ready(samples))
                 lightPoints.add(context, samples, probeLight, occlusion.ready());
@@ -3967,7 +3966,7 @@ struct Pipeline::Impl {
         }
         if (tracing) {
             const TimedPass pass(list, "Shadow rays");
-            rayShadows.record(context, list, outputSlot, flightIndex, samples, depth, *localData.Get(), geometry, active, rayPlan);
+            rayShadows.record(context, list, outputSlot, flightIndex, depth, *localData.Get(), geometry, active, *rayBatch, rayPlan);
         }
 #ifdef ENGINE_STUDIO_BENCHMARK
         if (contact || traced.any())

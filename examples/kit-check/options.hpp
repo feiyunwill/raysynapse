@@ -230,6 +230,21 @@ struct Check {
             requireHistory(quality(pair));
         if (pair.name.starts_with("automatic-")) {
             const gpu::Quality automatic{.tracing = gpu::Tracing::automatic, .photometric = true};
+#if defined(__EMSCRIPTEN__)
+            // A required request must refuse before allocating the canvas.
+            // Recover on the same scene with the automatic raster route.
+            if (pair.name == "automatic-shadows") {
+                auto required = automatic;
+                required.tracing = gpu::Tracing::required;
+                try {
+                    gpu::Pipeline rejected(shadowScene.scene, config, required);
+                    throw std::runtime_error("WebGPU accepted required ray queries");
+                } catch (const std::invalid_argument& error) {
+                    if (!std::string_view(error.what()).contains("Inline ray queries are unavailable on WebGPU"))
+                        throw;
+                }
+            }
+#endif
             pipeline = std::make_unique<gpu::Pipeline>(shadowScene.scene, config, automatic);
             // The automatic fallback's internal pool must not accept manual overrides.
             for (bool sun : {false, true}) {
@@ -251,6 +266,10 @@ struct Check {
             pipeline->draw(view, roomcheck::lighting(),
                            {.indirect = 0, .reflections = 0, .traceLocalShadows = enabled});
             const auto technique = pipeline->shadowTechnique();
+#if defined(__EMSCRIPTEN__)
+            if (pipeline->tracing() || technique != gpu::ShadowTechnique::raster)
+                throw std::runtime_error("WebGPU automatic tracing did not fall back to raster");
+#endif
             if (technique != (pipeline->tracing() ? gpu::ShadowTechnique::rayTraced : gpu::ShadowTechnique::raster))
                 throw std::runtime_error("Wrong automatic shadow technique");
             std::cout << pair.name << ' ' << (pipeline->tracing() ? "rayTraced" : "raster") << '\n';

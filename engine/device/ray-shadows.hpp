@@ -13,6 +13,8 @@
 #include <string_view>
 
 namespace engine::gpu {
+// Automatic chooses hardware queries if available. Required fails explicitly.
+enum class Tracing { raster, automatic, required };
 // Rays find what stands between a pixel and its light, so a shadow is as fine as the mesh that throws it. They
 // replace the shadow maps where a card can trace. Photometric raster only.
 struct RayShadows {

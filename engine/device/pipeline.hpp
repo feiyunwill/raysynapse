@@ -98,8 +98,6 @@ inline bool canReflect(const render::Scene& scene, const render::Instance& insta
 // Name of the engine's terrain layer program in Quality::shaders. Stage it with
 // engine_stage_terrain_layers. See docs/terrain.md#textured-layers.
 inline constexpr const char* terrainLayersShader = "terrain_layers";
-// Automatic chooses hardware queries if available. Required fails explicitly.
-enum class Tracing { raster, automatic, required };
 enum class ShadowTechnique { raster, rayTraced };
 // Surfaces with MaterialLobes::scatter: none in view, a softer edge of the shadow, or their light
 // blurred in the picture. Blended and mirrored ones always draw the edge.

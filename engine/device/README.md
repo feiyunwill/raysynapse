@@ -36,6 +36,8 @@ Use the public pipeline settings for [contact shadows](../../docs/contact-shadow
 
 For [indirect light](../../docs/indirect-light.md), the [lighting plan](passes/lighting.hpp) checks the whole reserved light prefix, including probe and triangle data. A light layout that cannot be represented exactly by the shader falls back to per-pixel evaluation. The [shadow page plan](passes/pages.hpp) keeps moving casters after cached copies.
 
+For [ray-traced shadows](../../docs/ray-traced-shadows.md), set the camera policy with `Quality::tracing`. WebGPU accepts automatic fallback and refuses `Tracing::required` before surface creation. Check `Pipeline::tracing()` for the camera route and `shadowTechnique()` for the actual shadows. A clean SDK installs the common `ray-shadows.hpp` and excludes the private D3D12 header of the same name.
+
 ## Try Vulkan
 
 Set `ENGINE_VULKAN` before adding the engine in a **separate native build directory** to select Vulkan for `engine::device`. The older `ENGINE_EXPERIMENTAL_VULKAN` option still works. A regular Windows build still defaults to D3D12, and browser builds use WebGPU and reject Vulkan. For an [installed Vulkan SDK](../../examples/installed/README.md#vulkan-on-linux-or-windows), point CMake at that SDK prefix and call `find_package(RaySynapse CONFIG REQUIRED COMPONENTS device)`. Setting `ENGINE_VULKAN=ON` in the consumer is optional and enforces a Vulkan SDK match. The [capture studio](#studio-captures-on-vulkan) supports native Windows and offscreen Linux builds.

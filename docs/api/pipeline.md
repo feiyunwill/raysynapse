@@ -2,12 +2,11 @@
 # Pipeline, Exposure and HDR Output
 
 Target: `engine::device` · `#include <engine/device/pipeline.hpp>`
-Headers: `engine/device/pipeline.hpp`, `engine/device/field.hpp`, `engine/device/output.hpp`
+Headers: `engine/device/pipeline.hpp`, `engine/device/field.hpp`, `engine/device/output.hpp`, `engine/device/ray-shadows.hpp`
 
 ## Free Functions, Enums and Constants
 - `enum class engine::gpu::ResolveSampler { nearestClamp, linearClamp, linearRepeat, anisotropicRepeat }`
 - `inline constexpr const char* engine::gpu::terrainLayersShader = "terrain_layers"` — Name of the engine's terrain layer program in Quality::shaders.
-- `enum class engine::gpu::Tracing { raster, automatic, required }` — Automatic chooses hardware queries if available.
 - `enum class engine::gpu::ShadowTechnique { raster, rayTraced }`
 - `enum class engine::gpu::ScatterMode { none, edge, blur }` — Surfaces with MaterialLobes::scatter: none in view, a softer edge of the shadow, or their light blurred in the picture.
 - `enum class engine::gpu::PageFilter { soft, compact, hard }` — Edge filter for shadow pages, from best looking to cheapest.
@@ -23,6 +22,7 @@ Headers: `engine/device/pipeline.hpp`, `engine/device/field.hpp`, `engine/device
 - `enum class engine::gpu::FieldAccess : uint32_t { read = 1, write, atomic }` — Logical resources are slices of one persistent arena of float4 records. Ordering between conflicting accesses must be explicit, including across aliases.
 - `enum class engine::gpu::ExposureMode { manual, automatic }`
 - `enum class engine::gpu::Hdr { off, available, always }`
+- `enum class engine::gpu::Tracing { raster, automatic, required }` — Automatic chooses hardware queries if available.
 
 ### `engine::gpu::ResolveTexture` — Application-authored photometric resolve. Borrowed only during construction.
 - `std::span<const render::Texture> layers{}` — One is 2D. Two or more form a 2D array.
@@ -397,3 +397,15 @@ Headers: `engine/device/pipeline.hpp`, `engine/device/field.hpp`, `engine/device
 - `float peak = 0` — Nits the curve reaches, zero in SDR.
 - `float displayPeak = 0` — Nits the display reported, zero if it reported none.
 - `std::string reason` — Why HDR was requested and not used. Empty otherwise.
+
+### `engine::gpu::RayShadows` — Rays find what stands between a pixel and its light, so a shadow is as fine as the mesh that throws it.
+- `bool enabled = false`
+- `unsigned lamps = 4` — How many lamps with a shadow map are traced: those that light the view most. [0, 4].
+- `unsigned rays = 8` — More rays for a pixel at the edge of a shadow, after the first one. [1, 256]. Above 32 no filter runs.
+
+### `engine::gpu::RayShadowState` — What drew the shadows of a view that asked for rays.
+- `bool drawn = false` — Rays did. The shadow maps and contact shadows did otherwise.
+- `unsigned lamps = 0` — How many lamps were among them.
+- `std::uint64_t triangles = 0` — Of the different meshes that rays can hit now.
+- `std::uint64_t bytes = 0` — Memory of their trees.
+- `std::string_view reason` — Why rays did not draw. Empty when they did, and when nobody asked.

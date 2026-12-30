@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "ray-transport.hpp"
 #include "ray-scene.hpp"
+#include "../passes/rays.hpp"
 
 namespace engine::gpu::vk {
 #if ENGINE_VULKAN_RAY_QUERY
@@ -130,15 +131,12 @@ struct RayTransport::State {
 std::unique_ptr<RayTransport> RayTransport::create(Context& ctx, const Geometry& g, const Quality& quality) {
     if (quality.tracing == Tracing::raster)
         return {};
-    if (const auto* reason = obstacle(ctx, g, quality)) {
-        if (quality.tracing == Tracing::required)
-            throw std::runtime_error(reason);
+    if (!passes::rays::transport(quality.tracing, obstacle(ctx, g, quality)))
         return {};
-    }
     try {
         return std::unique_ptr<RayTransport>(new RayTransport(ctx, g, quality));
     } catch (const OutOfMemory&) {
-        if (quality.tracing == Tracing::required)
+        if (passes::rays::select(quality.tracing, false) == passes::rays::Route::refused)
             throw;
         return {};
     }
@@ -166,8 +164,7 @@ void RayTransport::submitted() noexcept {
 #else
 struct RayTransport::State {};
 std::unique_ptr<RayTransport> RayTransport::create(Context&, const Geometry&, const Quality& quality) {
-    if (quality.tracing == Tracing::required)
-        throw std::runtime_error("Vulkan headers lack KHR ray queries");
+    (void)passes::rays::transport(quality.tracing, "Vulkan headers lack KHR ray queries");
     return {};
 }
 VkDescriptorSetLayout RayTransport::layout() const {

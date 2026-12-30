@@ -4,7 +4,7 @@
 // and its colour, like contact-shadows.hpp, and the shade lies in the same words. See shaders/ray-shadows.slang.
 
 #include "../lost-device.hpp"
-#include "../ray-shadows.hpp"
+#include "../passes/rays.hpp"
 #include "../output.hpp"
 #include "../../render/shadow-pages.hpp"
 #include "geometry.hpp"
@@ -103,7 +103,7 @@ class RayScene {
     std::vector<Sheet> sheets; // As many as frames and views need, so that none waits for the card.
     std::size_t cursor = 0, next = 0, room = 0, turn = 0;
     Plan plan;
-    static constexpr unsigned PAUSE = 300;
+    static constexpr unsigned PAUSE = passes::rays::retryDelay;
     unsigned rest = 0, patience = 0; // Frames until memory is asked for again, after there was none: for rays, and to pack trees.
     bool remap = true, holes = false, wrote = false;
     bool sent = true;   // Nothing has been recorded since submitted().
@@ -209,23 +209,28 @@ class RayScene {
     void lay(Context& context, const render::Scene& scene, const Geometry& geometry, Lot& lot) {
         if (lot.some.empty())
             return;
-        UINT64 result = 0, space = 0;
+        UINT64 result = 0;
+        passes::rays::Scratch space(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
         for (const auto i : lot.some) {
             auto& mesh = meshes[i];
             const auto [low, high] = std::ranges::minmax(std::span(scene.indices).subspan(mesh.first, mesh.count));
             mesh.low = low, mesh.high = high;
             lot.shapes.push_back(shape(geometry, mesh));
             const auto info = need(context, geometry, mesh);
-            lot.places.push_back(result), lot.rooms.push_back(space);
+            const auto offset = space.place(aligned(info.ScratchDataSizeInBytes));
+            if (!offset)
+                throw std::runtime_error("DXR build scratch exceeds addressable memory");
+            lot.places.push_back(result);
+            lot.rooms.push_back(*offset);
             // A body has the memory for its whole mesh from the start, so another version never waits for more.
             const auto most = mesh.size == mesh.count ? info.ResultDataMaxSizeInBytes
                                                       : (std::max)(info.ResultDataMaxSizeInBytes, need(context, geometry, mesh, true).ResultDataMaxSizeInBytes);
-            result += aligned(most), space += aligned(info.ScratchDataSizeInBytes);
+            result += aligned(most);
             mesh.refit = staging(info);
         }
         lot.places.push_back(result);
         lot.loose = context.buffer(result, TREE, LOCAL, L"New ray trees", UAV);
-        lot.space = context.buffer(space, D3D12_RESOURCE_STATE_COMMON, LOCAL, L"Ray tree staging", UAV);
+        lot.space = context.buffer(space.peak(), D3D12_RESOURCE_STATE_COMMON, LOCAL, L"Ray tree staging", UAV);
         if (meshes[lot.some.front()].body)
             return;
         const auto bytes = lot.some.size() * 8;
@@ -262,7 +267,7 @@ class RayScene {
         UINT64 sum = 0;
         for (const auto i : wanted) {
             const auto count = meshes[i].size / 3;
-            if (sum && sum + count > BUDGET)
+            if (!passes::rays::admit(sum, count))
                 continue;
             sum += count;
             (meshes[i].body ? plan.animated : plan.still).some.push_back(i);
@@ -395,7 +400,7 @@ class RayScene {
     }
 
   public:
-    static constexpr UINT64 BUDGET = 500'000; // Triangles that one frame builds, or one mesh with more.
+    static constexpr UINT64 BUDGET = passes::rays::triangleBudget;
 
     struct Look {
         bool ready = false;  // The trees of all casters are there when this frame traces.
@@ -534,8 +539,7 @@ class RayScene {
         const bool follows = pose(list, geometry);
         for (std::size_t i = 0; i < objects.size(); ++i)
             objects[i].AccelerationStructure = meshes[owners[i]].tree;
-        if (!fresh && !follows && objects.size() == held.size() && cuts == heldCuts &&
-            !std::memcmp(objects.data(), held.data(), objects.size() * sizeof(objects.front())))
+        if (!passes::rays::rebuild(fresh || follows || cuts != heldCuts, objects, held))
             return;
         cursor = next;
         if (!objects.empty()) {
@@ -601,30 +605,36 @@ class RayShadowPass {
         heap.create(*context.gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, SLOTS * FRAME_COUNT);
         constants = context.buffer(SLOTS * FRAME_COUNT * STEP, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD, L"Ray shadow constants");
         // All programs now, so that no frame waits for a compiler.
-        const auto load = [&](Pipeline& program, ID3D12RootSignature& layout, const char* name) {
-            const Shader code(directory / name);
+        using Kernel = passes::rays::Kernel;
+        const auto load = [&](Pipeline& program, ID3D12RootSignature& layout, Kernel kernel, unsigned samples, bool cuts = false) {
+            const Shader code(directory / (std::string(passes::rays::program(kernel, samples, cuts)) + ".dxil"));
             D3D12_COMPUTE_PIPELINE_STATE_DESC compute{};
             compute.pRootSignature = &layout;
             compute.CS = code.code();
             program = build(context, compute, "Create ray-traced shadows");
         };
-        load(copies[0], *copyRoot.Get(), "ray-depth.dxil"), load(copies[1], *copyRoot.Get(), "ray-depth4.dxil");
-        load(first[0], *root.Get(), "ray-first.dxil"), load(first[1], *root.Get(), "ray-first-cut.dxil");
-        load(edge[0], *root.Get(), "ray-edge.dxil"), load(edge[1], *root.Get(), "ray-edge-cut.dxil");
-        load(smooth, *root.Get(), "ray-smooth.dxil");
+        load(copies[0], *copyRoot.Get(), Kernel::depth, 1);
+        load(copies[1], *copyRoot.Get(), Kernel::depth, 4);
+        for (bool cuts : {false, true})
+            load(first[cuts], *root.Get(), Kernel::first, 1, cuts);
+        for (bool cuts : {false, true})
+            load(edge[cuts], *root.Get(), Kernel::edge, 1, cuts);
+        load(smooth, *root.Get(), Kernel::smooth, 1);
     }
     [[nodiscard]] bool created() const { return root != nullptr; }
     // Before the frame opens its list: the memory between the passes.
-    void prepare(Context& context, unsigned width, unsigned height) {
-        const auto bytes = std::max<UINT64>(64, UINT64(width) * height * 12);
+    void prepare(Context& context, const passes::rays::Shadows& batch) {
+        const auto bytes = std::max<UINT64>(64, batch.scratch);
         if (!work || work->GetDesc().Width < bytes) {
             context.drain();
             work = context.buffer(bytes, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, L"Ray shadow work", D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
         }
     }
     // As ContactPass::record. `maps` is the heap that Geometry::materialOffset counts in.
-    void record(Context& context, List& list, UINT slot, UINT flight, UINT samples, ID3D12Resource& depth, ID3D12Resource& light,
-                const Geometry& geometry, const Descriptors& maps, const detail::RayFrame& frame) {
+    void record(Context& context, List& list, UINT slot, UINT flight, ID3D12Resource& depth, ID3D12Resource& light,
+                const Geometry& geometry, const Descriptors& maps, const passes::rays::Shadows& batch,
+                const detail::RayFrame& frame) {
+        const UINT samples = batch.samples;
         const UINT at = slot * FRAME_COUNT + flight;
         D3D12_SHADER_RESOURCE_VIEW_DESC z{};
         z.Format = DXGI_FORMAT_R32_FLOAT;
@@ -640,13 +650,6 @@ class RayShadowPass {
         const auto block = constants->GetGPUVirtualAddress() + at * STEP;
         constexpr auto pixel = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-        const auto run = [&](const Pipeline& program) {
-            list.SetPipelineState(program.Get());
-            list.Dispatch((frame.layout.y + 7) / 8, (frame.layout.z + 7) / 8, 1);
-            D3D12_RESOURCE_BARRIER barrier{};
-            barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-            list.ResourceBarrier(1, &barrier);
-        };
         // The depth goes to a buffer first, because the textures of leaves lie in another heap.
         transition(list, depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         transition(list, light, pixel, write);
@@ -656,22 +659,38 @@ class RayShadowPass {
         list.SetComputeRootConstantBufferView(0, block);
         list.SetComputeRootDescriptorTable(1, heap.gpu(at));
         list.SetComputeRootUnorderedAccessView(2, work->GetGPUVirtualAddress());
-        run(copies[samples > 1]);
-        heaps[0] = maps.get();
-        list.SetDescriptorHeaps(1, heaps);
-        list.SetComputeRootSignature(root.Get());
-        list.SetComputeRootConstantBufferView(0, block);
-        list.SetComputeRootUnorderedAccessView(1, light.GetGPUVirtualAddress());
-        list.SetComputeRootUnorderedAccessView(2, work->GetGPUVirtualAddress());
-        list.SetComputeRootShaderResourceView(3, scene.address());
-        list.SetComputeRootShaderResourceView(4, geometry.vbv.BufferLocation);
-        list.SetComputeRootShaderResourceView(5, geometry.ibv.BufferLocation);
-        list.SetComputeRootShaderResourceView(6, scene.cutAddress());
-        list.SetComputeRootDescriptorTable(7, maps.gpu(0));
-        const bool cut = scene.cutouts();
-        run(first[cut]);
-        run(edge[cut]);
-        run(smooth);
+        batch.record(scene.cutouts(), [&](passes::rays::Step step, rhi::Extent groups) {
+            using Kernel = passes::rays::Kernel;
+            switch (step.kernel) {
+            case Kernel::depth:
+                list.SetPipelineState(copies[samples > 1].Get());
+                break;
+            case Kernel::first:
+                heaps[0] = maps.get();
+                list.SetDescriptorHeaps(1, heaps);
+                list.SetComputeRootSignature(root.Get());
+                list.SetComputeRootConstantBufferView(0, block);
+                list.SetComputeRootUnorderedAccessView(1, light.GetGPUVirtualAddress());
+                list.SetComputeRootUnorderedAccessView(2, work->GetGPUVirtualAddress());
+                list.SetComputeRootShaderResourceView(3, scene.address());
+                list.SetComputeRootShaderResourceView(4, geometry.vbv.BufferLocation);
+                list.SetComputeRootShaderResourceView(5, geometry.ibv.BufferLocation);
+                list.SetComputeRootShaderResourceView(6, scene.cutAddress());
+                list.SetComputeRootDescriptorTable(7, maps.gpu(0));
+                list.SetPipelineState(first[step.cutouts].Get());
+                break;
+            case Kernel::edge:
+                list.SetPipelineState(edge[step.cutouts].Get());
+                break;
+            case Kernel::smooth:
+                list.SetPipelineState(smooth.Get());
+                break;
+            }
+            list.Dispatch(groups.width, groups.height, 1);
+            D3D12_RESOURCE_BARRIER barrier{};
+            barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            list.ResourceBarrier(1, &barrier);
+        });
         transition(list, light, write, pixel);
         transition(list, depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     }
