@@ -37,6 +37,17 @@ struct ByteRange {
     bool operator==(const ByteRange&) const = default;
 };
 
+// Buffer transfers use byte offsets on both sides. A queue write can use
+// the same destination range even when the API owns the staging allocation.
+struct CopyRegion {
+    std::uint64_t source, destination, bytes;
+    [[nodiscard]] constexpr bool fits(std::uint64_t upload, std::uint64_t capacity) const {
+        return !((source | destination | bytes) & 3) && ByteRange{source, bytes}.fits(upload) &&
+               ByteRange{destination, bytes}.fits(capacity);
+    }
+    bool operator==(const CopyRegion&) const = default;
+};
+
 enum class Aspect : std::uint8_t { color = 1, depth = 2, stencil = 4 };
 
 struct ImageRange {

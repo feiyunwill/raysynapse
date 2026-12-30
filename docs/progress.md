@@ -60,7 +60,7 @@
 
 ## Prepare live scene edits before replacing buffers
 
-30 December 2026. Rendering P2.4–P2.5 and P3.3. All three native implementations now share [range normalization, prefix lengths and upload sizes](../engine/device/passes/stream.hpp). Run `ctest -R engine-stream-schedule-tests --output-on-failure` in a test build. Native and WebAssembly CPU controls covered 4,356 interval pairs, texture replacement and deformation uploads. In a local simulation of WebGPU operations, 17 synchronous failures kept the previous buffers and spare pool available for retry. A Vulkan resource test preserved a deferred upload after the source changed and retried a failed second allocation. Check actual device retirement, memory placement and browser error delivery separately.
+30 December 2026. Rendering P2.4–P2.5 and P3.3. The three adapters share [range normalization, prefix lengths and upload sizes](../engine/device/passes/stream.hpp). Each upload declares its compact staging slice and the sparse destination ranges before any writes. Refused late ranges leave the staging cursor unchanged. The controls include baked rows, promoted lamp shares, object numbers, overflow and retry. Run `ctest -R engine-stream-schedule-tests --output-on-failure` in a test build. Native and WebAssembly CPU controls covered 4,356 interval pairs, texture replacement and deformation uploads. In a local simulation of WebGPU operations, 17 synchronous failures kept the previous buffers and spare pool available for retry. A Vulkan resource test preserved a deferred upload after the source changed and retried a failed second allocation. Check actual device retirement, memory placement and browser error delivery separately.
 
 ## Share particle and visibility dispatch order
 

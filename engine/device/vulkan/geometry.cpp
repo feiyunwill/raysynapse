@@ -403,18 +403,12 @@ void Geometry::bindLight(VkCommandBuffer cmd) const {
 }
 
 namespace {
-// The edit has already merged overlapping rows. Pack each stream into the
-// same staging allocation while keeping the original destination offsets.
-std::vector<VkBufferCopy> ranges(std::span<const st::Edit::Range> changes, size_t stride, size_t& offset) {
+std::vector<VkBufferCopy> ranges(const st::Copies& copies) {
     std::vector<VkBufferCopy> result;
-    result.reserve(changes.size());
-    for (const auto& r : changes) {
-        const auto bytes = size_t(r.count) * stride;
-        if (bytes > SIZE_MAX - offset)
-            throw std::length_error("Scene edit upload is too large");
-        result.push_back({offset, size_t(r.first) * stride, bytes});
-        offset += bytes;
-    }
+    result.reserve(copies.count());
+    copies.each([&](auto, rhi::CopyRegion region) {
+        result.push_back({region.source, region.destination, region.bytes});
+    });
     return result;
 }
 } // namespace
@@ -434,24 +428,23 @@ SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& sourceS
     if (!levelsOnly)
         nextSkin.rebind();
 
-    size_t bytes = 0;
-    vertexCopies = ranges(patch.vertices, sizeof(render::Vertex), bytes);
-    const size_t vertexUploadBytes = bytes;
-    indexCopies = ranges(patch.indices, sizeof(uint32_t), bytes);
+    const auto bakedStride = quality.bakedLight ? (old.lampBytes ? sizeof(BounceSky) : sizeof(render::BakedLight)) : 0;
+    const bool varying = quality.bakedLight && old.lampBytes &&
+        (old.lampBytes > sizeof(Lamps) || std::ranges::any_of(patch.vertices, [&](auto r) {
+            return !allOpen(scene, r.first, r.count);
+        }));
     if (quality.bakedLight) {
-        const auto stride = old.lampBytes ? sizeof(BounceSky) : sizeof(render::BakedLight);
-        nextBakedBytes = scene.vertices.size() * stride;
-        bakedCopies = ranges(patch.vertices, stride, bytes);
-        if (old.lampBytes) {
-            const bool varying =
-                old.lampBytes > sizeof(Lamps) || std::ranges::any_of(patch.vertices, [&](auto r) {
-                    return r.count && !allOpen(scene, r.first, r.count);
-                });
+        nextBakedBytes = scene.vertices.size() * bakedStride;
+        if (old.lampBytes)
             nextLampBytes = (varying ? scene.vertices.size() : 1) * sizeof(Lamps);
-            if (varying)
-                lampCopies = ranges(patch.vertices, sizeof(Lamps), bytes);
-        }
     }
+    const st::Uploads layout(patch, bakedStride, varying ? sizeof(Lamps) : 0);
+    vertexCopies = ranges(layout.vertices);
+    indexCopies = ranges(layout.indices);
+    bakedCopies = ranges(layout.baked);
+    lampCopies = ranges(layout.lamps);
+    const auto vertexUploadBytes = size_t(layout.vertices.bytes());
+    const auto bytes = size_t(layout.bytes);
     storage.uploaded = bytes;
 
     const bool editTextures = !edit.textures.empty();

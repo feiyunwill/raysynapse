@@ -673,11 +673,12 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
         nextNumbers = context.buffer(all.size() * sizeof(uint32_t), D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT,
                                      L"Object numbers");
     }
-    const UINT64 bytes = whiteBytes + patch.vertexRows * (sizeof(Vertex) + lightStep + (varying ? sizeof(LampRow) : 0)) +
-                         patch.indexRows * sizeof(uint32_t) + all.size() * sizeof(uint32_t);
+    const stream::Uploads layout(patch, lightStep, varying ? sizeof(LampRow) : 0, whiteBytes,
+                                 all.size() * sizeof(uint32_t));
+    const auto bytes = layout.bytes;
     const auto staged = bytes ? context.stage(bytes) : Context::Staged{};
-    const bool copies = bytes || nextVertices || nextIndices || nextBaked || nextLamps;
-    auto* const list = copies || pictures ? &context.ahead() : nullptr;
+    const bool copyBuffers = bytes || nextVertices || nextIndices || nextBaked || nextLamps;
+    auto* const list = copyBuffers || pictures ? &context.ahead() : nullptr;
     std::vector<Resource> images, staging;
     std::vector<ComPtr<ID3D12Heap>> nextPlaces;
     std::vector<TextureSlot> nextInfo;
@@ -746,12 +747,6 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
     // Record the copies. From here on nothing throws until all of them are in place.
     std::array<D3D12_RESOURCE_BARRIER, 5> settled{};
     UINT settling = 0;
-    UINT64 at = staged.offset;
-    const auto put = [&](ID3D12Resource& target, UINT64 offset, UINT64 size) {
-        list->CopyBufferRegion(&target, offset, staged.buffer, at, size);
-        at += size;
-    };
-    const auto here = [&] { return staged.data + (at - staged.offset); };
     // A buffer is in COMMON here and the copy moves it to COPY_DEST. Afterwards every buffer goes back at once.
     const auto settle = [&](Resource& target) {
         auto& barrier = settled[settling++];
@@ -760,38 +755,40 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
                               D3D12_RESOURCE_STATE_COMMON};
     };
     const auto fill = [&](Resource& live, Resource& next, stream::Growth plan,
-                          std::span<const stream::Edit::Range> ranges, UINT64 size, const auto& write) {
+                          const stream::Copies& copies, const auto& write) {
         auto& target = next ? next : live;
         if (plan.preserve)
             list->CopyBufferRegion(next.Get(), 0, live.Get(), 0, plan.preserve);
-        for (const auto& r : ranges) {
-            write(here(), r);
-            put(*target.Get(), r.first * size, r.count * size);
-        }
-        if (next || !ranges.empty())
+        copies.each([&](auto r, rhi::CopyRegion region) {
+            write(staged.data + region.source, r);
+            list->CopyBufferRegion(target.Get(), region.destination, staged.buffer, staged.offset + region.source,
+                                   region.bytes);
+        });
+        if (next || !copies.empty())
             settle(target);
     };
-    fill(vertices, nextVertices, vertexPlan, patch.vertices, sizeof(Vertex), [&](std::byte* to, auto r) {
+    fill(vertices, nextVertices, vertexPlan, layout.vertices, [&](std::byte* to, auto r) {
         std::memcpy(to, scene.vertices.data() + r.first, r.count * sizeof(Vertex));
     });
-    fill(indices, nextIndices, indexPlan, patch.indices, sizeof(uint32_t), [&](std::byte* to, auto r) {
+    fill(indices, nextIndices, indexPlan, layout.indices, [&](std::byte* to, auto r) {
         std::memcpy(to, scene.indices.data() + r.first, r.count * sizeof(uint32_t));
     });
     if (baked)
-        fill(baked, nextBaked, bakedPlan, patch.vertices, lightStep,
+        fill(baked, nextBaked, bakedPlan, layout.baked,
              [&](std::byte* to, auto r) { writeLight(scene, to, r.first, r.count, lamps != nullptr); });
     if (promote) {
-        std::memset(here(), 255, whiteBytes);
-        for (UINT64 start = 0; start < lampBytes; start += whiteBytes)
-            list->CopyBufferRegion(nextLamps.Get(), start, staged.buffer, at, std::min(whiteBytes, lampBytes - start));
-        at += whiteBytes;
+        std::memset(staged.data + layout.open.offset, 255, layout.open.size);
+        for (UINT64 start = 0; start < lampBytes; start += layout.open.size)
+            list->CopyBufferRegion(nextLamps.Get(), start, staged.buffer, staged.offset + layout.open.offset,
+                                   std::min(layout.open.size, lampBytes - start));
     }
     if (varying)
-        fill(lamps, nextLamps, lampPlan, patch.vertices, sizeof(LampRow),
+        fill(lamps, nextLamps, lampPlan, layout.lamps,
              [&](std::byte* to, auto r) { writeLamps(scene, to, r.first, r.count); });
     if (nextNumbers) {
-        std::memcpy(here(), all.data(), all.size() * sizeof(uint32_t));
-        put(*nextNumbers.Get(), 0, all.size() * sizeof(uint32_t));
+        std::memcpy(staged.data + layout.numbers.offset, all.data(), layout.numbers.size);
+        list->CopyBufferRegion(nextNumbers.Get(), 0, staged.buffer, staged.offset + layout.numbers.offset,
+                               layout.numbers.size);
         settle(nextNumbers);
     }
     if (settling)

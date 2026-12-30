@@ -81,6 +81,46 @@ Edit::Edit(const render::Scene& scene, const render::SceneEdit& change, Resident
             throw std::invalid_argument("List every appended texture");
 }
 
+Copies::Copies(std::span<const Edit::Range> changes, std::uint64_t stride, std::uint64_t destination,
+               std::uint64_t& cursor)
+    : rows(changes), base(cursor), step(stride) {
+    if (!step || step > UINT32_MAX || (step | base) & 3)
+        throw std::invalid_argument("Invalid scene upload alignment or stride");
+    auto end = base;
+    for (auto r : rows) {
+        const rhi::CopyRegion region{end, r.first * step, r.count * step};
+        if (!region.fits(SIZE_MAX, destination))
+            throw std::length_error("Scene copy exceeds its allocation");
+        end += region.bytes;
+    }
+    size = end - base;
+    cursor = end;
+}
+
+Uploads::Uploads(const Edit& edit, std::uint64_t bakedStride, std::uint64_t lampStride, std::uint64_t openBytes,
+                 std::uint64_t numberBytes)
+    : vertices(edit.vertices, sizeof(render::Vertex), edit.vertexBytes, bytes),
+      indices(edit.indices, sizeof(std::uint32_t), edit.indexBytes, bytes) {
+    const auto reserve = [&](std::uint64_t count) {
+        if (count % 4 || count > SIZE_MAX - bytes)
+            throw std::length_error("Invalid scene upload reservation");
+        const rhi::ByteRange range{bytes, count};
+        bytes += count;
+        return range;
+    };
+    const auto extra = [&](std::uint64_t stride) {
+        if (!stride)
+            return Copies{};
+        if (stride > UINT32_MAX)
+            throw std::length_error("Invalid auxiliary vertex stride");
+        return Copies(edit.vertices, stride, edit.vertexBytes / sizeof(render::Vertex) * stride, bytes);
+    };
+    baked = extra(bakedStride);
+    open = reserve(openBytes);
+    lamps = extra(lampStride);
+    numbers = reserve(numberBytes);
+}
+
 bool Edit::replaced(unsigned texture) const {
     if (texture >= textures)
         throw std::invalid_argument("Invalid material texture");

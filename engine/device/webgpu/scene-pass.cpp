@@ -1130,6 +1130,7 @@ ScenePass::Growth ScenePass::edit(const render::Scene& scene, const render::Scen
         (void)scene.bakedCount();
         gpu::detail::requireBuffer(bakedBytes, most, "Baked light");
     }
+    const st::Uploads updates(patch, baked ? sizeof(render::BakedLight) : 0);
     const uint64_t instanceLimit = std::min<uint64_t>({most, limits.maxStorageBufferBindingSize,
                                                        std::numeric_limits<size_t>::max()}) / sizeof(render::Instance);
     const uint64_t wanted = uint64_t(scene.draws.size()) + spareInstances;
@@ -1264,19 +1265,17 @@ ScenePass::Growth ScenePass::edit(const render::Scene& scene, const render::Scen
     }
     if (next.numbers)
         gpu.replace(numbers, std::move(next.numbers));
-    for (const auto r : patch.vertices) {
-        queue.WriteBuffer(vertices, uint64_t(r.first) * sizeof(Vertex), scene.vertices.data() + r.first,
-                          size_t(r.count) * sizeof(Vertex));
+    updates.vertices.each([&](auto r, gpu::rhi::CopyRegion region) {
+        queue.WriteBuffer(vertices, region.destination, scene.vertices.data() + r.first, size_t(region.bytes));
         if (baked)
             render::detail::writeBaked(scene, r.first, r.count, [&](size_t first, std::span<const render::BakedLight> data) {
                 queue.WriteBuffer(baked, uint64_t(first) * sizeof(render::BakedLight), data.data(), data.size_bytes());
             });
-    }
-    for (const auto r : patch.indices)
-        queue.WriteBuffer(indices, uint64_t(r.first) * sizeof(uint32_t), scene.indices.data() + r.first,
-                          size_t(r.count) * sizeof(uint32_t));
-    result.uploaded += patch.vertexRows * (sizeof(Vertex) + (baked ? sizeof(render::BakedLight) : 0)) +
-                       patch.indexRows * sizeof(uint32_t);
+    });
+    updates.indices.each([&](auto r, gpu::rhi::CopyRegion region) {
+        queue.WriteBuffer(indices, region.destination, scene.indices.data() + r.first, size_t(region.bytes));
+    });
+    result.uploaded += updates.bytes;
 
     if (!claimed.empty()) {
         size_t kept = 0;

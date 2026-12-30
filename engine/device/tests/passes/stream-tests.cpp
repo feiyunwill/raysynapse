@@ -42,6 +42,33 @@ void ranges() {
                 edit.indexBytes == 7 * sizeof(std::uint32_t),
             "Rows and bytes use different units");
 
+    // A real upload has padding outside its published ranges, separate
+    // light rows, optional promotion and a final buffer for object IDs.
+    const st::Uploads layout(edit, 16, 8, 24, 12);
+    constexpr auto v = sizeof(render::Vertex);
+    const gpu::rhi::CopyRegion expected[]{{0, v, 4 * v}, {4 * v, 6 * v, v},
+                                          {5 * v, 12, 16}, {5 * v + 16, 16, 64}, {5 * v + 80, 96, 16},
+                                          {5 * v + 120, 8, 32}, {5 * v + 152, 48, 8}};
+    unsigned seen = 0;
+    for (const auto* copies : {&layout.vertices, &layout.indices, &layout.baked, &layout.lamps})
+        copies->each([&](auto, gpu::rhi::CopyRegion region) {
+            require(seen < std::size(expected) && region == expected[seen++] && region.fits(layout.bytes, 10 * v),
+                    "Packed stream lost its source or destination range");
+        });
+    require(seen == std::size(expected) && layout.open == gpu::rhi::ByteRange{5 * v + 96, 24} &&
+                layout.numbers == gpu::rhi::ByteRange{5 * v + 160, 12} && layout.bytes == 5 * v + 172,
+            "Auxiliary scene streams overlap");
+    std::uint64_t cursor = 0;
+    reject("Invalid scene upload alignment or stride", [&] { st::Copies(edit.indices, 3, 32, cursor); });
+    reject<std::length_error>("Scene copy exceeds its allocation", [&] { st::Copies(edit.vertices, 4, 27, cursor); });
+    require(!cursor, "A rejected late range advanced staging");
+    cursor = SIZE_MAX - 3;
+    reject<std::length_error>("Scene copy exceeds its allocation", [&] { st::Copies(edit.vertices, 4, 28, cursor); });
+    reject<std::length_error>("Invalid scene upload reservation", [&] { st::Uploads(edit, 0, 0, SIZE_MAX - 3); });
+    cursor = 16;
+    const st::Copies retry(edit.vertices, 4, 28, cursor);
+    require(cursor == 36 && retry.count() == 2 && retry.bytes() == 20, "Valid retry with a nonzero staging base");
+
     // Exhaustively compare pairs of half-open intervals to a per-row mask.
     for (unsigned a = 0; a <= 10; ++a)
         for (unsigned b = a; b <= 10; ++b)
@@ -59,7 +86,10 @@ void ranges() {
                         for (auto i = r.first; i < end; ++i)
                             written[i] = true;
                     }
-                    require(total == plan.vertexRows, "Repeated rows charged twice");
+                    const st::Uploads upload(plan);
+                    require(total == plan.vertexRows && upload.bytes == total * v && upload.lamps.empty() &&
+                                upload.indices.empty() && upload.baked.empty(),
+                            "Repeated rows charged twice");
                     for (unsigned i = 0; i < 10; ++i)
                         require(written[i] == ((i >= a && i < b) || (i >= c && i < d)), "Wrong row mask");
                 }

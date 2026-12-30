@@ -51,6 +51,44 @@ class Edit {
     std::vector<std::uint8_t> touched;
 };
 
+// A compact source slice and sparse destinations. The normalized edit owns
+// the row list through recording. Validate every region before allocating
+// staging or changing the live buffers, then replay without allocating.
+class Copies {
+  public:
+    Copies() = default;
+    Copies(std::span<const Edit::Range> changes, std::uint64_t stride, std::uint64_t destination,
+           std::uint64_t& cursor);
+    [[nodiscard]] bool empty() const { return rows.empty(); }
+    [[nodiscard]] std::size_t count() const { return rows.size(); }
+    [[nodiscard]] std::uint64_t bytes() const { return size; }
+
+    template<class Write>
+    void each(Write write) const {
+        auto source = base;
+        for (auto r : rows) {
+            const rhi::CopyRegion region{source, r.first * step, r.count * step};
+            write(r, region);
+            source += region.bytes;
+        }
+    }
+
+  private:
+    std::span<const Edit::Range> rows;
+    std::uint64_t base = 0, step = 0, size = 0;
+};
+
+// D3D12 initializes promoted lamp shares after baked rows. Other adapters
+// leave that range empty. All adapters count exactly the rows they publish.
+struct Uploads {
+    explicit Uploads(const Edit&, std::uint64_t bakedStride = 0, std::uint64_t lampStride = 0,
+                     std::uint64_t openBytes = 0, std::uint64_t numberBytes = 0);
+    Uploads(const Edit&&, std::uint64_t = 0, std::uint64_t = 0, std::uint64_t = 0, std::uint64_t = 0) = delete;
+    std::uint64_t bytes = 0;
+    Copies vertices, indices, baked, lamps;
+    rhi::ByteRange open{}, numbers{};
+};
+
 // Borrow only for the current upload. SkinUpload owns the deformation history
 // and is committed by the owner after queue acceptance, never by preparation.
 // Live instance storage can be larger than the draw prefix (e.g. spare rows).

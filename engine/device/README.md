@@ -180,6 +180,8 @@ In the interactive lighting view press **Play** to loop the bend. **Pause** free
 
 ## Integrate a player
 
+For a live geometry edit, the [upload plan](passes/stream.hpp) merges dirty rows and checks byte ranges before staging. Native copies pack the changed rows without copying holes. WebGPU writes the same destination ranges from host memory. Replacement buffers retain the previously published prefix until their last reader completes. Run `ctest -R engine-stream-schedule-tests --output-on-failure` for sparse updates, overflow and retry.
+
 The [forward display](passes/forward.hpp) records one view per camera. It checks target generation and records opaque draws before transparent ones. Transparent draws stay direct even when opaque draws use GPU culling. See [several cameras and a HUD](../../docs/display.md) for a runnable example. Build `engine-forward-schedule-tests` in a device build with testing enabled, then run `ctest -R engine-forward-schedule-tests --output-on-failure` in its build directory to exercise target replacement, culling fallback and HUD retry without a graphics card.
 
 With a device package installed for the target toolchain, define your executable, link the device and stage the programs for the API you use. See the [standalone first draw](../../examples/installed/CMakeLists.txt).
