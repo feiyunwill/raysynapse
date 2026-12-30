@@ -207,6 +207,24 @@ node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/scaled-new" --ide
 
 Expect `identicalImages` to equal three with contact, 105 with the full walk or six with `--last-only` and contact. The checker compares recorded settings, sampling, poses and decoded RGBA values. Actual times and byte counts can differ. Use two different directories, the same source pack and the same capture options, including the timing count. If a frame differs, compare the named PNGs and their neighbours. Omit `--identical` for intentional changes of lighting or resolution.
 
+### Compare a stationary view against a path tracer
+
+Use Node 24 and the dependencies from the setup above. Replay the native grid camera without the walk. Supply four opaque RGB8 or RGBA8 PNGs from the same view. Keep the original framing and display output. The example uses a separate real-time renderer as the peer. The remaining images come from an independent path tracer at the same resolution. Save one halfway through accumulation, one at the end and a separate repeat after sampling stops. Each capture must have its own file.
+
+```powershell
+$still = @($native | Where-Object { $_ -notin '--route','--last-only' })
+$still[[array]::IndexOf($still,'--timings') + 1] = '128'
+& "$d/scheduled/sponza-gi.exe" "$d/sponza.pack" "$d/stationary" @still
+node examples/sponza-gi/reference.mjs "$d/stationary" "$d/peer.png" "$d/half.png" "$d/final.png" "$d/repeat.png" --json
+node --test examples/sponza-gi/reference.test.mjs
+```
+
+Record the source asset hashes, pack, active lighting passes, camera, sample counters and exposure separately. The [four-view study](../../docs/progress.md#compare-stationary-light-against-path-tracing) gives the settings. Keep the [scene credits](CREDITS.md) with the captures. The peer and path tracer are external inputs. The checker uses only the CPU and never starts another renderer.
+
+Read the signed mean, mean absolute error and nearest-rank P95 across individual red, green and blue codes. Positive signed error means a brighter result. Off still includes the specified constant ambient. The contact image has both probes and traced occlusion. JSON includes file hashes, render dimensions and active modes. Omit `--json` for tables.
+
+Exit 1 means missing or malformed inputs. Exit 2 flags suspect comparisons. Recheck the camera if the strongest edge correlation within three pixels moves by more than one or falls below 0.65 for the peer or halfway image, 0.5 for lit captures or 0.25 for off. For this test use a half-to-final mean absolute change up to one code and P95 up to three. Increase samples if either fails. Exact final and repeat RGB must match. Verify provenance if the peer or half frame is identical to final. Even a passing check cannot establish identical light settings, convergence or physical accuracy. Colour curves, surface shading and reflections contribute to these numbers. Keep motion and GPU timing runs separate.
+
 ## Compare nearby reflections
 
 Use this view across the aisle to see reflected light on the stone and in the curtain folds. Run the same command with the previous player and a different output directory.

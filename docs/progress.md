@@ -438,6 +438,29 @@ node tests/vulkan-run.mjs out/vk/device out/vk-proof/overlap-hidden --d3d12 out/
 
 **Decision.** Keep Vulkan experimental. Alternating the worker within one replay reduced camera command recording time, including the wait for the worker. The matched end-to-end comparison still missed the ten percent median limit. The performance gap varied with CPU animation time and long GPU waits. The temporal resolve draw dominated the slow output samples. Investigate temporal history traffic and GPU scheduling at that draw before changing shading or budgets.
 
+## Compare stationary light against path tracing
+
+30 December 2026 · P4.1 and P1.4 · [Native grid starting point](#schedule-grid-shading-at-native-resolution) · [Run the comparison](../examples/sponza-gi/README.md#compare-a-stationary-view-against-a-path-tracer)
+
+**Player unchanged.** New read-only SDR comparison and negative tests. The D3D12 player at `1a6558a7` is on private main through `209de2f7`. Keep the same experimental switches as the native grid test, 100% render size, supersampled temporal history, 128 warmup and 128 stationary frames, DXR probes and traced contact. Release MSVC with Slang 2026.24, GeForce RTX 4090, driver 616.92. Input pack SHA-256 `5d1810c166617478558f191e23ac1a3de46677232b32e1ba8c83f4462ec5b01b`. Keep all capture files and scene notices in the private study.
+
+**Reference.** Use the same Sponza and curtain triangles, UVs, lights and unjittered projection. The imported meshes have 420 draws and 5,744,328 triangles. Unreal Engine 5.9.0, D3D12 offscreen with fixed resolution, hardware Lumen diffuse, TAA, manual exposure, no bloom, automatic exposure or motion blur. Switch the same scene to the [Path Tracer](https://dev.epicgames.com/documentation/en-us/unreal-engine/path-tracer-in-unreal-engine), warm it at four samples and reset to 8,192 samples with eight bounces, intensity cap 65,504, no denoiser, approximate caustics or adaptive sampling. A first 64-sample pilot reset while warming up. Reject it. Verify the active hardware passes, GPU samples 6, 4,091 and 8,188 with the expected lights, display after dispatches stop, a second unchanged image and matching edge locations. Check both graphics and game frame IDs. The CSV counter had a one-frame offset in the last run.
+
+Use a 58.512° vertical field of view, sky 3.6 and sun 42 along (0.165, 1, 0.34). The return pose looks from (5.85, 1.52, 0.1) towards (−6.75, 2.98, 0). For the forward pose translate both points by (−1.6, 0, −0.01269841). Turn the sun by negating X and Z. The zero-sun control keeps the sky. Each pose has a fresh stationary history. These are separate workloads.
+
+| Pose | Size | Half to final | Lumen | Probes | Probes and contact | P95 with contact |
+|---|---|---:|---:|---:|---:|---:|
+| Return 160 | 1920 × 1080 | 0.628 | 5.253 | 10.498 | 9.395 | 30 |
+| Forward 96 | 960 × 540 | 0.663 | 5.916 | 10.398 | 9.380 | 29 |
+| Sky only 192 | 960 × 540 | 0.435 | 1.949 | 4.334 | 3.595 | 13 |
+| Turned sun 353 | 960 × 540 | 0.697 | 5.783 | 10.350 | 9.132 | 28 |
+
+Values are absolute RGB8 channel errors against the final path trace. All columns except the last report the mean. Half-to-final P95 was two codes on each. Repeated RGB matched exactly. An independent implementation reproduced the return scores. The half accumulation shares samples with the final. An independent seed, deeper path check, common linear diffuse output, motion and other workloads remain open. No timing inference from profiled screenshots. Existing defaults and the [previous frame costs](#schedule-grid-shading-at-native-resolution) stand.
+
+**Investigations.** The shaded arch is bright while the centre floor is dark. Reflecting the ambient sky with the diffuse visibility alone improved return error to 8.555 but worsened sky-only error to 4.759. Reject. Applying the geometric horizon to mapped sky reduced sky-only error to 3.472 but increased unexplained native luma reversals from 62 to 106 across 165 triples. Contact reuse with a transmission and normal check introduced two new reversals. The additional scale guard still moved three pixels over 16 codes. A second-sample history change removed 614 reversals but introduced 126, including four in previously quiet regions. None qualifies for the player.
+
+**Learning.** On frozen surface hits a small learned residual lowered relative RGB error versus a four-neighbour table on two atrium views, but raised it from 1.226% to 1.706% on the room. More unlit surfaces acquired light. At a fixed 2% allocation of 4 × 4 tiles the prior-colour network recovered 17.70% of held-out reversal locations versus 17.13% linear and 14.58% heuristic. The heuristic won on stress and the room. These CPU screens do not measure runtime neural inference or a full neural radiance cache. Keep both out of the player. Next isolate directional visibility in the recess with independent open-sky and blocked controls and verify recovery on the first two samples after a cut.
+
 ## Schedule grid shading at native resolution
 
 30 December 2026 · P1.4 and P4.1 · Reference `44fd92a4` · [Earlier blend and shadow trial](#trim-shadow-work-and-check-lighting-on-blends) · [Run the comparison](../examples/sponza-gi/README.md#time-a-native-grid-camera)
