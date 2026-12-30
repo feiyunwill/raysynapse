@@ -160,5 +160,5 @@ Exit status is 0 on success, 1 for a build or launch failure, 2 for a usage erro
 - Make recipes call `node` from PATH even when `NODE` selects another executable for dev.
 - `dev.cmd` may ask whether to terminate the batch job after Ctrl+C. Either answer stops the server.
 - If PowerShell drops `--` before player arguments, quote it as `'--'`.
-- On macOS and Linux only the web players run. `./dev` needs the executable bit, or run `sh ./dev`.
+- On macOS and Linux `./dev` runs the web players. For native Linux, build the [Vulkan example](../examples/vulkan/README.md#desktop) with CMake. `./dev` needs the executable bit, or run `sh ./dev`.
 - The web server serves only the player folder on 127.0.0.1. It is not meant for remote access.

@@ -30,7 +30,7 @@ BUNDLED = {
 
 class RaySynapse(ConanFile):
     name = "raysynapse"
-    version = "0.1.0-alpha.13"
+    version = "0.1.0-alpha.14"
     license = "MIT"
     url = "https://github.com/georgevibing/raysynapse"
     description = "C++23 rendering core with optional static libraries for games and tools"

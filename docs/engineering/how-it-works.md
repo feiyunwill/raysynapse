@@ -1409,7 +1409,7 @@ Before that the last try took the square of what seemed to be missing. That was 
 
 **Memory.** The store starts small and grows by half as models arrive, up to `Quality::virtualGeometry`. The lists begin with room for a million triangles and grow with the detail in the scene, up to 16 million.
 
-**Two backends.** [D3D12](../../engine/device/d3d12/clusters.hpp) and [WebGPU](../../engine/device/webgpu/clusters.hpp) run the same programs over the same lists. A browser turns the read of an atomic number into a write on Direct3D. With thousands of threads reading one counter, picking took five times longer there. The threads now read a plain copy. D3D12 makes the programs with the pipeline, which takes 35 ms. A browser needs up to half a second, so a scene that starts without clusters does not wait. The first model that has some starts the compiler in the background, and detail levels draw until it is done. The shadow pages they filled are then drawn once more.
+**Cluster selection.** [D3D12](../../engine/device/d3d12/clusters.hpp), [Vulkan](../../engine/device/vulkan/clusters.hpp) and [WebGPU](../../engine/device/webgpu/clusters.hpp) run the same programs over the same lists. A browser turns the read of an atomic number into a write on Direct3D. With thousands of threads reading one counter, picking took five times longer there. The threads now read a plain copy. D3D12 makes the programs with the pipeline, which takes 35 ms. A browser needs up to half a second, so a scene that starts without clusters does not wait. The first model that has some starts the compiler in the background, and detail levels draw until it is done. The shadow pages they filled are then drawn once more.
 
 **The fallback.** The stage names a cluster mesh and a detail level for every part. A pipeline without the feature draws the level. A pipeline with it takes a draw out of the ordinary list only if its mesh is on the graphics card and nothing about the draw is in the way.
 
@@ -1803,7 +1803,7 @@ The [translation test](../../examples/last-coal/review/flow-tests.cpp) runs the 
 
 Guide: [Live fire and smoke](../volumes.md).
 
-**One plan, two backends.** [volume.hpp](../../engine/device/volume.hpp) holds everything that needs no graphics object: it checks the list, picks the cells, counts the steps, keeps a place for each fire, works out which pixels its box covers and in which order fires and blended surfaces draw. Each backend only allocates, binds and dispatches what the plan says. [volume-tests.cpp](../../engine/device/volume-tests.cpp) checks the plan without a graphics card.
+**One plan for three backends.** [volume.hpp](../../engine/device/volume.hpp) holds everything that needs no graphics object: it checks the list, picks the cells, counts the steps, keeps a place for each fire, works out which pixels its box covers and in which order fires and blended surfaces draw. Each backend only allocates, binds and dispatches what the plan says. [volume-tests.cpp](../../engine/device/volume-tests.cpp) checks the plan without a graphics card.
 
 **The gas.** [volume-step.slang](../../engine/device/shaders/volume-step.slang) is the solver of [The Last Coal](#fire-and-smoke) with the content taken out: sources, solids, movers and the pattern of the skin come from the caller. Fields are 3D textures, so the filtering unit does the interpolation. A step carries the gas along the velocity with a clamped second-order correction, lets new gas in, burns fuel into heat, soot and glowing products, lifts and stirs, then takes the pressure off with eight sweeps. The start of the sweeps is 35% of the last pressure. Cells near the open sides lose their gas, so nothing is seen to hit the box.
 
@@ -2410,7 +2410,7 @@ Guide: [Draw your own tools over the picture](../own-panels.md).
 
 **Source.** [Interface](../../engine/device/last-pass.hpp)
 
-After the HUD both transports open one more pass on the picture of the window, without clearing it, and call `LastPass::draw` with borrowed handles. The header only announces the types of Direct3D 12 and WebGPU, so a game that does not use it includes neither. On Windows your code may set its own descriptor heaps and root signature, because the renderer draws nothing into that command list afterwards. It only readies the picture for presentation. Like debug shapes, the object does not touch the history of the view.
+After the HUD all three backends open one more pass on the picture of the window, without clearing it, and call `LastPass::draw` with borrowed handles. On Vulkan the header includes the core Vulkan types. Record commands in the current subpass and leave the render pass and command buffer open. On Direct3D 12 your code may set its own descriptor heaps and root signature, because the renderer draws nothing into that command list afterwards. It only readies the picture for presentation. Like debug shapes, the object does not touch the history of the view.
 
 ## Frame capture
 
@@ -2418,7 +2418,7 @@ Guide: [Record a frame for RenderDoc or PIX](../frame-capture.md).
 
 **Sources.** [Calls](../../engine/device/capture-tool.hpp) · [Windows](../../engine/device/d3d12/capture-tool.cpp)
 
-Nothing is linked. RenderDoc is used only if `renderdoc.dll` is already in the program, through version 1.1.2 of its [in-application interface](https://renderdoc.org/docs/in_application_api.html), which later versions keep. PIX needs its library in the program before the first call to Direct3D 12, so `prepareCapture` loads the newest installed one, as [its makers describe](https://devblogs.microsoft.com/pix/programmatic-capture/). In a browser the same calls answer that no tool is there.
+Nothing is linked. The renderer uses RenderDoc only when the tool is already in the process (including an injected [Vulkan layer](../../engine/device/vulkan/capture-tool.cpp)), through version 1.1.2 of its [in-application interface](https://renderdoc.org/docs/in_application_api.html), which later versions keep. PIX needs its library in the program before the first call to Direct3D 12, so `prepareCapture` loads the newest installed one, as [its makers describe](https://devblogs.microsoft.com/pix/programmatic-capture/). In a browser the same calls answer that no tool is there.
 
 ## Pause and inspect
 

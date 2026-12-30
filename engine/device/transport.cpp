@@ -738,7 +738,7 @@ GeometryState Pipeline::virtualGeometry(unsigned target) const {
     return out;
 }
 
-void Pipeline::prepareGeometryPages(Packet& packet, const Lighting& light, const Effects& effects) {
+void Pipeline::prepareGeometryPages(Packet& packet, const Lighting& light, const Effects& effects, bool tiled) {
     auto& picked = packet.picked;
     picked.changes.assign(packet.changes.begin(), packet.changes.end());
     // Bodies cast from clusters where the view draws them from clusters and nothing else reads their vertices. One that the
@@ -769,7 +769,8 @@ void Pipeline::prepareGeometryPages(Packet& packet, const Lighting& light, const
     const auto aim = clusters::aim(clusters::SHADOWS, geometryRoom());
     const detail::Holes holes(packet.instances); // Two draws of one material may differ in DrawStyle::cutoffScale.
     for (auto& change : picked.changes) {
-        if (packet.shadowWords[1] == 0)
+        // Warm tiles can outlive the fitted maps that receivers still sample during admission.
+        if (tiled)
             geometryPages.casters(change, packet.choices);
         // A page that never drew may take a triangle for each texel, and no more than its draws have.
         const auto most = picked.weight(*packet.store, packet.choices, change.draws) +
@@ -782,7 +783,7 @@ void Pipeline::prepareGeometryPages(Packet& packet, const Lighting& light, const
             picked.add(*packet.store, room, renderer.source(), packet.instances, packet.choices, *ids,
                        [&](unsigned id) { return unsigned(holes(id)); });
     }
-    if (packet.shadowWords[1] == 0 && !picked.changes.empty()) {
+    if (tiled && !picked.changes.empty()) {
         // A cached silhouette can last for many frames. Request at most one texel
         // of error and allow the extra retry for fine shadows if the list fills.
         for (auto& entry : picked.entries)
@@ -1289,7 +1290,7 @@ void Pipeline::setSunCascades(unsigned cascades, float distance, float reach) {
     setShadowPages(options);
 }
 
-void Pipeline::prepareShadows(Packet& packet, const Lighting& light, const Effects& effects,
+bool Pipeline::prepareShadows(Packet& packet, const Lighting& light, const Effects& effects,
                               const render::Perspective& camera, unsigned target) {
     if (pendingMasks) {
         for (auto& state : mapState) {
@@ -1353,8 +1354,7 @@ void Pipeline::prepareShadows(Packet& packet, const Lighting& light, const Effec
     bool tiled = reason == SunFallback::none && selected.directional && selected.sunDistance > camera.nearClip;
     if (tiled && packet.store) {
         packet.store->trackTiles();
-        if (shadowSet->words().size() > 1 && shadowSet->words()[1] == 0)
-            dependencies = packet.store;
+        dependencies = packet.store;
     }
     if (packet.store) {
         if (std::exchange(geometryStale, false) && !tiled)
@@ -1369,7 +1369,7 @@ void Pipeline::prepareShadows(Packet& packet, const Lighting& light, const Effec
         shadowSet->rest(pageCount, pageSize, sources);
         packet.shadowWords = shadowSet->words();
         packet.changes = {};
-        return;
+        return false;
     }
     if (tiled) {
         const auto detail = [&](unsigned id) -> std::uint64_t {
@@ -1395,6 +1395,7 @@ void Pipeline::prepareShadows(Packet& packet, const Lighting& light, const Effec
     }
     packet.shadowWords = shadowSet->words();
     packet.changes = shadowSet->updates();
+    return tiled;
 }
 
 void Pipeline::prepareWeather(Packet& packet, const Effects& effects, unsigned target, glm::uvec2 size, bool cut) {
