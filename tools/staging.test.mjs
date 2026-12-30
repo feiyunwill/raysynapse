@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Which programs engine/device/stage.cmake builds for a game. Nothing is compiled.
+// Which programs engine/device/stage.cmake builds for a game. No shader compiler is needed.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
@@ -68,20 +68,26 @@ test('A browser gets no such cameras', { skip: !cmake && 'needs CMake' }, () => 
   assert.deepEqual(last, none);
 });
 
-// Windows refuses to start a command with more than about 32,000 characters.
+// A batch line can fail at 8192 characters even when CreateProcess accepts it.
 test('The build copies very many programs in commands that Windows can run', { skip: !cmake && 'needs CMake' }, () => {
   for (const browser of ['OFF', 'ON']) {
     const folder = mkdtempSync(join(tmpdir(), 'raysynapse-crowd-'));
     try {
-      const run = spawnSync('cmake', ['-S', project, '-B', folder, `-DBROWSER=${browser}`], { encoding: 'utf8' });
+      const run = spawnSync('cmake', ['-S', project, '-B', folder, `-DBROWSER=${browser}`,
+        '-DCOPY_CROWD=ON', '-DCMAKE_BUILD_TYPE=Release'], { encoding: 'utf8' });
       assert.equal(run.status, 0, run.stderr);
+      const build = spawnSync('cmake', ['--build', folder, '--target', 'crowd', '--config', 'Release'], { encoding: 'utf8' });
+      assert.equal(build.status, 0, build.stdout + build.stderr);
+      const staged = browser === 'ON' ? join(folder, 'crowd-shaders') : join(folder, 'crowd-Release', 'shaders');
+      for (let n = 1; n <= 700; ++n)
+        assert.equal(readFileSync(join(staged, `one-of-very-many-programs-of-a-game-${n}.dxil`), 'utf8'), String(n));
       // Of any generator: a Visual Studio project, build.ninja or a makefile.
       const lines = readdirSync(folder, { recursive: true, withFileTypes: true }).filter(f => f.isFile() && /\.(vcxproj|ninja|make|bat)$/.test(f.name))
         .flatMap(f => readFileSync(join(f.parentPath, f.name), 'utf8').split(/\r?\n| && /)).filter(line => line.includes('copy_if_different') && line.includes('very-many'));
       const copied = new Set(lines.flatMap(line => [...line.matchAll(/of-a-game-(\d+)\.dxil/g)].map(([, n]) => n)));
       assert.equal(copied.size, 700, `browser ${browser}: every program is copied`);
       const longest = Math.max(...lines.map(line => line.length));
-      assert(longest < 32000, `browser ${browser}: a command of ${longest} characters`);
+      assert(longest < 8192, `browser ${browser}: a batch command of ${longest} characters`);
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }

@@ -1,15 +1,21 @@
-# Commands that copy files into a folder, for add_custom_command. A hundred at a time: Windows refuses a command of more
-# than about 32,000 characters, and a game with many materials under a sky has several hundred programs.
+# Windows generators can emit batch files. cmd.exe limits each line to 8191
+# characters, including the destination and the generator's error handling.
+# Count quoted source paths and reserve room for those additions.
 function(_engine_copy_commands out folder)
     set(commands "")
     set(part "")
+    set(used 0)
     foreach(file IN LISTS ARGN)
-        list(APPEND part "${file}")
+        string(LENGTH "${file}" size)
+        math(EXPR next "${used} + ${size} + 3")
         list(LENGTH part count)
-        if(count EQUAL 100)
+        if(count EQUAL 100 OR (count AND next GREATER 6000))
             list(APPEND commands COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${part} "${folder}")
             set(part "")
+            math(EXPR next "${size} + 3")
         endif()
+        list(APPEND part "${file}")
+        set(used "${next}")
     endforeach()
     if(part)
         list(APPEND commands COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${part} "${folder}")
