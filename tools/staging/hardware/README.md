@@ -8,8 +8,8 @@ Use a C++23 compiler, Ninja and CMake 3.28 or newer in a source checkout. The ro
 
 ```sh
 cmake -G Ninja -S . -B out/contracts -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build out/contracts --target engine-rhi-storage-tests engine-rhi-recording-tests engine-graph-tests
-ctest --test-dir out/contracts -R "engine-(rhi|graph)-" --output-on-failure
+cmake --build out/contracts --target engine-rhi-storage-tests engine-rhi-recording-tests engine-render-graph-tests
+ctest --test-dir out/contracts -R "engine-(rhi|render-graph)-" --output-on-failure
 ```
 
 [Storage](../../../engine/device/tests/rhi/storage-tests.cpp) exercises replacement, foreign references, pinned views and delayed completion. [Recording](../../../engine/device/tests/rhi/recording-tests.cpp) links a spy adapter into the same device code. Invalid arguments leave the reference budget available for a corrected command. A native recording error discards the encoder. A failure during submission holds the resources until the queue is drained or destroyed.
