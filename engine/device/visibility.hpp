@@ -14,6 +14,21 @@
 namespace engine::gpu::visibility {
 constexpr uint32_t LANES = 128, LEVELS = 6, WORDS = LANES + 2 + LEVELS;
 constexpr uint32_t MAX_BLOCKS = 32768, MAX_DRAWS = 4096;
+enum class Kernel { classify, prefix, scatter };
+inline constexpr std::array entries{"classify", "prefix", "scatter"};
+
+// Empty views still write a zero instance count for every indirect draw.
+template<class Submit>
+void schedule(uint32_t blocks, uint32_t draws, Submit submit) {
+    if (blocks > MAX_BLOCKS || !draws || draws > MAX_DRAWS)
+        throw std::invalid_argument("Invalid visibility dispatch size");
+    if (blocks)
+        submit(Kernel::classify, blocks);
+    submit(Kernel::prefix, draws);
+    if (blocks)
+        submit(Kernel::scatter, blocks);
+}
+
 using Block = std::array<uint32_t, 4>; // first slot, count, prototype, 1-based mask or zero
 using Float4 = std::array<float, 4>;
 struct Profile {

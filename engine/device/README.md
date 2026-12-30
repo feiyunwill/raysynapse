@@ -106,6 +106,8 @@ With native Ninja, Slang writes a dependency file for each compiled shader. Chan
 
 ## Add effects and batching
 
+The [particle](particles.hpp) and [visibility](visibility.hpp) schedules own kernel order. After changing one, build `engine-dispatch-mirrors` in a native repository build with tests enabled. Run the executable with `--write` from the repository root, inspect the two [browser modules](webgpu/) and rerun `ctest -R 'engine-(particle-schedule-tests|dispatch-mirrors)' --output-on-failure` in the build directory. Standalone engine builds still test the C++ schedule without the generator.
+
 For particle collisions and child rules, use the [interaction plan](particle-interactions.hpp). Choose [managed particle batches](../../docs/particle-batch.md), [lower-level GPU buffers](../../docs/gpu-particles.md), [grid transport](../../docs/flow.md) or [volume scattering](../../docs/medium.md) for your data. The host chooses how to composite the result.
 
 For repeated meshes try [indexed instancing](../render/README.md#draw-meshes) in [Pocket Cosmos](../../docs/drawing.md). Recompile both players and their shaders together. D3D12 adds the local instance ordinal to the first scene draw ID in the root constant. WebGPU passes that ID as the first instance. The switch leaves indirect dispatch and per-object history storage intact.

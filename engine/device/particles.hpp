@@ -4,12 +4,17 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <span>
 #include <stdexcept>
+#include <string_view>
 
 namespace engine::device::particles {
 
 inline constexpr unsigned MAX_COUNT = 65'536;
 inline constexpr unsigned BLOCK = 128;
+inline constexpr unsigned MAX_STEPS = 8, DIGITS = 8;
+inline constexpr unsigned SNAPSHOTS = MAX_STEPS + DIGITS - 1;
 enum Flag : unsigned { flow = 1, floorContact = 4, wind = 8 };
 
 using Vec4 = std::array<float, 4>;
@@ -92,7 +97,92 @@ inline void configure(Frame& frame, unsigned count, unsigned active, unsigned fl
     frame.setup = {float(count), float(active), 0, float(flags)};
 }
 
+inline void validateRecords(std::span<const Particle> records, unsigned roots) {
+    if (records.size() > roots)
+        throw std::invalid_argument("Too many particle records");
+    for (const auto& p : records) {
+        for (const auto& v : {p.positionAge, p.velocityLife, p.priorSize, p.style})
+            for (float x : v)
+                if (!std::isfinite(x))
+                    throw std::invalid_argument("Nonfinite particle record");
+        if (p.positionAge[3] >= 0 &&
+            (p.positionAge[3] >= p.velocityLife[3] || p.priorSize[3] < (std::numeric_limits<float>::min)()))
+            throw std::invalid_argument("Check particle age, lifetime and radius");
+    }
+}
+
+// Native batches own different resource types. A caller supplies the number
+// of readable float4 cells only after checking ownership, aliasing and limits.
+struct BatchState {
+    unsigned count, tick;
+    float dt;
+    bool interacting;
+    Vec4 shape;
+    float friction;
+    unsigned nodes;
+};
+
+template<class Input, class ReadableCells>
+Frame batchFrame(const Input& input, const BatchState& batch, ReadableCells readableCells) {
+    if (input.steps > MAX_STEPS || batch.tick > (1u << 22) - input.steps || input.seed > 0xffffff ||
+        !std::isfinite(input.rate) || input.rate < 0 || !std::isfinite(input.nearDepth) ||
+        input.nearDepth < 0 || !std::isfinite(input.farDepth) ||
+        (input.farDepth != 0 && input.farDepth <= input.nearDepth) || !input.vertices ||
+        input.vertices > 0xffffff)
+        throw std::invalid_argument("Check particle clock, seed, rate, depth and vertex count");
+    Frame result{};
+    setSource(result, input.source);
+    if (!std::isnormal(input.source.centreRadius[3]) || !std::isnormal(input.source.spreadLifetime[3]))
+        throw std::invalid_argument("Particle radius and lifetime must be normal floats");
+    setMotion(result, input.motion);
+    unsigned flags = wind;
+    if (batch.interacting) {
+        result.reserved[0] = batch.shape;
+        result.reserved[1] = {batch.friction, float(input.floorContact), float(batch.nodes), 0};
+    } else if (input.floorContact)
+        flags |= floorContact;
+    if (input.flow) {
+        const auto& field = *input.flow;
+        if (!std::isnormal(field.spacing) || field.spacing <= 0)
+            throw std::invalid_argument("Particle flow requires positive spacing");
+        auto cells = readableCells(field);
+        for (unsigned i = 0; i < 3; ++i) {
+            const auto n = field.grid[i];
+            if (n < 2 || n > 0xffffff || n > cells || !std::isfinite(field.origin[i]))
+                throw std::invalid_argument("Check particle flow dimensions and storage");
+            cells /= n;
+            result.grid[i] = float(n);
+            result.origin[i] = field.origin[i];
+        }
+        result.grid[3] = field.spacing;
+        flags |= flow;
+    }
+    configure(result, batch.count, input.active.value_or(batch.count), flags);
+    result.origin[3] = batch.dt;
+    result.control[1] = input.rate;
+    result.control[3] = float(input.seed);
+    const auto& f = input.forward;
+    const auto length = std::hypot(double(f[0]), double(f[1]), double(f[2]));
+    if (!std::isfinite(length) || length == 0)
+        throw std::invalid_argument("Invalid particle view");
+    double offset = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        result.view[i] = float(f[i] / length);
+        offset += double(result.view[i]) * input.eye[i];
+    }
+    if (!std::isfinite(offset) || std::abs(offset) > (std::numeric_limits<float>::max)())
+        throw std::invalid_argument("Invalid particle eye position");
+    result.view[3] = float(offset);
+    result.stage = {0, input.nearDepth, input.farDepth, float(input.vertices)};
+    return result;
+}
+
 enum class Kernel { step, keys, histogram, prefix, scatter, indirect };
+inline constexpr std::array<std::string_view, 6> entries{
+    "particleStep", "particleKeys", "particleHistogram", "particlePrefix", "particleScatter", "particleIndirect"};
+inline constexpr std::string_view interactionEntry = "particleInteract";
+static_assert(unsigned(Kernel::indirect) + 1 == entries.size());
+
 struct Dispatch {
     Kernel pass;
     unsigned groups, digit;
@@ -108,13 +198,47 @@ void schedule(unsigned count, bool advance, bool sorted, Submit submit) {
     if (!sorted)
         return;
     if (count) {
-        for (unsigned digit = 0; digit < 8; ++digit) {
+        for (unsigned digit = 0; digit < DIGITS; ++digit) {
             submit(Dispatch{Kernel::histogram, plan.groups, digit});
             submit(Dispatch{Kernel::prefix, 1, digit});
             submit(Dispatch{Kernel::scatter, plan.groups, digit});
         }
     }
     submit(Dispatch{Kernel::indirect, 1, 0});
+}
+
+struct BatchDispatch {
+    Dispatch command;
+    unsigned step, snapshot;
+    bool upload, interaction;
+};
+
+inline void setSnapshot(Frame& frame, BatchDispatch op, unsigned clock, float dt, bool moving, bool pending) {
+    frame.control[0] = float(clock + op.step) * dt;
+    frame.reserved[1][3] = moving ? (pending && op.step == 1 ? 2.f : 1.f) : 0.f;
+    frame.stage[0] = float(op.command.digit);
+}
+
+// A batch updates the pool once per simulation tick and sorts once per camera.
+// The first radix digit and the indirect draw reuse the last tick's constants.
+// Steps == 0 rekeys the existing pool, without moving it or consuming events.
+template<class Submit>
+void scheduleBatch(unsigned count, unsigned steps, bool interactions, Submit submit) {
+    if (steps > MAX_STEPS)
+        throw std::invalid_argument("Too many particle steps");
+    if (!count)
+        return;
+    const auto run = [&](unsigned step, bool sorted) {
+        schedule(count, step != 0, sorted, [&](Dispatch op) {
+            const auto snapshot = (step ? step - 1 : 0) + op.digit;
+            const bool update = op.pass == Kernel::step;
+            const bool upload = update || op.pass == Kernel::keys || (op.pass == Kernel::histogram && op.digit);
+            submit(BatchDispatch{op, step, snapshot, upload, interactions && update});
+        });
+    };
+    for (unsigned step = 1; step < steps; ++step)
+        run(step, false);
+    run(steps, true);
 }
 
 } // namespace engine::device::particles

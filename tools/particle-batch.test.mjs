@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {test} from 'node:test';
 import {createParticleBatch, packParticleCurve} from '../engine/device/webgpu/particles.mjs';
+import {createVisibility} from '../engine/device/webgpu/visibility.mjs';
 
 test('particle lifetime curves pack bounded keys without changing caller data', () => {
   const empty = packParticleCurve();
@@ -373,6 +374,79 @@ test('moving poses keep the burst plan, swept tree, queued step and counter layo
   assert.throws(() => b.setMovingCollider(after, before), /moving/);
   b.dispose();
   assert(d.buffers.every(v => v.destroys === 1));
+});
+
+test('particle batches share one depth sort across ticks and rekey the second camera', async () => {
+  const d = mock();
+  const b = await create(d, {capacity: 257, dt: .125, interactions: true});
+  b.setInteractions({triangles: [0, 0, 0, 0, 1, 0, 1, 0, 0], friction: .5});
+  b.load(new Float32Array(0));
+  for (let steps = 0; steps <= 8; steps++) {
+    const start = b.tick;
+    b.run({steps, forward: [0, 0, steps ? 1 : -1]});
+    const calls = d.commands.at(-1);
+    const updates = Math.max(steps, 1);
+    assert.equal(b.tick, start + steps);
+    assert.equal(calls.length, updates + 25);
+    for (let i = 0; i < updates; i++) {
+      const [entry, groups, frame] = calls[i];
+      assert.deepEqual([entry, groups, frame[8], frame[76]],
+        [steps ? 'particleInteract' : 'particleKeys', 3, (start + (steps ? i + 1 : 0)) / 8, 0]);
+    }
+    const names = ['particleHistogram', 'particlePrefix', 'particleScatter'];
+    for (let i = 0; i < 24; i++) {
+      const [entry, groups, frame] = calls[updates + i];
+      assert.deepEqual([entry, groups, frame[8], frame[76]],
+        [names[i % 3], i % 3 === 1 ? 1 : 3, b.tick / 8, Math.floor(i / 3)]);
+    }
+    const [entry, groups, frame] = calls.at(-1);
+    assert.deepEqual([entry, groups, frame[8], frame[76]], ['particleIndirect', 1, b.tick / 8, 0]);
+  }
+  b.dispose();
+});
+
+test('visibility keeps the prefix on empty views and reuses uploads across cameras', async () => {
+  const d = mock();
+  const camera = {}, second = {}, source = {};
+  const layout = {maxBlocks: 2, draws: 3, profiles: 1, words: 136, lanes: 128};
+  d.features = new Set();
+  const create = () => createVisibility(d, camera, source, layout, name => name + 'Main');
+  await assert.rejects(create(), /indirect-first-instance/);
+  d.features.add('indirect-first-instance');
+  d.createShaderModule = info => ({...info, getCompilationInfo: async () => ({messages: []})});
+  const visibility = await create();
+  const calls = [];
+  let pipeline, active;
+  const encoder = {
+    beginComputePass() {
+      return {
+        setBindGroup(index, {entries}) { active = entries[0].resource.buffer; },
+        setPipeline(entry) { pipeline = entry; },
+        dispatchWorkgroups(groups) { calls.push([pipeline, groups]); },
+        end() {},
+      };
+    },
+  };
+  const profiles = new Float32Array(24), catalogue = new Uint32Array(12);
+  const blocks = new Uint32Array([0, 128, 0, 0, 128, 1, 0, 0]);
+  assert.throws(() => visibility.dispatch(encoder), /catalogue/);
+  assert.throws(() => visibility.update(blocks.with(3, 1), profiles, catalogue), /mask/);
+  assert.equal(d.writes.length, 0);
+  visibility.update(blocks, profiles, catalogue);
+  const expected = [['classifyMain', 2], ['prefixMain', 3], ['scatterMain', 2]];
+  assert.equal(visibility.dispatch(encoder), 32 + 96 + 48);
+  assert.deepEqual(calls.splice(0), expected);
+  assert.equal(active, camera);
+  assert.equal(visibility.dispatch(encoder, undefined, second), 0);
+  assert.deepEqual(calls.splice(0), expected);
+  assert.equal(active, second);
+  visibility.update(new Uint32Array(), profiles);
+  assert.equal(visibility.dispatch(encoder), 96);
+  assert.deepEqual(calls, [['prefixMain', 3]]);
+  visibility.draw({drawIndexedIndirect(buffer, at) { assert.equal(at, 40); }}, 2);
+  assert.throws(() => visibility.draw({}, 3), /indirect/);
+  visibility.destroy();
+  assert.ok(d.buffers.every(buffer => buffer.destroys === 1));
 });
 
 const url = process.env.PARTICLE_LAB_URL;

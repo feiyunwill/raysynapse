@@ -41,7 +41,7 @@ Keep the native SDK and CPU core independently consumable. Public includes may d
 
 ### ARC-02 · One decision per feature
 
-Define feature conditions, pass order, logical bindings, fallback and counts once. Use concrete backend code for native operations. A stock effect using existing operations must require no new backend branches. If a hardware operation is missing, give it one capability contract and a focused test, then implement the supported lowerings. Keep optional device-specific acceleration behind a declared capability. Never dispatch on a game's name or assume a preferred adapter was selected. Browsers use WebGPU only.
+Define feature conditions, pass order, logical bindings, fallback and counts once. When a standalone browser module must run without Wasm, derive its dispatch table from the native schedule. The [particle and visibility check](tools/particle-batch/schedules.cpp) compares both tables byte for byte. Preserve independent tests for expected order and workload sizes. Use concrete backend code for native operations. A stock effect using existing operations must require no new backend branches. If a hardware operation is missing, give it one capability contract and a focused test, then implement the supported lowerings. Keep optional device-specific acceleration behind a declared capability. Never dispatch on a game's name or assume a preferred adapter was selected. Browsers use WebGPU only.
 
 ### ARC-03 · Declare what a pass does
 

@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Share particle and visibility dispatch order
+
+30 December 2026. Rendering P2.2 and P3.1. The [particle batch](particle-batch.md) and visibility helpers share C++ dispatch schedules with their standalone WebGPU modules. The [schedule tests](../engine/device/tests/passes/particle-tests.cpp) check empty, unchanged and stepped batches, stable sorting, the second camera and dispatch bounds. The table check rejected a changed table in each browser module and accepted the restored results. Run `node --test tools/particle-batch.test.mjs` to exercise the JavaScript adapters. The separate device test needs hardware and an active browser.
+
 ## Reuse a field plan across readback slots
 
 30 December 2026. Rendering P1.4–P1.6 and P3.1–P3.5. On the fragmented field test, rotating three distinct staging slots rebuilt the same graph with each new tag. The [compiled plan](../engine/device/passes/field.cpp) now shares the order and ranges while the owner supplies the free slot for each request. With the same 16-record prefix and 120 rotating requests, average preparation after warmup fell from 4.69 ms to 0.74 microseconds on the development CPU. No allocations were counted during the 120 repetitions. Initial compilation remains separate.

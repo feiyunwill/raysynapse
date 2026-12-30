@@ -17,7 +17,8 @@ class VisibilityPass {
     void create(Context& context, const std::filesystem::path& directory, const visibility::Plan& plan,
                 uint32_t maxBlocks, bool measure) {
         namespace v = visibility;
-        if (root || plan.meshes.empty() || !maxBlocks || maxBlocks > v::MAX_BLOCKS ||
+        if (root || plan.meshes.empty() || plan.meshes.size() > v::MAX_DRAWS ||
+            !maxBlocks || maxBlocks > v::MAX_BLOCKS ||
             plan.blocks.size() > maxBlocks || plan.masks.size() > maxBlocks)
             throw std::invalid_argument("Invalid visibility allocation");
         const auto srv = D3D12_ROOT_PARAMETER_TYPE_SRV, uav = D3D12_ROOT_PARAMETER_TYPE_UAV;
@@ -30,9 +31,8 @@ class VisibilityPass {
                                 descriptor(uav, 1),
                                 descriptor(uav, 2)};
         root = signature(*context.gpu.Get(), params, {});
-        const std::array names{"classify", "prefix", "scatter"};
-        for (size_t i = 0; i < names.size(); ++i) {
-            const Shader shader(directory / ("visibility-" + std::string(names[i]) + ".dxil"));
+        for (size_t i = 0; i < v::entries.size(); ++i) {
+            const Shader shader(directory / ("visibility-" + std::string(v::entries[i]) + ".dxil"));
             D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
             desc.pRootSignature = root.Get();
             desc.CS = shader.code();
@@ -159,12 +159,14 @@ class VisibilityPass {
         list.SetComputeRootUnorderedAccessView(5, scratch->GetGPUVirtualAddress());
         list.SetComputeRootUnorderedAccessView(6, args->GetGPUVirtualAddress());
         list.SetComputeRootUnorderedAccessView(7, output->GetGPUVirtualAddress());
-        for (size_t i = 0; i < 3; ++i) {
-            list.SetPipelineState(pipelines[i].Get());
-            list.Dispatch(i == 1 ? draws : UINT(plan.blocks.size()), 1, 1);
-            if (i != 2)
+        bool previous = false;
+        visibility::schedule(UINT(plan.blocks.size()), draws, [&](visibility::Kernel pass, UINT groups) {
+            if (previous)
                 list.ResourceBarrier(1, &order);
-        }
+            list.SetPipelineState(pipelines[unsigned(pass)].Get());
+            list.Dispatch(groups, 1, 1);
+            previous = true;
+        });
         transition(list, *args.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                    D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
         transition(list, *output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,

@@ -229,8 +229,18 @@ if(BUILD_TESTING)
     add_executable(engine-field-schedule-tests device/passes/field.cpp device/graph/plan.cpp
                    device/tests/passes/field-tests.cpp)
     target_link_libraries(engine-field-schedule-tests PRIVATE engine::render)
+    add_executable(engine-particle-schedule-tests device/tests/passes/particle-tests.cpp)
+    # A standalone engine has no generator. Native repository builds also
+    # compare the self-contained JavaScript tables with the C++ schedules.
+    if(NOT CMAKE_CROSSCOMPILING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../tools/particle-batch/schedules.cpp")
+        add_executable(engine-dispatch-mirrors ../tools/particle-batch/schedules.cpp)
+        target_compile_features(engine-dispatch-mirrors PRIVATE cxx_std_23)
+        add_test(NAME engine-dispatch-mirrors COMMAND engine-dispatch-mirrors
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
+    endif()
     foreach(test IN ITEMS engine-rhi-storage-tests engine-rhi-recording-tests engine-render-graph-tests engine-marker-tests
-                          engine-focus-schedule-tests engine-field-schedule-tests engine-forward-schedule-tests)
+                          engine-focus-schedule-tests engine-field-schedule-tests engine-forward-schedule-tests
+                          engine-particle-schedule-tests)
         target_compile_features(${test} PRIVATE cxx_std_23)
         if(EMSCRIPTEN)
             target_compile_options(${test} PRIVATE -fexceptions)

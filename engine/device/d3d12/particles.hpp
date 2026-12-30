@@ -37,9 +37,7 @@ struct ParticleInput {
 // load or teardown.
 class ParticleBatch {
   public:
-    static constexpr std::array<std::string_view, 6> entries{"particleStep",      "particleKeys",
-                                                             "particleHistogram", "particlePrefix",
-                                                             "particleScatter",   "particleIndirect"};
+    static constexpr auto entries = particle::entries;
     using Shaders = std::array<std::span<const std::byte>, entries.size()>;
 
     ParticleBatch(Context& device, const Shaders& shaders, unsigned capacity, float dt = 1.f / 60.f,
@@ -72,7 +70,7 @@ class ParticleBatch {
             frame.allocator = context.allocator();
             frame.list = context.commandList(*frame.allocator.Get());
             check(frame.list->Close(), "Close particle list");
-            frame.upload = context.buffer(stride * (maxSteps + 7), D3D12_RESOURCE_STATE_GENERIC_READ,
+            frame.upload = context.buffer(stride * particle::SNAPSHOTS, D3D12_RESOURCE_STATE_GENERIC_READ,
                                           D3D12_HEAP_TYPE_UPLOAD, L"Particle snapshots");
         }
     }
@@ -160,17 +158,7 @@ class ParticleBatch {
     // Replace tick 1 with validated records. Wait for this upload to complete.
     // A short span marks all remaining slots inactive.
     void load(std::span<const particle::Particle> records) {
-        if (records.size() > roots())
-            throw std::invalid_argument("Too many particle records");
-        for (const auto& p : records) {
-            for (const auto& v : {p.positionAge, p.velocityLife, p.priorSize, p.style})
-                for (float x : v)
-                    if (!std::isfinite(x))
-                        throw std::invalid_argument("Nonfinite particle record");
-            if (p.positionAge[3] >= 0 && (p.positionAge[3] >= p.velocityLife[3] ||
-                                          p.priorSize[3] < (std::numeric_limits<float>::min)()))
-                throw std::invalid_argument("Check particle age, lifetime and radius");
-        }
+        particle::validateRecords(records, roots());
         if (!count)
             return;
         const auto bytes = count * sizeof(particle::Particle);
@@ -219,30 +207,25 @@ class ParticleBatch {
         }
         {
             Mapping mapping(*frame.upload.Get());
-            unsigned previous = 0;
-            auto dispatch = [&](particle::Dispatch op) {
+            bool previous = false;
+            particle::scheduleBatch(count, input.steps, interacting, [&](particle::BatchDispatch batch) {
                 if (previous) {
                     D3D12_RESOURCE_BARRIER barrier{};
                     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
                     // Covers both the pool and keys between simulation steps.
                     list.ResourceBarrier(1, &barrier);
                 }
-                const auto step = (std::min)(previous + 1, input.steps);
-                const auto offset = ((step ? step - 1 : 0) + op.digit) * stride;
-                params.control[0] = float(clock + step) * delta;
-                params.reserved[1][3] = motionEnabled ? (pending && step == 1 ? 2.f : 1.f) : 0.f;
-                params.stage[0] = float(op.digit);
-                std::memcpy(mapping.data() + offset, &params, sizeof(params));
+                const auto offset = batch.snapshot * stride;
+                if (batch.upload) {
+                    particle::setSnapshot(params, batch, clock, delta, motionEnabled, pending);
+                    std::memcpy(mapping.data() + offset, &params, sizeof(params));
+                }
                 list.SetComputeRootConstantBufferView(0, base + offset);
-                list.SetPipelineState(interacting && op.pass == particle::Kernel::step
-                                          ? interact.Get()
-                                          : pipelines[static_cast<unsigned>(op.pass)].Get());
-                list.Dispatch(op.groups, 1, 1);
-                ++previous;
-            };
-            for (unsigned i = 1; i < input.steps; ++i)
-                particle::schedule(count, true, false, dispatch);
-            particle::schedule(count, input.steps != 0, true, dispatch);
+                const auto& program = batch.interaction ? interact : pipelines[unsigned(batch.command.pass)];
+                list.SetPipelineState(program.Get());
+                list.Dispatch(batch.command.groups, 1, 1);
+                previous = true;
+            });
         }
         frame.fence = context.submit(list);
         clock += input.steps;
@@ -263,7 +246,6 @@ class ParticleBatch {
     }
 
   private:
-    static constexpr unsigned maxSteps = 8;
     static constexpr UINT64 stride = 512;
     static_assert(sizeof(particle::Frame) <= stride &&
                   stride % D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT == 0);
@@ -301,28 +283,10 @@ class ParticleBatch {
     }
 
     particle::Frame constants(const ParticleInput& input) const {
-        if (input.steps > maxSteps || clock + input.steps > (1u << 22) || input.seed > 0xffffff ||
-            !std::isfinite(input.rate) || input.rate < 0 || !std::isfinite(input.nearDepth) ||
-            input.nearDepth < 0 || !std::isfinite(input.farDepth) ||
-            (input.farDepth != 0 && input.farDepth <= input.nearDepth) || input.vertices == 0 ||
-            input.vertices > 0xffffff)
-            throw std::invalid_argument("Check particle clock, seed, rate, depth and vertex count");
-        particle::Frame result{};
-        particle::setSource(result, input.source);
-        if (!std::isnormal(input.source.centreRadius[3]) || !std::isnormal(input.source.spreadLifetime[3]))
-            throw std::invalid_argument("Particle radius and lifetime must be normal floats");
-        particle::setMotion(result, input.motion);
-        unsigned flags = particle::wind;
-        if (interacting) {
-            result.reserved[0] = shape;
-            result.reserved[1] = {surfaceFriction, float(input.floorContact), float(treeNodes), 0};
-        }
-        if (input.floorContact && !interacting)
-            flags |= particle::floorContact;
-        if (input.flow) {
-            const auto& flow = *input.flow;
-            if (!flow.buffer || !std::isnormal(flow.spacing) || flow.spacing <= 0)
-                throw std::invalid_argument("Particle flow requires a buffer and positive spacing");
+        const particle::BatchState batch{count, clock, delta, interacting, shape, surfaceFriction, treeNodes};
+        return particle::batchFrame(input, batch, [&](const ParticleFlow& flow) {
+            if (!flow.buffer)
+                throw std::invalid_argument("Particle flow requires a buffer");
             if (flow.buffer == slots || flow.buffer == keys || flow.buffer == args || flow.buffer == events ||
                 flow.buffer == rules)
                 throw std::invalid_argument("Particle velocity cannot alias batch buffers");
@@ -338,36 +302,8 @@ class ParticleBatch {
             if (info.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||
                 (info.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE))
                 throw std::invalid_argument("Invalid particle velocity buffer");
-            UINT64 cells = std::min<UINT64>(info.Width / 16, 0xffffffffu);
-            for (unsigned i = 0; i < 3; ++i) {
-                const auto n = flow.grid[i];
-                if (n < 2 || n > 0xffffff || n > cells || !std::isfinite(flow.origin[i]))
-                    throw std::invalid_argument("Check particle flow dimensions and storage");
-                cells /= n;
-                result.grid[i] = float(n);
-                result.origin[i] = flow.origin[i];
-            }
-            result.grid[3] = flow.spacing;
-            flags |= particle::flow;
-        }
-        particle::configure(result, count, input.active.value_or(count), flags);
-        result.origin[3] = delta;
-        result.control[1] = input.rate;
-        result.control[3] = float(input.seed);
-        const auto& f = input.forward;
-        const auto length = std::hypot(double(f[0]), double(f[1]), double(f[2]));
-        if (!std::isfinite(length) || length == 0)
-            throw std::invalid_argument("Invalid particle view");
-        double offset = 0;
-        for (unsigned i = 0; i < 3; ++i) {
-            result.view[i] = float(f[i] / length);
-            offset += double(result.view[i]) * input.eye[i];
-        }
-        if (!std::isfinite(offset) || std::abs(offset) > (std::numeric_limits<float>::max)())
-            throw std::invalid_argument("Invalid particle eye position");
-        result.view[3] = float(offset);
-        result.stage = {0, input.nearDepth, input.farDepth, float(input.vertices)};
-        return result;
+            return std::min<UINT64>(info.Width / sizeof(particle::Vec4), UINT32_MAX);
+        });
     }
 
     void createPipelines(const Shaders& shaders, std::span<const std::byte> extra) {

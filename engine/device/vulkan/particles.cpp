@@ -7,10 +7,6 @@
 
 namespace engine::gpu::vk {
 namespace {
-constexpr unsigned maxSteps = 8, digits = 8;
-constexpr std::array kernels{"particleStep",   "particleKeys",    "particleHistogram",
-                             "particlePrefix", "particleScatter", "particleIndirect"};
-static_assert(unsigned(particle::Kernel::indirect) + 1 == kernels.size());
 constexpr auto storage = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
 constexpr auto dynamic = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
 constexpr auto compute = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -29,19 +25,6 @@ void copy(VkCommandBuffer cmd, const Buffer& from, const Buffer& to, VkDeviceSiz
     vkCmdCopyBuffer(cmd, from.buffer, to.buffer, 1, &region);
 }
 
-void validate(std::span<const particle::Particle> records, unsigned roots) {
-    if (records.size() > roots)
-        throw std::invalid_argument("Too many particle records");
-    for (const auto& p : records) {
-        for (const auto& v : {p.positionAge, p.velocityLife, p.priorSize, p.style})
-            for (float x : v)
-                if (!std::isfinite(x))
-                    throw std::invalid_argument("Nonfinite particle record");
-        if (p.positionAge[3] >= 0 &&
-            (p.positionAge[3] >= p.velocityLife[3] || p.priorSize[3] < (std::numeric_limits<float>::min)()))
-            throw std::invalid_argument("Check particle age, lifetime and radius");
-    }
-}
 } // namespace
 
 struct ParticleBatch::State {
@@ -58,7 +41,7 @@ struct ParticleBatch::State {
     Layout layout;
     Pool descriptors;
     VkDescriptorSet set{};
-    std::array<Program, kernels.size()> programs;
+    std::array<Program, particle::entries.size()> programs;
     Program contact;
     uint32_t stride{};
 
@@ -90,7 +73,7 @@ struct ParticleBatch::State {
             throw std::runtime_error("Particle batch exceeds Vulkan compute or descriptor limits");
         const auto alignment = limits.minUniformBufferOffsetAlignment;
         const auto spacing = ((sizeof(particle::Frame) + alignment - 1) / alignment) * alignment;
-        if (spacing > UINT32_MAX / (maxSteps + digits - 1))
+        if (spacing > UINT32_MAX / particle::SNAPSHOTS)
             throw std::runtime_error("Particle uniforms exceed Vulkan dynamic offsets");
         stride = uint32_t(spacing);
         const auto device = ctx.device;
@@ -105,20 +88,20 @@ struct ParticleBatch::State {
         }
         bindings = descriptorLayout(device, slotsUsed);
         layout = pipelineLayout(device, {bindings});
-        const auto load = [&](const char* entry) {
+        const auto load = [&](std::string_view entry) {
             return computePipeline(ctx, layout, shader(device, directory / (std::string(entry) + ".spv")));
         };
-        for (size_t i = 0; i < kernels.size(); ++i)
-            programs[i] = load(kernels[i]);
+        for (size_t i = 0; i < particle::entries.size(); ++i)
+            programs[i] = load(particle::entries[i]);
         if (interactions)
-            contact = load("particleInteract");
+            contact = load(particle::interactionEntry);
         descriptors = descriptorPool(device, 1, {{dynamic, 1}, {storage, stores}});
         set = allocate(device, descriptors, bindings);
         slots = Buffer(ctx, sizes.particleBytes, writable, Buffer::Placement::local);
         order = Buffer(ctx, sizes.keyBytes, writable, Buffer::Placement::local);
         args = Buffer(ctx, sizeof(VkDrawIndirectCommand), writable | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
                       Buffer::Placement::local);
-        constants = Buffer(ctx, stride * (maxSteps + digits - 1),
+        constants = Buffer(ctx, stride * particle::SNAPSHOTS,
                            VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         bindBuffer(device, set, 0, dynamic, constants, 0, sizeof(particle::Frame));
         bindBuffer(device, set, 3, storage, slots);
@@ -133,66 +116,18 @@ struct ParticleBatch::State {
     }
 
     particle::Frame frame(const ParticleInput& input) const {
-        if (input.steps > maxSteps || clock + input.steps > (1u << 22) || input.seed > 0xffffff ||
-            !std::isfinite(input.rate) || input.rate < 0 || !std::isfinite(input.nearDepth) ||
-            input.nearDepth < 0 || !std::isfinite(input.farDepth) ||
-            (input.farDepth != 0 && input.farDepth <= input.nearDepth) || !input.vertices ||
-            input.vertices > 0xffffff)
-            throw std::invalid_argument("Check particle clock, seed, rate, depth and vertex count");
-        particle::Frame result{};
-        particle::setSource(result, input.source);
-        if (!std::isnormal(input.source.centreRadius[3]) || !std::isnormal(input.source.spreadLifetime[3]))
-            throw std::invalid_argument("Particle radius and lifetime must be normal floats");
-        particle::setMotion(result, input.motion);
-        unsigned flags = particle::wind;
-        if (interacting) {
-            result.reserved[0] = plan.shape;
-            result.reserved[1] = {plan.friction, float(input.floorContact), float(plan.nodes), 0};
-        } else if (input.floorContact)
-            flags |= particle::floorContact;
-        if (input.flow) {
-            const auto& flow = *input.flow;
-            if (!flow.buffer || !flow.buffer->storageOn(context) || !std::isnormal(flow.spacing) ||
-                flow.spacing <= 0)
-                throw std::invalid_argument(
-                    "Particle flow requires a storage buffer on this device and positive spacing");
+        const particle::BatchState batch{count, clock, delta, interacting, plan.shape, plan.friction, plan.nodes};
+        return particle::batchFrame(input, batch, [&](const ParticleFlow& flow) {
+            if (!flow.buffer || !flow.buffer->storageOn(context))
+                throw std::invalid_argument("Particle flow requires a storage buffer on this device");
             const auto& buffer = *flow.buffer;
             if (buffer.buffer == slots.buffer || buffer.buffer == order.buffer ||
                 buffer.buffer == args.buffer || buffer.buffer == events.buffer ||
                 buffer.buffer == rules.buffer || buffer.buffer == constants.buffer)
                 throw std::invalid_argument("Particle flow cannot alias batch buffers");
-            auto cells =
-                (std::min)(buffer.size, VkDeviceSize(context.properties.limits.maxStorageBufferRange)) /
-                sizeof(particle::Vec4);
-            for (unsigned i = 0; i < 3; ++i) {
-                const auto n = flow.grid[i];
-                if (n < 2 || n > 0xffffff || n > cells || !std::isfinite(flow.origin[i]))
-                    throw std::invalid_argument("Check particle flow dimensions and storage");
-                cells /= n;
-                result.grid[i] = float(n);
-                result.origin[i] = flow.origin[i];
-            }
-            result.grid[3] = flow.spacing;
-            flags |= particle::flow;
-        }
-        particle::configure(result, count, input.active.value_or(count), flags);
-        result.origin[3] = delta;
-        result.control[1] = input.rate;
-        result.control[3] = float(input.seed);
-        const auto& f = input.forward;
-        const auto length = std::hypot(double(f[0]), double(f[1]), double(f[2]));
-        if (!std::isfinite(length) || length == 0)
-            throw std::invalid_argument("Invalid particle view");
-        double offset = 0;
-        for (unsigned i = 0; i < 3; ++i) {
-            result.view[i] = float(f[i] / length);
-            offset += double(result.view[i]) * input.eye[i];
-        }
-        if (!std::isfinite(offset) || std::abs(offset) > (std::numeric_limits<float>::max)())
-            throw std::invalid_argument("Invalid particle eye position");
-        result.view[3] = float(offset);
-        result.stage = {0, input.nearDepth, input.farDepth, float(input.vertices)};
-        return result;
+            return (std::min)(buffer.size, VkDeviceSize(context.properties.limits.maxStorageBufferRange)) /
+                   sizeof(particle::Vec4);
+        });
     }
 };
 
@@ -269,7 +204,7 @@ void ParticleBatch::setMovingCollider(std::span<const particle::Triangle> before
 
 void ParticleBatch::load(std::span<const particle::Particle> records) {
     auto& p = *state;
-    validate(records, roots());
+    particle::validateRecords(records, roots());
     if (!p.count)
         return;
     std::vector<particle::Particle> initial(p.count);
@@ -305,32 +240,23 @@ bool ParticleBatch::run(const ParticleInput& input) {
     bindBuffer(p.context.device, p.set, 1, storage, p.velocity ? *p.velocity : p.constants, 0, bytes);
     visible(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-    // Each simulation step gets a distinct snapshot. Digit zero reuses the
-    // final step's constants. The other seven digits change only stage.x.
-    unsigned previous = 0;
-    const auto issue = [&](particle::Dispatch op) {
+    bool previous = false;
+    particle::scheduleBatch(p.count, input.steps, p.interacting, [&](particle::BatchDispatch batch) {
         if (previous)
             visible(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                     VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-        const auto step = (std::min)(previous + 1, input.steps);
-        const uint32_t offset = ((step ? step - 1 : 0) + op.digit) * p.stride;
-        params.control[0] = float(p.clock + step) * p.delta;
-        params.reserved[1][3] = p.moving ? (p.pending && step == 1 ? 2.f : 1.f) : 0.f;
-        params.stage[0] = float(op.digit);
-        if (op.pass == particle::Kernel::step || op.pass == particle::Kernel::keys ||
-            (op.pass == particle::Kernel::histogram && op.digit))
+        const uint32_t offset = batch.snapshot * p.stride;
+        if (batch.upload) {
+            particle::setSnapshot(params, batch, p.clock, p.delta, p.moving, p.pending);
             p.constants.write(&params, sizeof(params), offset);
-        const auto& program =
-            p.interacting && op.pass == particle::Kernel::step ? p.contact : p.programs[unsigned(op.pass)];
+        }
+        const auto& program = batch.interaction ? p.contact : p.programs[unsigned(batch.command.pass)];
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, program);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, 1, &p.set, 1, &offset);
-        vkCmdDispatch(cmd, op.groups, 1, 1);
-        ++previous;
-    };
-    for (unsigned i = 1; i < input.steps; ++i)
-        particle::schedule(p.count, true, false, issue);
-    particle::schedule(p.count, input.steps != 0, true, issue);
+        vkCmdDispatch(cmd, batch.command.groups, 1, 1);
+        previous = true;
+    });
     visible(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
             VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
