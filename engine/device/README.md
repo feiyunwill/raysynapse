@@ -6,6 +6,8 @@ Link `engine::device` for [Direct3D 12](d3d12/README.md) on Windows, [WebGPU](we
 
 For native C++, the [installed device example](../../examples/installed/README.md) uses precompiled shaders. A [source build](https://raysynapse.com/docs/overview/#integrate-with-cmake) needs Slang on the build machine. Neither path requires Node.js or Python for ordinary native rendering. For WebGPU, Emscripten builds the player and Node.js processes the generated WGSL. The starter and contributor commands also use Node.js.
 
+For renderer contributors, the [private hardware example](../../tools/staging/hardware/README.md) checks upload, indexed drawing, asynchronous readback and recovery without loading an application. The [graph tests](tests/graph/tests.cpp) exercise resource ordering with a CPU encoder. These interfaces are internal to the source build.
+
 | API | Supply each frame | Rendering |
 |---|---|---|
 | [Device](device.hpp) | A prepared `FramePacket<>` and optional lighting | Forward pass with depth, material maps, direct light and blending |

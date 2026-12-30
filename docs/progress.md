@@ -2,6 +2,16 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Check an offscreen draw and resource lifetime
+
+30 December 2026. Rendering P1.5, P3.3, P3.4 and P3.5. The [offscreen check](../tools/staging/hardware/README.md) uses a private, single-flight device. It leaves the public renderer and its existing frame overlap unchanged.
+
+D3D12, native Vulkan and hardware Chromium WebGPU on the RTX 4090, Windows driver 616.92, Chromium 160.0.8195.19, produced identical RGBA8 bytes for the 127 × 73 draw, clear, 64 × 64 draw and repeat. Rebuilding with injected failures gave the same images from a fresh device after partial construction and lost signals. The browser also exercised a submitted upload followed by a failure. No software adapter was accepted.
+
+Two negative tests found that a draw could reach the encoder before its inputs were initialized and that a failed draw could leave a partial recording open. The corrected device rejects missing uploads and indices beyond the vertex binding. A failed native command abandons the recording. A rejected argument consumes no binding capacity. The recording test passed 363 checks, including a retry with exactly enough space.
+
+The [CPU graph tests](../engine/device/tests/graph/tests.cpp) passed 460 checks, including 163 invalid batches with zero encoder calls. Tests cover two readers around one layout change, aliased allocation ranges, unchanged parts of an import and different reader stages on return. An odd-size workload matched its explicit order, first and last uses and peak declared bytes. AddressSanitizer passed the storage, recording and graph tests. The graph still needs native barrier, capture and memory comparisons on integrated workloads. This check establishes no frame-rate or platform support claim.
+
 ## Check the original pass sequence and shader outputs
 
 30 December 2026. Rendering P2.3, P3.4 and P3.5. The control is the engine at `861fb1ea`. These are reference observations for [layered focus](../engine/device/focus.hpp), fields and the graphics boundary. They do not qualify a replacement.

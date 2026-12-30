@@ -4,7 +4,7 @@ RaySynapse renders caller-owned scenes through a portable C++23 interface. A sto
 
 ## Find the owner
 
-Start with the entry point the caller already uses. Follow the table from top to bottom. A lower layer cannot import a higher layer's policy. The rules below apply to new work. During migration, existing exceptions are confined to the specific operations recorded by the architecture checks. See the [test log](docs/progress.md) for what has moved and the [device guide](engine/device/README.md) for today's public API. The three private directories marked *planned* below describe the dependency direction as existing features move.
+Start with the entry point the caller already uses. Follow the table from top to bottom. A lower layer cannot import a higher layer's policy. The rules below apply to new work. During migration, existing exceptions are confined to the specific operations recorded by the architecture checks. See the [test log](docs/progress.md) for what has moved and the [device guide](engine/device/README.md) for today's public API. The private hardware and graph layers start with standalone tests. The *planned* pass layer will use them as individual effects move.
 
 | Responsibility | Code to inspect | Contract |
 |---|---|---|
@@ -12,10 +12,20 @@ Start with the entry point the caller already uses. Follow the table from top to
 | Frame preparation | `engine/render/`, especially `renderer.hpp`, `frame.hpp` and `encode.hpp` | The GLM-only `engine::render` target prepares validated draw data. No device, shader compiler, game or optional-module dependency. |
 | Public device API | [Device](engine/device/device.hpp), [Pipeline](engine/device/pipeline.hpp) and [LastPass](engine/device/last-pass.hpp) in the `engine::gpu` namespace | `Device` accepts a prepared forward packet. `Pipeline` prepares a richer view. Preserve these entry points and the `engine::device` CMake target. |
 | Rendering policy | [Shared transport](engine/device/transport.cpp), [focus](engine/device/focus.hpp) and *planned* `engine/device/passes/` | Own capability-based choice, fallback, pass count, ordering constraints, data layout and the feature's observable result. |
-| Render graph | *Planned* `engine/device/graph/` | Validates resource uses, dependencies, order, lifetime and declared external effects. A simple forward path can record directly with equivalent boundary validation. |
-| Render hardware interface (RHI) | *Planned* `engine/device/rhi/` | Internal device objects, commands, uploads, resource access, submission, completion and diagnostics. No scene types, material policy or feature settings. |
+| Render graph | [Batch and plan](engine/device/graph/plan.hpp) and [compiler](engine/device/graph/plan.cpp) | Validates resource uses, dependencies, order, lifetime and declared external effects. A simple forward path can record directly with equivalent boundary validation. |
+| Render hardware interface (RHI) | [Offscreen device](engine/device/rhi/device.hpp), [storage](engine/device/rhi/storage.hpp) and [flight](engine/device/rhi/flight.hpp) | Internal device objects, commands, uploads, resource access, submission, completion and diagnostics. No scene types, material policy or feature settings. |
 | Hardware implementation | `engine/device/d3d12/`, `webgpu/` and `vulkan/` | Concrete native resources, descriptors, command encoders, synchronization, device loss, surface integration and bounded interop. |
 | Shaders and packaging | `engine/device/shaders/`, `compile.cmake`, `stage.cmake` and `engine/cmake/install.cmake` | One authoritative recipe per program. Track selected programs and exported headers independently of tests, documentation and development tools. |
+
+## Follow a recording
+
+The [independent draw](tools/staging/hardware/indexed.cpp) creates typed handles for a program, vertex and index data, an RGBA8 target and a readback. The build links one implementation of the private [adapter](engine/device/rhi/adapter.hpp). Its [D3D12](engine/device/d3d12/rhi.cpp), [Vulkan](engine/device/vulkan/rhi.cpp) and [WebGPU](engine/device/webgpu/rhi.cpp) implementations own the native resources and synchronization. This path has one graphics queue, one recording in flight and one color pass. The public renderer still owns its existing multi-view submissions.
+
+Each handle identifies a device, epoch, slot and generation. Resolve all inputs and check the whole binding set before retaining it. Logical release invalidates the slot immediately. The recording holds the resolved objects until a matching completion or a safe queue teardown. Reject bad arguments before encoding. Discard a failed encoder. If submission may have reached the queue, retain the batch and refuse new work.
+
+The [graph compiler](engine/device/graph/plan.cpp) validates a batch against a snapshot supplied by the owner. Its output includes execution order, dependency edges and first and last uses. Keep all contributing stages when lowering a layout change. Combine edges for one transition into a single barrier covering those scopes. A handoff between reader stages can need synchronization even when the layout stays the same. A dependency between two external boundaries still matters when the batch leaves part of an import untouched. The owner pins the physical storage until native completion.
+
+The [standalone checks](tools/staging/hardware/README.md) show how to reproduce both paths. Neither one changes the public rendering API or the CPU core.
 
 ## Rules for every change
 
@@ -73,8 +83,8 @@ Use the [exception register](tools/architecture-exceptions.json). Register a nec
 | Rules | Fast feedback | Evidence beyond the source check |
 |---|---|---|
 | ARC-01, ARC-08 | [Architecture](tools/architecture.test.mjs) and [boundary](tools/boundary.test.mjs) checks, including invalid dependencies and exceptions | Inspect compiler includes and linked targets. Install and move the [SDK](packaging/test.cmake), then build a fresh consumer. |
-| ARC-02, ARC-03 | Compare [focus](engine/device/focus-tests.cpp) and ordering controls with the declared uses. | Compare actual traces and outputs. A source scan cannot establish effective bindings, ordering or alias safety. |
-| ARC-04, ARC-05 | Inspect the [borrowed draw contract](engine/device/last-pass.hpp) and [host example](docs/own-panels.md). | Inject failure before and after submission, replace resources in flight and check the next draw on each device. |
+| ARC-02, ARC-03 | Compare [focus](engine/device/focus-tests.cpp), [graph](engine/device/tests/graph/tests.cpp) and explicit schedules with the declared uses. | Compare actual traces and outputs. A source scan cannot establish effective bindings, ordering or alias safety. |
+| ARC-04, ARC-05 | Exercise [recording failures](engine/device/tests/rhi/recording-tests.cpp). Inspect the [borrowed draw contract](engine/device/last-pass.hpp) and [host example](docs/own-panels.md). | Inject failure before and after submission, replace resources in flight and check the next draw on each device. |
 | ARC-06, ARC-07 | Check [compilation](engine/device/compile.cmake), [staging](engine/device/stage.cmake) and [emitted bindings](tools/focus-bindings.test.mjs) together. | Inspect emitted programs, replay the [qualification controls](docs/qualification.md) and retain failed cases. |
 
 To extend a native adapter, start from an operation callers can describe without API types. Specify its required limits, state on entry and exit, failure outcome and completion proof. Implement and test each lowering with the same small input. If the operation instead needs a borrowed API object, constrain it to an explicit interop callback and test restoration on failure too.

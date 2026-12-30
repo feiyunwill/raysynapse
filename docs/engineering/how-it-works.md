@@ -2,6 +2,14 @@
 
 The feature guides say what you get, how to turn it on, what it costs and where it stops. This page keeps the rest: how each technique works, why it was chosen and what its settings do inside. Measured results are in [the feature measurements](measurements.md) and [the test log](../progress.md).
 
+## Resource lifetime and command order
+
+An application keeps using `Device` or `Pipeline`. The [standalone hardware check](../../tools/staging/hardware/README.md) isolates a smaller question. Can each API upload an indexed triangle, draw it and copy it back with the same orientation, row contents and alpha, even if the caller releases its handles immediately after submission?
+
+The [resource table](../../engine/device/rhi/storage.hpp) can reuse a logical slot while an older submission retains the previous allocation. A completion ticket belongs to a particular device and epoch. Polling a previous device or a different submission cannot release a pending readback. The browser check also observes device loss and WebGPU error scopes before accepting the bytes.
+
+The [graph compiler](../../engine/device/graph/plan.cpp) handles ordering separately. A version identifies the contents a pass expects. A range identifies the portion of a buffer or texture it uses. Two views of overlapping storage can conflict even when their logical names differ. A pass that loads an attachment reads its previous version before writing the new one. A discarded attachment cannot feed a later reader. The compiler checks the whole batch before the encoder sees it, then reports the dependency scopes and the earliest and latest uses. Physical retirement still requires a completion signal.
+
 ## Native installation
 
 The [native consumer](../../packaging/README.md#check-the-windows-native-consumers) selects one device per installation. The producer compiles the stock programs with Slang. The installed staging helpers resolve them relative to the moved prefix and copy the requested groups beside the application. This keeps the compiler out of a consumer that uses the supplied programs. Changing the shader source or defining a custom program needs a compiler again. The CPU render target needs neither a device nor shader staging.
