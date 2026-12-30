@@ -200,7 +200,7 @@ endif()
 `);
       const gen = join(dir, 'gen-' + name + '.cmake');
       writeFileSync(gen, `include(CMakePackageConfigHelpers)
-set(RAYSYNAPSE_PACKAGE_VERSION "0.1.0-alpha.13")
+set(RAYSYNAPSE_PACKAGE_VERSION "0.1.0-alpha.14")
 set(_rs_modules "render;device")
 set(_rs_data "share/raysynapse")
 set(_rs_threads OFF)

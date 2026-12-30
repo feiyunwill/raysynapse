@@ -46,7 +46,7 @@ engine::gpu::Pipeline pipeline(scene, config, q);
 
 Between frames, call `pipeline.selectRaster(pipeline.rasterProfile(), 4, 80, 1024, 320, q.sunPoolMiB)` to return to High. Leaving out the last argument restores the ordinary pool. `Quality::sunCache` defaults to true. Set it to false to force cascades.
 
-After drawing, check `pipeline.shadowStats()`. Both `sunCascades` and `sunTiles` contribute while `sunBlend` rises to one. `sunFallback` explains when cascades draw. `pipeline.rasterStorage().pages` gives the active depth bytes.
+Tiles track streamed casters during warmup, even offscreen. Check `pipeline.shadowStats()`. Both `sunCascades` and `sunTiles` contribute while `sunBlend` rises to one. `sunFallback` explains when cascades draw. `pipeline.rasterStorage().pages` gives the active depth bytes.
 
 ### Shade the distance
 

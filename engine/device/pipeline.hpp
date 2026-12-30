@@ -1556,7 +1556,7 @@ class Pipeline final {
     unsigned geometryAbsent = 0;             // Meshes with clusters that detail levels drew in the last frame.
     bool geometryStale = false;              // Fewer than before, so shadow pages still hold levels of some.
     void prepareGeometry(Packet&, const Effects&, bool reflecting);
-    void prepareGeometryPages(Packet&, const Lighting&, const Effects&);
+    void prepareGeometryPages(Packet&, const Lighting&, const Effects&, bool tiled);
     bool cullingAsked = false, cullingRuns = false; // Quality::occlusionCulling can draw here, and its programs are there.
     std::string cullingReason = "No frame has been drawn yet"; // Why it does not, or did not in the last frame.
     struct CullingView {
@@ -1600,7 +1600,7 @@ class Pipeline final {
     unsigned geometryHolds(std::size_t objects, unsigned share = 1);
     const clusters::Room& geometryRoom() const;
     std::uint64_t geometryBytes() const; // Of its working buffers.
-    void prepareShadows(Packet&, const Lighting&, const Effects&, const render::Perspective&, unsigned target);
+    bool prepareShadows(Packet&, const Lighting&, const Effects&, const render::Perspective&, unsigned target);
     void checkShaders(const render::Scene&) const;
     void checkProfile(const render::ViewInput&, const Lighting&, const Effects&) const;
     // The light of a frame, with the sun or moon of the open sky while it is on. `eye` is the height of the camera.
@@ -2011,11 +2011,11 @@ class Pipeline final {
             if (weatherReserved)
                 prepareWeather(active.output(), effects, target, {w, h}, hostCut);
             if (shadowSet) {
-                prepareShadows(active.output(), lighting, effects, input.camera, target);
+                const bool tiled = prepareShadows(active.output(), lighting, effects, input.camera, target);
                 if (!detail::needsSunMap(output.shadowWords, effects, output.diffuseOffset))
                     output.shadows[0].clear();
                 if (output.store)
-                    prepareGeometryPages(output, lighting, effects);
+                    prepareGeometryPages(output, lighting, effects, tiled);
             }
 #ifndef __EMSCRIPTEN__ // No browser can trace.
             chooseRays(output, lighting, effects);

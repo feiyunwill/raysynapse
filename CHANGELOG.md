@@ -2,18 +2,29 @@
 
 Notable changes to the RaySynapse developer preview are recorded here.
 
-## [Unreleased](https://github.com/georgevibing/raysynapse/compare/v0.1.0-alpha.13...HEAD)
+## [Unreleased](https://github.com/georgevibing/raysynapse/compare/v0.1.0-alpha.14...HEAD)
+
+## [0.1.0-alpha.14](https://github.com/georgevibing/raysynapse/releases/tag/v0.1.0-alpha.14) · 2026-12-30
 
 ### Added
 
+- RaySynapse supports [native Vulkan](examples/vulkan/README.md) for C++ games on Windows, Linux and Android. Use `-DENGINE_VULKAN=ON` in a separate build. The earlier `ENGINE_EXPERIMENTAL_VULKAN` name still works. Windows defaults to Direct3D 12 and browsers use only WebGPU. [Device coverage](docs/devices.md#where-it-runs) includes Windows hardware and Linux software rendering. Physical Linux GPUs, Android and HDR displays still need testing.
+- Native games can [stream texture levels](engine/assets/README.md#stream-pack-mip-levels-in-stage) from existing packs. Set `ReadOptions::streamTextureBytes` to load coarse levels first and let Stage request finer detail.
+- [GPU skinning](docs/skinning.md) can share compact weight rows and write poses directly to scene storage. `Pipeline::directSkinning()` reports the active path. `Scene::compactBaked()` packs repeated baked lighting without loss. Call `expandBaked()` before appending geometry or accessing `scene.baked` directly.
 - Optional experimental Windows [DLSS and AMD runtime upscaling](docs/upscaling.md#package-a-finished-windows-game) behind `ENGINE_ENABLE_STREAMLINE` and `ENGINE_ENABLE_FSR_SIGNED`, using game-supplied signed files in `Config::vendorUpscaling` with automatic fallback to built-in FSR and earlier reconstruction. `./dev package --windows --upscale-runtime` checks complete NVIDIA and AMD sets, records their signed versions and hashes automatically, and keeps the previous package if any check fails. DLSS met the [image quality check](docs/engineering/upscaling.md#windows-dlss) in 2 of 12 sequences on a GeForce RTX 4090. It remains off by default. The integrated AMD runtime still needs hardware testing.
 
 ### Changed
 
+- Rebuild C++ clients when upgrading from alpha 13. In positional `gpu::Finish` initializers, insert `false` immediately before `bloomFilter` for the new optional `luminanceShoulder` field, or use a named initializer. The new `trimSunCasters` and `groupSunTexels` settings in `render::shadows::Options` default to off.
+- Restage shaders from a clean directory. Use `engine_stage_skinning` for all three weight layouts. Stage `engine_stage_diffuse_grid` with `engine_stage_ambient_occlusion` for probe and contact shaders and reset the probe field after replacement. [Linear atmosphere output](docs/display.md) needs both `engine_stage_output` and `engine_stage_atmosphere` on the same target.
+- Direct3D 12 shares identical owned 2D textures until edited. Probe lighting reacts to blocker changes and limits light leaking from the sky.
 - [Animated models](docs/virtual-geometry.md#animated-models) draw from virtual geometry in a browser too, where that is faster than their simpler versions. Import a model with `--no-virtual-geometry` to keep a web game's download small.
 
 ### Fixed
 
+- Cached [sun shadows](docs/sun-shadows.md) track streamed geometry while the tiles warm up. A caster outside the camera view can now update its shadow as finer geometry arrives.
+- [Cloud shadows](docs/progress.md#vulkan-depth-reuse-and-cloud-shadows) now round consistently in the Direct3D 12 and Vulkan sky passes. Vulkan avoids redundant depth writes after a complete camera depth pass.
+- Traced contact at light points contributes on the first frame and after camera cuts.
 - A browser without memory for [virtual geometry](docs/virtual-geometry.md#when-it-fails) or [occlusion culling](docs/culling.md#when-it-fails) draws the picture without them, and `reason` says so. The frame used to be lost, and nothing said why.
 
 ## [0.1.0-alpha.13](https://github.com/georgevibing/raysynapse/releases/tag/v0.1.0-alpha.13) · 2026-12-29

@@ -1508,8 +1508,7 @@ clusterlayercheck::Check& clusterLayerShots() {
     return *clusterLayered;
 }
 extern "C" EMSCRIPTEN_KEEPALIVE int drawClusterLayer(int shot) try {
-    clusterLayerShots().draw(std::size_t(shot));
-    return 1;
+    return clusterLayerShots().draw(std::size_t(shot)) ? 2 : 1;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 0;
@@ -2327,7 +2326,7 @@ int main(int argc, char** argv) try {
     if (clusterLayer) {
         clusterlayercheck::Check check(root / "shaders", root / "clusters", debug);
         for (std::size_t i = 0; i < check.shots.size(); ++i) {
-            check.draw(i);
+            while (check.draw(i)) {}
             check.pipeline->capture(out / (check.shots[i].name + ".png"));
         }
         std::ofstream(out / "cluster-layer.json") << check.describe();

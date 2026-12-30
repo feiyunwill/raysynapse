@@ -1,6 +1,6 @@
 # Devices and browsers
 
-The browser player needs WebGPU, and the page checks for it before it downloads the game. This page says where the players have run, what the page does on a device nobody has tried, and how to check one more.
+RaySynapse supports native Vulkan on Windows, Linux and Android. Windows defaults to Direct3D 12. The browser player checks for WebGPU before downloading the game. See which devices have run each build below.
 
 ## Use it
 

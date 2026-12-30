@@ -60,9 +60,10 @@ struct Check {
             {"triangles", nearEye, nearAim, false, true},
         };
     }
-    void draw(std::size_t index) {
+    int step = 0;
+    bool draw(std::size_t index) {
         auto& s = shots.at(index);
-        if (s.fresh || !pipeline)
+        if (!step && (s.fresh || !pipeline))
             open(s.clusters);
         gpu::Lighting l;
         l.direction = glm::normalize(glm::vec3(.45f, .62f, .35f));
@@ -78,16 +79,18 @@ struct Check {
                                .width = width, .height = height, .time = 1.f, .sampling = render::Sampling::single};
         // Two frames on a fresh view or camera cut so the graphics card has picked and drawn its clusters.
         const int steps = s.name == "far-b" ? 1 : 2;
-        for (int step = 0; step < steps; ++step) {
-            view.cut = s.name != "far-b" && step == 0;
-            pipeline->draw(view, l, e, place->policy());
-        }
+        view.cut = s.name != "far-b" && step == 0;
+        pipeline->draw(view, l, e, place->policy());
+        if (++step < steps)
+            return true; // Let the browser deliver the buffer allocation results before the next draw.
+        step = 0;
         const auto state = pipeline->virtualGeometry();
         std::ostringstream text;
         text << R"({"technique":")" << (state.technique == gpu::GeometryTechnique::clusters ? "clusters" : state.technique == gpu::GeometryTechnique::levels ? "levels" : "off")
              << R"(","reason":")" << state.reason << R"(","draws":)" << state.draws
              << R"(,"layer":")" << gpu::pictureLayerName(pipeline->layerShown()) << R"("})";
         s.state = text.str();
+        return false;
     }
     [[nodiscard]] std::string describe() const {
         std::ostringstream text;

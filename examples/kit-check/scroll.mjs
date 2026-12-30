@@ -93,6 +93,8 @@ export function checkScroll(dir) {
   for (const pair of pairs) {
     const { name, scroll, whole, usesClusters, timedOut, scrollState, wholeState } = pair;
     if (scrollState?.sunTiles !== wholeState?.sunTiles) failures.push(`${name}: different sun projections`);
+    if (name.startsWith('stream-') && (scrollState?.sunBlend !== 1 || wholeState?.sunBlend !== 1))
+      failures.push(name + ' requires fully blended sun tiles on both frames');
     if (timedOut) failures.push(`${name}: timed out before settling`);
     if (!scrollState?.captured || !wholeState?.captured) failures.push(`${name}: missing frame state snapshot`);
     if (!wholeState?.shadowUpdates || wholeState.shadowHits)

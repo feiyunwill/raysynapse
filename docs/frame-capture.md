@@ -1,6 +1,6 @@
 # Record a frame for RenderDoc or PIX
 
-One call, or `capture` in the console, records everything that the graphics card does in a frame. Open the file in [RenderDoc](https://renderdoc.org/) or [PIX](https://devblogs.microsoft.com/pix/) and go through it step by step: every image, buffer and shader, with the same step names as in the profiler. It works on Windows.
+One call, or `capture` in the console, records everything that the graphics card does in a frame. Open the file in [RenderDoc](https://renderdoc.org/) or [PIX](https://devblogs.microsoft.com/pix/) and go through it step by step: every image, buffer and shader, with the same step names as in the profiler. Use RenderDoc for Vulkan or Direct3D 12, or PIX for Direct3D 12.
 
 ## Use it
 
@@ -46,7 +46,7 @@ Nothing until you ask, unless RenderDoc started the game or `prepareCapture` fou
 
 ## Limits
 
-- **Windows only.** A page cannot ask for a recording. In a browser use the [layers of the picture](picture-layers.md) and the [profiler](profiler.md), or the WebGPU Inspector extension.
+- **Native applications only.** A page cannot ask for a recording. In a browser use the [layers of the picture](picture-layers.md) and the [profiler](profiler.md), or the WebGPU Inspector extension.
 - **PIX must be ready before the first `Pipeline`.** RenderDoc must start the game, because its makers ask games not to load it.
 - **One tool at a time.** If RenderDoc is there, it takes the frame.
 - **A tool can hide an ability of the card**, such as ray tracing. The renderer then draws the next best technique, and `graphics` in the console says so.

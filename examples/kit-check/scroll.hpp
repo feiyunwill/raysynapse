@@ -53,6 +53,7 @@ struct Check {
     };
     struct StateSnap {
         bool captured = false, sunTiles = false;
+        float sunBlend = 0;
         std::uint64_t used = 0;
         unsigned waiting = 0, failed = 0, draws = 0, clusters = 0, triangles = 0;
         float coarser = 1.f, coarserShadows = 1.f;
@@ -397,6 +398,7 @@ struct Check {
         s.full = vg.full;
         const auto ss = pipeline->shadowStats();
         s.sunTiles = ss.sunTiles;
+        s.sunBlend = ss.sunBlend;
         s.shadowUpdates = ss.updates;
         s.shadowHits = ss.hits;
         s.requested = ss.requests;
@@ -629,7 +631,7 @@ struct Check {
         }
         if (shot.whole) {
             if (streaming) {
-                renderFrame(shot.kind, frameIndex - 1, true, false);
+                renderFrame(shot.kind, shot.frames - 1, true, false);
                 shot.state = captureState();
                 scenarioReady = false;
                 return false;
@@ -643,7 +645,8 @@ struct Check {
             scenarioReady = false;
             return false;
         }
-        renderFrame(shot.kind, frameIndex, false, true);
+        // Keep the entire move, then hold its endpoint while asynchronous pages arrive.
+        renderFrame(shot.kind, streaming ? (std::min)(frameIndex, shot.frames - 1) : frameIndex, false, true);
         ++frameIndex;
         if (streaming) {
             const auto st = pipeline->virtualGeometry();
@@ -651,10 +654,10 @@ struct Check {
             streamSettled = stable ? streamSettled + 1 : 0;
             lastStreamUsed = st.used;
             constexpr int MAX_STREAM_FRAMES = 120;
-            if ((frameIndex < shot.frames || streamSettled < 12) && frameIndex < MAX_STREAM_FRAMES)
+            const bool ready = frameIndex >= shot.frames && streamSettled >= 12 && pipeline->shadowStats().sunBlend == 1.f;
+            if (!ready && frameIndex < MAX_STREAM_FRAMES)
                 return true;
-            if (st.waiting > 0 || st.failed > 0 || st.used == 0 || streamSettled < 12)
-                shot.timedOut = true;
+            shot.timedOut = !ready;
             shot.state = captureState();
             return false;
         }
@@ -797,6 +800,7 @@ struct Check {
            << ",\"coarser\":" << s.coarser
            << ",\"coarserShadows\":" << s.coarserShadows
            << ",\"full\":" << (s.full ? "true" : "false")
+           << ",\"sunBlend\":" << s.sunBlend
            << ",\"sunTiles\":" << (s.sunTiles ? "true" : "false")
            << ",\"shadowUpdates\":" << s.shadowUpdates
            << ",\"requested\":" << s.requested << ",\"fallbacks\":" << s.fallbacks

@@ -223,6 +223,8 @@ window.ready = (async () => {
                     : vertex >= 0 ? mod._drawVertex(vertex, frame) : mod._drawFrame(sun, frame);
         window.frameDrawn?.(canvas); // refused.mjs looks at every frame.
         if (drawn === 2 && tries < 3000) { // The shot has more frames.
+            // Count every draw, allowing the initial allocation checks to complete between draws.
+            if ((clusters || clusterLayer) && tries === 0) await gpu.queue.onSubmittedWorkDone();
             await new Promise(requestAnimationFrame);
             return window.draw(frame, tries + 1);
         }
