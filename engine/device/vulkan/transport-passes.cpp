@@ -2178,6 +2178,14 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         p.fog->background(cmd, p.reversed);
     else if (p.weather && p.weather->misty())
         p.weather->background(cmd, p.reversed);
+    const auto distance = [&](unsigned id) {
+        return detail::drawDistance(*volumes.scene, packet.instances, eye, id);
+    };
+    const auto drawGas = [&](size_t from, size_t to) {
+        p.timing.pass("Smoke over the scene");
+        p.volumes->draw(cmd, from, to);
+    };
+    size_t gasDrawn = 0;
     const auto maskPlan = passes::bridge::masks(fsr, bool(copy), cloudy, smoke, reflecting);
     const auto reflected = reflecting ? camera.reflection->reflected() : VK_NULL_HANDLE;
     if (fsr || blur || copy || cloudy) {
@@ -2218,20 +2226,31 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                                    imageId(camera.copy->distances())};
             };
             const auto copyScene = [&](tx::Version version, bool) {
-                if (version == tx::Version::opaque)
+                if (version == tx::Version::opaque) {
+                    // Both snapshots inherit this prefix. A second copy adds
+                    // the opaque readers, never another layer of the same gas.
+                    if (smoke) {
+                        gasDrawn = p.late.beforeCopy(copies, p.volumes->frame().jobs, packet.transparent,
+                                                     source, p.seeing, distance);
+                        if (gasDrawn)
+                            drawGas(0, gasDrawn);
+                    }
                     p.timing.pass("Opaque copy");
-                else
+                } else {
                     vkCmdEndRenderPass(cmd);
+                }
                 camera.copy->encode(*p.copy, cmd);
                 copied = true;
                 resume();
-                if (version == tx::Version::opaque && (!p.late.readers.empty() || !p.late.glass.empty()))
+                if (version == tx::Version::opaque && p.late.writesDepth())
                     p.timing.pass("Transmission");
             };
             const auto transmit = [&](tx::Draws ids, tx::Version) {
                 draw(ids, p.sceneLayout, fsr ? p.scaled->solids : p.solids, stats ? &stats->opaque : nullptr);
             };
             tx::Sequence(copies, p.late).record(mixed, currentCopy, copyScene, transmit, transmit);
+            if (gasDrawn && p.late.writesDepth())
+                p.volumes->depthChanged();
             if (fsr)
                 vkCmdEndRenderPass(cmd);
         } else if (!fsr) {
@@ -2271,8 +2290,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         // Smoke must sample opaque depth. End the scene pass for each layer,
         // then reload the scene only when another blended surface follows.
         detail::interleave(
-            packet.transparent, p.volumes->frame(), 0,
-            [&](unsigned id) { return detail::drawDistance(*volumes.scene, packet.instances, eye, id); },
+            packet.transparent, p.volumes->frame(), gasDrawn, distance,
             [&](auto ids) {
                 if (!inside) {
                     if (fsr)
@@ -2289,8 +2307,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                 if (inside)
                     vkCmdEndRenderPass(cmd);
                 inside = false;
-                p.timing.pass("Smoke over the scene");
-                p.volumes->draw(cmd, from, to);
+                drawGas(from, to);
             });
     } else if (inspect) {
         if (p.split && p.lit)

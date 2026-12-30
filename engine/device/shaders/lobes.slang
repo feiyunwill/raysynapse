@@ -553,7 +553,13 @@ float3 lobeTransmission(Lobes l,Instance a,float3 pigment,float rough,float meta
     // Keep the filter footprint inside the valid view rectangle at the sampled level.
     float2 extent=float2(width,height), margin=.5*extent/float2(max(uint2(width,height)>>uint(ceil(lod)),1u));
     pixel=clamp(pixel,margin,max(frame.screen.xy-margin,margin));
-    float3 behind=max(sceneColour.SampleLevel(wrap,pixel/extent,lod).rgb-front,0.);
+    // The material sampler is anisotropic. Choose the two levels explicitly
+    // so the copied scene follows the same roughness curve on each API.
+    float2 uv=pixel/extent;
+    float3 colour=sceneColour.SampleLevel(wrap,uv,floor(lod)).rgb;
+    if(frac(lod)>0.)
+        colour=lerp(colour,sceneColour.SampleLevel(wrap,uv,ceil(lod)).rgb,frac(lod));
+    float3 behind=max(colour-front,0.);
     return behind*pigment*exp(-l.sigma*length(ray))*weight;
 }
 #endif

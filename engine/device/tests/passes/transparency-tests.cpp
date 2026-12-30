@@ -117,6 +117,8 @@ void versions() {
             });
             if (copies.blendedDistance || copies.blendedGlass)
                 require(snapshot == color, "Blended reader needs the updated scene");
+            require(late.writesDepth() == (trace.find_first_of("RG") != std::string::npos),
+                    "Only opaque readers and glass replace the smoke depth");
             require(trace == expected && sequence.twice == (std::ranges::count(trace, 'C') == 2),
                     "Unexpected transmission trace");
         };

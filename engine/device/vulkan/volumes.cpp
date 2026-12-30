@@ -709,6 +709,10 @@ void VolumePass::shine(VkCommandBuffer cmd) const {
     publish(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 }
 
+void VolumePass::depthChanged() noexcept {
+    state->layers.layered = false;
+}
+
 void VolumePass::draw(VkCommandBuffer cmd, size_t begin, size_t end) {
     auto& p = *state;
     const unsigned flight = p.activeFlight;
@@ -730,8 +734,8 @@ void VolumePass::draw(VkCommandBuffer cmd, size_t begin, size_t end) {
     };
     const int across = int(p.gas.layerScale);
     if (!layer.layered) {
-        // Blended surfaces do not write depth, so all groups in this view
-        // can use the same near/far checkerboard of the underlying surfaces.
+        // Blends can share this checkerboard. Opaque background readers
+        // and glass write depth, so the next group needs a fresh one.
         beginPass(cmd, p.layerPass, layer.first, p.scaled, {}, false, -1);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layer.program);
         use(p.layer, p.regions[jobs[composition.first].slot].sets[flight].layer);

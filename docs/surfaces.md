@@ -70,6 +70,8 @@ It draws with lamps, the sun, the environment and [screen reflections](reflectio
 
 ## Cost
 
+When a pane blurs the scene behind it, the renderer blends the two nearest image levels explicitly. This costs a second texture sample at fractional levels. Smoke behind the pane is present in the copied image. Smoke in front uses the pane's depth.
+
 - **Lobes keep a scene copy** of `8 × width × height × 4/3` bytes, about 10.7 bytes per pixel and 16 MiB at 1672 × 941, whether or not a surface is transmissive. Direct3D 12 shares one between views and WebGPU keeps one per view and display target. The copy runs only in frames that draw a transmissive surface. Sheen, specular and anisotropy cost no measurable time.
 - **A clear coat** adds one highlight per light and one environment lookup, only on the materials that have one.
 - **Lobe maps** add up to nine textures per material. On WebGPU the lobed pass uses three bind groups, up to 16 sampled textures and up to 5 storage buffers.

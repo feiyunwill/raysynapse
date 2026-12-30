@@ -418,6 +418,9 @@ class VolumePass {
         context.gpu->CreateShaderResourceView(scene.colour, nullptr, heap.cpu(first + 3));
         layered = false;
     }
+    // Opaque background readers can write depth between two groups of smoke.
+    void depthChanged() noexcept { layered = false; }
+
     // Puts jobs [begin, end) of the frame over the scene. The caller binds its own state again afterwards.
     void draw(List& list, const detail::VolumeFrame& frame, std::size_t begin, std::size_t end, const Inputs& in, const Scene& scene) {
         composition.prepare(frame, begin, end, layered);
@@ -454,7 +457,7 @@ class VolumePass {
         barrier(images[1].Get(), pixel, target);
         barrier(images[2].Get(), pixel, target);
         flush(list);
-        if (!layered) { // One depth for the whole view. Nothing that blends changes it.
+        if (!layered) { // Blended surfaces do not change depth.
             view(layer);
             const auto rtv = targets.cpu(0);
             list.OMSetRenderTargets(1, &rtv, FALSE, nullptr);
@@ -760,7 +763,7 @@ class VolumePass {
     std::vector<D3D12_RESOURCE_BARRIER> waiting;
     DXGI_FORMAT solidsKind = HDR_FORMAT;
     UINT samples = 1;
-    bool layered = false; // The view being drawn has its layer depth.
+    bool layered = false; // The cached depth still matches the scene.
 };
 
 } // namespace engine::gpu::d3d12

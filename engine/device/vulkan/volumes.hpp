@@ -33,6 +33,7 @@ class VolumePass {
     void step(VkCommandBuffer);
     void shine(VkCommandBuffer) const;
     void draw(VkCommandBuffer, size_t begin, size_t end);
+    void depthChanged() noexcept;
     void submitted(uint64_t serial = 0) noexcept;
 
   private:

@@ -2,6 +2,7 @@
 // A short burner spans a black wall. A cyan screen in front hides part of
 // the flame. Advance by one fixed tick, pause and reproduce the first step.
 #include "test-scene.hpp"
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -114,6 +115,83 @@ std::vector<std::uint8_t> captureBytes(const gpu::Pipeline& pipeline, const fs::
     if (bytes.empty())
         throw std::runtime_error("Temporary volume capture is empty");
     return bytes;
+}
+
+// The pane fills the view and writes depth. The far flame can only reach
+// the camera through transmission. The near one must survive the reload.
+void transmission(const gpu::Config& config, const fs::path& output, unsigned samples) {
+    auto scene = gpu::test::receiverAndBlocker();
+    scene.materials = {{.name = "wall", .base = {0, 0, 0, 1}, .unlit = true},
+                       {.name = "pane", .roughness = .05f}};
+    scene.materials[1].lobes.transmission = 1;
+    auto& pane = scene.nodes[1].local;
+    pane = glm::mat4(1);
+    pane[0][0] = 2;
+    pane[1][1] = 1.5f;
+    pane[3].z = 1.2f;
+    scene.updateWorld();
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .sceneSamples = samples,
+                            .photometric = true,
+                            .lobes = true,
+                            .volumes = 2,
+                            .volumeCells = 16384});
+    const auto view = gpu::test::camera(config);
+    const gpu::Lighting light{.clear = {0, 0, 0, 1}, .ambient = glm::vec3(0), .radiance = glm::vec3(0)};
+    const auto source = [](float x, float z) {
+        return gpu::VolumeSource{.a = {x, -.12f, z},
+                                 .b = {x, .06f, z},
+                                 .radius = .14f,
+                                 .strength = 2,
+                                 .fuel = .15f,
+                                 .heat = 1.3f,
+                                 .breakup = 0};
+    };
+    const auto fire = [](unsigned id, const gpu::VolumeSource& burner) {
+        return gpu::Volume{.id = id,
+                           .lower = burner.a - glm::vec3(.3f),
+                           .upper = burner.a + glm::vec3(.3f, .9f, .3f),
+                           .sources = std::span(&burner, 1),
+                           .turbulence = 0,
+                           .roll = 0,
+                           .flame = {.haze = 0},
+                           .steady = true,
+                           .reset = true};
+    };
+    const auto front = source(.28f, 1.85f), back = source(-.5f, .55f);
+    const std::array fires{fire(1, front), fire(2, back)};
+    const auto nearOnly = std::span(fires).first(1), farOnly = std::span(fires).last(1);
+    const auto prefix = "volume-glass-" + std::to_string(samples) + "-";
+    const auto draw = [&](const char* name, std::span<const gpu::Volume> list, bool opaque = false) {
+        pipeline.setVolumes(list, 0);
+        const gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false, .disableLobes = opaque};
+        pipeline.draw(view, light, effects);
+        if (!pipeline.hasLobes() || pipeline.plainLobes() || pipeline.volumeState().drawn != list.size())
+            throw std::runtime_error("Missing glass or smoke in transmission test");
+        return captureBytes(pipeline, output / (prefix + name + ".png"));
+    };
+    const auto solid = draw("solid", {}, true);
+    if (draw("blocked", farOnly, true) != solid)
+        throw std::runtime_error("The far flame leaked through an opaque pane");
+    const auto empty = draw("empty", {}), behind = draw("behind", farOnly);
+    const auto inFront = draw("front", nearOnly), both = draw("both", fires);
+    if (behind == empty || both == inFront)
+        throw std::runtime_error("Transmission missed the flame behind the pane");
+    if (inFront == empty || both == behind)
+        throw std::runtime_error("Smoke in front of the pane disappeared");
+    // The box centre sorts in front, but its fuel lies behind the pane.
+    // A cached depth layer from the first group would expose it.
+    const auto hidden = source(.5f, .65f);
+    auto straddling = fires;
+    straddling.front() = fire(1, hidden);
+    straddling.front().upper.z = 2.45f;
+    if (draw("clipped", straddling) != behind)
+        throw std::runtime_error("Smoke reused depth from before the glass");
+    if (draw("clear", {}) != empty)
+        throw std::runtime_error("Smoke survived clearing the volume list");
+    std::printf("Transmission %ux on %s preserved flames on both sides of glass\n", samples,
+                pipeline.adapter().c_str());
 }
 
 // Consecutive offscreen + main frames with an active main volume following a
@@ -231,6 +309,8 @@ int main(int argc, char** argv) try {
     check(config, argv[2], 1, Technique::full);
     check(config, argv[2], 4, Technique::full);
     check(config, argv[2], 1, Technique::reduced);
+    transmission(config, argv[2], 1);
+    transmission(config, argv[2], 4);
     overlapOffscreen(config, argv[2]);
     return 0;
 } catch (const std::exception& error) {

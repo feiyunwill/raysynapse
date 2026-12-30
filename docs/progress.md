@@ -28,7 +28,7 @@
 
 ## Order transparent readers and copies
 
-30 December 2026. Rendering P1.5–P1.7, P2.5 and P4.2. The [transparent pass](../engine/device/passes/transparency.hpp) separates material readers, checks scene and copy identity, and keeps motion aligned through the mip chain. A new attempt starts with empty draw lists, including after a rejected recording. Run `ctest -R engine-transparency-schedule-tests` for zero, one and two copies, wrong-group access and retry. Compare overlapping glass, smoke and moving edges in the three players before qualifying the result.
+30 December 2026. Rendering P1.5–P1.7, P2.5 and P4.2. The [transparent pass](../engine/device/passes/transparency.hpp) separates material readers, checks scene and copy identity, and keeps motion aligned through the mip chain. A new attempt starts with empty draw lists, including after a rejected recording. Run `ctest -R engine-transparency-schedule-tests` for zero, one and two copies, wrong-group access and retry. The smoke test checks the flame behind a pane and the front layer against fresh depth at one and four samples. On an RTX 4090, the 37 native image pairs matched and the 16 Chromium glass comparisons differed by at most one code per channel. Confirm the broader material, masked upscaling and motion cases before qualifying the result.
 
 ## Choose ray queries before recording the camera
 

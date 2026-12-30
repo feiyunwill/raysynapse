@@ -4217,6 +4217,8 @@ struct Pipeline::Impl {
                     list.SetGraphicsRootDescriptorTable(states.reflectTable, active.gpu(reflectBase));
             };
             tx::Sequence(copies, late).record(mixed, currentCopy, copyScene, readers, glass);
+            if (gasDrawn && late.writesDepth())
+                volumes.depthChanged();
             if (copies.blendedDistance != measured)
                 measure(copies.blendedDistance);
             if (sharpMotion)

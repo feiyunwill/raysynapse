@@ -3889,6 +3889,8 @@ fn gone(p: vec3<f32>) -> f32 {
                     });
                 };
                 transmission.record(mixed, currentCopy, copyScene, readers, glass);
+                if (gasDrawn && late.writesDepth())
+                    volumes.depthChanged();
                 if (!packet.transparent.empty())
                     bindings = sees          ? seeingGroup()
                                : reflections ? cachedGroup(reflection.samples[1][readIndex], copy, reflection.reflected)

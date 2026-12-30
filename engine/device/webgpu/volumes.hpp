@@ -279,6 +279,9 @@ class VolumePass {
             resize(glm::max(layer, layerSize), glm::max(scene.size, copySize));
         layered = false;
     }
+    // Opaque background readers can write depth between two groups of smoke.
+    void depthChanged() noexcept { layered = false; }
+
     // Puts jobs [begin, end) of the frame over the scene, between two render passes.
     void draw(const wgpu::CommandEncoder& encoder, const engine::gpu::detail::VolumeFrame& frame, std::size_t begin, std::size_t end, const Inputs& in,
               const Scene& scene) {
@@ -305,7 +308,7 @@ class VolumePass {
         const auto fresh = [](const wgpu::TextureView& to, wgpu::Color clear = {0, 0, 0, 0}) {
             return wgpu::RenderPassColorAttachment{.view = to, .loadOp = wgpu::LoadOp::Clear, .storeOp = wgpu::StoreOp::Store, .clearValue = clear};
         };
-        if (!layered) { // One depth for the whole view. Nothing that blends changes it.
+        if (!layered) { // Blended surfaces do not change depth.
             auto pass = targets("Depth of the smoke layer", {fresh(images[0].view)}, layer);
             const auto offset = offsetOf(begin);
             pass.SetPipeline(layerState);
@@ -509,7 +512,7 @@ class VolumePass {
     std::vector<std::uint64_t> offsets; // Of the constants of each job of the frame being recorded.
     std::shared_ptr<bool> full = std::make_shared<bool>(false);
     unsigned samples = 1;
-    bool paged = false, layered = false; // The view being drawn has its layer depth.
+    bool paged = false, layered = false; // The cached depth still matches the scene.
 };
 
 } // namespace engine::webgpu

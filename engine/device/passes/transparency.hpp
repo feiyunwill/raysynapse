@@ -24,6 +24,10 @@ struct Lists {
         ++turn;
     }
 
+    // Opaque draws after the snapshot invalidate any smoke depth layer.
+    // A copy requested by blended surfaces alone does not.
+    [[nodiscard]] bool writesDepth() const noexcept { return !readers.empty() || !glass.empty(); }
+
     // An opaque host shader reading the background draws after the first
     // snapshot. A transmissive variant belongs with the later glass instead.
     bool holdReader(Draws run, int shader, const render::Scene& scene, const detail::LobeRoute& route,

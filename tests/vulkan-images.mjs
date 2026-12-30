@@ -592,6 +592,27 @@ function volumes(load) {
     if (lit < 70 || changed < 40)
       throw new Error(`${first.path} only ${lit} warm pixels and ${changed} changed on the next step`);
   }
+  for (const samples of [1, 4]) {
+    const get = name => load(`volume-glass-${samples}-${name}`);
+    compare(get('solid'), get('blocked'), 0);
+    const empty = get('empty'), behind = get('behind'), front = get('front'), both = get('both');
+    // Both burners fit entirely on their own half. Adding the other one
+    // must not change the first flame or composite it twice.
+    const lit = [0, 0];
+    for (let i = 0; i < both.data.length; i += 4) {
+      const side = Number(i / 4 % both.width >= both.width / 2);
+      const expected = side ? front : behind;
+      const absent = side ? behind : front;
+      for (let c = i; c < i + 4; ++c)
+        if (both.data[c] !== expected.data[c] || absent.data[c] !== empty.data[c])
+          throw new Error(`${both.path} changed the other flame at pixel ${i / 4}`);
+      if (both.data[i] > 80 && both.data[i] > both.data[i + 2] + 25) ++lit[side];
+    }
+    if (lit.some(count => count < 70))
+      throw new Error(`${both.path} only ${lit[0]} warm pixels behind glass and ${lit[1]} in front`);
+    compare(behind, get('clipped'), 0);
+    compare(empty, get('clear'), 0);
+  }
 }
 
 function fog(load) {
