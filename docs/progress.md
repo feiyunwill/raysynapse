@@ -2,6 +2,16 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Keep the device boundary visible
+
+30 December 2026. Rendering P3.4 and P3.5, adoption P0.1, P1.2 and P1.3 and the Agent kit. The [architecture contract](../ARCHITECTURE.md) maps current owners and reserved private modules. The SDK installer excludes those modules. The three starter guides continue to describe the consuming application.
+
+Run `node --test tools/architecture.test.mjs tools/boundary.test.mjs tools/qualification.test.mjs` from the source root. CI repeats the checks in a source archive and compares the exception register to the accepted revision. The [evidence check](engineering/qualification-check.md) matches a result set against an independently supplied list of cases. These checks cover source boundaries and record consistency. The graph, device measurements and production qualification remain open.
+
+On Windows the exception comparison accepted the unchanged register and rejected a widened review trigger even when the candidate comparison function ignored the change. The verifier rejected an unrelated fallback, a missing refusal, a stale review, a negative error count and a repeated increase in submission time beyond baseline spread. These are synthetic failure controls.
+
+For a separate reference, the unmodified `861fb1ea` D3D12 and Vulkan builds on an RTX 4090 (driver 616.92) agreed in all channels across 22 output, 20 field and 10 graph image pairs. Run [the native comparison](../tests/vulkan-run.mjs) with `--d3d12` and each of `--only output`, `--only field` and `--only graph` in a fresh directory. Grading initially lacked `pngjs`. After `pnpm install --frozen-lockfile`, `node tests/vulkan-images.mjs <vulkan-captures> <d3d12-captures>` passed on the unchanged images. Here the graph case exercises the existing field graph.
+
 ## Profile dense animated shadows
 
 30 December 2026. Rendering P1.5, P3.1, P3.2, P4.1 and P4.5, including sun shadows. Baseline `a7f1301c`. This is a local performance investigation. The [production gates](qualification.md) remain open.

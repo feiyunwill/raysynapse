@@ -151,6 +151,41 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Check renderer boundaries and evidence without installed dependencies
+        run: |
+          node --test tools/architecture.test.mjs tools/boundary.test.mjs tools/qualification.test.mjs
+          mkdir "$RUNNER_TEMP/source"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/source"
+          cd "$RUNNER_TEMP/source"
+          node --test tools/architecture.test.mjs tools/boundary.test.mjs tools/qualification.test.mjs
+
+      - name: Read accepted exceptions
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || 'main' }}
+          path: out/accepted
+          sparse-checkout: |
+            tools/architecture-exceptions.json
+            tools/architecture.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Reject expanded renderer exceptions
+        run: |
+          register=tools/architecture-exceptions.json
+          if [ "$(git -C out/accepted rev-parse HEAD)" = "861fb1eac7ecc267dcf08e738f3e5e85dc2eb6d5" ]; then
+            echo "467f751e5118494261d5ff16649c918657fb633e13a6d1ff67709d8c1eb1e432  $register" | sha256sum --check
+          else
+            # The proposed change cannot use its own comparison rules to approve a new exemption.
+            node --input-type=module - "$register" <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { additions, exceptions } from './out/accepted/tools/architecture.mjs';
+          const current = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          const added = additions(exceptions, current);
+          if (added.length) throw Error('ARC-08: expanded exceptions ' + added.join(', '));
+          JS
+          fi
+
       # Installed before any test, so the starter's model import checks run and cannot skip.
       - name: Set up the asset compiler dependencies
         uses: pnpm/action-setup@a8198c4bff370c8506180b035930dea56dbd5288

@@ -120,6 +120,12 @@ Start with [what works and the work order](docs/roadmap.md#building-a-game), the
 
 ## The renderer boundary is mandatory
 
+**Follow the [architecture contract](ARCHITECTURE.md).** Read it and the owning module guide before changing renderer code, shader recipes, dependencies, packaging or public APIs. Identify the applicable ARC rules, code owner, existing extension point, roadmap IDs and rejection test before editing. Include those constraints in delegated work.
+
+Keep shared rendering decisions in one owner. A new hardware operation needs capability checks, defined behavior on every applicable backend, an observable fallback and tests. Do not introduce a second scheduler, undeclared native dependency or new consumer tool requirement to work around an existing boundary.
+
+Review the staged diff against the contract. Report the rules, actual paths, failure controls, evidence and remaining limits. A skipped required check stays open. Change a boundary only with a documented decision, compatibility analysis, independent review, positive and negative tests and matching updates to the contract, checks, guides and examples. Remove obsolete exceptions and implementations when their replacement is proven. Never broaden an exception just to pass a check.
+
 RaySynapse renders content supplied by the caller. A new scene, model, material style or effect must be possible without changing the engine. A new project starts with an empty scene. Keep `engine/` independently buildable and generic.
 
 - **Renderer primitives** include buffers and draws, mesh and image import, material and light descriptions, transforms, cameras, simulation and sampling kernels, sorting, compositing and explicit extension points. Accept caller data. Choose neutral defaults, state units and limits and reject invalid inputs before submission.
@@ -127,7 +133,7 @@ RaySynapse renders content supplied by the caller. A new scene, model, material 
 - **Keep tests separate.** A minimal synthetic fixture for a numerical or import test may live with that test. The existing opt-in diagnostic studio is a test host. Keep its fixtures out of runtime targets and default scenes. New showcases go in `examples/`. No packaged art or audio under `engine/`.
 - **Review every change across the boundary.** Identify what the caller supplies, where it is validated and what is reusable with unrelated inputs. Exercise at least two materially different inputs and a disabled or empty case. Build the public API from a clean parent with only `engine/`. Reject changes that need a scene name, asset path, hardcoded shape count, palette, timing, emitter behavior or object ID to work. A documented hardware or storage limit must be independent of an example.
 - **Teach the primitive first.** Make the first public snippet use caller-owned data. Distinguish simulation from drawing. Link to the host’s source for a complete effect. For a breaking change include the replacement calls and affected versions. Check headers, shaders, bindings, build targets, exports, tests and published examples together.
-- Run `node --test tools/boundary.test.mjs`, `make check`, `pnpm lint` and the relevant host checks. The [boundary check](tools/boundary.test.mjs) catches known leaks. Review semantics as well. If a new leak is found, remove it and add a failing example to the check.
+- Run `node --test tools/architecture.test.mjs tools/boundary.test.mjs`, `make check`, `pnpm lint` and affected device, consumer, documentation and packaging checks. The [boundary check](tools/boundary.test.mjs) catches known leaks. Review semantics as well. If a new leak is found, remove it and add a failing example to the check.
 
 ## Contribution checks
 

@@ -4,6 +4,8 @@ You can help without a GPU. Try a [first build](docs/build.md#run-the-portable-n
 
 ## What makes a good renderer change?
 
+Read the [architecture contract](ARCHITECTURE.md) and the owning module guide first. In your change, identify the caller and affected ARC rules, the existing extension point, configurations tested, failure and recovery cases, and how to roll back. Ask an independent reviewer to check any boundary change. Run `node --test tools/architecture.test.mjs tools/boundary.test.mjs` before the full checks.
+
 Start with the game action that should look better or become easier. A useful report might show a character losing a shadow when a camera cuts, or a model that loads in the viewer and fails in a game. Include the input, the smallest replay, the expected result and the first frame where it goes wrong.
 
 For an API change, show the call in a game loop, name the owner of the data and demonstrate what happens after a failed edit. Prefer one simple path with an explicit way to take control of cost. The [API guide](docs/game-api.md) lists the available paths. Check the [current priorities](docs/roadmap.md#work-order) before starting a large change and use the [review checklist](AGENTS.md#keep-one-way-to-start).

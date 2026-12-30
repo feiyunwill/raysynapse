@@ -1,0 +1,86 @@
+# RaySynapse architecture
+
+RaySynapse renders caller-owned scenes through a portable C++23 interface. A stock effect has one owner for its rendering decisions. Each backend translates those decisions to its graphics API. A developer adding another instance of an existing technique should be able to change the effect and its tests without rewriting three command sequences.
+
+## Find the owner
+
+Start with the entry point the caller already uses. Follow the table from top to bottom. A lower layer cannot import a higher layer's policy. The rules below apply to new work. During migration, existing exceptions are confined to the specific operations recorded by the architecture checks. See the [test log](docs/progress.md) for what has moved and the [device guide](engine/device/README.md) for today's public API. The three private directories marked *planned* below describe the dependency direction as existing features move.
+
+| Responsibility | Code to inspect | Contract |
+|---|---|---|
+| Application | Game, examples or tool outside `engine/` | Owns loop, window, authored content, gameplay, art direction, custom passes and requested quality. |
+| Frame preparation | `engine/render/`, especially `renderer.hpp`, `frame.hpp` and `encode.hpp` | The GLM-only `engine::render` target prepares validated draw data. No device, shader compiler, game or optional-module dependency. |
+| Public device API | [Device](engine/device/device.hpp), [Pipeline](engine/device/pipeline.hpp) and [LastPass](engine/device/last-pass.hpp) in the `engine::gpu` namespace | `Device` accepts a prepared forward packet. `Pipeline` prepares a richer view. Preserve these entry points and the `engine::device` CMake target. |
+| Rendering policy | [Shared transport](engine/device/transport.cpp), [focus](engine/device/focus.hpp) and *planned* `engine/device/passes/` | Own capability-based choice, fallback, pass count, ordering constraints, data layout and the feature's observable result. |
+| Render graph | *Planned* `engine/device/graph/` | Validates resource uses, dependencies, order, lifetime and declared external effects. A simple forward path can record directly with equivalent boundary validation. |
+| Render hardware interface (RHI) | *Planned* `engine/device/rhi/` | Internal device objects, commands, uploads, resource access, submission, completion and diagnostics. No scene types, material policy or feature settings. |
+| Hardware implementation | `engine/device/d3d12/`, `webgpu/` and `vulkan/` | Concrete native resources, descriptors, command encoders, synchronization, device loss, surface integration and bounded interop. |
+| Shaders and packaging | `engine/device/shaders/`, `compile.cmake`, `stage.cmake` and `engine/cmake/install.cmake` | One authoritative recipe per program. Track selected programs and exported headers independently of tests, documentation and development tools. |
+
+## Rules for every change
+
+### ARC-01 · Dependencies and API
+
+Keep the native SDK and CPU core independently consumable. Public includes may depend only on their declared public dependencies. Source builds may use private implementation targets. Verify an installed consumer from a moved prefix. Keep Node, Python, the website, training, game assets and test fixtures outside native consumption. Preserve optional modules and the actual tool prerequisites of the starter, authoring, tests and WebGPU build.
+
+### ARC-02 · One decision per feature
+
+Define feature conditions, pass order, logical bindings, fallback and counts once. Use concrete backend code for native operations. A stock effect using existing operations must require no new backend branches. If a hardware operation is missing, give it one capability contract and a focused test, then implement the supported lowerings. Keep optional device-specific acceleration behind a declared capability. Never dispatch on a game's name or assume a preferred adapter was selected. Browsers use WebGPU only.
+
+### ARC-03 · Declare what a pass does
+
+Name each pass and each occurrence. Describe input and output versions, ranges, aspects, levels, layers, layout intent, access stages, attachment load/store, resolves and side effects. Include history writes, presentation, external callbacks and readbacks even if no downstream pass samples them. Check aliases at the physical storage level. Reject cycles, stale imports, missing producers, uninitialized reads and unordered conflicts before queue-visible work for that batch. Retain the stronger ordering contract of a host field graph.
+
+Pass declarations determine what must happen. The backend decides how legal encoder scopes and barriers implement it. A WebGPU render pass has one usage scope, while compute has one per dispatch. Preserve repeated work that consumes different data. For example, opaque readers can change the scene before glass samples a later copy. A second copy may then be required.
+
+### ARC-04 · Own every lifetime
+
+Distinguish a logical resource version, its physical device generation and every in-flight use. Reject stale, foreign and expired handles. Retain storage referenced by views, descriptors, dynamic tables, bindings, uploads and pipelines through the final reader. Borrow only for the documented interval. Own deferred inputs, join workers on every exit and prevent callbacks from reaching a destroyed session.
+
+Track queue acceptance, view acceptance, presentation and completion separately. A skipped picture can still submit useful work. A presentation failure cannot release submitted buffers early. Quarantine uncertain completions. Preserve per-view history, HUD retry and the active technique report. Require native completion evidence before recycling in-flight objects.
+
+### ARC-05 · Portable operations and exceptions
+
+Match D3D12, Vulkan and hardware WebGPU where a feature applies. Preserve the supported native minimums. Query enabled limits, format and sample support. For automatic choices report the active fallback and reason. A required unavailable feature returns an actionable error. Check browser support before downloading the game payload.
+
+Existing custom-host APIs can lend native handles for a declared operation. Specify entry and return states, ownership, queue, permitted calls, lifetime and restoration. For example, `LastPass::draw` borrows the active target and recording until return. It must leave the required pass open. Verify the following draw. Keep provider code, SDK types and platform-only dependencies out of shared policy and portable headers.
+
+### ARC-06 · Program and data contracts
+
+Keep shader inputs and host layouts consistent. Validate compiled target bindings, offsets, workgroup sizes, formats, outputs, stage selection and required feature bits. Preserve shader and asset signatures unless a versioned migration explicitly replaces them. Check DXIL, SPIR-V and WGSL on applicable paths. Verify default and optional programs, cold start, failed compilation and recovery. Base optimization decisions on emitted work and player measurements.
+
+### ARC-07 · Test the behavior
+
+For each change provide an ordinary case, a relevant refusal or failure, and recovery. Include two materially different inputs and a disabled or empty case for a renderer primitive. Use a matched hardware control for every changed rendering path. Record active hardware, settings, inputs and limitations. Keep visual, timing and memory thresholds fixed. Every comparison must explain a changed pass count or changed resource version.
+
+### ARC-08 · Evolve the contract openly
+
+When an invariant changes, record the old constraint, problem, alternatives, new boundary, compatibility impact, proof and rollback in a short engineering decision. Update this document, the owning guide, example, tests, relevant checks and exported surface together. Obtain independent architecture review before integration. Keep rules, code and tests consistent. Preserve owner decisions and public compatibility unless explicitly superseded.
+
+Use the [exception register](tools/architecture-exceptions.json). Register a necessary exception by exact operation, path and symbol with the rule, owner, reason, safety contract, test and expiry or review trigger. A supported interop contract is distinct from a temporary migration exception. Do not exempt a directory, silence a test or expand an old exception to accommodate new work. Remove each temporary exception when its operation moves. Unclassified boundaries fail review.
+
+## Adding or changing a pass
+
+1. Reproduce a player-visible need. Locate the shared owner and record expected outputs, controls and allowed cost.
+2. Reuse an existing operation or justify the smallest new capability. Choose fallback and error behavior before preparing writes.
+3. Declare uses, lifetimes and outputs once. Bind from the same description. Keep the effect's algorithm out of native adapters.
+4. Add a command trace and tests for missing inputs, disabled behavior and resource replacement. Check one API-specific hazard on each applicable device.
+5. For a layered blur, for example, preserve seven logical compute dispatches and a composite. Check odd extents, resize, compact and off paths. Verify native state restoration and the next draw. Native encoder counts can differ.
+6. Run `node --test tools/architecture.test.mjs tools/boundary.test.mjs` from the contributor checkout. Run `pnpm lint`, `make check` and affected hardware, consumer and packaging checks. The module guides and `CONTRIBUTING.md` own build details. Run real device checks separately from portable CI.
+
+## Testing a boundary
+
+| Rules | Fast feedback | Evidence beyond the source check |
+|---|---|---|
+| ARC-01, ARC-08 | [Architecture](tools/architecture.test.mjs) and [boundary](tools/boundary.test.mjs) checks, including invalid dependencies and exceptions | Inspect compiler includes and linked targets. Install and move the [SDK](packaging/test.cmake), then build a fresh consumer. |
+| ARC-02, ARC-03 | Compare [focus](engine/device/focus-tests.cpp) and ordering controls with the declared uses. | Compare actual traces and outputs. A source scan cannot establish effective bindings, ordering or alias safety. |
+| ARC-04, ARC-05 | Inspect the [borrowed draw contract](engine/device/last-pass.hpp) and [host example](docs/own-panels.md). | Inject failure before and after submission, replace resources in flight and check the next draw on each device. |
+| ARC-06, ARC-07 | Check [compilation](engine/device/compile.cmake) and [staging](engine/device/stage.cmake) together. | Inspect emitted programs, replay the [qualification controls](docs/qualification.md) and retain failed cases. |
+
+To extend a native adapter, start from an operation callers can describe without API types. Specify its required limits, state on entry and exit, failure outcome and completion proof. Implement and test each lowering with the same small input. If the operation instead needs a borrowed API object, constrain it to an explicit interop callback and test restoration on failure too.
+
+## What reviewers should be able to answer
+
+Where does the decision live? Which inputs are borrowed? Which result survives a skipped frame? Who may retire each allocation? What happens on a device with fewer capabilities? Which test would fail if this change introduced a second implementation? Where is the public example, and what measured evidence supports the change?
+
+A change is ready when the applicable rules hold, negative controls fail for their intended reason, the correct paths pass on the reviewed revision, and all affected documentation is current. Explain any unverified capability in the test log. Never represent an unavailable or skipped required check as a pass.
