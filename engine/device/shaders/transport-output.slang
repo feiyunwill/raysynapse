@@ -11,6 +11,18 @@ struct Result {
     float4 pigment:SV_Target3;
 #endif
 };
+
+// Reflection captures and inspection passes have no reactive or skin data.
+[ForceInline]
+void clearAuxiliary(__ref Result target) {
+#ifdef UPSCALE_BLEND
+    target.reactiveCoverage=0;
+#endif
+#ifdef SCATTER
+    target.lit=target.pigment=0;
+#endif
+}
+
 #ifdef SURFACE_SAMPLES
 // CDF of the projection of a uniform rectangle. Convolving two uniform
 // intervals gives a linear middle and quadratic tails, including at a
@@ -166,11 +178,6 @@ void traceSurface(__ref Result surface,float3 position,__constref Surface s,__co
     if(!reflects(a)) packed=0.;
     surface.hdr=float4(coarse,packed.x);
     surface.motion=float4(position-coarse,packed.y);
-#ifdef UPSCALE_BLEND
-    surface.reactiveCoverage=0;
-#endif
-#ifdef SCATTER
-    surface.lit=surface.pigment=0;
-#endif
+    clearAuxiliary(surface);
 }
 #endif

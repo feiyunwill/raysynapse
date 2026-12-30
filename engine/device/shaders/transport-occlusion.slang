@@ -1,6 +1,5 @@
 // Only programs with -DOCCLUSION=1 carry this: those of engine_stage_ambient_occlusion and the lobed
 // ones, which serve frames with and without it. Every other program compiles exactly as before.
-#ifdef OCCLUSION
 #if !defined(PHOTOMETRIC) || defined(RAY) || defined(DIFFERENTIAL_MOTION) || defined(JOINT_FILTER)
 #error "Ambient occlusion needs a photometric raster program"
 #endif
@@ -140,4 +139,23 @@ float3 occlusionScale(float4 previous,bool parallel,float slope,float3 albedo,fl
     if(frame.occlusion.x>=4.) return lerp(1.,4.*value/kept,frame.occlusion.x-4.);
     return lerp(float3(1,1,1),occlusionBounce(value/kept,saturate(albedo)),frame.occlusion.x);
 }
+
+// A copy reader and a transmitting pane see the depth of the opaque
+// receiver behind them. They cannot inherit its screen-space occlusion.
+[ForceInline]
+bool ownsOcclusion(__constref Surface s) {
+#ifdef BEHIND
+    return false;
+#elif defined(LOBES)
+    return s.lobe.transmission<=0;
+#else
+    return true;
 #endif
+}
+
+[ForceInline]
+float3 pointOcclusionScale(__constref PointView pointView,__constref Surface s) {
+    uint size=uint(frame.occlusion.w);
+    float open=pointOpen(pointView,uint(frame.occlusion.z),int2(int(size%8192u),int(size/8192u)));
+    return lerp(float3(1,1,1),occlusionBounce(open,saturate(s.base.rgb)),frame.occlusion.x-8.);
+}

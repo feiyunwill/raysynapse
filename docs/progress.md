@@ -12,7 +12,7 @@
 
 ## Share camera shader recipes
 
-30 December 2026. Adoption P0.3 and P1.2, rendering P1.6 and P4.1. The [camera recipes](../engine/device/compile.cmake) supply the same feature combinations to source builds and installed packages. The [feature modules](../engine/device/shaders/transport.slang) share inputs across entry points. Run `node --test tools/transport-bindings.test.mjs tools/staging.test.mjs` with the shader compiler and platform SDKs available. Across two samples, 73 stock and 34 additional program comparisons matched byte for byte, including host materials. The three packaging fixtures checked order, missing components and recovery. Confirm actual installed players and live bindings before attributing any frame or startup cost to these changes.
+30 December 2026. Adoption P0.3 and P1.2, rendering P1.6 and P4.1. The [camera recipes](../engine/device/compile.cmake) supply the same feature combinations to source builds and installed packages. The [feature modules](../engine/device/shaders/transport.slang) share inputs across entry points. Run `node --test tools/transport-bindings.test.mjs tools/staging.test.mjs` with the shader compiler and platform SDKs available. Across two samples, 73 stock and 34 additional program comparisons matched byte for byte, including host materials. A second pass kept all 107 emitted programs identical while reducing the number that depend on the sampled history decoder from 107 to 31. The three packaging fixtures checked order, missing components and recovery. Confirm actual installed players and live bindings before attributing any frame or startup cost to these changes.
 
 ## Declare camera depth and composition together
 

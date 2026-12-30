@@ -35,7 +35,9 @@
 // changing emitted code. Sample derivatives before any conditional discard.
 #include "transport-light.slang"
 #include "transport-visibility.slang"
+#ifdef OCCLUSION
 #include "transport-occlusion.slang"
+#endif
 #ifdef JOINT_FILTER
 #include "joint.slang"
 #endif
@@ -125,7 +127,7 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
 #endif
     // Estimate the triangle plane while derivatives are still uniform.
     float3 facePlane=cross(ddx(i.position),ddy(i.position));
-#ifdef OPEN_AIR
+#if defined(OPEN_AIR) && !defined(OWN_WEATHER)
     float footprint=length(fwidth(i.position)); // Metres in a pixel, for the weather.
 #endif
     bool parallel=holds(PART_RARE) && parallelProjection();
@@ -205,11 +207,11 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
     coverSurface(i.position,i.clip.xy,a,s);
 // A host shader that defines OWN_WEATHER calls groundCover itself, or leaves the weather out.
 #if defined(OPEN_AIR) && !defined(OWN_WEATHER)
+    [branch] if(holds(PART_WEATHER) && a.detail.w==0.
 #ifdef LOBES
-    [branch] if(holds(PART_WEATHER) && a.detail.w==0. && s.lobe.hair<=0. && s.lobe.iris<=0. && weathers(a) && airHas(AIR_GROUND))
-#else
-    [branch] if(holds(PART_WEATHER) && a.detail.w==0. && weathers(a) && airHas(AIR_GROUND))
+                && s.lobe.hair<=0. && s.lobe.iris<=0.
 #endif
+                && weathers(a) && airHas(AIR_GROUND))
         weatherSurface(s,a,i.position,unit(i.normal)*(front?1.:-1.),i.uv,tint.rgb*a.base.rgb,footprint);
 #endif
 #ifdef REFLECT
@@ -217,9 +219,7 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
 #ifdef LOBES
     float4 opaqueMotion=0;
     bool traceGlass=false;
-#endif
     // Capture the nearest layer drawn before the colour copy, including host normals.
-#ifdef LOBES
     if(holds(PART_REFLECT) && frame.occlusion.y==-1. && lobeLow(a.normal.w.z)>0.) discard;
 #endif
     // A blended surface too rough to reflect leaves the pixel to what stands behind it.
@@ -257,12 +257,7 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
         // of opacity. The diagnostic PSO adds red and skips the depth test.
         inspection.hdr=inspectingLayers()?float4(1,0,0,0):float4(rgb,s.base.a);
         inspection.motion=float4(0);
-#ifdef UPSCALE_BLEND
-        inspection.reactiveCoverage=0;
-#endif
-#ifdef SCATTER
-        inspection.lit=inspection.pigment=0;
-#endif
+        clearAuxiliary(inspection);
         return inspection;
     }
     // The light alone, as it falls on matte grey.
@@ -422,17 +417,7 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
     float3 extra=0;
 #ifndef RAYSYNAPSE_GRID_FRONT
     [branch] if(frame.reserved[0].x>0) {
-        float contact=0.;
-#ifdef REFLECT
-        if(holds(PART_REFLECT) && frame.occlusion.y>=2. && a.detail.w==0 && !meter && !transmitting(s) && reflects(a))
-            contact=saturate(reflectionImage.Load(int3(int2(cameraPixel),0)).a-4.);
-#ifdef LOBES
-        if(s.lobe.hair>0) contact=0;
-#endif
-#endif
-        // Interpolating world XYZ can move a sub-milliradian beam across
-        // the pixel. Intersect the two pixel planes through the eye and
-        // scale that ray by interpolated clip W (including camera jitter).
+        float contact=receiverContact(s,a,cameraPixel,meter);
         float2 pixel=cameraPixel;
         float z=axialDepth;
 #ifdef SAMPLE_CUTOUTS
@@ -442,42 +427,12 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
         pixel+=offset;
         z=parallel?position.z:1./position.w;
 #endif
-        float2 ndc=(pixel-.5*frame.screen.xy)*(float2(2,-2)*frame.screen.zw);
-        float3 w=float3(frame.vp.x.w,frame.vp.y.w,frame.vp.z.w);
-        float3 r=cross(float3(frame.vp.x.x,frame.vp.y.x,frame.vp.z.x)-ndc.x*w,
-                       float3(frame.vp.x.y,frame.vp.y.y,frame.vp.z.y)-ndc.y*w);
-        float den=dot(r,w);
-        float3 eye=abs(den)>1.e-12 ? frame.eyeTime.xyz : float3(0);
-        float3 receiver=abs(den)>1.e-12 ? r*(z/den) : i.position;
-        float3 origin=0;
-        [branch] if(parallel) {
-            // Orthographic rays start at distinct points on the eye plane.
-            // Undo jitter in UV, then invert the orthogonal X and Y rows.
-            float2 xy=ndc-frame.jitter.xy*float2(2,-2);
-            float3 right=float3(frame.vp.x.x,frame.vp.y.x,frame.vp.z.x);
-            float3 up=float3(frame.vp.x.y,frame.vp.y.y,frame.vp.z.y);
-            origin=right*(xy.x/dot(right,right))+up*(xy.y/dot(up,up));
-            eye=frame.eyeTime.xyz;
-            w=-v;
-            r=w;
-            den=1.;
-            receiver=origin+r*z;
-        }
-#ifdef SAMPLE_CUTOUTS
-        bool usePlane=true;
-#else
-        bool usePlane=frame.reserved[3].z>0.;
-#endif
-        // The rasterized depth can be biased by snapped edge positions.
-        // Anchor an eye ray in the original triangle plane instead. Near
-        // parallel, degenerate or behind-eye hits retain interpolated depth.
-        float incidence=dot(facePlane,r);
-        if(usePlane && abs(den)>1.e-12 && incidence*incidence>1.e-8*dot(facePlane,facePlane)*dot(r,r)) {
-            float t=dot(facePlane,(i.position-eye)-origin)/incidence;
-            if(t*den>0.) receiver=origin+r*t;
-        }
+        // Keep the ray scratch in one scope. Moving only the parallel
+        // origin into the helper changes DXC and Slang temporary order.
+        float3 w,eye,receiver,origin;
+        lightReceiver(pixel,z,i.position,v,parallel,facePlane,w,eye,receiver,origin);
 #ifdef SHADOW_PAGES
-#if defined(PHOTOMETRIC) && !defined(BARE_CAMERA)
+#ifndef BARE_CAMERA
         lampContacts(i.clip.xyz,depthSteep,unit(i.normal)*(front?1:-1));
 #endif
 #ifndef SAMPLE_CUTOUTS
@@ -667,15 +622,7 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
     float3 bodySky=occluded,screenOpen=1.;
 #ifdef OCCLUSION_APPLY
     // The screen and the capsules can find the same contact. It darkens once.
-#ifdef BEHIND
-    #define OWN_SHADE false // It draws after the copy of the solid scene, and the shade is that of what is behind it.
-#elif defined(LOBES)
-    // Glass writes no depth, so the shade at its pixels belongs to what is behind it.
-    #define OWN_SHADE (s.lobe.transmission<=0)
-#else
-    #define OWN_SHADE true
-#endif
-    [branch] if(holds(PART_EFFECTS) && frame.occlusion.x>0. && OWN_SHADE)
+    [branch] if(holds(PART_EFFECTS) && frame.occlusion.x>0. && ownsOcclusion(s))
     {
         // 8 and more: this frame's light points hold it. occlusion.zw say where they are.
         bool atPoints=frame.occlusion.x>=8.,relit=frame.occlusion.x>=4. && !atPoints;
@@ -699,9 +646,7 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
 #endif
 #endif
         [branch] if(atPoints) {
-            uint size=uint(frame.occlusion.w);
-            float open=pointOpen(pointView,uint(frame.occlusion.z),int2(int(size%8192u),int(size/8192u)));
-            scale=lerp(float3(1,1,1),occlusionBounce(open,saturate(s.base.rgb)),frame.occlusion.x-8.);
+            scale=pointOcclusionScale(pointView,s);
 #ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
         } else scale=occlusionScale(i.previous,parallel,occlusionSlope,s.base.rgb,i.position,paired,occlusionGrad,facePlane,found);
 #else
@@ -855,69 +800,49 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
         }
     }
 #endif
+    // Baked light loses its full sky fraction. A live probe has already
+    // lost it in the ambient pass. Both feed the same environment integral.
 #ifdef BAKED_LIGHT
-    {
-        // The bounce also shines on metal and gloss. It arrives from all sides, so weigh it like
-        // a uniform surrounding and let a reflection found on the screen replace it.
-        float3 f0=lerp(float3(.04),saturate(s.base.rgb),s.metal);
-        float3 n=s.n, w=unit(v+n*max(0.,.001-dot(v,n)));
-        float3 glow=bakedGlow*reflectWeight(f0,max(.072,s.rough),saturate(dot(n,w)));
-#ifdef LOBES
-        if(s.lobe.hair>0) glow=0; // hairEven has all of it.
-#endif
-        // Only the open share of the distant light arrives. The occlusion above darkens it too.
-        float3 open=baked.sky*occluded;
+    float3 glow=bounceSpecular(s,v,bakedGlow);
+    float3 open=baked.sky*occluded;
 #ifdef REFLECT
-        glow*=1.-saturate(traced.a);
-        if(traced.a>0.) {
-            reflectedVisibility=open;
-            open=1.;
-        }
-#endif
-        light+=glow;
-        [branch] if(frame.reserved[0].w>0 && a.detail.w==0 && !meter)
-        {
-            light+=frame.reserved[0].w*environmentLight(irradianceAtlas,wrap,s,a,v,i.position)*open;
-#ifdef SCATTER
-            lit+=frame.reserved[0].w*scatterLit*open;
-#endif
-        }
+    glow*=1.-saturate(traced.a);
+    if(traced.a>0.) {
+        reflectedVisibility=open;
+        open=1.;
     }
+#endif
+    light+=glow;
 #else
 #ifdef REFLECT
     if(traced.a>0.) reflectedVisibility=occluded;
-    #define APPLY_OCCLUSION (traced.a==0.)
-#else
-    #define APPLY_OCCLUSION true
-#endif
-#ifdef OCCLUSION_APPLY
-    #define ANY_OCCLUSION (nearBody || (holds(PART_EFFECTS) && frame.occlusion.x>0.))
-#else
-    #define ANY_OCCLUSION nearBody
 #endif
 #ifdef DIFFUSE_GRID
-    // The bounce also shines on metal and gloss, like a uniform surrounding.
     [branch] if(useField) {
-        float3 f0=lerp(float3(.04),saturate(s.base.rgb),s.metal);
-        float3 n=s.n, w=unit(v+n*max(0.,.001-dot(v,n)));
-        float3 glow=field.bounce*reflectWeight(f0,max(.072,s.rough),saturate(dot(n,w)));
-#ifdef LOBES
-        if(s.lobe.hair>0) glow=0; // hairEven has all of it.
-#endif
+        float3 glow=bounceSpecular(s,v,field.bounce);
 #ifdef REFLECT
         glow*=1.-saturate(traced.a);
 #endif
         light+=glow;
     }
 #endif
-    [branch] if(frame.reserved[0].w>0 && a.detail.w==0 && !meter && ANY_OCCLUSION && APPLY_OCCLUSION)
-    {
-        light+=frame.reserved[0].w*environmentLight(irradianceAtlas,wrap,s,a,v,i.position)*occluded;
-#ifdef SCATTER
-        lit+=frame.reserved[0].w*scatterLit*occluded;
+    float3 open=occluded;
 #endif
-    } else
-    [branch] if(frame.reserved[0].w>0 && a.detail.w==0 && !meter) {
+    [branch] if(frame.reserved[0].w>0 && a.detail.w==0 && !meter
+#ifndef BAKED_LIGHT
+                && environmentOccluded(nearBody)
+#ifdef REFLECT
+                && traced.a==0.
+#endif
+#endif
+    ) {
+        light+=frame.reserved[0].w*environmentLight(irradianceAtlas,wrap,s,a,v,i.position)*open;
+#ifdef SCATTER
+        lit+=frame.reserved[0].w*scatterLit*open;
+#endif
+    }
+#ifndef BAKED_LIGHT
+    else [branch] if(frame.reserved[0].w>0 && a.detail.w==0 && !meter) {
         light+=frame.reserved[0].w*environmentLight(irradianceAtlas,wrap,s,a,v,i.position);
 #ifdef SCATTER
         lit+=frame.reserved[0].w*scatterLit;
@@ -1029,16 +954,12 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
         float lux=(sunLux+pointLux+extra)[uint(frame.reserved[1].y)];
         light=lux<1 ? float3(lux*32768.,0,0) : float3(0,lux*(1./256.),0);
     }
-#endif
-#ifdef PHOTOMETRIC
     light*=frame.reserved[1].w;
 #ifdef SCATTER
     lit*=frame.reserved[1].w;
 #endif
-#endif
     // Keep texture sampling in uniform flow on WebGPU. A fragment-local
     // return or discard before readSurface invalidates implicit derivatives.
-#ifdef PHOTOMETRIC
 #ifdef REFLECT
     [branch] if(emitterPass && a.detail.w==2. && frame.occlusion.y>=0.) {
 #else
@@ -1063,8 +984,6 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
 #endif
         return source;
     }
-#endif
-#ifdef PHOTOMETRIC
     [branch] if(holds(PART_LAYERS) && showingFaults())
         light=faulty || faultyLight(light) ? float3(16,0,16) : float3(.25*dot(light,float3(.2126,.7152,.0722)));
 #endif

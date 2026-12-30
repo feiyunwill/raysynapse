@@ -33,6 +33,13 @@ test('the camera composes feature code before psScene and passes its selected fi
   assert.match(read('transport-occlusion.slang'),
     /#ifdef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI\s+#include "panel-history.slang"\s+#ifdef DIFFUSE_GRID\s+#include "transport-panel.slang"/);
   const scene = entry.slice(ps);
+  assert.match(entry, /#ifdef OCCLUSION\s+#include "transport-occlusion.slang"\s+#endif/);
+  const lighting = read('transport-lighting.slang');
+  assert.match(lighting, /float3 bounceSpecular\(/);
+  assert.match(scene, /bounceSpecular\(s,v,bakedGlow\)/);
+  assert.match(scene, /bounceSpecular\(s,v,field\.bounce\)/);
+  assert.match(scene, /lightReceiver\(pixel,z,i\.position,v,parallel,facePlane,/);
+  assert.match(scene, /ownsOcclusion\(s\)[^]*pointOcclusionScale\(pointView,s\)/);
   assert.match(scene, /bool search=cameraField\([^;]+\);[^]*if\(!search &&[^]*blockedSky=field.blockedSky/);
   assert.match(scene, /writeHistory\(o,[^;]+\);[^]*writeCoverage\(o,[^;]+blockedSky/);
 });
@@ -88,6 +95,16 @@ for (const [backend, extension, inspect] of [
       writeFileSync(panel, '#error "panel edit test"\n');
       build();
       assert.equal(stamp(shaded), original);
+      // Editing the history decoder must not invalidate an ordinary camera.
+      // The panel module is still broken while the regular decoder recovers.
+      const history = join(dir, 'transport-occlusion.slang');
+      writeFileSync(history, '#error "history edit test"\n');
+      build(/history edit test/);
+      writeFileSync(history, read('transport-occlusion.slang'));
+      build();
+      assert.equal(stamp(plain), untouched);
+      assert.notEqual(stamp(shaded), original);
+      assert.deepEqual(readFileSync(shaded), stock);
       configure(true);
       build(/panel edit test/);
       const text = read('transport-panel.slang');
