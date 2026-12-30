@@ -1667,7 +1667,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (p.weather)
         p.weather->prepare(view, weather, effects, light, frame, geometry, activeInstances, *lights, sceneSet,
                            feedback, viewport, media);
-    const bool drops = p.weather && weather.drops.count;
+    const bool drops = p.weather && p.weather->plan().work.drops.count;
     const auto* high = camera.high.get();
     const float white = high ? high->white : 0.f;
     const bool linear = p.mapping && p.mapping->prepare(view, effects, frame, camera.color, camera.history,
@@ -1961,7 +1961,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         p.timing.pass("Fog");
         camera.medium->encode(*p.fog, cmd);
     }
-    if (opened && effects.measurement != Measurement::illuminance && effects.finish.debug != Finish::layers)
+    if (opened && p.weather->plan().clear)
         opened->farAir(cmd, p.weather->volume(), p.weather->table());
     if (smoke) {
         p.timing.pass("Light on smoke");
@@ -2176,7 +2176,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         vkCmdNextSubpass(cmd, VK_SUBPASS_CONTENTS_INLINE);
     if (fogged)
         p.fog->background(cmd, p.reversed);
-    else if (p.weather && p.weather->misty())
+    else if (p.weather && p.weather->plan().work.misty)
         p.weather->background(cmd, p.reversed);
     const auto distance = [&](unsigned id) {
         return detail::drawDistance(*volumes.scene, packet.instances, eye, id);

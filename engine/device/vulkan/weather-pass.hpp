@@ -31,9 +31,8 @@ class WeatherPass {
     [[nodiscard]] const Buffer& volume() const;
     [[nodiscard]] const detail::AirTable& table() const;
     [[nodiscard]] const Buffer* shares() const;
-    [[nodiscard]] bool misty() const;
+    [[nodiscard]] const passes::weather::Camera& plan() const;
     [[nodiscard]] uint32_t bits() const;
-    [[nodiscard]] detail::WeatherAirFrame medium() const;
     [[nodiscard]] VkRenderPass overlay() const;
 
   private:

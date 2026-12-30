@@ -3,6 +3,7 @@
 
 #include "resources.hpp"
 #include "../open-sky-bolt.hpp"
+#include "../passes/weather.hpp"
 
 namespace engine::gpu::vk {
 // The sky's GPU light estimates and optional cloud shadow already refer
@@ -39,8 +40,9 @@ class AirVolume {
         return replace;
     }
 
-    VkDeviceSize at(detail::AirPart part) const { return VkDeviceSize(8) * table.at[size_t(part)]; }
     void begin(VkCommandBuffer cmd) const {
+        const auto copy = sky.shadow ? passes::weather::cloudCopy(table, sky.shadow->size, buffer.size)
+                                     : passes::weather::Transfer{};
         VkMemoryBarrier prior{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         prior.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
         prior.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -51,7 +53,7 @@ class AirVolume {
         const auto header = detail::airHeader(table);
         vkCmdUpdateBuffer(cmd, buffer.buffer, 0, sizeof(header), header.data());
         if (sky.shadow) {
-            const VkBufferCopy region{0, at(detail::AirPart::clouds), sky.shadow->size};
+            const VkBufferCopy region{copy.source, copy.target, copy.bytes};
             vkCmdCopyBuffer(cmd, sky.shadow->buffer, buffer.buffer, 1, &region);
         }
     }

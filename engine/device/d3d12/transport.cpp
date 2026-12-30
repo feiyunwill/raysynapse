@@ -2744,7 +2744,7 @@ struct Pipeline::Impl {
     }
 
     // Light and integrate the view's fog. Before the scene pass, with its heap bound.
-    void fogVolume(d3d12::List& list, const Packet& packet, const Effects& effects, const Lighting& exposed,
+    void fogVolume(d3d12::List& list, const Packet& packet, const Effects& effects, const passes::weather::Camera& airPlan,
                    const detail::Constants& frame, const d3d12::Descriptors& active, D3D12_GPU_VIRTUAL_ADDRESS base, UINT slot,
                    glm::uvec2 size, d3d12::TargetView* offscreen, std::uint32_t parts, passes::fog::Pending& pending) {
         using namespace d3d12;
@@ -2760,22 +2760,17 @@ struct Pipeline::Impl {
         }
         in.owner = offscreen ? static_cast<const void*>(&offscreen->flights[offscreen->cursor])
                              : static_cast<const void*>(&slots[cursor]);
-        in.ambient = exposed.ambient; // Surfaces add the environment to the ambient.
-        if (hasEnvironment)
-            in.ambient += fogSky * effects.environmentScale;
+        in.ambient = airPlan.ambient;
         in.gain = frame.reserved[1].x;
         in.cut = packet.effectCut;
         in.volume = &air.buffer();
         in.parts = parts;
-        if (effects.openSky.enabled() && openSky.ready()) {
+        if (airPlan.clear) {
             in.around = &openSky.shares();
             in.aroundAt = OpenSkyPass::FOG;
         }
-        const auto weather = packet.weather.beside(effects.openSky, effects.openSky.enabled() && openSky.ready() ? openSky.carried() : glm::vec2(0));
-        if (falling.ready() && weather.misty) {
-            in.weather = weather.medium.air;
-            in.weather.more.w = effects.fog.distance;
-        }
+        if (airPlan.work.misty)
+            in.weather = airPlan.work.medium.air;
         fog.record(context, list, slot, effects.fog, packet.camera, size, in, pending);
     }
 
@@ -3270,10 +3265,21 @@ struct Pipeline::Impl {
             }
             transition(list, *localData.Get(), D3D12_RESOURCE_STATE_COPY_DEST, READ);
         }
-        const auto weather = packet.weather.beside(effects.openSky, opened ? openSky.carried() : glm::vec2(0));
-        const bool misty = falling.ready() && weather.misty, wetted = falling.ready() && packet.weather.ground;
-        const bool fogged = fog.ready() && (effects.fog.enabled() || misty) && effects.measurement != Measurement::illuminance &&
-                            effects.finish.debug != Finish::layers;
+        const auto airPlan = passes::weather::prepare(
+            effects.openSky, effects.fog,
+            {.weather = falling.ready() ? &packet.weather : nullptr,
+             .opened = opened, .froxels = fog.ready(),
+             .meter = effects.measurement == Measurement::illuminance, .layers = effects.finish.debug == Finish::layers,
+             .carried = opened ? openSky.carried() : glm::vec2(0), .ambient = exposed.ambient,
+             .environment = hasEnvironment ? fogSky : glm::vec3(0),
+             .lightning = opened ? openSky.lightning() : glm::vec3(0),
+             .gain = frame.reserved[1].x, .scale = effects.environmentScale, .skyScale = frame.reserved[0].w},
+            skyAround);
+        const bool misty = airPlan.work.misty, wetted = airPlan.work.ground;
+        const bool fogged = airPlan.fogged;
+        auto* const shade = opened ? openSky.shadow() : nullptr; // Of clouds on everything.
+        const glm::uvec2 airSize{packet.temporal.width, packet.temporal.height};
+        const auto airs = airPlan.layout(fogged ? fog.froxelBytes(airSize) : 0, shade != nullptr);
         VolumePass::Inputs gas;
         passes::volume::Pending gasWork;
         passes::fog::Pending fogWork;
@@ -3286,8 +3292,7 @@ struct Pipeline::Impl {
             // The gas moves on in any case. It draws unless the view shows something else than light.
             const bool shown = effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
             packet.volumes->frame(smoke,
-                                  detail::volumeScene(frame, packet.camera, {packet.temporal.width, packet.temporal.height}, samples,
-                                                      exposed.ambient + (hasEnvironment ? fogSky * effects.environmentScale : glm::vec3(0)),
+                                  detail::volumeScene(frame, packet.camera, airSize, samples, airPlan.ambient,
                                                       fogged, shown, packet.volumes->reduced()),
                                   packet.lamps);
             if (!volumes.reserve(context, smoke, packet.lamps.size())) {
@@ -3359,7 +3364,6 @@ struct Pipeline::Impl {
         geometry.counted = &hiding;
         if (feed)
             picks.begin(list, outputSlot, flightIndex, *feed, packet.picked, *clusterFrame, pixels, samples, reverse, seen, picking ? farthest.address(outputSlot) : 0);
-        auto* const shade = opened ? openSky.shadow() : nullptr; // Of clouds on everything.
         const d3d12::GpuAddress cloudsOnBounce = airName.empty() ? 0 : shade ? shade->GetGPUVirtualAddress() : air.none();
         uint64_t snapshotBytes = 0;
         if (technique != DiffuseTechnique::off) {
@@ -3651,8 +3655,6 @@ struct Pipeline::Impl {
         }
         if (fog.ready() && !fogged)
             fog.disable(outputSlot, fogWork);
-        const bool clear = opened && effects.measurement != Measurement::illuminance && effects.finish.debug != Finish::layers;
-        const auto lightning = opened ? openSky.lightning() : glm::vec3(0);
         bool reflectReady = false; // The reflections of this view are there to read.
         bool measured = false;     // The surfaces that draw now find the distance of the solid scene in the second table.
         const auto secondTable = [&](bool reflections) {
@@ -3688,7 +3690,7 @@ struct Pipeline::Impl {
             bindClusters();
             geometry.bind(list);
         };
-        if (const auto* const above = falling.ready() ? packet.weather.shelter : nullptr) {
+        if (const auto* const above = airPlan.work.shelter) {
             // The map of what keeps rain away. Its draws are those of a shadow page.
             const bool drawn = falling.shelter(context, list, outputSlot, *above, frame.temporal.z, frame.eyeTime.w, &slot, [&](List&, GpuAddress constants) {
                 list.SetGraphicsRootConstantBufferView(FRAME, constants);
@@ -3704,26 +3706,20 @@ struct Pipeline::Impl {
                 rebind();
         }
         if (states.fogVolume) {
-            const glm::uvec2 size{packet.temporal.width, packet.temporal.height};
-            const auto airs = detail::airTable(fogged ? fog.froxelBytes(size) : 0,
-                                               {clear ? detail::airFarBytes : 0, shade ? detail::cloudShadowBytes : 0,
-                                                falling.ready() && packet.weather.shelter ? detail::shelterBytes : 0, wetted ? detail::groundBytes : 0,
-                                                misty ? sizeof(detail::WeatherMediumFrame) : 0});
             air.begin(context, list, airs, fogged, &slot);
-            if (shade)
-                list.CopyBufferRegion(&air.buffer(), 8ull * airs.at[std::size_t(detail::AirPart::clouds)], shade, 0, detail::cloudShadowBytes);
-            if (wetted || misty || (falling.ready() && packet.weather.shelter)) {
-                auto work = weather;
-                work.medium.air.more.w = fogged ? effects.fog.distance : 0.f;
-                work.medium.ambient += glm::vec4(exposed.ambient + (hasEnvironment ? fogSky * effects.environmentScale : glm::vec3(0)), 0);
-                falling.share(context, list, outputSlot, air, airs, work, opened ? &openSky.shares() : nullptr, OpenSkyPass::EVERYWHERE, &slot);
+            if (shade) {
+                const auto copy = passes::weather::cloudCopy(airs, shade->GetDesc().Width, air.bytes());
+                list.CopyBufferRegion(&air.buffer(), copy.target, shade, copy.source, copy.bytes);
             }
+            if (airPlan.sharing())
+                falling.share(context, list, outputSlot, air, airs, airPlan.work, opened ? &openSky.shares() : nullptr,
+                              OpenSkyPass::EVERYWHERE, &slot);
             air.open(list);
             if (fogged) {
                 const TimedPass pass(list, "Fog");
-                fogVolume(list, packet, effects, exposed, frame, active, base, outputSlot, size, offscreen, airs.bits, fogWork);
+                fogVolume(list, packet, effects, airPlan, frame, active, base, outputSlot, airSize, offscreen, airs.bits, fogWork);
             }
-            if (clear)
+            if (airPlan.clear)
                 openSky.farAir(context, list, air.buffer(), airs, &slot);
             air.close(list);
             list.SetGraphicsRootShaderResourceView(states.fogVolume, air.address());
@@ -3733,7 +3729,7 @@ struct Pipeline::Impl {
             volumes.shine(context, list, smoke, gas);
             rebind();
         }
-        if (clear) // The far air brought its own heap.
+        if (airPlan.clear) // The far air brought its own heap.
             rebind();
         const bool pictured = (opened || ((sky.ready() || (fsr && atmosphereSky.ready())) && !packet.camera.orthographic())) &&
                               effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
@@ -4491,11 +4487,7 @@ struct Pipeline::Impl {
             }
         }
         if (raining) {
-            auto rain = packet.weather.drops;
-            const float gain = frame.reserved[1].x;
-            rain.frame.ambient = {(exposed.ambient + lightning) * gain, gain * (opened ? frame.reserved[0].w : effects.environmentScale)};
-            for (unsigned i = 0; hasEnvironment && i < 4; ++i)
-                rain.frame.around[i] = {skyAround[i], 0};
+            const auto& rain = airPlan.work.drops;
             WeatherPass::Lights in{.frame = base, .pageTable = localData->GetGPUVirtualAddress() + render::lights::MAX_BYTES, .air = air.address(),
                                    .lights = localData.Get(), .normals = surface(*raster, NORMALS, offscreen).Get()};
             if (shadowDepth) {

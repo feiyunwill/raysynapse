@@ -152,6 +152,58 @@ void shelter() {
     reject([&] { weather::uploads(table, false, true, false); });
 }
 
+void cameraAir() {
+    detail::ShelterPlan::View roof{};
+    detail::WeatherWork scene;
+    scene.misty = scene.ground = true;
+    scene.shelter = &roof;
+    scene.medium.air.layer.x = .02f;
+    scene.medium.ambient = {1, 0, 0, 0};
+    scene.drops.count = 64;
+    scene.drops.drops = 59;
+    const engine::gpu::Fog medium{.distance = 80};
+    weather::Inputs input{.weather = &scene, .opened = true, .froxels = true,
+                          .ambient = {1, 2, 3}, .environment = {0, 2, 0}, .lightning = {0, 0, 4},
+                          .gain = .5f, .scale = 2, .skyScale = 4};
+    std::array<glm::vec3, 4> around{};
+    around.back() = {1, 2, 3};
+    const auto camera = weather::prepare({}, medium, input, around);
+    check(camera.clear && camera.fogged && camera.sharing() && camera.work.shelter == &roof, "view air contributors");
+    check(camera.ambient == glm::vec3(1, 6, 3) && camera.work.medium.ambient == glm::vec4(2, 6, 3, 0),
+          "surface and atmospheric lighting");
+    check(camera.work.medium.air.more.w == 80 && !scene.medium.air.more.w, "borrowed weather stays unchanged");
+    check(camera.work.drops.frame.ambient == glm::vec4(.5f, 1, 3.5f, 2) &&
+          camera.work.drops.frame.around[3] == glm::vec4(1, 2, 3, 0), "lightning and environment exposure");
+    const auto table = camera.layout(128, true);
+    const auto copy = weather::cloudCopy(table, detail::cloudShadowBytes + 64, table.bytes);
+    check(copy.source == 0 && copy.target == detail::fogSampleOffset + 128 + detail::airFarBytes &&
+          copy.bytes == detail::cloudShadowBytes, "cloud payload excludes native padding");
+    check(weather::uploads(table, true, true, false).heights.target == copy.target + copy.bytes,
+          "cloud copy ends at shelter");
+    reject([&] { (void)camera.layout(0, true); });
+    reject([&] { (void)camera.layout(127, true); });
+    reject([&] { (void)camera.layout(8ull * UINT32_MAX, true); });
+    reject([&] { weather::cloudCopy(table, copy.bytes - 1, table.bytes); });
+    reject([&] { weather::cloudCopy(table, copy.bytes, table.bytes - 1); });
+    reject([&] { weather::cloudCopy(camera.layout(128, false), copy.bytes, table.bytes); });
+    for (bool meter : {true, false}) {
+        input.meter = meter;
+        input.layers = !meter;
+        const auto inspect = weather::prepare({}, medium, input, around);
+        check(!inspect.clear && !inspect.fogged && inspect.work.misty && !inspect.work.medium.air.more.w,
+              "diagnostic view has no far air or froxels");
+    }
+    input.layers = input.opened = false;
+    const auto closed = weather::prepare({}, medium, input, around);
+    check(closed.work.drops.frame.ambient == glm::vec4(.5f, 1, 1.5f, 1), "inactive sky cannot flash");
+    scene.drops.count = 63;
+    reject([&] { weather::prepare({}, medium, input, around); });
+    input.weather = nullptr;
+    const auto dry = weather::prepare({}, medium, input, around);
+    check(!dry.sharing() && !dry.fogged && !dry.layout(0, false).bits, "weather unavailable");
+    reject([&] { (void)dry.layout(8, false); });
+}
+
 void precipitation() {
     engine::render::Weather rain{.precipitation = 10};
     engine::render::Perspective camera{.eye = {0, 2, 0}, .forward = {0, 0, -1}, .fovY = 1, .aspect = 16.f / 9, .nearClip = .1f, .farClip = 500};
@@ -210,6 +262,7 @@ int main() {
         abandonedFog();
         abandonedAtmosphere();
         shelter();
+        cameraAir();
         precipitation();
         std::puts("weather schedule: ok");
         return 0;

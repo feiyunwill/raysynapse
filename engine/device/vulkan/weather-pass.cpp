@@ -90,7 +90,7 @@ struct WeatherPass::State {
         detail::AirTable table;
         unsigned slot{}, generation{};
     } held{}, next{};
-    detail::WeatherWork work;
+    passes::weather::Camera camera;
     passes::weather::Uploads uploads;
     bool changed{}, lobes{}, shadeChanged{};
     detail::ShadeHeld flash;
@@ -166,7 +166,7 @@ struct WeatherPass::State {
         if (!view.map.buffer)
             view.map = Buffer(context, detail::shelterBytes, airUse | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                               Buffer::Placement::local);
-        const detail::PageFrame values{.matrix = detail::shelterMatrix(work.shelter->place),
+        const detail::PageFrame values{.matrix = detail::shelterMatrix(camera.work.shelter->place),
                                        .motion = {constants.temporal.z, constants.eyeTime.w, 0, 0}};
         page.write(&values, sizeof(values));
         bindBuffer(d, set, 1, storage, instances);
@@ -174,7 +174,7 @@ struct WeatherPass::State {
     }
 
     void draw(VkCommandBuffer cmd, const Geometry& geometry) const {
-        const auto& plan = *work.shelter;
+        const auto& plan = *camera.work.shelter;
         const auto& map = views[next.slot].map;
         const auto header = detail::shelterHeader(plan.place);
         vkCmdUpdateBuffer(cmd, map.buffer, 0, sizeof(header), header.data());
@@ -259,34 +259,25 @@ void WeatherPass::prepare(unsigned slot, const detail::WeatherWork& weather, con
                           const Image& historyWrite, VkExtent2D viewport, const SkyMedia& sky) {
     auto& p = *state;
     auto& view = p.views.at(slot);
-    auto& work = p.work;
-    if (p.rain)
-        work = weather.beside(effects.openSky, sky.carried);
-    else
-        work = {};
+    p.camera = passes::weather::prepare(
+        effects.openSky, effects.fog,
+        {.weather = p.rain ? &weather : nullptr,
+         .opened = sky.shares != nullptr, .froxels = p.tile != 0,
+         .meter = effects.measurement == Measurement::illuminance, .layers = effects.finish.debug == Finish::layers,
+         .carried = sky.carried, .ambient = light.ambient,
+         .environment = p.mean,
+         .lightning = sky.lightning,
+         .gain = frame.reserved[1].x, .scale = effects.environmentScale, .skyScale = frame.reserved[0].w},
+        p.around);
     p.lobes = !effects.disableLobes;
-    const bool fogged = p.tile && (effects.fog.enabled() || work.misty) &&
-                        effects.measurement != Measurement::illuminance &&
-                        effects.finish.debug != Finish::layers;
-    const uint64_t fog =
-        fogged ? detail::fogVolumeBytes(detail::fogGrid(viewport.width, viewport.height, p.tile, p.slices))
-               : 0;
-    const bool clear = sky.shares && effects.measurement != Measurement::illuminance &&
-                       effects.finish.debug != Finish::layers;
-    const auto table =
-        detail::airTable(fog, {clear ? detail::airFarBytes : 0, sky.shadow ? sky.shadow->size : 0,
-                               work.shelter ? detail::shelterBytes : 0, work.ground ? detail::groundBytes : 0,
-                               work.misty ? sizeof(detail::WeatherMediumFrame) : 0});
+    const auto& work = p.camera.work;
+    const auto fog = p.camera.fogged
+                         ? detail::fogVolumeBytes(detail::fogGrid(viewport.width, viewport.height, p.tile, p.slices))
+                         : 0;
+    const auto table = p.camera.layout(fog, sky.shadow != nullptr);
     if (p.air.prepare(p.context, table, sky))
         p.held = {};
     bindBuffer(p.context.device, sceneSet, 12, storage, p.air.buffer);
-    work.medium.air.more.w = fogged ? effects.fog.distance : 0.f;
-    work.medium.ambient += glm::vec4(light.ambient + p.mean * effects.environmentScale, 0);
-    const auto gain = frame.reserved[1].x;
-    work.drops.frame.ambient = {(light.ambient + sky.lightning) * gain,
-                                gain * (sky.shares ? frame.reserved[0].w : effects.environmentScale)};
-    for (unsigned i = 0; i < p.around.size(); ++i)
-        work.drops.frame.around[i] = {p.around[i], 0};
     if (p.rain)
         p.rain->prepare(p.context, work.drops, lights, p.air.buffer, historyWrite);
 
@@ -327,7 +318,7 @@ void WeatherPass::encode(VkCommandBuffer cmd, const Geometry& geometry) const {
     }
     if (p.uploads.ground) {
         const auto offset = p.uploads.ground;
-        const auto& words = p.work.header;
+        const auto& words = p.camera.work.header;
         vkCmdUpdateBuffer(cmd, air, offset, sizeof(words), words.data());
         if (p.uploads.tile) {
             const auto& tile = detail::groundTile();
@@ -344,8 +335,9 @@ void WeatherPass::encode(VkCommandBuffer cmd, const Geometry& geometry) const {
             const VkBufferCopy region{AirVolume::everywhere, offset, begin};
             vkCmdCopyBuffer(cmd, shares->buffer, air, 1, &region);
         }
-        const auto* data = reinterpret_cast<const std::byte*>(&p.work.medium);
-        vkCmdUpdateBuffer(cmd, air, offset + begin, sizeof(p.work.medium) - begin, data + begin);
+        const auto& medium = p.camera.work.medium;
+        const auto* data = reinterpret_cast<const std::byte*>(&medium);
+        vkCmdUpdateBuffer(cmd, air, offset + begin, sizeof(medium) - begin, data + begin);
     }
     publish(cmd, transferStage, VK_ACCESS_TRANSFER_WRITE_BIT,
             computeStage | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -367,7 +359,7 @@ void WeatherPass::submitted() noexcept {
     if (p.shadeChanged)
         p.views[p.next.slot].shade = p.flash;
     p.held = p.next;
-    p.work.shelter = nullptr;
+    p.camera.work.shelter = nullptr;
 }
 void WeatherPass::forget(unsigned slot) noexcept {
     auto& p = *state;
@@ -394,14 +386,11 @@ const detail::AirTable& WeatherPass::table() const {
 const Buffer* WeatherPass::shares() const {
     return state->air.sky.shares;
 }
-bool WeatherPass::misty() const {
-    return state->work.misty;
+const passes::weather::Camera& WeatherPass::plan() const {
+    return state->camera;
 }
 uint32_t WeatherPass::bits() const {
     return state->next.table.bits;
-}
-detail::WeatherAirFrame WeatherPass::medium() const {
-    return misty() ? state->work.medium.air : detail::WeatherAirFrame{};
 }
 VkRenderPass WeatherPass::overlay() const {
     return state->rain ? state->rain->overlay.value : VK_NULL_HANDLE;

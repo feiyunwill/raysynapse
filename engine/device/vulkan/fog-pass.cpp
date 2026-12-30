@@ -110,8 +110,10 @@ bool FogPass::Camera::prepare(FogPass& pass, Context& ctx, const render::Perspec
     const auto& fog = effects.fog;
     activeSlot = flight;
     shares = weather ? weather->shares() : nullptr;
-    if ((!fog.enabled() && !(weather && weather->misty())) ||
-        effects.measurement == Measurement::illuminance || effects.finish.debug == Finish::layers) {
+    const bool active = weather ? weather->plan().fogged
+                                : fog.enabled() && effects.measurement != Measurement::illuminance &&
+                                      effects.finish.debug != Finish::layers;
+    if (!active) {
         bindBuffer(d, scene, 12, storage, weather ? weather->volume() : empty);
         pending.valid = false;
         return false;
@@ -142,8 +144,8 @@ bool FogPass::Camera::prepare(FogPass& pass, Context& ctx, const render::Perspec
     pending = {true, size, plan.basis, fog, gain};
     pendingFrames = plan.frames;
     auto& values = plan.constants;
-    if (weather)
-        values.weather = weather->medium();
+    if (weather && weather->plan().work.misty)
+        values.weather = weather->plan().work.medium.air;
     pass.constants[flight].write(&values, sizeof(values));
     bindBuffer(d, pass.inject.sets[flight], 5, storage, lights);
     bindBuffer(d, pass.inject.sets[flight], 15, storage, pass.raw);

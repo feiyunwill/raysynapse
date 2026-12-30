@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "../weather.hpp"
+#include "../cloud-work.hpp"
+#include "../shelter.hpp"
+#include <limits>
 
 namespace engine::gpu::passes::weather {
 
@@ -54,29 +56,39 @@ struct Uploads {
     bool tile = false;
 };
 
+// Offsets in the shader header count eight-byte values. Missing sections
+// have offset zero. Bound each copy by the next section as well as the end.
+inline std::uint64_t section(const detail::AirTable& table, detail::AirPart part, std::uint64_t bytes) {
+    const auto i = unsigned(part);
+    const auto offset = 8ull * table.at[i];
+    if (!offset)
+        return 0;
+    if (offset < detail::fogSampleOffset || offset > table.bytes || bytes > table.bytes - offset)
+        throw std::invalid_argument("Weather section exceeds the air volume");
+    for (auto k = i + 1; k < table.at.size(); ++k)
+        if (table.at[k] && offset + bytes > 8ull * table.at[k])
+            throw std::invalid_argument("Overlapping weather sections");
+    return offset;
+}
+
+inline Transfer cloudCopy(const detail::AirTable& table, std::uint64_t source, std::uint64_t destination) {
+    const auto offset = section(table, detail::AirPart::clouds, detail::cloudShadowBytes);
+    if (!offset || source < detail::cloudShadowBytes || destination < table.bytes)
+        throw std::invalid_argument("Cloud shadow does not fit the bound buffers");
+    return {0, offset, detail::cloudShadowBytes};
+}
+
 // A view switch, changed map or relocated air volume needs the complete
 // shelter. The owner publishes its generation when the copy is accepted.
 inline Uploads uploads(const detail::AirTable& table, bool retile, bool replace, bool shade) {
-    const auto at = [&](detail::AirPart part, std::uint64_t bytes) {
-        const auto i = unsigned(part);
-        const auto offset = 8ull * table.at[i];
-        if (!offset)
-            return offset;
-        if (offset < detail::fogSampleOffset || offset > table.bytes || bytes > table.bytes - offset)
-            throw std::invalid_argument("Weather section exceeds the air volume");
-        for (auto k = i + 1; k < table.at.size(); ++k)
-            if (table.at[k] && offset + bytes > 8ull * table.at[k])
-                throw std::invalid_argument("Overlapping weather sections");
-        return offset;
-    };
     Uploads out;
-    const auto map = at(detail::AirPart::shelter, detail::shelterBytes);
+    const auto map = section(table, detail::AirPart::shelter, detail::shelterBytes);
     if (map && (replace || shade)) {
         const auto start = replace ? 0 : detail::shadeAt;
         out.heights = {start, map + start, detail::shelterBytes - start};
     }
-    out.ground = at(detail::AirPart::ground, detail::groundBytes);
-    out.medium = at(detail::AirPart::weather, sizeof(detail::WeatherMediumFrame));
+    out.ground = section(table, detail::AirPart::ground, detail::groundBytes);
+    out.medium = section(table, detail::AirPart::weather, sizeof(detail::WeatherMediumFrame));
     out.tile = out.ground && retile;
     return out;
 }
@@ -85,6 +97,61 @@ inline unsigned checkedDrops(unsigned count, unsigned drops) {
     if (count > detail::dropCapacity || count % 64 || drops > count)
         throw std::invalid_argument("Invalid precipitation dispatch or draw count");
     return count;
+}
+
+// One camera uses the same cloud-adjusted medium in fog, distant weather
+// and precipitation. The shelter remains borrowed from the scene packet.
+struct Inputs {
+    const detail::WeatherWork* weather = nullptr;
+    bool opened = false, froxels = false, meter = false, layers = false;
+    glm::vec2 carried{0};
+    glm::vec3 ambient{0}, environment{0}, lightning{0};
+    float gain = 1, scale = 1, skyScale = 1;
+};
+
+struct Camera {
+    detail::WeatherWork work{};
+    glm::vec3 ambient{0};
+    bool fogged = false, clear = false;
+
+    [[nodiscard]] bool sharing() const { return work.ground || work.misty || work.shelter; }
+
+    [[nodiscard]] detail::AirTable layout(std::uint64_t froxelBytes, bool shadow) const {
+        constexpr auto maxBytes = 8ull * std::numeric_limits<std::uint32_t>::max();
+        if (fogged != (froxelBytes != 0) || froxelBytes % 8 || froxelBytes > maxBytes)
+            throw std::invalid_argument("Invalid froxel range for camera air volume");
+        const auto table = detail::airTable(
+            froxelBytes, {clear ? detail::airFarBytes : 0, shadow ? detail::cloudShadowBytes : 0,
+                          work.shelter ? detail::shelterBytes : 0, work.ground ? detail::groundBytes : 0,
+                          work.misty ? sizeof(detail::WeatherMediumFrame) : 0});
+        if (table.bytes > maxBytes)
+            throw std::invalid_argument("Camera air volume exceeds shader addressing");
+        return table;
+    }
+};
+
+inline Camera prepare(const render::OpenSky& sky, const Fog& fog, const Inputs& in,
+                      const std::array<glm::vec3, 4>& around) {
+    Camera out;
+    auto& work = out.work;
+    if (in.weather) {
+        work = in.weather->beside(sky, in.opened ? in.carried : glm::vec2(0));
+        checkedDrops(work.drops.count, work.drops.drops);
+    }
+    const bool lit = !in.meter && !in.layers;
+    out.clear = in.opened && lit;
+    out.fogged = in.froxels && lit && (fog.enabled() || work.misty);
+    out.ambient = in.ambient + in.environment * in.scale;
+    work.medium.air.more.w = out.fogged ? fog.distance : 0.f;
+    work.medium.ambient += glm::vec4(out.ambient, 0);
+    if (work.drops.count) {
+        auto& frame = work.drops.frame;
+        const auto flash = in.opened ? in.lightning : glm::vec3(0);
+        frame.ambient = {(in.ambient + flash) * in.gain, in.gain * (in.opened ? in.skyScale : in.scale)};
+        for (unsigned i = 0; i < around.size(); ++i)
+            frame.around[i] = {around[i], 0};
+    }
+    return out;
 }
 
 // Sample the resolved picture before drawing over it. The near drops and
