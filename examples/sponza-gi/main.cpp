@@ -353,6 +353,9 @@ void capture(std::ostream& report, const fs::path& output, const fs::path& shade
                              .repeatable = true};
     gpu::Quality quality{.shadowResolution = 2048, .photometric = true, .shadowPages = 4, .pageSize = 1024};
     quality.temporalScale = scale(o);
+#ifdef SPONZA_ADAPTIVE_BUILD
+    quality.outputPass = o.recoverEdges;
+#endif
     if (o.outputHistory) quality.temporalHistory = gpu::TemporalHistory::output;
     quality.sunCascades = 4;
     quality.sunDistance = 48;

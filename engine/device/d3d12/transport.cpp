@@ -2816,7 +2816,6 @@ struct Pipeline::Impl {
         const bool pyramid = detail::pyramidBloom(effects.finish); // Validated: needs the output pass.
         const bool defocused = focus.ready() && detail::defocuses(effects); // It requires the output pass.
         const bool raining = falling.ready() && packet.weather.drops.count > 0;
-        const bool linear = mapping.ready() && (raining || automatic || (!offscreen && hdrActive) || pyramid || defocused || detail::sharpens(effects.finish));
         const UINT outputSlot = offscreen ? 1 + packet.target : 0;
         auto* const upscale = packet.upscalePrepared && outputSlot < upscales.size() ? &upscales[outputSlot] : nullptr;
         if (upscale) { upscale->lastVendorError = UpscaleReason::none; upscale->lastVendorDetail.clear(); }
@@ -2830,6 +2829,21 @@ struct Pipeline::Impl {
             states.upscaleCameras->begin(fsr);
             if (fsr && states.upscaleCameras->waiting()) return false;
         }
+#ifdef RAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE
+        const auto& tone = effects.finish;
+        const bool revisit = mapping.acceptsTiles(viewWidth, viewHeight) && packet.recoverEdges && !detailPair.enhanced &&
+                             raster->profile.sceneSamples == 1 && packet.temporal.width < viewWidth &&
+                             packet.temporal.height < viewHeight && !fsr && !spatial && !field &&
+                             !automatic && !defocused && !raining && !pyramid && (offscreen || !hdrActive) &&
+                             !(reflect.ready() && profile.screenReflections && effects.reflections > 0) &&
+                             !effects.openSky.enabled() && effects.measurement == Measurement::none &&
+                             detail::finishEnabled(tone) && tone.debug == 0 && tone.layer == PictureLayer::finished &&
+                             tone.bloom == 0 && tone.sharpen == 0 && tone.defocus == 0 && tone.shutter == 0;
+#else
+        constexpr bool revisit = false;
+#endif
+        const bool linear = mapping.ready() && (revisit || raining || automatic || (!offscreen && hdrActive) || pyramid ||
+                                                defocused || detail::sharpens(effects.finish));
         // Which program draws a surface, with and without its lobes.
         const detail::LobeRoute route = effects.disableLobes ? detail::LobeRoute{} : detail::LobeRoute{lobeProgram, lobedHosts};
         // Glass shows a copy of the solid scene, and so do the surfaces of host shaders that look behind them.
@@ -4430,8 +4444,19 @@ struct Pipeline::Impl {
                                             effects.finish.maxBlurPixels),
                          linearTarget);
         }
-        if (linear)
-            mapping.record(list, finalPass, shown, !offscreen && hdrActive, track.generation(outputSlot));
+        if (linear) {
+            bool bounded = false;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE
+            if (revisit && frame.finishBloom.w >= 8 && frame.finishBloom.w < 12 && frame.temporal.x > 0) {
+                list.SetDescriptorHeaps(1, heaps);
+                bounded = mapping.revisit(list, finalPass, base, active.gpu(raster->srv + POST_INPUTS + 3 * historyWrite),
+                                          active.gpu(raster->srv + POST_INPUTS + 3 * (1 - historyWrite) + 2),
+                                          {surface(*raster, HDR, offscreen).Get(), surface(*raster, MOTION, offscreen).Get(),
+                                           surface(*raster, HISTORY0 + 1 - historyWrite, offscreen).Get(), &feedback});
+            }
+#endif
+            mapping.record(list, finalPass, shown, !offscreen && hdrActive, track.generation(outputSlot), bounded);
+        }
         if (packet.outline.active()) {
             const TimedPass pass(list, "Outlines");
             list.SetDescriptorHeaps(1, heaps);

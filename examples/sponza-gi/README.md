@@ -136,6 +136,21 @@ node examples/sponza-gi/check.mjs $sky "$d/sponza.pack" "$d/sky-dark" --relight-
 
 Compare the two builds at the same tick and sun setting. At 960 × 540 inspect the stone over the arch around (450, 130) in `contact-192.png`, then check ticks 193, 194 and 197 as the light returns. A small part of the gallery should darken. Watch for a new dark flash or lost detail beside an opening. The paired checker tests the light change within a build. It cannot certify the shadow. The `off-192.png` pictures should match across builds. To restore ordinary rendering, use the standard build. [Results and remaining errors](../../docs/progress.md#keep-sky-visibility-out-of-colour-rejection).
 
+### Inspect moving bright edges
+
+Keep the sky experiment and `$pair` above. Add the separate D3D12 adaptive resolve switch to a new build on Windows. The example requests the output pass when you supply `--recover-edges`. Use the same pack and camera in both builds.
+
+```powershell
+cmake -S examples/sponza-gi -B "$d/tiles" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSPONZA_TIMESTAMPS=ON -DRAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY=ON -DRAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE=ON
+cmake --build "$d/tiles" --target sponza-gi --parallel 2
+$tiles = "$d/tiles/sponza-gi.exe"
+& $tiles "$d/sponza.pack" "$d/tiles-day" @pair
+& $tiles "$d/sponza.pack" "$d/tiles-dark" @pair --relight-energy 1e-8
+node examples/sponza-gi/check.mjs $tiles "$d/sponza.pack" "$d/tiles-dark" --relight-baseline "$d/tiles-day"
+```
+
+Alternate `contact-111.png` through `contact-113.png` in `sky-day` and `tiles-day`. Inspect the blue curtain at the right edge. A few oscillations get worse even when the average improves. This adjustment also affects the GI-off control. The first two native frames after a reset should still match. If shaders are missing, build the target again and keep its shader directory with the executable. Use the sky build to remove the adaptive pass or the ordinary build to disable both trials. [Costs and remaining flashes](../../docs/progress.md#revisit-moving-edges-with-a-fixed-tile-budget).
+
 ### Check a lossless change
 
 Repeat the command in a second build with the same settings, naming the new directory `scaled-new`. Compare the two runs before interpreting timings.
