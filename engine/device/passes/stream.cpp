@@ -35,7 +35,22 @@ std::uint64_t normalize(std::span<const Edit::Range> changes, std::size_t elemen
 Growth growth(std::uint64_t used, std::uint64_t needed, std::uint64_t capacity) {
     if (used > capacity || used > needed)
         throw std::invalid_argument("Invalid resident scene buffer extent");
-    return {needed > capacity, needed > capacity ? used : 0};
+    return {needed > capacity, needed > capacity ? used : 0, needed};
+}
+
+std::uint64_t Growth::prefix(Allocation live, Allocation next) const {
+    if (replace != bool(next.object) || (next.object && next.object == live.object))
+        throw std::invalid_argument("Invalid scene replacement buffer");
+    const auto target = replace ? next : live;
+    if ((required && !target.object) || required > target.bytes ||
+        (preserve && (!live.object || !rhi::CopyRegion{0, 0, preserve}.fits(live.bytes, target.bytes))))
+        throw std::length_error("Scene growth exceeds its physical buffers");
+    return preserve;
+}
+
+void checkStaging(std::uint64_t offset, std::uint64_t bytes, std::uint64_t capacity) {
+    if (bytes && ((offset | bytes) % 4 || !rhi::ByteRange{offset, bytes}.fits(capacity)))
+        throw std::length_error("Scene patch exceeds its staging buffer");
 }
 
 Edit::Edit(const render::Scene& scene, const render::SceneEdit& change, Resident before)

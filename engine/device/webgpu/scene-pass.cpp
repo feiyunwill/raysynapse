@@ -98,8 +98,9 @@ render::CompressionSupport support(const wgpu::Device& gpu, bool forceUncompress
 
 ScenePass::ScenePass(const render::Scene& scene, std::string_view selector, size_t frameBytes,
                      size_t extraInstances, bool forceUncompressed)
-    : gpu(wgpu::Device::Acquire(emscripten_webgpu_get_device())), instance(CreateInstance()), draws(scene.draws),
-      instanceRuns(scene.instanceRuns), triangles(scene.indices), uniformSize(frameBytes),
+    : gpu(wgpu::Device::Acquire(emscripten_webgpu_get_device())), instance(CreateInstance()),
+      publishedDraws(scene.draws), draws(publishedDraws), instanceRuns(scene.instanceRuns),
+      triangles(scene.indices), indexCount(triangles.size()), uniformSize(frameBytes),
       instanceCapacity(draws.size() + extraInstances), spareInstances(extraInstances) {
     if (!gpu || !instance || selector.empty())
         throw std::invalid_argument("Provide a WebGPU device and canvas selector");
@@ -1002,7 +1003,7 @@ std::vector<TextureView> ScenePass::uploadScene(const render::Scene& scene,
     const auto writable = poseBytes ? BufferUsage::Storage : BufferUsage::None;
     vertices = buffer(BufferUsage::Vertex | BufferUsage::CopySrc | writable, scene.vertices.size() * sizeof(Vertex),
                       scene.vertices.data(), "Scene vertices", poseBytes);
-    indices = buffer(BufferUsage::Index | BufferUsage::CopySrc, triangles.size_bytes(), triangles.data(), "Scene indices");
+    indices = buffer(BufferUsage::Index | BufferUsage::CopySrc, indexCount * sizeof(uint32_t), triangles.data(), "Scene indices");
     vertexCount = scene.vertices.size();
     vertexCapacity = vertices.GetSize();
     if (bakedLight) {
@@ -1099,10 +1100,9 @@ void ScenePass::number(size_t count) {
 ScenePass::Growth ScenePass::edit(const render::Scene& scene, const render::SceneEdit& change,
                                   std::span<const MaterialMaps> before, std::span<const MaterialMaps> after,
                                   std::vector<TextureView>& views) {
-    // The spans may point at freed storage by now. Only their sizes are read.
     if (materials.empty() || before.size() != materials.size() || after.size() != scene.materials.size())
         throw std::invalid_argument("Invalid material bindings");
-    const st::Edit patch(scene, change, {vertexCount, triangles.size(), draws.size(), materials.size(), views.size()});
+    const st::Edit patch(scene, change, {vertexCount, indexCount, draws.size(), materials.size(), views.size()});
     for (const auto id : change.textures) {
         const auto& src = scene.textures[id];
         if (!src.width || !src.height || !src.levels || src.width > limits.maxTextureDimension2D ||
@@ -1158,6 +1158,10 @@ ScenePass::Growth ScenePass::edit(const render::Scene& scene, const render::Scen
                     item.image.texture.Destroy();
         }
     } next;
+    // Keep the accepted table valid even if the host reallocated its arrays
+    // and a later replacement allocation fails.
+    publishedDraws.reserve(scene.draws.size());
+    draws = publishedDraws;
     materials.reserve(after.size());
     if (!change.textures.empty()) {
         views.reserve(scene.textures.size());
@@ -1170,29 +1174,32 @@ ScenePass::Growth ScenePass::edit(const render::Scene& scene, const render::Scen
 
     Growth result;
     CommandEncoder encoder;
+    const auto allocation = [](const Buffer& buffer) {
+        return st::Allocation{reinterpret_cast<std::uintptr_t>(buffer.Get()), buffer ? buffer.GetSize() : 0};
+    };
     const auto grow = [&](const Buffer& held, uint64_t capacity, uint64_t used, uint64_t need, BufferUsage type,
                           const char* label, Buffer& candidate) {
         const auto plan = st::growth(used, need, capacity);
-        if (!plan.replace)
-            return;
-        const BufferDescriptor desc{.label = label, .usage = type | BufferUsage::CopySrc | BufferUsage::CopyDst,
-                                    .size = std::min(std::bit_ceil(need), most)};
-        candidate = gpu.CreateBuffer(&desc);
-        if (!candidate)
-            throw std::runtime_error("WebGPU could not allocate a scene buffer");
-        if (plan.preserve) {
+        if (plan.replace) {
+            const BufferDescriptor desc{.label = label, .usage = type | BufferUsage::CopySrc | BufferUsage::CopyDst,
+                                        .size = std::min(std::bit_ceil(need), most)};
+            candidate = gpu.CreateBuffer(&desc);
+            if (!candidate)
+                throw std::runtime_error("WebGPU could not allocate a scene buffer");
+            result.retiring += capacity;
+            result.grew = true;
+        }
+        if (const auto prefix = plan.prefix(allocation(held), allocation(candidate))) {
             if (!encoder)
                 encoder = gpu.CreateCommandEncoder();
             if (!encoder)
                 throw std::runtime_error("WebGPU could not create a scene copy encoder");
-            encoder.CopyBufferToBuffer(held, 0, candidate, 0, plan.preserve);
+            encoder.CopyBufferToBuffer(held, 0, candidate, 0, prefix);
         }
-        result.retiring += capacity;
-        result.grew = true;
     };
     grow(vertices, vertexCapacity, uint64_t(vertexCount) * sizeof(Vertex), patch.vertexBytes,
          BufferUsage::Vertex, "Scene vertices", next.vertices);
-    grow(indices, indexCapacity, uint64_t(triangles.size()) * sizeof(uint32_t), patch.indexBytes,
+    grow(indices, indexCapacity, uint64_t(indexCount) * sizeof(uint32_t), patch.indexBytes,
          BufferUsage::Index, "Scene indices", next.indices);
     if (baked)
         grow(baked, bakedCapacity, uint64_t(vertexCount) * sizeof(render::BakedLight), bakedBytes,
@@ -1319,8 +1326,10 @@ ScenePass::Growth ScenePass::edit(const render::Scene& scene, const render::Scen
     result.retiring += spare;
     if (change.levelsOnly)
         return result; // The triangles are the same.
-    draws = scene.draws;
-    triangles = scene.indices;
+    publishedDraws.assign(scene.draws.begin(), scene.draws.end());
+    draws = publishedDraws;
+    instanceRuns = scene.instanceRuns;
+    indexCount = scene.indices.size();
     vertexCount = scene.vertices.size();
     // Edge lists are rebuilt for the new draws by the next updateWires.
     wireframe.clear();
@@ -1342,6 +1351,8 @@ void ScenePass::updateWires(const std::vector<bool>& selected) {
         return;
     if (!selected.empty() && selected.size() != materials.size())
         throw std::invalid_argument("Invalid wireframe selection");
+    if (!selected.empty() && triangles.size() < indexCount)
+        throw std::invalid_argument("Restore the accepted scene indices before inspecting wireframe");
     wireframe = selected;
     wireOffsets.resize(draws.size());
     std::vector<uint32_t> lines;

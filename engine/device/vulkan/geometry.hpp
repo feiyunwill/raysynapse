@@ -57,6 +57,14 @@ struct Geometry {
     void rememberLobes(const render::Scene& scene);
     void flush();
     void flushBatches(const PendingBatch* extra, Buffer* externalStaging = nullptr);
+    // Both the transfer-only and camera submissions consume the same snapshots.
+    Buffer& editTarget(PendingWrite::Target);
+    void stageEdits(Buffer&, const PendingBatch* extra = nullptr);
+    void copyEdits(VkCommandBuffer, const Buffer&, const PendingBatch* extra = nullptr);
+    void acceptedEdits() noexcept {
+        pending.clear();
+        pendingBytes = 0;
+    }
     // Material descriptors are immutable for the life of a submission. Changing
     // a map builds a complete replacement before the old sets are retired.
     Bindings bind(Context&, std::span<const render::MaterialMaps> materialMaps, const TextureSet& textureSet,
@@ -90,6 +98,9 @@ class SceneUpdate {
     const render::Scene& scene;
     detail::SkinUpload nextSkin;
     Buffer uploads, flushStaging, nextVertices, nextIndices, nextBaked, nextLamps, nextInstances;
+    struct {
+        VkDeviceSize vertices, indices, baked, lamps;
+    } prefix{};
     size_t nextVertexBytes{}, nextIndexBytes{}, nextBakedBytes{}, nextLampBytes{};
     std::optional<TextureSet> nextTextures;
     std::vector<render::MaterialMaps> nextMaps;

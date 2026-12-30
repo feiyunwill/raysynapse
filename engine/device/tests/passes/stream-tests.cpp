@@ -3,6 +3,7 @@
 #include "../../passes/deform.hpp"
 #include "../../webgpu/skin-storage.hpp"
 #include "../../transport.hpp"
+#include <cstring>
 #include <iostream>
 
 namespace {
@@ -120,6 +121,46 @@ void ranges() {
     scene.indices[3] = 10;
     reject("Scene index references a missing vertex", [&] { st::Edit(scene, {.indices = indices}, before); });
     require(st::Edit(scene, {}, before).indices.empty(), "Unpublished CPU changes are not scanned");
+}
+
+void growth() {
+    // A replacement may have less room than the requested capacity, but it
+    // must fit the published prefix and the final edited row.
+    constexpr st::Allocation live{1, 16}, next{2, 20};
+    const auto plan = st::growth(12, 20, live.bytes);
+    const auto bad = "Invalid scene replacement buffer";
+    const auto shortBuffer = "Scene growth exceeds its physical buffers";
+    reject(bad, [&] { (void)plan.prefix(live); });
+    reject(bad, [&] { (void)plan.prefix(live, {1, 20}); });
+    reject(bad, [&] { (void)st::growth(12, 16, 16).prefix(live, next); });
+    reject<std::length_error>(shortBuffer, [&] { (void)plan.prefix({1, 11}, next); });
+    reject<std::length_error>(shortBuffer, [&] { (void)plan.prefix({0, 16}, next); });
+    reject<std::length_error>(shortBuffer, [&] { (void)plan.prefix(live, {2, 19}); });
+    reject<std::length_error>(shortBuffer, [&] { (void)st::growth(12, 16, 16).prefix({1, 15}); });
+    require(!st::growth(0, 20, 0).prefix({}, next) && !st::growth(12, 16, 16).prefix(live),
+            "First allocation and in-place patches have no prefix copy");
+
+    constexpr auto shortStage = "Scene patch exceeds its staging buffer";
+    reject<std::length_error>(shortStage, [] { st::checkStaging(8, 8, 15); });
+    reject<std::length_error>(shortStage, [] { st::checkStaging(1, 8, 16); });
+    reject<std::length_error>(shortStage, [] { st::checkStaging(UINT64_MAX - 3, 8, UINT64_MAX); });
+    st::checkStaging(0, 0, 0);
+
+    // Model a successful retry. The old allocation remains readable by
+    // earlier frames, and a patch overwrites the middle of the copied prefix.
+    const std::array<unsigned, 4> prior{0, 1, 2, 99};
+    std::array<unsigned, 5> target{7, 7, 7, 7, 7};
+    const std::array<unsigned, 4> staged{0, 0, 9, 8};
+    const std::array rows{Range{1, 1}, Range{4, 1}};
+    std::uint64_t cursor = 8;
+    const st::Copies patches(rows, 4, sizeof(target), cursor);
+    st::checkStaging(8, patches.bytes(), sizeof(staged));
+    std::memcpy(target.data(), prior.data(), std::size_t(plan.prefix(live, next)));
+    patches.each([&](auto, gpu::rhi::CopyRegion op) {
+        target.at(op.destination / 4) = staged.at(op.source / 4);
+    });
+    require(target == std::array<unsigned, 5>{0, 9, 2, 7, 8} && prior[1] == 1,
+            "Retry copied spare bytes, reordered a patch or overwrote a reader");
 }
 
 void images() {
@@ -330,6 +371,7 @@ void frames() {
 
 int main() try {
     ranges();
+    growth();
     images();
     poses();
     replacements();

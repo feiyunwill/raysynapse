@@ -1813,6 +1813,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (flightPlan.stagePending && !geometry.pending.empty()) {
         p.timing.pass("Geometry edits");
         auto& stage = p.pendingStage[flight];
+        geometry.stageEdits(stage);
         VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         before.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
         before.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -1820,30 +1821,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                              VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
                                  VK_PIPELINE_STAGE_TRANSFER_BIT,
                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &before, 0, nullptr, 0, nullptr);
-        size_t base = 0;
-        for (size_t b = 0; b < geometry.pending.size(); ++b) {
-            const auto& batch = geometry.pending[b];
-            if (b) {
-                VkMemoryBarrier between{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-                between.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-                between.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
-                                     1, &between, 0, nullptr, 0, nullptr);
-            }
-            if (!batch.data.empty())
-                stage.write(batch.data.data(), batch.data.size(), base);
-            for (const auto& op : batch.ops) {
-                if (!op.bytes)
-                    continue;
-                const Buffer& target = op.target == Geometry::PendingWrite::Target::vertices ? geometry.vertices
-                                       : op.target == Geometry::PendingWrite::Target::indices ? geometry.indices
-                                       : op.target == Geometry::PendingWrite::Target::baked   ? geometry.baked
-                                                                                              : geometry.lamps;
-                const VkBufferCopy region{base + op.srcOffset, op.dstOffset, op.bytes};
-                vkCmdCopyBuffer(cmd, stage.buffer, target.buffer, 1, &region);
-            }
-            base += batch.data.size();
-        }
+        geometry.copyEdits(cmd, stage);
         VkMemoryBarrier after{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         after.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         after.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT |
@@ -2489,6 +2467,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const auto accepted = [&](std::uint64_t serial, bool returned) {
         flightImports.submitted(serial);
         camera.lastSerial = serial;
+        if (flightPlan.stagePending)
+            geometry.acceptedEdits(); // Accepted copies survive presentation failure.
         // History, acceleration structures and borrowed overlay resources
         // belong to the queue even if the subsequent presentation fails.
         if (upscale)

@@ -245,7 +245,8 @@ wgpu::BindGroupEntry bind(unsigned id, const wgpu::Sampler& sample);
 wgpu::RenderPassColorAttachment attachment(const wgpu::TextureView& view, bool load = false);
 
 // The public forward renderer and hosts with custom passes use the same
-// surface, scene resources and draw encoder. Scene topology is borrowed.
+// surface, scene resources and draw encoder. The published draw table is
+// small. The host retains the much larger triangle array for wire inspection.
 class ScenePass {
   public:
     struct Corners { // What the vertex programs read beside the clusters.
@@ -315,6 +316,11 @@ class ScenePass {
     wgpu::Buffer baked;
     wgpu::Sampler wrap;
     wgpu::BindGroupLayout materialLayout;
+
+  private:
+    std::vector<render::Draw> publishedDraws;
+
+  protected:
     std::span<const render::Draw> draws;
     bool instanceRuns;
     std::vector<SurfaceMaterial> materials;
@@ -503,7 +509,8 @@ class ScenePass {
         }
     };
     std::shared_ptr<Idle> idle = std::make_shared<Idle>();
-    std::span<const uint32_t> triangles;
+    const std::vector<uint32_t>& triangles;
+    size_t indexCount;
     size_t uniformSize, instanceCapacity, spareInstances, vertexCount = 0;
     uint64_t vertexCapacity = 0, indexCapacity = 0, bakedCapacity = 0; // bytes
     std::vector<bool> wireframe;

@@ -556,10 +556,6 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
         packet.camera, packet.captureFront(), packet.panes, &packet.hidden, packet.mirror, packet.mirrorDraws,
         vk::VolumeWork{packet.volumes, packet.lamps, &impl_->scene}, impl_->extension.get(),
         packet.field, packet.weather, picks, enlarged ? &scale : nullptr, &packet.temporal, flightPlan);
-    if (flightPlan.stagePending) {
-        g.pending.clear();
-        g.pendingBytes = 0;
-    }
     if (packet.volumes && !packet.volumes->empty())
         volumeLayer = impl_->passes->volumeLayer();
     const auto* sky = impl_->passes->sky();

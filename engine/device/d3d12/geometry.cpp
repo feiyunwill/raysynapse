@@ -677,6 +677,15 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
                                  all.size() * sizeof(uint32_t));
     const auto bytes = layout.bytes;
     const auto staged = bytes ? context.stage(bytes) : Context::Staged{};
+    stream::checkStaging(staged.offset, bytes, staged.buffer && staged.data ? staged.buffer->GetDesc().Width : 0);
+    const auto allocation = [](const Resource& buffer) {
+        return stream::Allocation{reinterpret_cast<std::uintptr_t>(buffer.Get()),
+                                  buffer ? buffer->GetDesc().Width : 0};
+    };
+    const auto vertexPrefix = vertexPlan.prefix(allocation(vertices), allocation(nextVertices));
+    const auto indexPrefix = indexPlan.prefix(allocation(indices), allocation(nextIndices));
+    const auto bakedPrefix = bakedPlan.prefix(allocation(baked), allocation(nextBaked));
+    const auto lampPrefix = lampPlan.prefix(allocation(lamps), allocation(nextLamps));
     const bool copyBuffers = bytes || nextVertices || nextIndices || nextBaked || nextLamps;
     auto* const list = copyBuffers || pictures ? &context.ahead() : nullptr;
     std::vector<Resource> images, staging;
@@ -754,11 +763,11 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
         barrier.Transition = {target.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_DEST,
                               D3D12_RESOURCE_STATE_COMMON};
     };
-    const auto fill = [&](Resource& live, Resource& next, stream::Growth plan,
+    const auto fill = [&](Resource& live, Resource& next, UINT64 prefix,
                           const stream::Copies& copies, const auto& write) {
         auto& target = next ? next : live;
-        if (plan.preserve)
-            list->CopyBufferRegion(next.Get(), 0, live.Get(), 0, plan.preserve);
+        if (prefix)
+            list->CopyBufferRegion(next.Get(), 0, live.Get(), 0, prefix);
         copies.each([&](auto r, rhi::CopyRegion region) {
             write(staged.data + region.source, r);
             list->CopyBufferRegion(target.Get(), region.destination, staged.buffer, staged.offset + region.source,
@@ -767,14 +776,14 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
         if (next || !copies.empty())
             settle(target);
     };
-    fill(vertices, nextVertices, vertexPlan, layout.vertices, [&](std::byte* to, auto r) {
+    fill(vertices, nextVertices, vertexPrefix, layout.vertices, [&](std::byte* to, auto r) {
         std::memcpy(to, scene.vertices.data() + r.first, r.count * sizeof(Vertex));
     });
-    fill(indices, nextIndices, indexPlan, layout.indices, [&](std::byte* to, auto r) {
+    fill(indices, nextIndices, indexPrefix, layout.indices, [&](std::byte* to, auto r) {
         std::memcpy(to, scene.indices.data() + r.first, r.count * sizeof(uint32_t));
     });
     if (baked)
-        fill(baked, nextBaked, bakedPlan, layout.baked,
+        fill(baked, nextBaked, bakedPrefix, layout.baked,
              [&](std::byte* to, auto r) { writeLight(scene, to, r.first, r.count, lamps != nullptr); });
     if (promote) {
         std::memset(staged.data + layout.open.offset, 255, layout.open.size);
@@ -783,7 +792,7 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
                                    std::min(layout.open.size, lampBytes - start));
     }
     if (varying)
-        fill(lamps, nextLamps, lampPlan, layout.lamps,
+        fill(lamps, nextLamps, lampPrefix, layout.lamps,
              [&](std::byte* to, auto r) { writeLamps(scene, to, r.first, r.count); });
     if (nextNumbers) {
         std::memcpy(staged.data + layout.numbers.offset, all.data(), layout.numbers.size);

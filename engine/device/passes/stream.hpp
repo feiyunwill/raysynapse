@@ -19,11 +19,18 @@ struct Resident {
 // Preserve the published prefix before applying patches. Spare capacity is
 // never copied. The adapter chooses placement and retires the prior allocation
 // after this copy and every earlier reader have completed.
+struct Allocation {
+    std::uint64_t object{}, bytes{};
+};
 struct Growth {
     bool replace;
-    std::uint64_t preserve;
+    std::uint64_t preserve, required;
+    // Validate the allocations actually selected, then return the prefix
+    // copy length. A new buffer with no published rows needs no copy.
+    [[nodiscard]] std::uint64_t prefix(Allocation live, Allocation next = {}) const;
 };
 [[nodiscard]] Growth growth(std::uint64_t used, std::uint64_t needed, std::uint64_t capacity);
+void checkStaging(std::uint64_t offset, std::uint64_t bytes, std::uint64_t capacity);
 
 // The patch owns its normalized rows and replacement flags. It borrows no
 // source bytes. Deferred copies must take their own snapshot before edit returns.
