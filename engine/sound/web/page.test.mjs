@@ -116,9 +116,24 @@ for (const name of skip ? ['no browser'] : ENGINE_SOUND_BROWSERS.split(',')) des
     await until('speakers', (s) => !s.headphones);
     smoothHum(await listen(), 'in front');
   });
+  // The beep lasts only 100 ms. Observe the mixer on animation frames so
+  // a polling interval the length of the entire sound cannot miss it.
+  const hearBeep = () => page.evaluate(() => new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      cancelAnimationFrame(frame);
+      reject(new Error('The mixer did not report two sounds in 10 seconds'));
+    }, 10_000);
+    const check = () => {
+      if (JSON.parse(Module.ccall('json', 'string', [], [])).heard === 2) {
+        clearTimeout(timeout);
+        resolve();
+      } else frame = requestAnimationFrame(check);
+    };
+    Module._beep();
+    let frame = requestAnimationFrame(check);
+  }));
   test('a short sound starts, is counted and ends', async () => {
-    await page.evaluate(() => Module._beep());
-    await until('the beep', (s) => s.heard === 2);
+    await hearBeep();
     await until('its end', (s) => s.playing === 1);
   });
   test('music is read while it plays, also while a level loads', async () => {
@@ -145,12 +160,24 @@ for (const name of skip ? ['no browser'] : ENGINE_SOUND_BROWSERS.split(',')) des
     smoothHum(await listen(), 'after the rest');
   });
   test('opening the output again keeps the loop and every file', async () => {
-    await page.evaluate(() => { Module._replace(); Module._restart(); });
+    const previous = await page.evaluate(() => {
+      const session = Module.engineSound[0].session;
+      Module._replace(); Module._restart();
+      return session;
+    });
+    // The last frame can still report a playing loop while the new context
+    // loads its worklet. Only attach an analyser to the replacement node.
+    await page.waitForFunction((previous) => {
+      const { session, context, node, ready } = Module.engineSound[0];
+      return session > previous && ready && node?.context === context;
+    }, previous, { timeout: 10_000 });
+    // The test page must also have advanced its main loop on that context.
+    const clock = await page.evaluate(() => Module.engineSound[0].context.currentTime);
+    await page.waitForFunction((clock) => Module.engineSound[0].seen > clock, clock, { timeout: 10_000 });
     await until('sound after a restart', (s) => s.status === 'playing' && s.heard === 1 && s.peak > .1);
     assert.equal(await page.evaluate(() => Module._humming()), 1);
     smoothHum(await listen(), 'after the restart');
-    await page.evaluate(() => Module._beep());
-    await until('the new beep', (s) => s.heard === 2);
+    await hearBeep();
   });
   test('six speakers get six channels', async () => {
     // Test computers have two. The destination only says that it has more, and the mixer does the rest.
