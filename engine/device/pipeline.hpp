@@ -185,6 +185,26 @@ constexpr TemporalState temporalViewport(TemporalScale scale, unsigned width, un
     return {scale, extent(width), extent(height)};
 }
 
+// Keep the regular pan cycle for separate or solid foregrounds while
+// stationary surfaces accumulate more observations. A custom period wins.
+inline void cameraJitter(render::ViewInput& input, const TemporalState& scene, TemporalHistory history,
+                         unsigned samples, bool solidForeground) {
+    if (scene.scale == TemporalScale::off)
+        return;
+    if (history == TemporalHistory::surface && input.jitter && input.period == render::ViewInput{}.period) {
+        const bool solids = solidForeground && samples == 1;
+        if ((scene.splitCoverage || solids) && !input.sobol && !input.movingPeriod)
+            input.movingPeriod = input.period;
+        input.period = 256;
+        input.sobol |= !solids;
+    } else if (samples == 4 && !input.sobol)
+        input.jitterScale *= .25f;
+}
+
+constexpr unsigned historyAge(unsigned age, TemporalTechnique technique, bool reset) {
+    return reset || technique == TemporalTechnique::single ? 0u : std::min(age, UINT32_MAX - 1) + 1;
+}
+
 constexpr TemporalState targetViewport(TemporalScale scale, unsigned width, unsigned height,
                                        bool upscalePrepared, const upscaling::Choice& upscale) {
     auto expected = temporalViewport(scale, width, height);
@@ -1649,489 +1669,63 @@ class Pipeline final {
     [[nodiscard]] std::optional<ExposureReading> manualReading(const History& history) const;
     [[nodiscard]] double graphicsBytes() const; // In use now, for the profiler. 0 when that is not known.
     [[nodiscard]] bool cloudsArrive(unsigned target) const; // The clouds that a sky has from its start come in this frame.
+    // One call, including renderTo. The display size stays fixed when the
+    // prepared input switches to a smaller scene viewport.
+    struct ViewRequest {
+        render::Renderer<1, Packet>& active;
+        History& history;
+        unsigned target;
+        glm::uvec2 size;
+        render::ViewInput input;
+        const Lighting& given;
+        Effects effects;
+        const render::Bend* bend;
+        const FieldFrame& field;
+    };
+    struct ViewPlan {
+        Lighting lighting;
+        render::ShadowView sun;
+        TemporalScale requested = TemporalScale::off, scale = TemporalScale::off;
+        bool reflecting = false, diffuse = false;
+        bool stockMirror = false, hostCut = false, startNative = false, integrate = false;
+    };
+    void validateView(ViewRequest&);
+    bool prepareProvider(ViewRequest&);
+    void planViewport(ViewRequest&, ViewPlan&);
+    void prepareSceneInputs(const ViewRequest&, bool diffuse);
+    void planHistory(ViewRequest&, ViewPlan&, const render::Perspective& lastCamera);
+    [[nodiscard]] std::optional<ViewPlan> prepareView(ViewRequest&, EnvironmentReport&);
+    void preparePacket(const ViewRequest&, const ViewPlan&, EnvironmentReport&);
+    void acceptView(const ViewRequest&, const ViewPlan&);
+    void discardView(const ViewRequest&, FrameStats::Totals*);
+    void rememberView(const ViewRequest&, const ViewPlan&, float struck);
+    void countView(glm::uvec2 size, FrameStats::Totals&, render::Profiler*) const;
+    bool submitView(const ViewRequest&, const ViewPlan&, EnvironmentReport&&, FrameStats::Totals*, render::Profiler*);
+
     template <class Policy>
     bool run(render::Renderer<1, Packet>& active, History& history, unsigned target, unsigned w,
-             unsigned h, render::ViewInput input, const Lighting& given, Effects effects,
+             unsigned h, const render::ViewInput& input, const Lighting& given, const Effects& effects,
              Policy&& policy, const render::Bend* bend, FrameStats::Totals* stats,
              FieldFrame field = {}) {
         const render::Zone zone(target == UINT32_MAX ? render::ProfileName("Draw") : render::ProfileName("Draw a render target"));
-        detail::revealLayer(input, effects);
-        effects.disableLobes |= simpleLobes;
         auto* const profiler = render::Profiler::active();
         FrameStats::Totals counted;
         if (profiler && !stats)
             stats = &counted;
-        field.validate(fieldProgram);
-        input.cut |= input.shot && input.shot != history.shot;
-        input.cut |= effects.openSky.enabled() && cloudsArrive(target);
-        if (!field.inputs.empty() && effects.measurement != Measurement::none)
-            throw std::invalid_argument("Disable the field for photometric measurement");
-        if ((!field.inputs.empty() || effects.resolve.enabled) &&
-            (input.camera.orthographic() || effects.finish.inspectsSurface()))
-            throw std::invalid_argument("Use a perspective camera without surface inspection for custom shading");
-        input.cut |= field.reset || (field.inputs.empty() != lastBypass);
-        effects.packedMotion.infer(gpuDeformation || active.source().packedMotion ||
-                                   effects.firstPackedDraw != UINT32_MAX);
-        effects.filterNormals.infer(effects.jointFiltering);
-        if (input.camera.orthographic() && (!photometric || tracing() || reversedDepth || atmosphereHeight > 0))
-            throw std::invalid_argument("Use a perspective camera or turn off Quality::reversedDepth and Quality::atmosphere for orthographic photometric raster");
-        if (input.width != w || input.height != h || input.gpuDriven ||
-            input.sampling == render::Sampling::progressive)
-            throw std::invalid_argument("Pipeline requires a matching single or temporal view");
-        if ((bend != nullptr) != (bendSize != 0) ||
-            (bend && (!effects.packedMotion || effects.firstPackedDraw != UINT32_MAX)))
-            throw std::invalid_argument("Bend pipeline requires its field and packed motion");
-        (void)effects.motionStart(active.output().firstDynamic, active.output().instances.size());
-        if (bend) {
-            bend->validate();
-            input.cut |= !bend->compatible(lastBend);
-        }
-        checkProfile(input, given, effects);
+        ViewRequest view{active, history, target, {w, h}, input, given, effects, bend, field};
         EnvironmentReport report;
-        if (weatherReserved) {
-            report.track = weatherTrack;
-            report.track.advance(effects.weather);
-            if (effects.openSky.enabled())
-                detail::weatherHaze(effects.openSky, effects.weather);
-        }
-        const auto tier = effects.openSky.tier;
-        effects.openSky.tier = skyTiers.choose(target == UINT32_MAX ? 0 : target + 1, tier, bool(batch));
-        const Lighting lighting = skyLighting(given, effects, input.camera.eye, target, tier, report.sky);
-        checkShaders(active.source());
-        // The window keeps the store of bounce light. A view beside it reads the window's probes. A grid
-        // fits only one view, so without probes it draws the light that any pipeline has.
-        if (target != UINT32_MAX && windowLight != DiffuseLight::off && effects.diffuseLight != DiffuseLight::off)
-            effects.diffuseLight = windowLight == DiffuseLight::probes ? DiffuseLight::probes : DiffuseLight::off;
-        const bool diffuse = effects.diffuseLight != DiffuseLight::off && effects.indirect > 0;
-        auto& output = active.output();
-        output.mirror.index = UINT32_MAX;
-        output.mirror.moving = false;
-        output.mirrorDraws.clear();
-        const bool reflecting = activeViews.screenReflections && effects.reflections > 0 &&
-                                effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
-        output.collectMirror = reflecting && !planes.empty() &&
-                               effects.screenReflections.quality != ReflectionQuality::low && mirrorAvailable(target);
-        // An entirely unsupported width stream leaves narrow surfaces in
-        // the scene depth test. At 67% this can pulse even with a fixed
-        // camera. Keep the whole view on stock so motion never changes tier.
-        const bool temporal = input.sampling == render::Sampling::temporal;
-        auto* const up = history.upscale.get();
-        output.upscalePrepared = up != nullptr;
-        output.upscale = {};
-        output.upscalePhaseCount = 0;
-        output.upscaleDetailBias = 0;
-        if (up) {
-#ifndef __EMSCRIPTEN__
-            // A legal pre-existing pair retains four samples for the saved off path.
-            const unsigned samples = !photometric || up->requested.mode == UpscaleMode::off ? upscaleOffRaster.sceneSamples : 1;
-            if (activeRaster.sceneSamples != samples && spareRaster && spareRaster->sceneSamples == samples) {
-                if (!switchRaster()) {
-                    upscaling::abandoned(*up);
-                    return false;
-                }
-                std::swap(activeRaster, *spareRaster);
-                input.cut = true;
-            }
-#endif
-            output.upscale = prepareUpscale(target, upscaleInput(input, effects, field, *up, w, h), up->state);
-            output.upscale.sceneSamples = activeRaster.sceneSamples;
-            if (up->requested.mode == UpscaleMode::off && upscaleRequestedSamples == 4 &&
-                activeRaster.sceneSamples == 1 &&
-#ifndef __EMSCRIPTEN__
-                (!spareRaster || spareRaster->sceneSamples != 4) &&
-#endif
-                output.upscale.reason == UpscaleReason::none) {
-                output.upscale.reason = UpscaleReason::combinationUnsupported;
-                up->state.detail = spareRaster && spareRaster->sceneSamples == 4
-                    ? "Another view requests upscaling; this batch uses one scene sample"
-                    : "Four requested scene samples are unavailable in the saved off profile; this combination uses one sample";
-            }
-            if (photometric && up->requested.mode != UpscaleMode::off && activeRaster.sceneSamples != 1 && !up->state.preparing) {
-                output.upscale.reason = UpscaleReason::combinationUnsupported;
-                up->state.detail = "The retained raster profile has four samples and cannot provide one-sample upscaling inputs";
-            }
-            if (!output.upscale.draw) {
-                // A failed replacement retains the preceding submitted image.
-                // Do not advance the renderer, exposure, pose or provider history.
-                up->state.reason = output.upscale.reason;
-                upscaling::abandoned(*up);
-                return false;
-            }
-            const auto next = upscaling::stamp(*up, output.upscale, input.time, input.cut, target == UINT32_MAX ? 0 : targetSet);
-            input.cut |= upscaling::needsReset(up->previous, next);
-        }
-        const bool upscaleActive = up && !output.upscale.restoreOffProfile && output.upscale.active != UpscaleActive::off;
-        const bool superResolution = upscaleActive && (output.upscale.active == UpscaleActive::fsr31 ||
-            output.upscale.active == UpscaleActive::dlss || output.upscale.active == UpscaleActive::fsr4 ||
-            output.upscale.active == UpscaleActive::fsr31Runtime);
-        const auto temporalScale = upscaleActive
-            ? (output.upscale.active == UpscaleActive::temporal
-                ? output.upscale.temporal == upscaling::TemporalSize::native ? TemporalScale::native
-                  : output.upscale.temporal == upscaling::TemporalSize::percent67 ? TemporalScale::percent67 : TemporalScale::percent50
-                : TemporalScale::off)
-            : temporal && prepareDetail(target) ? activeViews.temporalScale : TemporalScale::off;
-        const bool surfaceHistory = activeViews.temporalHistory == TemporalHistory::surface;
-        const bool stockWidths = temporalScale == TemporalScale::percent67 && activeRaster.sceneSamples == 1 &&
-                                 solidWidths && !stripWidths;
-        const bool stockMirror = temporal && detail::stockMirror(temporalScale, activeRaster.sceneSamples,
-                                                                 output.collectMirror, hasLobes(),
-                                                                 stripWidths || solidWidths);
-        const auto scale = temporal && !stockWidths && !stockMirror ? temporalScale : TemporalScale::off;
-        const auto lastCamera = output.camera;
-        output.temporal = detail::temporalViewport(scale, w, h);
-        if (input.sampling == render::Sampling::temporal)
-            output.temporal.technique = scale == TemporalScale::off ? TemporalTechnique::stock : TemporalTechnique::shared;
-        if (upscaleActive) {
-            output.temporal.width = output.upscale.render.width;
-            output.temporal.height = output.upscale.render.height;
-            if (!output.upscale.jitter) {
-                input.jitter = false;
-                effects.feedback = 0;
-                output.temporal.technique = TemporalTechnique::single;
-            }
-            if (superResolution) {
-                const auto phases = upscaling::jitterPhaseCount(output.upscale.render.width, w);
-                input.period = phases;
-                input.sobol = false;
-                input.movingPeriod = 0;
-                input.jitterScale = 1;
-                output.upscalePhaseCount = upscaling::advancePhaseCount(up->phaseCount, phases, input.cut);
-                output.upscaleDetailBias = upscaling::detailBias(output.upscale.render.width, w);
-                output.temporal.technique = TemporalTechnique::single; // Stock colour TAA must not stack.
-            }
-        }
-        if (scale != TemporalScale::off || upscaleActive) {
-            input.width = output.temporal.width;
-            input.height = output.temporal.height;
-            // Two different output sizes can round to the same scene viewport.
-            input.cut |= history.size != glm::uvec2(w, h);
-        }
-        if (up && !upscaleActive) {
-            output.upscale.render = {output.temporal.width, output.temporal.height};
-            output.upscale.history = temporal;
-            output.upscale.jitter = temporal && input.jitter;
-        }
-        // Continuous lighting keeps the earlier single weight. Splitting
-        // coverage during a light change can drop contrast on a dark strip.
-        output.temporal.radialCoverage = radialWidths && scale != TemporalScale::off && activeRaster.sceneSamples == 1;
-        output.temporal.splitCoverage = stripWidths && !output.temporal.radialCoverage && scale != TemporalScale::off &&
-                                        activeRaster.sceneSamples == 1 && !effects.continuousLighting;
-        // No probe passes until this draw supplies a field. Preparation can be skipped or find no receivers.
-        output.diffuseOffset = output.diffuseCells = output.diffuseField = output.distantWord = 0;
-        output.reservation = diffuseReservation; // Even an unlit view must leave room for the previous view's trees.
-        output.nextFieldEpoch = 0;
-        output.diffuseReuse = output.diffuseLimited = false;
-        output.probeMasks.clear();
-        output.probeRanges.clear();
-        output.diffuseUpload = {};
-        if (diffuse) {
-            output.masks.resize(active.source().draws.size());
-            output.diffuseMasks = true;
-            output.camera = input.camera;
-            output.nearby.clear();
-            output.diffuseProbes = effects.diffuseLight == DiffuseLight::probes;
-            output.diffuseDraws = active.source().draws;
-        } else if (output.diffuseMasks) {
-            output.masks.clear();
-            output.diffuseMasks = false;
-        }
-        // A list that another view used meanwhile is no change for this one.
-        history.lightsChanged = history.lightsChanged && !(history.frames && history.selection == selection &&
-                                                           std::ranges::equal(history.lights, sources));
-        output.choices.resize(clusterStore ? active.source().draws.size() : 0);
-        output.baked = bakedLight ? &bakedDraws : nullptr;
-        if (cullingAsked && !cullingRuns) {
-            const auto* const wait = cullingWaits(0);
-            cullingRuns = !wait;
-            cullingReason = wait ? wait : "";
-        }
-        output.viewBounds.resize(cullingRuns ? active.source().draws.size() : 0);
-        const auto sun = lightView(lighting, effects);
-        // Automatic exposure adapts every frame. Its pre-exposure is not a lighting change.
-        const bool adapting = effects.exposure.mode == ExposureMode::automatic;
-        auto compared = history.light;
-        if (adapting)
-            compared.exposure = lighting.exposure;
-        // Neither is the way of the sun over an open sky. Only a jump is.
-        const bool sameSky = lighting.direction == compared.direction && lighting.radiance == compared.radiance && lighting.ambient == compared.ambient;
-        if (effects.openSky.enabled() && history.effects.openSky.enabled())
-            detail::followSky(compared, lighting, given.ambient == history.ambient);
-        const bool hostCut = detail::hostCut(input.cut, history.exposureFresh, history.size, glm::uvec2(w, h),
-                                             history.effects.exposure.mode, effects.exposure.mode);
-        // Manual and automatic exposure store history at different pre-exposures and the
-        // stock resolve cannot rescale it, so a change of mode starts history again.
-        input.cut |= history.stockMirror != stockMirror;
-        input.cut |= !effects.sharesHistory(history.effects, activeViews.screenReflections) || lighting.exposure != compared.exposure ||
-                     history.effects.exposure.mode != effects.exposure.mode ||
-                     selection.reconstructSpots != history.reconstruction ||
-                     (!effects.continuousLighting && (lighting != compared || history.lightsChanged));
-        // Preserve the display grid across exactly one scheduled change of the scene grid.
-        // Cuts, real resizes, projection changes and history switches still invalidate it.
-        output.recoverEdges = effects.recoverEdges && scale == TemporalScale::percent67 && input.jitter &&
-                              activeViews.temporalHistory == TemporalHistory::output && !up && !stripWidths &&
-                              !solidWidths && activeRaster.sceneSamples == 1;
-        const bool startNative = output.recoverEdges && (input.cut || !history.frames || !history.age);
-        output.resumeOutput = {};
-        if (startNative) {
-            output.temporal.scale = TemporalScale::native;
-            output.temporal.width = input.width = w;
-            output.temporal.height = input.height = h;
-        } else if (output.recoverEdges && history.nativeStart && history.size == glm::uvec2(w, h)) {
-            output.resumeOutput = history.size;
-        }
-        // After one complete unchanged frame a static view can integrate
-        // actual raster observations. Keep the same full footprint through
-        // the transition so the first still frame does not restart the cycle.
-        const auto& camera = input.camera;
-        output.unchangedSurfaces =
-            surfaceHistory && scale != TemporalScale::off && history.finer && !input.cut && !bend &&
-            input.jitter && input.period == render::ViewInput{}.period && effects.feedback > 0 &&
-            !history.lightsChanged && lighting == compared && sameSky && detail::sameStill(history.effects, effects, cloudsShown > 0) &&
-            camera.eye == lastCamera.eye && camera.forward == lastCamera.forward && camera.up == lastCamera.up &&
-            camera.fovY == lastCamera.fovY && camera.aspect == lastCamera.aspect &&
-            camera.orthoHeight == lastCamera.orthoHeight && camera.nearClip == lastCamera.nearClip &&
-            camera.farClip == lastCamera.farClip;
-        const bool integrate = output.unchangedSurfaces && history.steady;
-        if (surfaceHistory && scale != TemporalScale::off && input.jitter &&
-            input.period == render::ViewInput{}.period) {
-            // A separate foreground no longer needs long jitter cycles
-            // during a pan. Match the regular camera cycle in motion while
-            // retaining the longer sequence for stationary observations.
-            // With radial widths alone all geometry still belongs to
-            // the main depth test, including the first cycle after a cut.
-            const bool solids = solidWidths && !stripWidths && activeRaster.sceneSamples == 1;
-            if ((output.temporal.splitCoverage || solids) && !input.sobol && !input.movingPeriod)
-                input.movingPeriod = input.period;
-            input.period = 256;
-            input.sobol |= !solids;
-        } else if (scale != TemporalScale::off && activeRaster.sceneSamples == 4 && !input.sobol)
-            input.jitterScale *= .25f;
-        // The policy is caller code. Replacing targets or shadow options from it
-        // would destroy or desynchronize the view being prepared.
-        output.lobedHosts = std::span(std::as_const(lobedHosts)).first(effects.disableLobes ? 0 : lobedHosts.size());
-        output.outlined.clear();
-        output.outline.clear();
-        output.bodies.clear();
-        output.debug.clear();
-        const auto& packet = [&]() -> decltype(auto) {
+        const auto plan = prepareView(view, report);
+        if (!plan)
+            return false;
+        {
+            // Only draw selection depends on the caller's policy. Keep it
+            // borrowed and prevent its callbacks from replacing this view.
             const Preparing guard(preparing);
             const render::Zone choosing("Choose what to draw");
-            output.view.picture = target == UINT32_MAX ? 0 : target + 1;
-            output.view.pictureSet = targetSet;
-            return active.prepare(input, {sun}, std::forward<Policy>(policy));
-        }();
-        // Blended and outlined draws, also those that only the policy adds, have their own
-        // inputs: coverage masks before the reconstruction and output-size outlines after it.
-        output.accumulate = integrate && output.unchangedSurfaces;
-        output.resetDetail = output.accumulate != history.accumulated;
-        // A mirror shows the colour of the frame before, so its light comes one frame later.
-        const float struck = detail::flashMemory(history.effects.openSky, effects.openSky, glm::vec3(packet.view.eyeTime));
-        output.memory = std::min({detail::turningMemory(history.light.direction, lighting.direction), struck, history.struck});
-        if (bend)
-            active.output().bend = render::BendProfile::pose(*bend, lastBend, bendSize, packet.view.reset);
-        bool drew = false;
-        try {
-            checkShaders(active.source()); // The policy may have edited the scene.
-            if (std::ranges::any_of(packet.wireframe, [](bool value) { return value; }))
-                throw std::invalid_argument("Pipeline requires filled geometry");
-            if (order)
-                lastOrder = order->order(active.output().transparent, packet.instances, input.camera);
-            // Backend validation and presentation use output dimensions. The scene
-            // constants, viewport and light selection use the prepared internal size.
-            if (effects.resolve.enabled && !packet.transparent.empty())
-                throw std::invalid_argument("Custom resolve needs opaque or cutout geometry");
-            active.output().field = field;
-            active.output().target = target;
-            active.output().clipPlanes = {input.camera.nearClip, input.camera.farClip};
-            active.output().camera = input.camera;
-            prepareGeometry(output, effects, reflecting);
-            prepareHidden(output, effects);
-            if (!output.outlined.empty())
-                prepareOutlines(output, effects, input.camera, {w, h});
-            if (effects.debugDraw)
-                output.debug.prepare(*effects.debugDraw, input.camera, {w, h});
-            output.receivers.clear();
-            output.panes.clear();
-            if (reflecting)
-                output.collectReceivers(active.source(), effects.screenReflections.maxRoughness, !mapState.empty(),
-                                        weatherReserved && effects.groundWater.shines());
-            if (output.collectMirror && output.captureFront())
-                prepareMirror(output, effects.screenReflections);
-            active.output().volumes = volumePlan.capacity() ? &volumePlan : nullptr;
-            active.output().lamps = sources;
-            active.output().hostCut = hostCut;
-            active.output().effectCut = hostCut || (temporalScale != TemporalScale::off && packet.view.reset);
-            if (photometric) {
-                localSet.build(packet.view, sources, selection);
-                active.output().lightWords = localSet.words();
-                active.output().generalLamps = render::lights::detail::general(localSet);
-                active.output().shadeOffset = 0;
-                if (!shadeCapsules.empty()) {
-                    shadeWords.assign(localSet.words().begin(), localSet.words().end());
-                    active.output().shadeOffset = shadeSet.append(shadeWords, shadeCapsules, shadeOptions);
-                    active.output().lightWords = shadeWords;
-                }
-                active.output().lobeOffset = 0;
-                if (!output.lobedHosts.empty())
-                    prepareLobes(active.output(), active.source());
-                if (diffuse)
-                    prepareDiffuse(active.output(), lighting, effects);
-                else if (patchesReserved)
-                    prepareIndirect(active.output(), lighting, effects);
-                active.output().reconstructSpots = selection.reconstructSpots;
-                active.output().layeredLamps = layeredLamps;
-                active.output().plainSpots = reconstructedList && shadowOptions.lights.empty() && !automaticPages;
-            }
-            if (weatherReserved)
-                prepareWeather(active.output(), effects, target, {w, h}, hostCut, report);
-            if (shadowSet) {
-                const bool tiled = prepareShadows(active.output(), lighting, effects, input.camera, target);
-                if (!detail::needsSunMap(output.shadowWords, effects, output.diffuseOffset))
-                    output.shadows[0].clear();
-                if (output.store)
-                    prepareGeometryPages(output, lighting, effects, tiled);
-            }
-#ifndef __EMSCRIPTEN__ // No browser can trace.
-            chooseRays(output, lighting, effects);
-#endif
-            if (skinningSetup)
-                preparePose(output, effects);
-            render::Zone recording("Record commands");
-            const bool submitted = submit(packet, lighting, effects, stats, std::move(report));
-            recording.end();
-            drew = submitted;
-            if (submitted) {
-                if (packet.nextFieldEpoch)
-                    fieldEpoch = packet.nextFieldEpoch;
-                if (packet.diffuseField) {
-                    probeView = packet.nextProbeView;
-                    if (packet.diffuseLeads) {
-                        ++fieldUpdate;
-                        moversPending = false;
-                    }
-                }
-                if (up) {
-                    const auto next = upscaling::stamp(*up, packet.upscale, input.time, packet.view.reset,
-                                                     target == UINT32_MAX ? 0 : targetSet);
-                    upscaling::completed(*up, packet.upscale, next, packet.view.reset, packet.upscalePhaseCount);
-                }
-                output.picked.bodies.drew();
-                activeTemporal = packet.temporal;
-                activeTemporal.recovering = packet.view.recovering;
-                activeTemporal.solidFallback = solidWidths;
-                const auto technique = packet.mirror.index != UINT32_MAX ? ReflectionTechnique::planar
-                                       : reflecting ? ReflectionTechnique::screen : ReflectionTechnique::off;
-                const bool filtered = activeRaster.sceneSamples == 1 || scale != TemporalScale::off;
-                activeReflection = {technique, reflecting && effects.probes.center.w > 0, target, packet.mirror.index,
-                                    technique == ReflectionTechnique::planar && filtered &&
-                                        packet.mirror.plane.maxRoughness > .25f};
-                activeReflection.movingMirror = packet.mirror.moving;
-                activeFocus = detail::focusTechnique(detail::defocuses(effects), focusReserved);
-                activeOutline = {unsigned(packet.outline.draws.size()), packet.outline.area, outlineSamples};
-                activeDebug = packet.debug.stats;
-                activeReflection.draws = unsigned(packet.receivers.size() + packet.panes.size());
-                for (const auto* list : {&packet.receivers, &packet.panes})
-                    for (const auto id : *list)
-                        activeReflection.triangles +=
-                            (packet.ranges.empty() ? active.source().draws : packet.ranges)[id].indexCount / 3;
-                activeReflection.glassFallback = reflecting && scale != TemporalScale::off && hasLobes() &&
-                                                 !effects.disableLobes;
-                if (activeTemporal.technique == TemporalTechnique::shared) {
-                    reportTemporal(activeTemporal);
-                    if (packet.accumulate && activeTemporal.technique == TemporalTechnique::supersampled)
-                        activeTemporal.coverage = activeRaster.sceneSamples == 4 ? TemporalCoverage::samples
-                                                                                 : TemporalCoverage::estimated;
-                }
-                history.age = packet.view.reset || activeTemporal.technique == TemporalTechnique::single
-                                     ? 0u : std::min(history.age, UINT32_MAX - 1) + 1;
-                activeTemporal.historyFrames = history.age;
-                history.nativeStart = startNative;
-                history.finer = activeTemporal.technique == TemporalTechnique::supersampled;
-                history.steady = packet.unchangedSurfaces;
-                history.accumulated = activeTemporal.coverage != TemporalCoverage::none;
-                activeDiffuseLimited = packet.diffuseLimited;
-                activeTraced = effects.ambientOcclusion.enabled && packet.diffuseField &&
-                               effects.ambientOcclusion.quality == OcclusionQuality::traced;
-                activePoints.panel = activeTraced && activePoints.probes && activePoints.occlusion &&
-                                     (packet.lightWords[packet.diffuseOffset + packet.bounceFlags] & packet.bouncePanel);
-                surfaceBytes = packet.diffuseOffset ? packet.pointsBegin() - render::lights::MAX_BYTES : 0;
-                if (target == UINT32_MAX)
-                    windowLight = packet.diffuseOffset ? effects.diffuseLight : DiffuseLight::off;
-                if (packet.diffuseOffset) {
-                    diffuseReservation = packet.reservation;
-                    diffuseUploaded = unsigned(diffuseGeometry.size());
-                    diffusePass = packet.diffusePass;
-                    lastDiffuse.swap(diffuseWords);
-                    if (packet.diffuseLeads)
-                        diffuseView = target;
-                } else if (diffuseView == target) {
-                    lastDiffuse.clear();
-                    fieldUpdate = 0; // Light goes stale while the field is off.
-                }
-                if (stats) {
-                    const auto pixels = std::uint64_t(w) * h;
-                    if (!stats->opaque.saturated && !stats->transparent.saturated && pixels <= FrameStats::limit) {
-                        stats->views = 1;
-                        stats->pixels = pixels;
-                        if (profiler) {
-                            profiler->count("Draws", double(stats->opaque.calls + stats->transparent.calls));
-                            profiler->count("Triangles", double(stats->opaque.triangles + stats->transparent.triangles));
-                            profiler->count("Objects", double(stats->opaque.instances + stats->transparent.instances));
-                            if (const auto bytes = graphicsBytes())
-                                profiler->count("Graphics MB", bytes / 1048576);
-                            if (const auto waiting = compiling())
-                                profiler->count("Shaders to compile", double(waiting));
-                        }
-                    }
-                }
-            } else {
-                if (up) upscaling::abandoned(*up);
-                if (output.missedProbeStart())
-                    fieldUpdate = 0; // As below.
-                history.finer = history.steady = history.accumulated = false;
-                history.age = 0;
-                if (field.copy.tag)
-                    throw std::runtime_error("No field copy submitted. Retry when the surface is available");
-                if (stats)
-                    *stats = {};
-                if (shadowSet)
-                    shadowSet->reset();
-                active.reset();
-            }
-            active.output().field = {};
-            lastBypass = field.inputs.empty();
-        } catch (...) {
-            if (up) upscaling::abandoned(*up);
-            active.output().field = {};
-            lastDiffuse.clear();
-            if (active.output().missedProbeStart())
-                fieldUpdate = 0; // The probes got no light yet, although this frame was to give it all at once.
-            if (stats)
-                *stats = {};
-            if (shadowSet)
-                shadowSet->reset();
-            active.reset();
-            throw;
+            active.prepare(view.input, {plan->sun}, std::forward<Policy>(policy));
         }
-        if (bend)
-            lastBend = *bend;
-        if (std::exchange(history.lightsChanged, false)) {
-            history.lights = sources;
-            history.selection = selection;
-        }
-        history.reconstruction = selection.reconstructSpots;
-        history.stockMirror = stockMirror;
-        history.effects = effects;
-        history.light = lighting;
-        history.struck = struck;
-        history.ambient = given.ambient;
-        history.shot = input.shot;
-        history.exposureFresh = false;
-        history.size = {w, h};
-        ++history.frames;
-        return drew;
+        return submitView(view, *plan, std::move(report), stats, profiler);
     }
-
 
     void chargeViewStorage(RasterStorage& storage) const noexcept;
     void reportTemporal(TemporalState& state) const noexcept;

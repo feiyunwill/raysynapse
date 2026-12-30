@@ -168,7 +168,7 @@ function renderExtent(pipeline, native, rays, recipe, vulkan) {
   assert.match(vulkan, /p.batch = \*batch;[\s\S]+p.batch.record\(p.holes,[\s\S]+groups.width, groups.height\)/);
 }
 test('ray depth, work and denoising follow the render extent before reconstruction', () => {
-  const pipeline = read('engine/device/pipeline.hpp'), native = read('engine/device/d3d12/transport.cpp');
+  const pipeline = read('engine/device/view.cpp'), native = read('engine/device/d3d12/transport.cpp');
   const rays = read('engine/device/d3d12/ray-shadows.hpp'), recipe = read('engine/device/passes/rays.hpp');
   const vulkan = read('engine/device/vulkan/ray-shadow-pass.cpp');
   renderExtent(pipeline, native, rays, recipe, vulkan);
@@ -182,9 +182,9 @@ test('ray depth, work and denoising follow the render extent before reconstructi
 });
 
 test('neither backend can override the prepared route through the removed packet flag', () => {
-  for (const file of ['engine/device/pipeline.hpp', 'engine/device/d3d12/transport.cpp', 'engine/device/webgpu/transport.cpp'])
+  for (const file of ['engine/device/pipeline.hpp', 'engine/device/view.cpp', 'engine/device/d3d12/transport.cpp', 'engine/device/webgpu/transport.cpp'])
     assert.doesNotMatch(read(file), /upscaleUnsupported|lateStock/);
-  assert.doesNotMatch(read('engine/device/pipeline.hpp'), /mutable\s+upscaling::Choice/);
+  assert.doesNotMatch(read('engine/device/pipeline.hpp') + read('engine/device/view.cpp'), /mutable\s+upscaling::Choice/);
   for (const backend of ['d3d12', 'webgpu']) {
     const text = read(`engine/device/${backend}/transport.cpp`);
     assert.match(text, /view.stockOnly = input.spatialNeedsDepth \|\|/);

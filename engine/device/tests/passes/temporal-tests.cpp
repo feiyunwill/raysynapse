@@ -12,6 +12,45 @@ void check(bool good, const char* message) {
         throw std::runtime_error(message);
 }
 
+void sampling() {
+    using namespace engine::gpu;
+    using engine::render::ViewInput;
+    auto scene = detail::temporalViewport(TemporalScale::percent67, 257, 129);
+    check(scene.width == 173 && scene.height == 87, "Truncated odd scene size");
+
+    ViewInput input{};
+    scene.splitCoverage = true;
+    detail::cameraJitter(input, scene, TemporalHistory::surface, 1, false);
+    check(input.period == 256 && input.sobol && input.movingPeriod == ViewInput{}.period,
+          "Lost regular pan cycle for split coverage");
+    scene.splitCoverage = false;
+    input = {};
+    detail::cameraJitter(input, scene, TemporalHistory::surface, 1, true);
+    check(input.period == 256 && !input.sobol && input.movingPeriod == ViewInput{}.period,
+          "Changed solid foreground sampling");
+    input = {};
+    detail::cameraJitter(input, scene, TemporalHistory::surface, 1, false);
+    check(input.period == 256 && input.sobol && !input.movingPeriod, "Plain surface sampling");
+    input = {.period = 13, .movingPeriod = 5};
+    detail::cameraJitter(input, scene, TemporalHistory::surface, 1, false);
+    check(input.period == 13 && !input.sobol && input.movingPeriod == 5, "Custom cycle overwritten");
+    input = {.jitterScale = .5f};
+    detail::cameraJitter(input, scene, TemporalHistory::output, 4, false);
+    check(input.jitterScale == .125f, "Four-sample jitter");
+    input.sobol = true;
+    detail::cameraJitter(input, scene, TemporalHistory::output, 4, false);
+    check(input.jitterScale == .125f, "Scaled custom Sobol jitter");
+    input = {};
+    detail::cameraJitter(input, {}, TemporalHistory::surface, 4, false);
+    check(input.period == ViewInput{}.period && input.jitterScale == 1 && !input.sobol, "Scaled stock jitter");
+
+    check(detail::historyAge(9, TemporalTechnique::shared, true) == 0 &&
+              detail::historyAge(9, TemporalTechnique::single, false) == 0 &&
+              detail::historyAge(9, TemporalTechnique::stock, false) == 10 &&
+              detail::historyAge(UINT32_MAX, TemporalTechnique::shared, false) == UINT32_MAX,
+          "Temporal age did not reset or saturate");
+}
+
 void publication() {
     using engine::gpu::detail::OutputTrack;
     OutputTrack track(2);
@@ -204,6 +243,7 @@ void coverage() {
 } // namespace
 
 int main() {
+    sampling();
     publication();
     filters();
     projection();

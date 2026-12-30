@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Exercise the camera policy from a consumer
+
+31 December 2026. Rendering P1.4–P1.5, P2.2 and P3.3–P3.5. [Camera preparation](../engine/device/view.cpp) validates a view, plans the viewport and history, then builds and submits the packet around the caller's selection. Run `ctest -R engine-temporal-schedule-tests` for sampling and history boundaries. The [external example](../engine/device/tests/installed/main.cpp) links both window and target entry points with a move-only policy. Its CPU control throws during scene selection and checks the retry. Check the moved SDK and rendered frames separately on each backend.
+
 ## Validate indexed draws on the forward path
 
 30 December 2026. Rendering P1.5, P3.1 and P3.3–P3.5. [Forward views](../engine/device/passes/forward-draw.hpp) share the indexed and indirect call sequence. The adapter supplies the selected native allocation and program. Run `ctest -R "engine-(rhi-graphics|forward-schedule)-tests"` in a test build. Native and WebAssembly controls include argument stride, run length, overlapping uploads and a missing program on the last draw. A merged command must cover exactly the selected instances in order, even when two adjacent meshes share a material. A confirmed browser compiler refusal skips only the affected run in direct and indirect draws. The Vulkan cards test mutates the source scene after construction to check that culling keeps the uploaded mesh policy. Repeat the indirect and multiple-view comparisons and injected submission failures on each applicable API.

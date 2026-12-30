@@ -75,7 +75,7 @@ test('history charges are cached at creation and cleared with their images', () 
 });
 
 test('ordinary targets defer their budgeted pair until a temporal view while provider fallback stays eager', () => {
-  const pipeline = read('../pipeline.hpp');
+  const pipeline = read('../view.cpp');
   assert.match(pipeline, /const bool temporal = input\.sampling == render::Sampling::temporal;/);
   assert.match(pipeline, /temporal && prepareDetail\(target\) \? activeViews\.temporalScale : TemporalScale::off/);
   const furnish = body(transport, 'void furnish(');

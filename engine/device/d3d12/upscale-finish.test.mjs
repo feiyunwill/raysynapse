@@ -6,7 +6,7 @@ import test from 'node:test';
 
 const source = readFileSync(new URL('./transport.cpp', import.meta.url), 'utf8');
 const bridge = readFileSync(new URL('./upscale-part.cpp', import.meta.url), 'utf8');
-const pipeline = readFileSync(new URL('../pipeline.hpp', import.meta.url), 'utf8');
+const pipeline = ['../pipeline.hpp', '../view.cpp'].map(name => readFileSync(new URL(name, import.meta.url), 'utf8')).join('\n');
 const focus = readFileSync(new URL('./focus.hpp', import.meta.url), 'utf8');
 const output = readFileSync(new URL('./output.hpp', import.meta.url), 'utf8');
 const record = source.slice(source.indexOf('bool record(const Packet&'), source.indexOf('\nPipeline::Pipeline('));
