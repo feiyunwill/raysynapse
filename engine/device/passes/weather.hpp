@@ -154,6 +154,13 @@ inline Camera prepare(const render::OpenSky& sky, const Fog& fog, const Inputs& 
     return out;
 }
 
+// airPath in fog.slang combines the far atmosphere with froxels and
+// weather. A cloud shadow or wet ground alone does not dim a volume.
+inline bool affectsSmoke(bool fogged, std::uint32_t bits) {
+    constexpr auto air = (2u << unsigned(detail::AirPart::clear)) | (2u << unsigned(detail::AirPart::weather));
+    return fogged || (bits & air);
+}
+
 // Sample the resolved picture before drawing over it. The near drops and
 // distant shells both read the first dispatch's lighting. The overlay uses a
 // full-screen triangle followed by one four-corner instance per padded drop.

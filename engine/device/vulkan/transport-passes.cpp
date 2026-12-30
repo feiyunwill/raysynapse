@@ -1701,7 +1701,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                            p.weather ? p.weather->volume()
                            : fogged  ? p.fog->volume()
                                      : p.air,
-                           fogged || (p.weather && p.weather->bits()), media.shadow, media.shares, flight);
+                           passes::weather::affectsSmoke(fogged, p.weather ? p.weather->bits() : 0),
+                           media.shadow, media.shares, flight);
     const bool smoke = p.volumes && p.volumes->frame().any();
     const auto previous = fsr ? upscale->previous() : VK_NULL_HANDLE;
     const bool reflectionCut = effectCut || !camera.valid || (fsr && (!previous || packet.view.reset)) ||

@@ -3190,9 +3190,10 @@ fn gone(p: vec3<f32>) -> f32 {
         if (packet.volumes && !packet.volumes->empty()) {
             // The gas moves on in any case. It draws unless the view shows something else than light.
             const bool shown = effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
+            const bool throughAir = passes::weather::affectsSmoke(fogged, airs.bits);
             packet.volumes->frame(smoke,
                                   detail::volumeScene(uniforms, packet.camera, viewSize, camera.samples, airPlan.ambient,
-                                                      fogged, shown, packet.volumes->reduced()),
+                                                      throughAir, shown, packet.volumes->reduced()),
                                   packet.lamps);
             if (!volumes.reserve(queue, smoke, *packet.volumes, packet.lamps.size())) {
                 smoke.jobs.clear();

@@ -204,6 +204,30 @@ void cameraAir() {
     reject([&] { (void)dry.layout(8, false); });
 }
 
+void smokeAir() {
+    using weather::affectsSmoke;
+    check(!affectsSmoke(false, 0) && affectsSmoke(true, 0), "empty and froxel-only paths");
+    const auto onlyLights = detail::airTable(0, {0, 8, 8, 8});
+    check(!affectsSmoke(false, onlyLights.bits), "shadow, shelter and ground cannot attenuate smoke");
+    const auto clear = detail::airTable(0, {8});
+    check(affectsSmoke(false, clear.bits), "far air must reach smoke without froxels");
+    detail::WeatherWork scene;
+    scene.misty = true;
+    scene.medium.air.layer = {.8f, 8, 1, 0};
+    const auto plan = weather::prepare({}, {}, {.weather = &scene}, {});
+    const auto table = plan.layout(0, false);
+    // The path to an emitter at 2.45 metres passes through nearly two
+    // optical depths, even with no froxel storage and no sky.
+    const auto depth = detail::weatherDepths(plan.work.medium.air, 0, 0, 0, 2.45);
+    const auto left = std::exp(-depth.x);
+    check(left > .14 && left < .15 && !plan.fogged && !plan.clear, "weather-only reference");
+    check(affectsSmoke(false, table.bits) && affectsSmoke(true, table.bits | clear.bits),
+          "weather must reach smoke with and without froxels");
+    scene.medium.air.layer.x = 0;
+    const auto dry = weather::prepare({}, {}, {.weather = &scene}, {});
+    check(!affectsSmoke(false, dry.layout(0, false).bits), "no stale attenuation on the next dry view");
+}
+
 void precipitation() {
     engine::render::Weather rain{.precipitation = 10};
     engine::render::Perspective camera{.eye = {0, 2, 0}, .forward = {0, 0, -1}, .fovY = 1, .aspect = 16.f / 9, .nearClip = .1f, .farClip = 500};
@@ -263,6 +287,7 @@ int main() {
         abandonedAtmosphere();
         shelter();
         cameraAir();
+        smokeAir();
         precipitation();
         std::puts("weather schedule: ok");
         return 0;

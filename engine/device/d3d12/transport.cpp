@@ -3291,9 +3291,10 @@ struct Pipeline::Impl {
         if (packet.volumes && !packet.volumes->empty()) {
             // The gas moves on in any case. It draws unless the view shows something else than light.
             const bool shown = effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
+            const bool throughAir = passes::weather::affectsSmoke(fogged, airs.bits);
             packet.volumes->frame(smoke,
                                   detail::volumeScene(frame, packet.camera, airSize, samples, airPlan.ambient,
-                                                      fogged, shown, packet.volumes->reduced()),
+                                                      throughAir, shown, packet.volumes->reduced()),
                                   packet.lamps);
             if (!volumes.reserve(context, smoke, packet.lamps.size())) {
                 smoke.jobs.clear();
