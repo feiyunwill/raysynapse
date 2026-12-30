@@ -3,6 +3,7 @@
 #include "context.hpp"
 #include "depth-profile.hpp"
 #include "device-watch.hpp"
+#include "graphics.hpp"
 #include "raster-switch.hpp"
 #include "surface.hpp"
 #include "surface-transform.hpp"
@@ -14,9 +15,11 @@
 #include "../output.hpp"
 #include "geometry-memory.hpp"
 #include <bit>
+#include <cstdint>
 #include <cstdio>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 
 namespace {
 namespace gpu = engine::gpu;
@@ -474,6 +477,78 @@ void rasterSwitch() {
     } catch (const gpu::vk::OutOfMemory&) {
     }
 }
+
+template <class Handle> Handle fakeHandle(std::uintptr_t value) noexcept {
+    if constexpr (std::is_pointer_v<Handle>)
+        return reinterpret_cast<Handle>(value);
+    else
+        return static_cast<Handle>(value);
+}
+
+void drawBindings() {
+    const auto p1 = fakeHandle<VkPipeline>(1);
+    const auto p2 = fakeHandle<VkPipeline>(2);
+    const auto lScene = fakeHandle<VkPipelineLayout>(10);
+    const auto lLobe = fakeHandle<VkPipelineLayout>(20);
+    const auto s0a = fakeHandle<VkDescriptorSet>(100);
+    const auto s0b = fakeHandle<VkDescriptorSet>(101);
+    const auto s1a = fakeHandle<VkDescriptorSet>(200);
+    const auto s1b = fakeHandle<VkDescriptorSet>(201);
+    const auto s2a = fakeHandle<VkDescriptorSet>(300);
+    const auto b1 = fakeHandle<VkBuffer>(400);
+    const auto b2 = fakeHandle<VkBuffer>(401);
+
+    gpu::vk::DrawBindings pass;
+    require(!pass.needPipeline(VK_NULL_HANDLE), "Null pipeline must never bind");
+    require(pass.needPipeline(p1), "First pipeline in pass must bind");
+    require(!pass.needPipeline(p1), "Consecutive identical pipeline must skip");
+    require(!pass.needPipeline(VK_NULL_HANDLE), "Null pipeline must not clear cached state");
+    require(!pass.needPipeline(p1), "Previous pipeline must stay cached after null");
+    require(pass.needPipeline(p2), "Pipeline change (e.g. doubleSided or host shader) must rebind");
+    require(pass.needPipeline(p1), "Returning to earlier pipeline must rebind");
+
+    require(!pass.needSet0(VK_NULL_HANDLE, s0a), "Null layout must never bind set 0");
+    require(!pass.needSet0(lScene, VK_NULL_HANDLE), "Null descriptor set must never bind set 0");
+    require(pass.needSet0(lScene, s0a), "First set 0 must bind");
+    require(!pass.needSet0(lScene, s0a), "Identical set 0 must skip");
+    require(pass.needSet0(lScene, s0b), "Changed set 0 must rebind");
+
+    require(pass.needSet2(lLobe, s2a), "First set 2 under lobe layout must bind");
+    require(!pass.needSet2(lLobe, s2a), "Identical set 2 under same layout must skip");
+    require(pass.needSet1(lScene, s1a), "Set 1 under scene layout must bind");
+    require(!pass.needSet0(lScene, s0b), "Set 1 under matching layout must keep set 0");
+    require(pass.needSet2(lLobe, s2a), "Set 1 under another layout must invalidate set 2");
+    require(pass.needSet1(lLobe, s1a), "Set 1 under another layout must rebind");
+    require(pass.needSet0(lScene, s0b), "Set 1 under another layout must invalidate set 0");
+    require(pass.needSet1(lScene, s1b), "Set 0 under another layout must invalidate set 1");
+    require(pass.needSet2(lScene, s2a), "Set 0 under another layout must invalidate set 2");
+    require(!pass.needSet2(lScene, s2a), "Consecutive identical set 2 under scene layout must skip");
+
+    require(!pass.needVertex1(VK_NULL_HANDLE, 0, 4), "Null vertex buffer must never bind");
+    require(pass.needVertex1(b1, 0, 4), "First vertex slot 1 buffer must bind");
+    require(!pass.needVertex1(b1, 0, 4), "Identical vertex slot 1 buffer, offset and stride must skip");
+    require(pass.needVertex1(b1, 16, 4), "Changed vertex slot 1 offset must rebind");
+    require(pass.needVertex1(b1, 16, 8), "Changed vertex slot 1 stride must rebind");
+    require(!pass.needVertex1(b1, 16, 8), "Matching updated vertex slot 1 stride must skip");
+    require(pass.needVertex1(b2, 16, 8), "Changed vertex slot 1 buffer must rebind");
+
+    pass.reset();
+    require(pass.needPipeline(p1), "Reset must clear cached pipeline");
+    require(pass.needSet0(lScene, s0b), "Reset must clear cached set 0");
+    require(pass.needSet1(lScene, s1b), "Reset must clear cached set 1");
+    require(pass.needSet2(lScene, s2a), "Reset must clear cached set 2");
+    require(pass.needVertex1(b2, 16, 8), "Reset must clear cached vertex slot 1");
+
+    // Fresh pass scope must never inherit state from an earlier pass or view.
+    gpu::vk::DrawBindings nextPass;
+    require(nextPass.needPipeline(p1), "Fresh pass must bind pipeline even if previous pass ended on it");
+    require(nextPass.needSet2(lScene, s2a), "Fresh pass must bind set 2 without global state");
+    require(nextPass.needVertex1(b1, 0, 4), "Fresh pass must bind vertex slot 1 without global state");
+
+    require(!gpu::vk::depthOnlyNeedsMaps(true, -1), "Stock depth-only pass does not read set 1 maps");
+    require(gpu::vk::depthOnlyNeedsMaps(true, 0), "Host shader in depth-only pass may still read set 1 maps");
+    require(gpu::vk::depthOnlyNeedsMaps(false, -1), "Shaded stock pass must bind set 1 maps");
+}
 } // namespace
 
 int main() try {
@@ -491,6 +566,7 @@ int main() try {
     deviceLoss();
     rasterSwitch();
     capture();
+    drawBindings();
     std::puts("Vulkan diagnostic controls passed without a graphics device");
     return 0;
 } catch (const std::exception& e) {

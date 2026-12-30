@@ -294,6 +294,75 @@ void checkDepthPoints(const gpu::Config& config, const fs::path& output, unsigne
         throw std::runtime_error("Expected tile point-light ambient occlusion to shade the disoccluded scene");
     std::printf("hidden-depth-points-%ux: on==off matched across warm, move, hold, clear, restored\n", samples);
 }
+
+render::Scene growingTiles(unsigned total) {
+    auto scene = banks();
+    const auto first = scene.draws[1].firstIndex;
+    scene.nodes.resize(1);
+    scene.draws.resize(1);
+    for (unsigned i = 0; i < total; ++i) {
+        const auto tile = (i / 2) % 32;
+        const float x = float((i % 2 ? 126 : 42) + (tile % 4) * 8);
+        const float y = float(29 + (tile / 4) * 10);
+        glm::mat4 transform(1);
+        transform[0][0] = transform[1][1] = 3 * unit;
+        transform[3] = {(x - 96) * unit, (64 - y) * unit, -0.001f * float(i), 1};
+        scene.nodes.push_back({"tile", -1, transform});
+        scene.draws.push_back({i + 1, 1, first, 3 * triangles, {-1, -1, 0}, {1, 1, 0}});
+    }
+    scene.updateWorld();
+    return scene;
+}
+
+void checkGrowth(const gpu::Config& config, const fs::path& output) {
+    constexpr unsigned total = 320;
+    const std::array<unsigned, 5> stages{64, 80, 160, 200, total};
+    const TempFile scratch{output / ".hidden-growth.png"};
+    const auto run = [&](bool enabled) {
+        auto scene = growingTiles(total);
+        gpu::Pipeline pipeline(scene, config,
+                               {.shadowResolution = 128,
+                                .sceneSamples = 1,
+                                .photometric = true,
+                                .shadowPages = 1,
+                                .pageSize = 256,
+                                .virtualGeometry = 0,
+                                .occlusionCulling = enabled,
+                                .sunCache = false});
+        pipeline.setSunCascades(1, 5);
+        const auto view = gpu::test::camera(config);
+        const gpu::Lighting light{.clear = {0, 0, 0, 1}};
+        const gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
+        std::vector<std::vector<char>> shots;
+        uint64_t lastBytes = 0;
+        for (const unsigned count : stages) {
+            for (unsigned i = 0; i < total; ++i)
+                scene.nodes[i + 1].visible = i < count;
+            scene.updateWorld();
+            for (unsigned step = 0; step < 5; ++step)
+                pipeline.draw(view, light, effects, Colours{});
+            if (enabled) {
+                const auto state = pipeline.occlusionCulling();
+                if (state.technique != gpu::CullingTechnique::occlusion || !state.reason.empty() ||
+                    !state.bytes || state.bytes < lastBytes || state.tested != count ||
+                    state.hidden < count / 2)
+                    throw std::runtime_error("Unexpected occlusion state during visibility growth to " +
+                                             std::to_string(count));
+                lastBytes = state.bytes;
+            }
+            shots.push_back(captureBytes(pipeline, scratch.path));
+        }
+        return shots;
+    };
+    const auto off = run(false);
+    const auto on = run(true);
+    for (size_t i = 0; i < stages.size(); ++i) {
+        if (on[i].empty() || on[i] != off[i])
+            throw std::runtime_error("Occlusion culling on vs off diverged during growth stage " +
+                                     std::to_string(stages[i]));
+    }
+    std::puts("hidden-growth: on==off matched across 64, 80, 160, 200 and 320 visible tiles");
+}
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -305,6 +374,7 @@ int main(int argc, char** argv) try {
             check(config, argv[2], samples, enabled);
         checkDepthPoints(config, argv[2], samples);
     }
+    checkGrowth(config, argv[2]);
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "Occlusion culling: %s\n", e.what());

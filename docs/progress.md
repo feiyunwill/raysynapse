@@ -408,6 +408,20 @@ node tests/vulkan-run.mjs out/vk/device out/vk-proof/overlap-hidden --d3d12 out/
 
 **Decision.** Keep Vulkan experimental. In a separate mixed-view workload, working set, peak commit and tracked graphics allocations stayed within budget. Images matched the previous Vulkan output within 1/255. Median frame time stayed within ten percent of Direct3D 12 in only one of two run orders. Both runs had longer startup, higher p95 and p99 frame times and more missed deadlines. Next, measure opaque shading and resolve times on slow frames alongside queue completion and GPU clocks.
 
+### Vulkan draw bindings and inline transfers
+
+30 December 2026 · P1.5, P3.1, P3.5 · Experimental · Base `64957326` · [Previous controls](#vulkan-flight-overlap-and-vertex-placement) · [Device guide](../engine/device/README.md#try-experimental-vulkan) · [Diagnostics](../engine/device/vulkan/diagnostic-tests.cpp) · [State tests](../engine/device/vulkan/state-tests.cpp) · [Culling tests](../engine/device/vulkan/hidden-tests.cpp)
+
+**What changed.** Within each graphics pass Vulkan skips repeated pipeline, descriptor and vertex buffer bindings. Cluster draws reset the cache. Stock vertex-only depth draws skip unused material textures. Host shaders retain them. The pipeline records HUD glyph transfers with the frame, commits dirty rows after submission and reuses the upload buffer. Visibility buffers reserve up to 256 KiB of growth space, bounded by the device limit. The depth pyramid retains exact sizing. A separate stock shader specialization stalled the first two frames and failed to compile under GCC. We removed it and its depth changes. The startup stalls did not recur.
+
+**Controls.** Run `ctest --test-dir out/vk -R engine-vulkan-diagnostic-tests` for binding invalidation. Repeat the [native comparisons](#vulkan-flight-overlap-and-vertex-placement) with `--only state` and `--only hidden` in fresh output folders. Exercise incremental glyph uploads, a rejected draw and retry, atlas growth, HUD-only presentation and culling through 64, 80, 160, 200 and 320 tiles.
+
+**Windows RTX 4090.** The Vulkan diff on `64957326` (`git diff --binary -- engine/device/vulkan`, SHA-256 `3abd265482df4d6ddb5e45a6d6273ccaaf2a06d544dc76c37eee89da8ae4c614`) passed 8 CTests and 44 of 45 checks in `out/vk-proof/matrix-qual22`. All 13 state and 24 culling pairs were exact among 871 passing pairs. The held forward and reverse clouds in `--only upscale-air` again had four of 3,537,408 pixels above 2/255, worst 3/255 at (349,157). Separate ray shadows, transport and upscaling passed 59, 24 and 16 pairs. Studio passed 114 Direct3D 12 and 64 hardware Chromium WebGPU pairs within 1/255, including recovery. Particles, FSR formats, timestamps and 18 presentations each via HWND and callbacks passed.
+
+**Linux software.** Nine WSL llvmpipe profiles completed with zero validation errors and 21 existing format warnings for outlines and focus. All 200 PNGs common to the preceding software run matched exactly. Against Windows Vulkan, the nine shared state images and 24 culling images matched exactly. Material and temporal comparisons still exceeded 2/255 at 7,382 and 42 pixels respectively, worst 10/255 and 11/255. Physical Linux, Android and HDR remain untested.
+
+**Decision.** Keep Vulkan experimental. Both orders of a mixed-view comparison missed the ten percent median frame-time target against Direct3D 12. Startup, tail latency and missed deadlines also remained higher. Working set, committed memory and tracked graphics allocations stayed within budget. Next, correlate CPU scheduling during animation and command recording with queue completion and opaque GPU time on the same frames.
+
 ## Separate sunlight from a history reset
 
 29 December 2026 · Rendering P1.4 and P4.1 · Base `1af6b97f` · [Run the pair](../examples/sponza-gi/README.md#isolate-sunlight-during-recovery) · [Earlier edge and visibility failures](#check-the-moving-ledge-and-the-shaded-gallery)

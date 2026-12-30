@@ -107,16 +107,28 @@ struct Visibility::State {
                 bindBuffer(device, set, 0, uniform, s.frame);
         }
     }
-    void grow(Buffer& b, VkDeviceSize bytes, VkBufferUsageFlags usage, bool local = false) {
+    void grow(Buffer& b, VkDeviceSize bytes, VkBufferUsageFlags usage, bool local = false,
+              bool hysteresis = true) {
         if (b.size >= bytes)
             return;
-        if (local)
-            context.wait();
         const auto limit = context.properties.limits.maxStorageBufferRange;
         detail::requireBuffer(bytes, limit, "Vulkan occlusion culling");
-        const auto wanted = std::bit_ceil(bytes);
-        b = Buffer(context, wanted <= limit && wanted <= bytes + bytes / 2 ? wanted : bytes, usage,
-                   local ? Buffer::Placement::local : Buffer::Placement::mapped);
+        VkDeviceSize target = bytes;
+        if (hysteresis) {
+            constexpr VkDeviceSize minAlloc = 4096;
+            constexpr VkDeviceSize doubleCap = VkDeviceSize(256) << 10;
+            if (bytes <= doubleCap) {
+                target = std::bit_ceil(std::max(bytes, minAlloc));
+            } else {
+                const VkDeviceSize slack = std::min(bytes / 4, doubleCap);
+                target = bytes <= limit - slack ? bytes + slack : limit;
+            }
+            target = std::min<VkDeviceSize>(target, limit);
+        }
+        if (local && b.buffer)
+            context.wait();
+        Buffer next(context, target, usage, local ? Buffer::Placement::local : Buffer::Placement::mapped);
+        b = std::move(next);
     }
     void collect() {
         // Never wait on a visibility statistic. Collect retired flights in
@@ -160,7 +172,7 @@ void Visibility::prepare(hidden::Plan& plan, unsigned view, const glm::mat4& vp,
     const hidden::Constants data{vp, screen, {s.tested, s.words, 0, 0}, s.size.mips};
     s.frame.write(&data, sizeof(data));
     s.extent.write(&extent, sizeof(extent));
-    p.grow(p.farthest, 4ull * s.size.texels, input, true);
+    p.grow(p.farthest, 4ull * s.size.texels, input, true, false);
     p.grow(s.boxes, s.tested * sizeof(hidden::Box), input);
     p.grow(s.bits, 4 * p.guess.size(), input);
     p.grow(p.prefixes, 16ull * s.words, input, true);
@@ -186,7 +198,7 @@ void Visibility::prepare(hidden::Plan& plan, unsigned view, const glm::mat4& vp,
 }
 
 void Visibility::draw(VkCommandBuffer cmd, hidden::Plan& plan, VkBuffer numbers, unsigned id, unsigned first,
-                      unsigned count, unsigned copies) {
+                      unsigned count, unsigned copies, DrawBindings* bound) {
     auto& p = *state;
     const auto& s = p.slots[p.activeSlot];
     const auto call = plan.ask(id, copies, first, count);
@@ -197,7 +209,10 @@ void Visibility::draw(VkCommandBuffer cmd, hidden::Plan& plan, VkBuffer numbers,
                         : call.way == Way::listed ? s.expected.buffer
                                                   : p.objects.buffer;
     const VkDeviceSize offset = call.region * sizeof(unsigned);
-    p.context.bindVertex(cmd, 1, buffer, offset, sizeof(uint32_t));
+    if (bound)
+        bound->bindVertex1(p.context, cmd, buffer, offset, sizeof(uint32_t));
+    else
+        p.context.bindVertex(cmd, 1, buffer, offset, sizeof(uint32_t));
     if (call.way == Way::counted) {
         // The shared grouped shader leaves firstInstance zero. The bound
         // region selects the compacted list even on devices without drawIndirectFirstInstance.

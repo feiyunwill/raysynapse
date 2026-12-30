@@ -117,4 +117,112 @@ Pass overlayPass(VkDevice, VkFormat, VkImageLayout layout = VK_IMAGE_LAYOUT_SHAD
 Framebuffer framebuffer(VkDevice, VkRenderPass, VkExtent2D, std::span<const VkImageView>);
 void beginPass(VkCommandBuffer, VkRenderPass, VkFramebuffer, VkExtent2D, const glm::vec4& clear,
                bool dual = false, float clearDepth = 1);
+
+// Stack-local graphics bind tracker scoped strictly to a single render pass or
+// draw loop. Never persist across render passes, subpasses, external callbacks,
+// ClusterDraw::draw, views or frames.
+struct DrawBindings {
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout set0Layout = VK_NULL_HANDLE;
+    VkDescriptorSet set0 = VK_NULL_HANDLE;
+    VkPipelineLayout set1Layout = VK_NULL_HANDLE;
+    VkDescriptorSet set1 = VK_NULL_HANDLE;
+    VkPipelineLayout set2Layout = VK_NULL_HANDLE;
+    VkDescriptorSet set2 = VK_NULL_HANDLE;
+    VkBuffer vertex1 = VK_NULL_HANDLE;
+    VkDeviceSize vertex1Offset = 0;
+    VkDeviceSize vertex1Stride = 0;
+
+    void reset() noexcept { *this = DrawBindings{}; }
+
+    [[nodiscard]] bool needPipeline(VkPipeline next) noexcept {
+        if (next == VK_NULL_HANDLE || pipeline == next)
+            return false;
+        pipeline = next;
+        return true;
+    }
+
+    [[nodiscard]] bool needSet0(VkPipelineLayout layout, VkDescriptorSet next) noexcept {
+        if (layout == VK_NULL_HANDLE || next == VK_NULL_HANDLE || (set0Layout == layout && set0 == next))
+            return false;
+        if (set1Layout != layout) {
+            set1Layout = VK_NULL_HANDLE;
+            set1 = VK_NULL_HANDLE;
+        }
+        if (set2Layout != layout) {
+            set2Layout = VK_NULL_HANDLE;
+            set2 = VK_NULL_HANDLE;
+        }
+        set0Layout = layout;
+        set0 = next;
+        return true;
+    }
+
+    [[nodiscard]] bool needSet1(VkPipelineLayout layout, VkDescriptorSet next) noexcept {
+        if (layout == VK_NULL_HANDLE || next == VK_NULL_HANDLE || (set1Layout == layout && set1 == next))
+            return false;
+        // Conservatively invalidate adjacent sets bound under another pipeline layout.
+        if (set0Layout != layout) {
+            set0Layout = VK_NULL_HANDLE;
+            set0 = VK_NULL_HANDLE;
+        }
+        if (set2Layout != layout) {
+            set2Layout = VK_NULL_HANDLE;
+            set2 = VK_NULL_HANDLE;
+        }
+        set1Layout = layout;
+        set1 = next;
+        return true;
+    }
+
+    [[nodiscard]] bool needSet2(VkPipelineLayout layout, VkDescriptorSet next) noexcept {
+        if (layout == VK_NULL_HANDLE || next == VK_NULL_HANDLE || (set2Layout == layout && set2 == next))
+            return false;
+        // Scene and lobe layouts share identical set 0 and set 1 layouts, so binding set 2 preserves them.
+        set2Layout = layout;
+        set2 = next;
+        return true;
+    }
+
+    [[nodiscard]] bool needVertex1(VkBuffer buffer, VkDeviceSize offset, VkDeviceSize stride) noexcept {
+        if (buffer == VK_NULL_HANDLE ||
+            (vertex1 == buffer && vertex1Offset == offset && vertex1Stride == stride))
+            return false;
+        vertex1 = buffer;
+        vertex1Offset = offset;
+        vertex1Stride = stride;
+        return true;
+    }
+
+    void bindPipeline(VkCommandBuffer cmd, VkPipeline next) noexcept {
+        if (needPipeline(next))
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, next);
+    }
+
+    void bindSet0(VkCommandBuffer cmd, VkPipelineLayout layout, VkDescriptorSet next) noexcept {
+        if (needSet0(layout, next))
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &next, 0, nullptr);
+    }
+
+    void bindSet1(VkCommandBuffer cmd, VkPipelineLayout layout, VkDescriptorSet next) noexcept {
+        if (needSet1(layout, next))
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &next, 0, nullptr);
+    }
+
+    void bindSet2(VkCommandBuffer cmd, VkPipelineLayout layout, VkDescriptorSet next) noexcept {
+        if (needSet2(layout, next))
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 2, 1, &next, 0, nullptr);
+    }
+
+    void bindVertex1(const Context& context, VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset,
+                     VkDeviceSize stride) {
+        if (needVertex1(buffer, offset, stride))
+            context.bindVertex(cmd, 1, buffer, offset, stride);
+    }
+};
+
+// Solid stock depth-only pipelines have no fragment stage, so set 1 textures are never read.
+[[nodiscard]] inline bool depthOnlyNeedsMaps(bool stockDepthOnly, int shader) noexcept {
+    return !stockDepthOnly || shader >= 0;
+}
 } // namespace engine::gpu::vk

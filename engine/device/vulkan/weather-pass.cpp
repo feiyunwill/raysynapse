@@ -191,12 +191,12 @@ struct WeatherPass::State {
         vkCmdSetScissor(cmd, 0, 1, &info.renderArea);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
         const auto& materials = geometry.current();
+        DrawBindings bound;
         render::encodeInstances(
             plan.ranges, plan.draws, geometry.runs,
             [&](unsigned, unsigned material) {
-                casters.bind(cmd, layout, geometry, material, lobes);
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1,
-                                        &materials.at(material), 0, nullptr);
+                bound.bindSet1(cmd, layout, materials.at(material));
+                casters.bind(cmd, layout, geometry, material, lobes, bound);
             },
             [&](unsigned id, unsigned first, unsigned count, unsigned copies) {
                 vkCmdDrawIndexed(cmd, count, copies, first, 0, id);

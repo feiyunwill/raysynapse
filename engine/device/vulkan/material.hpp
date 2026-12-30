@@ -52,6 +52,7 @@ struct MaterialPass {
     };
     std::vector<LobeSides> lobes;
     VkPipelineLayout lobeLayout{};
+    bool stockDepthOnly = false;
     void build(MaterialShaders&, Graphics, const char* stage, const std::string& fragment,
                VkPipelineLayout lobeLayout = VK_NULL_HANDLE);
     void warm(const render::Scene&, bool packed, bool blend, bool captured = false) const;
@@ -60,8 +61,13 @@ struct MaterialPass {
     [[nodiscard]] bool usesLobes(const render::Material&) const;
     static detail::CameraVariant camera(const Quality&, bool rays);
     static std::string lobeCamera(const std::string& air, const std::string& prefix, bool packed, bool pages);
+    [[nodiscard]] bool needsMaterialMaps(const render::Material& m) const noexcept {
+        return depthOnlyNeedsMaps(stockDepthOnly, m.shader);
+    }
     void bind(VkCommandBuffer, VkPipelineLayout, const Geometry&, unsigned material,
               bool enableLobes = false) const;
+    void bind(VkCommandBuffer, VkPipelineLayout, const Geometry&, unsigned material, bool enableLobes,
+              DrawBindings&) const;
 };
 Layout materialLayout(VkDevice, VkDescriptorSetLayout, const Geometry&);
 } // namespace engine::gpu::vk

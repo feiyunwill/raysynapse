@@ -78,6 +78,7 @@ void MaterialPass::build(MaterialShaders& load, Graphics g, const char* stage, c
     const auto& quality = load.quality;
     const auto& directory = load.directory;
     stock.build(load, g);
+    stockDepthOnly = g.depthOnly && g.ps == VK_NULL_HANDLE;
     const bool caster = fragment == "page-ps" || fragment == "light-ps";
     std::string variant;
     if (g.upscale)
@@ -180,22 +181,26 @@ void MaterialPass::warm(const render::Scene& scene, bool packed, bool blend, boo
 
 void MaterialPass::bind(VkCommandBuffer cmd, VkPipelineLayout layout, const Geometry& geometry,
                         unsigned material, bool enableLobes) const {
+    DrawBindings fresh;
+    bind(cmd, layout, geometry, material, enableLobes, fresh);
+}
+
+void MaterialPass::bind(VkCommandBuffer cmd, VkPipelineLayout layout, const Geometry& geometry,
+                        unsigned material, bool enableLobes, DrawBindings& bound) const {
     const auto& live = geometry.source.materials.at(material);
     const int id = live.shader;
     const bool lobed = enableLobes && usesLobes(live);
     const auto& sides = select(live, lobed, lobed && lobeLayout && geometry.lobes->packed);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sides.get(live.doubleSided));
+    bound.bindPipeline(cmd, sides.get(live.doubleSided));
     if (lobed) {
         if (lobeLayout)
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, lobeLayout, 2, 1,
-                                    &geometry.lobes->sets.at(material), 0, nullptr);
+            bound.bindSet2(cmd, lobeLayout, geometry.lobes->sets.at(material));
         return;
     }
     if (id >= 0 && geometry.terrain) {
         const auto group = geometry.terrain->set(material);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 2, 1, &group, 0, nullptr);
+        bound.bindSet2(cmd, layout, group);
     } else if (id >= 0 && geometry.pictures)
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 2, 1, &geometry.pictures->set,
-                                0, nullptr);
+        bound.bindSet2(cmd, layout, geometry.pictures->set);
 }
 } // namespace engine::gpu::vk

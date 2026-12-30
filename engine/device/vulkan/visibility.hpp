@@ -17,7 +17,7 @@ class Visibility {
     void prepare(hidden::Plan&, unsigned view, const glm::mat4& vp, VkExtent2D, bool reverse, const Image&,
                  unsigned flight = 0);
     void draw(VkCommandBuffer, hidden::Plan&, VkBuffer numbers, unsigned id, unsigned first, unsigned count,
-              unsigned copies);
+              unsigned copies, DrawBindings* bound = nullptr);
     void encode(VkCommandBuffer);
     void close(const hidden::Plan&);
     void submitted(uint64_t serial);

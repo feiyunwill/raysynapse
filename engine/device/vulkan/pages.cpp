@@ -259,12 +259,12 @@ void Pages::encode(VkCommandBuffer cmd, const render::FramePacket<1>&, const det
                 picks->page(changeIndex, !clear);
                 ids = p.collected.draw(cmd, *picks, geometry, materials, ids, {p.programs, lobes});
             }
+            DrawBindings bound;
             render::encodeInstances(
                 ranges, ids, geometry.runs,
                 [&](unsigned, unsigned material) {
-                    p.programs.bind(cmd, p.layout, geometry, material, lobes);
-                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, 1, 1,
-                                            &materials.at(material), 0, nullptr);
+                    bound.bindSet1(cmd, p.layout, materials.at(material));
+                    p.programs.bind(cmd, p.layout, geometry, material, lobes, bound);
                 },
                 [&](unsigned id, unsigned first, unsigned count, unsigned copies) {
                     vkCmdDrawIndexed(cmd, count, copies, first, 0, id);

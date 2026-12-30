@@ -13,38 +13,44 @@ struct HudFrame {
 };
 static_assert(sizeof(HudFrame) == 16);
 
-// Preserve earlier rows on an incremental upload. A new sheet always uploads
-// all its texels, including a host-provided sheet without a write history.
-void upload(Context& context, Image& image, detail::GlyphUploads::Rows rows, bool replace) {
-    const auto width = image.extent.width;
-    const auto bytes = size_t(width) * rows.count;
-    Buffer staging(context, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-    staging.write(rows.pixels, bytes);
-    const auto commands = context.begin();
+void recordGlyphUpload(VkCommandBuffer commands, VkBuffer staging, VkImage image,
+                       const VkBufferImageCopy& copy, bool fresh, bool replace) {
     VkImageMemoryBarrier barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    barrier.image = image.image;
+    barrier.image = image;
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    barrier.oldLayout = replace ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.oldLayout =
+        fresh || replace ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.srcAccessMask = replace ? 0 : VK_ACCESS_SHADER_READ_BIT;
+    barrier.srcAccessMask = fresh || replace ? 0 : VK_ACCESS_SHADER_READ_BIT;
     barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
-                         0, nullptr, 0, nullptr, 1, &barrier);
-    VkBufferImageCopy copy{};
-    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copy.imageOffset.y = static_cast<int32_t>(rows.first);
-    copy.imageExtent = {width, rows.count, 1};
-    vkCmdCopyBufferToImage(commands, staging.buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                           &copy);
+    vkCmdPipelineBarrier(commands,
+                         fresh ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+    vkCmdCopyBufferToImage(commands, staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
                          0, nullptr, 0, nullptr, 1, &barrier);
+}
+
+// Preserve earlier rows on an incremental upload. A new sheet always uploads
+// all its texels, including a host-provided sheet without a write history.
+void uploadGlyphsNow(Context& context, Image& image, detail::GlyphUploads::Rows rows, bool fresh, bool replace) {
+    const auto width = image.extent.width;
+    const auto bytes = size_t(width) * rows.count;
+    Buffer staging(context, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    staging.write(rows.pixels, bytes);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.imageOffset.y = static_cast<int32_t>(rows.first);
+    copy.imageExtent = {width, rows.count, 1};
+    const auto commands = context.begin();
+    recordGlyphUpload(commands, staging.buffer, image.image, copy, fresh, replace);
     context.submit();
     context.wait();
 }
@@ -56,8 +62,16 @@ struct HudPass::State {
     Program program;
     Sampler clamp;
     Image coverage;
+    Buffer glyphStage;
+    VkBufferImageCopy glyphCopy{};
+    bool glyphUpload = false;
+    bool glyphReplace = false;
+    bool coverageInitialized = false;
     detail::GlyphUploads uploads;
+    detail::GlyphUploads pendingUploads;
     std::shared_ptr<const render::GlyphSheet> sheet;
+    std::shared_ptr<const render::GlyphSheet> pendingSheet;
+    bool hasPendingGlyphs = false;
     Buffer frame, records;
     Pool pool;
     VkDescriptorSet frameSet{};
@@ -98,26 +112,69 @@ struct HudPass::State {
         frame = Buffer(context, sizeof(HudFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     }
 
-    void glyphs(Context& context, const std::shared_ptr<const render::GlyphSheet>& next) {
+    void clearPendingGlyphs() noexcept {
+        glyphUpload = false;
+        glyphReplace = false;
+        hasPendingGlyphs = false;
+        pendingSheet.reset();
+    }
+
+    void glyphs(Context& context, const std::shared_ptr<const render::GlyphSheet>& next,
+                bool inlineUpload) {
+        clearPendingGlyphs();
         // Even a rectangle-only draw must bind a sampled image. Its texel is ignored.
-        if (!next && coverage.image)
+        if (!next && coverage.image && coverageInitialized)
             return;
         auto copied = uploads;
         const auto size = next ? next->size : 1u;
         const uint8_t white = 255;
-        const bool replace = !coverage.image || next != sheet || copied.resized(*next);
+        const bool replace =
+            !coverage.image || !coverageInitialized || next != sheet || copied.resized(*next);
         auto rows = next ? copied.take(next) : detail::GlyphUploads::Rows{};
         if (replace)
             rows = {0, size, next ? next->coverage.data() : &white};
+        if (inlineUpload) {
+            if (rows.count) {
+                const auto bytes = size_t(size) * rows.count;
+                Image nextImage;
+                const bool resizeImage = coverage.extent.width != size;
+                if (resizeImage)
+                    nextImage = Image(context, {size, size}, VK_FORMAT_R8_UNORM,
+                                      VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+                Buffer nextStage;
+                const bool growStage = !glyphStage.buffer || glyphStage.size < bytes;
+                if (growStage)
+                    nextStage = Buffer(context, std::bit_ceil(std::max<size_t>(bytes, 4096)),
+                                       VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+                if (resizeImage) {
+                    coverage = std::move(nextImage);
+                    coverageInitialized = false;
+                }
+                if (growStage)
+                    glyphStage = std::move(nextStage);
+                glyphStage.write(rows.pixels, bytes);
+                glyphCopy = {};
+                glyphCopy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                glyphCopy.imageOffset.y = static_cast<int32_t>(rows.first);
+                glyphCopy.imageExtent = {size, rows.count, 1};
+                glyphUpload = true;
+                glyphReplace = replace || !coverageInitialized;
+            }
+            pendingSheet = next;
+            pendingUploads = std::move(copied);
+            hasPendingGlyphs = true;
+            return;
+        }
         if (rows.count) {
             if (coverage.extent.width != size) {
                 Image image(context, {size, size}, VK_FORMAT_R8_UNORM,
                             VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-                upload(context, image, rows, true);
+                uploadGlyphsNow(context, image, rows, true, true);
                 coverage = std::move(image);
             } else {
-                upload(context, coverage, rows, replace);
+                uploadGlyphsNow(context, coverage, rows, !coverageInitialized, replace);
             }
+            coverageInitialized = true;
         }
         sheet = next;
         uploads = std::move(copied);
@@ -155,7 +212,9 @@ HudPass::HudPass(Context& device, const std::filesystem::path& directory, const 
 HudPass::~HudPass() = default;
 
 void HudPass::prepare(const Hud& hud, VkExtent2D extent, std::span<const VkImageView> feeds,
-                      std::span<const uint8_t> rendered, float white) {
+                      std::span<const uint8_t> rendered, float white, bool inlineUpload) {
+    if (state)
+        state->clearPendingGlyphs();
     if (hud.empty())
         return;
     if (!extent.width || !extent.height)
@@ -184,11 +243,11 @@ void HudPass::prepare(const Hud& hud, VkExtent2D extent, std::span<const VkImage
     if (!state)
         state = std::make_unique<State>(context, shaders, pass, dual, subpass);
     auto& s = *state;
-    if (sheet || blank)
-        s.glyphs(context, sheet);
     const auto bytes = hud.quads().size_bytes();
     if (bytes > s.records.size)
         s.records = Buffer(context, std::bit_ceil(bytes), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    if (sheet || blank)
+        s.glyphs(context, sheet, inlineUpload);
     s.scratch.resize(hud.size());
     detail::encodeHud(hud.quads(), s.scratch.data(), modes);
     s.records.write(s.scratch.data(), bytes);
@@ -213,6 +272,30 @@ void HudPass::prepare(const Hud& hud, VkExtent2D extent, std::span<const VkImage
         s.batches.push_back({static_cast<uint32_t>(first), static_cast<uint32_t>(count), slot});
     });
     s.descriptors(context.device);
+}
+
+void HudPass::upload(VkCommandBuffer commands) const {
+    if (!state || !state->glyphUpload)
+        return;
+    const auto& s = *state;
+    recordGlyphUpload(commands, s.glyphStage.buffer, s.coverage.image, s.glyphCopy, !s.coverageInitialized,
+                      s.glyphReplace);
+}
+
+void HudPass::submitted() noexcept {
+    if (!state)
+        return;
+    auto& s = *state;
+    if (s.glyphUpload) {
+        s.coverageInitialized = true;
+        s.glyphUpload = false;
+        s.glyphReplace = false;
+    }
+    if (s.hasPendingGlyphs) {
+        s.sheet = std::move(s.pendingSheet);
+        s.uploads = std::move(s.pendingUploads);
+        s.hasPendingGlyphs = false;
+    }
 }
 
 void HudPass::draw(VkCommandBuffer commands, const Hud& hud) {

@@ -5,8 +5,12 @@
 #include <array>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 namespace render = engine::render;
@@ -181,6 +185,107 @@ void versions(render::Scene& scene, const gpu::Config& config, const fs::path& o
     draw(pipeline, output, "reset");
 }
 #endif
+
+struct TempCapture {
+    fs::path path;
+    ~TempCapture() {
+        std::error_code ec;
+        fs::remove(path, ec);
+    }
+};
+
+std::vector<char> captureBytes(const gpu::Pipeline& pipeline, const fs::path& path) {
+    pipeline.capture(path);
+    std::ifstream in(path, std::ios::binary);
+    require(bool(in), "Cannot read temporary capture");
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+render::GlyphQuad paintGlyph(render::GlyphSheet& sheet, unsigned x, unsigned y, unsigned w, unsigned h,
+                             float dstX, float dstY) {
+    for (unsigned row = 0; row < h; ++row)
+        for (unsigned col = 0; col < w; ++col)
+            sheet.coverage[std::size_t(y + row) * sheet.size + (x + col)] = 255;
+    sheet.writes.push_back({x, y, w, h});
+    const float inv = 1.f / float(sheet.size);
+    return {{dstX, dstY, float(w), float(h)}, {float(x) * inv, float(y) * inv, float(w) * inv, float(h) * inv}};
+}
+
+void inlineGlyphUploads(render::Scene& scene, const gpu::Config& config, const fs::path& output) {
+    const TempCapture scratch{output / ".state-glyphs-tmp.png"};
+    auto sheet = std::make_shared<render::GlyphSheet>();
+    sheet->size = render::GlyphSheet::minSize;
+    sheet->coverage.assign(std::size_t(sheet->size) * sheet->size, 0);
+
+    gpu::Pipeline pipeline(scene, config, {.shadowResolution = 128, .photometric = true});
+    pipeline.draw(view(), light, effects);
+    const auto base = captureBytes(pipeline, scratch.path);
+
+    // Initial glyph upload followed by incremental row addition.
+    std::vector<render::GlyphQuad> quads;
+    quads.push_back(paintGlyph(*sheet, 8, 8, 16, 16, 12, 12));
+    gpu::Hud hud;
+    hud.glyphs(sheet, quads, {0, 0}, {1, 0, 0, 1});
+    pipeline.setHud(hud);
+    pipeline.draw(view(), light, effects);
+    const auto one = captureBytes(pipeline, scratch.path);
+    require(one != base, "Initial HUD glyph upload produced no visible pixels");
+
+    quads.push_back(paintGlyph(*sheet, 8, 64, 16, 16, 40, 12));
+    hud.clear();
+    hud.glyphs(sheet, quads, {0, 0}, {1, 0, 0, 1});
+    pipeline.setHud(hud);
+    pipeline.draw(view(), light, effects);
+    const auto two = captureBytes(pipeline, scratch.path);
+    require(two != one, "Incremental HUD glyph upload did not update coverage");
+
+    // Append another row, fail a draw, then retry and verify byte-exact match against a fresh pipeline.
+    quads.push_back(paintGlyph(*sheet, 8, 128, 16, 16, 68, 12));
+    hud.clear();
+    hud.glyphs(sheet, quads, {0, 0}, {1, 0, 0, 1});
+    pipeline.setHud(hud);
+    reject<std::invalid_argument>([&] { pipeline.draw(view(config.width - 1, config.height), light, effects); },
+                                  "Accepted wrong viewport during dirty glyph upload");
+    pipeline.draw(view(), light, effects);
+    const auto three = captureBytes(pipeline, scratch.path);
+    require(three != two, "Retried HUD glyph upload dropped pending rows");
+    {
+        gpu::Pipeline fresh(scene, config, {.shadowResolution = 128, .photometric = true});
+        fresh.setHud(hud);
+        fresh.draw(view(), light, effects);
+        require(three == captureBytes(fresh, scratch.path),
+                "Incremental HUD glyph uploads diverged from full sheet upload");
+    }
+
+    // Sheet growth, HUD-only present(), window resize and incremental upload on present().
+    auto bigger = std::make_shared<render::GlyphSheet>();
+    bigger->size = 512;
+    bigger->coverage.assign(std::size_t(bigger->size) * bigger->size, 0);
+    std::vector<render::GlyphQuad> bigQuads;
+    bigQuads.push_back(paintGlyph(*bigger, 16, 16, 20, 20, 16, 48));
+    hud.clear();
+    hud.glyphs(bigger, bigQuads, {0, 0}, {0, 1, 0, 1});
+    pipeline.present(hud, {0, 0, 0, 1});
+    const auto firstPresent = captureBytes(pipeline, scratch.path);
+
+    bigQuads.push_back(paintGlyph(*bigger, 16, 280, 20, 20, 56, 48));
+    hud.clear();
+    hud.glyphs(bigger, bigQuads, {0, 0}, {0, 1, 0, 1});
+    pipeline.resize(320, 192);
+    pipeline.present(hud, {0, 0, 0, 1});
+    const auto resizedPresent = captureBytes(pipeline, scratch.path);
+    require(resizedPresent != firstPresent, "Resized incremental HUD present did not update output");
+    {
+        auto resizedConfig = config;
+        resizedConfig.width = 320;
+        resizedConfig.height = 192;
+        gpu::Pipeline fresh(scene, resizedConfig, {.shadowResolution = 128, .photometric = true});
+        fresh.present(hud, {0, 0, 0, 1});
+        require(resizedPresent == captureBytes(fresh, scratch.path),
+                "Resized incremental HUD present diverged from fresh present");
+    }
+    std::puts("Inline HUD glyph uploads matched full uploads across draw, retry, present and resize");
+}
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -194,6 +299,7 @@ int main(int argc, char** argv) try {
 #ifdef ENGINE_MATERIAL_MAPS
     versions(scene, config, argv[2]);
 #endif
+    inlineGlyphUploads(scene, config, argv[2]);
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Pipeline state test failed. %s\n", error.what());
