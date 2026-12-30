@@ -3842,10 +3842,11 @@ struct Pipeline::Impl final : MapScene {
             drawOcclusion();
         // FSR can retire both stock histories. A subsequent spatial draw
         // samples the current HDR scene without restoring either one.
-        const auto [feedback, feedbackTexture] =
-            fsr       ? std::pair{upPart->resultView(), upPart->resultTexture()}
-            : spatial ? std::pair{images.hdr.view, images.hdr.texture}
-                      : std::pair{images.history[images.write].view, images.history[images.write].texture};
+        const auto [feedback, feedbackTexture] = mx::feedback(
+            mx::resolve(fsr, spatial),
+            [&] { return std::pair{images.history[images.write].view, images.history[images.write].texture}; },
+            [&] { return std::pair{images.hdr.view, images.hdr.texture}; },
+            [&] { return std::pair{upPart->resultView(), upPart->resultTexture()}; });
         if (cameraPending() || (spatial && !upPart->status().spatialReady))
             return sendUnseen();
         wgpu::TextureView output;
@@ -3866,7 +3867,7 @@ struct Pipeline::Impl final : MapScene {
         const auto delivery = cameraWork.output(resolved, outputImage);
         const po::Composition composition(
             {outputImage, {viewWidth, viewHeight}, std::uint32_t(finishing.hdr ? HDR : OUTPUT), finishing.hdr},
-            delivery.presents(), imageId(feedbackTexture),
+            delivery.presents(), delivery.bind(imageId(feedbackTexture)),
             linearTarget ? imageId(mapping.image(outputSlot, linearTarget)) : 0,
             {thinOverlay, raining, defocused, delivery.linear, kept});
         std::shared_ptr<passes::FrameImports> imports;

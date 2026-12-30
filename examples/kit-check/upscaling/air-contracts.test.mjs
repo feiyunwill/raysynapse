@@ -24,17 +24,17 @@ function cmakeBody(text, name) {
 }
 function rainWeb(text) {
   const call = 'falling->drops(queue, encoder, plan, in, feedback, linearTarget)';
-  const selected = between(text, 'const auto [feedback, feedbackTexture]', ';');
-  assert.match(selected, /fsr\s*\?\s*std::pair\{upPart->resultView\(\), upPart->resultTexture\(\)\}/);
-  assert.match(selected, /spatial\s*\?\s*std::pair\{images\.hdr\.view, images\.hdr\.texture\}/);
-  assert.match(selected, /:\s*std::pair\{images\.history\[images\.write\]\.view, images\.history\[images\.write\]\.texture\}/);
+  const selected = between(text, 'const auto [feedback, feedbackTexture]', '});');
+  assert.match(selected, /mx::feedback\(\s*mx::resolve\(fsr, spatial\),/);
+  assert.match(selected, /std::pair\{upPart->resultView\(\), upPart->resultTexture\(\)\}/);
   assert.ok(text.includes('upPart->encode(encoder'));
   assert.ok(text.includes(call));
   assert.ok(text.indexOf('upPart->encode(encoder') < text.indexOf(call));
   assert.ok(text.indexOf(call) < text.indexOf('mapping.encode(queue, encoder, finalPass'));
 }
 function rainNative(text) {
-  assert.match(text, /auto& feedback = fsr \? \*upPart->result\(\)/);
+  assert.match(text, /auto& feedback = \*feedbackImage\(\);/);
+  assert.match(text, /mx::feedback\(mx::resolve\(fsr, spatial\),[^]*?return upPart->result\(\);/);
   const before = 'transition(list, feedback, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, READ);';
   const call = 'falling.drops(context, list, rain, in, feedback, linearTarget, &slot);';
   const after = 'transition(list, feedback, READ, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);';

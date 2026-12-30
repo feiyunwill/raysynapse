@@ -120,11 +120,15 @@ test('browser starts FSR, bridge and scene camera preparation while off without 
 test('spatial output after live FSR uses the scene, even after both stock histories were released', () => {
   const transport = clean(read('engine/device/webgpu/transport.cpp'));
   const validate = source => {
-    const feedback = source.match(/const auto \[feedback, feedbackTexture\]\s*=\s*([^;]+);/)?.[1];
-    assert.match(feedback, /fsr\s*\?\s*std::pair\{upPart->resultView\(\), upPart->resultTexture\(\)\}/);
-    assert.match(feedback, /:\s*spatial\s*\?\s*std::pair\{images\.hdr\.view, images\.hdr\.texture\}/);
-    assert.match(feedback, /:\s*std::pair\{images\.history\[images\.write\]\.view, images\.history\[images\.write\]\.texture\}/);
-    assert.match(source, /po::Composition composition\([^;]*imageId\(feedbackTexture\)/);
+    const feedback = source.match(/const auto \[feedback, feedbackTexture\]\s*=\s*mx::feedback\(([^]*?)\}\);/)?.[1];
+    assert.match(feedback, /mx::resolve\(fsr, spatial\),/);
+    const pairs = [...feedback.matchAll(/return std::pair\{([^}]+)\}/g)].map(match => match[1]);
+    assert.deepEqual(pairs, [
+      'images.history[images.write].view, images.history[images.write].texture',
+      'images.hdr.view, images.hdr.texture',
+      'upPart->resultView(), upPart->resultTexture()'
+    ]);
+    assert.match(source, /po::Composition composition\([^;]*delivery\.bind\(imageId\(feedbackTexture\)\)/);
     assert.match(source, /focus\.encode\([^;]*\{feedback, feedbackTexture\}/);
   };
   validate(transport);

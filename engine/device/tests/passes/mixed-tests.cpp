@@ -55,6 +55,9 @@ void views() {
             "Discarded recovered depth or depth needed for glass");
     require(simple.output(6).presents() && simple.output(6).resolve == mx::Resolve::stock, "Wrong window handoff");
 
+    refuse([&] { (void)simple.output(6).bind(images.history[0]); });
+    require(simple.output(6).bind(5) == 5, "Stock resolve must sample the new history");
+
     view.slot = 2;
     view.samples = 4;
     view.reverse = true;
@@ -86,7 +89,13 @@ void views() {
     refuse([&] { (void)mx::Camera(view, images, nullptr, 0); });
     view.samples = 1;
     view.spatial = true;
-    require(mx::Camera(view, images, nullptr, 0).output(6).resolve == mx::Resolve::spatial, "Spatial resolve lost");
+    const auto spatial = mx::Camera(view, {1, 2, 3, {}}, nullptr, 0).output(6);
+    require(spatial.resolve == mx::Resolve::spatial, "Spatial resolve lost");
+    const auto missing = []() -> mx::Image { throw std::logic_error("Read a retired image"); };
+    refuse([&] { (void)spatial.bind(5); });
+    require(spatial.bind(mx::feedback(spatial.resolve, missing, [&] { return images.color; }, missing)) == 2,
+            "Spatial resolve must sample the scene");
+    refuse([&] { (void)mx::resolve(true, true); });
     view.upscale = true;
     refuse([&] { (void)mx::Camera(view, images, nullptr, 0); });
     view.spatial = false;
@@ -97,6 +106,8 @@ void views() {
     }
     scaled.reconstructed = 7;
     const mx::Camera full(view, scaled, nullptr, 0);
+    refuse([&] { (void)full.output(6).bind(2); });
+    require(full.output(6).bind(7) == 7, "Reconstruction must sample the provider result");
     refuse([&] { full.checkSnapshot(view.slot, scaled.color, 7, 0); });
     mx::Sequence queue;
     mx::Recording path(queue, full, {});

@@ -2934,9 +2934,14 @@ struct Pipeline::Impl {
             linearTarget = mapping.prepare(context, outputSlot, viewWidth, viewHeight);
         if (linear && pyramid)
             mapping.prepareBloom(context, outputSlot);
+        const auto feedbackImage = [&] {
+            return mx::feedback(mx::resolve(fsr, spatial),
+                                [&] { return surface(*raster, HISTORY0 + historyWrite, offscreen).Get(); },
+                                [&] { return surface(*raster, HDR, offscreen).Get(); },
+                                [&] { return upPart->result(); });
+        };
         if (defocused)
-            focus.prepare(context, outputSlot, historyWrite, mapping.image(outputSlot),
-                          fsr ? *upPart->result() : *surface(*raster, HISTORY0 + historyWrite, offscreen).Get(), viewWidth, viewHeight);
+            focus.prepare(context, outputSlot, historyWrite, mapping.image(outputSlot), *feedbackImage(), viewWidth, viewHeight);
         if (overlays.outline) {
             outlines.reserve(context, packet.outline.area, {viewWidth, viewHeight}, largestView());
             if (finishing.hdr)
@@ -4336,11 +4341,11 @@ struct Pipeline::Impl {
         auto& target = offscreen ? *offscreen->images[TargetView::COLOR].Get() : display.surface(index);
         const auto delivery = cameraWork.output(cameraInputs(), reinterpret_cast<std::uintptr_t>(&target));
         const auto idle = delivery.presents() ? PRESENTING : READ;
-        auto& feedback = fsr ? *upPart->result() : *surface(*raster, spatial ? HDR : HISTORY0 + historyWrite, offscreen).Get();
+        auto& feedback = *feedbackImage();
         const po::Composition composition(
             {reinterpret_cast<std::uintptr_t>(&target), {viewWidth, viewHeight},
              std::uint32_t(finishing.hdr ? HDR_FORMAT : OUTPUT_FORMAT), finishing.hdr, finishing.hdr ? hdrScale() : 0.f},
-            delivery.presents(), reinterpret_cast<std::uintptr_t>(&feedback),
+            delivery.presents(), delivery.bind(reinterpret_cast<std::uintptr_t>(&feedback)),
             linear ? reinterpret_cast<std::uintptr_t>(&mapping.image(outputSlot)) : 0,
             {po::foreground(!thin.features.empty(), packet.temporal.scale != TemporalScale::off, fsr),
              raining, defocused, delivery.linear});

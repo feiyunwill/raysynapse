@@ -1664,7 +1664,11 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const auto& materials = monitors ? p.feeds.monitors.sets : geometry.current();
     if (rayBytes)
         p.rays->bind(camera.scene.depth, *lights, materials);
-    const auto& feedback = fsr ? upscale->feedback() : camera.history[camera.write];
+    const auto& feedback = *mx::feedback(
+        mx::resolve(fsr, upscale && !fsr),
+        [&]() -> const Image* { return &camera.history[camera.write]; },
+        [&]() -> const Image* { return &camera.scene.a; },
+        [&] { return &upscale->feedback(); });
     if (p.weather)
         p.weather->prepare(view, weather, effects, light, frame, geometry, activeInstances, *lights, sceneSet,
                            feedback, viewport, media);
@@ -1711,7 +1715,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const auto intermediate = linear ? p.mapping->prepared(view) : OutputPass::Linear{};
     const po::Composition composition(
         {destination, {extent.width, extent.height}, std::uint32_t(picture.format), high != nullptr, white},
-        planned.presents(), imageId(feedback), linear ? imageId(*intermediate.image) : 0,
+        planned.presents(), planned.bind(imageId(feedback)), linear ? imageId(*intermediate.image) : 0,
         {foreground, drops, intermediate.focus, planned.linear});
     const bool fogged = p.fog && camera.medium->prepare(*p.fog, p.context, eye, viewport, light, effects,
                                                         effectCut || !camera.valid, frame.reserved[1].x,

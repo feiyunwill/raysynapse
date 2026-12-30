@@ -138,6 +138,24 @@ struct Copies {
 enum class Occlusion { off, current, next };
 enum class Resolve { stock, upscale, spatial };
 
+[[nodiscard]] inline Resolve resolve(bool upscale, bool spatial) {
+    if (upscale && spatial)
+        throw std::invalid_argument("Ambiguous camera resolve");
+    return upscale ? Resolve::upscale : spatial ? Resolve::spatial : Resolve::stock;
+}
+
+// A spatial pass samples the current scene. Previous reconstruction may
+// already have released both history slots. Only open the selected source.
+template<class History, class Scene, class Reconstructed>
+[[nodiscard]] auto feedback(Resolve route, History history, Scene scene, Reconstructed reconstructed) {
+    switch (route) {
+    case Resolve::stock: return history();
+    case Resolve::spatial: return scene();
+    case Resolve::upscale: return reconstructed();
+    }
+    throw std::invalid_argument("Unknown camera resolve");
+}
+
 struct Depth {
     graph::Load load;
     graph::Store store;
@@ -162,6 +180,12 @@ struct Output {
     Resolve resolve;
     bool linear;
     graph::Effect handoff;
+    Image source;
+    [[nodiscard]] Image bind(Image actual) const {
+        if (!actual || actual != source)
+            throw std::invalid_argument("Output sampled a different camera image");
+        return actual;
+    }
     [[nodiscard]] bool presents() const { return handoff == graph::Effect::present; }
 };
 
@@ -232,8 +256,10 @@ class Camera {
         if (!target || aliasesScene(target) || target == images.history[0] || target == images.history[1] ||
             target == images.reconstructed)
             throw std::invalid_argument("Camera output overlaps its inputs");
-        return {view.upscale ? Resolve::upscale : view.spatial ? Resolve::spatial : Resolve::stock,
-                view.linear, view.slot ? graph::Effect::publish : graph::Effect::present};
+        const auto route = resolve(view.upscale, view.spatial);
+        const auto source = feedback(route, [&] { return images.history[1]; }, [&] { return images.color; },
+                                     [&] { return images.reconstructed; });
+        return {route, view.linear, view.slot ? graph::Effect::publish : graph::Effect::present, source};
     }
 
   private:

@@ -25,8 +25,12 @@ function body(text, signature) {
 }
 
 function depthConsumers(text) {
-    assert.match(text, /focus\.prepare\([^;]+fsr \? \*upPart->result\(\) : \*surface\(/);
-    assert.match(text, /auto& feedback = fsr \? \*upPart->result\(\)/);
+    assert.match(text, /focus\.prepare\([^;]+\*feedbackImage\(\)/);
+    assert.match(text, /auto& feedback = \*feedbackImage\(\);/);
+    const select = body(text, 'const auto feedbackImage =');
+    assert.match(select, /mx::feedback\(mx::resolve\(fsr, spatial\)/);
+    assert.match(select, /HISTORY0 \+ historyWrite[\s\S]*, HDR,[\s\S]*return upPart->result\(\);/);
+    assert.match(text, /delivery\.bind\(reinterpret_cast<std::uintptr_t>\(&feedback\)\)/);
     const encoded = text.indexOf('unsent.upscaleTicket = upPart->encode(');
     const readable = text.indexOf('transition(list, feedback, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, READ);');
     const restored = text.indexOf('transition(list, feedback, READ, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);');
@@ -45,8 +49,7 @@ test('native finish consumers read the sharp physical depth with balanced resour
     assert.throws(() => depthConsumers(record.replace(
         'transition(list, feedback, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, READ);', '')));
     assert.throws(() => depthConsumers(record.replace(
-        'fsr ? *upPart->result() : *surface(*raster, HISTORY0 + historyWrite, offscreen).Get()',
-        '*surface(*raster, HISTORY0 + historyWrite, offscreen).Get()')));
+        'return upPart->result();', 'return surface(*raster, HISTORY0 + historyWrite, offscreen).Get();')));
 });
 
 function foreground(text) {
