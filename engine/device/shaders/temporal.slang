@@ -521,7 +521,14 @@ float3 supersample(Reconstruction r,float2 pixel) {
             }
             // Linear reads would blur moving detail a little more in each frame. Where the four samples
             // differ, read a cubic held to their range. A flat area has nothing to lose.
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+            // The four 4x4 footprints start at bits 0, 1, 5 and 6 of the row-major 5x5 tile.
+            // Only the perimeter needs an extra check. The inner four already determine support.
+            uint outer=0x7a52fu<<uint(i%2+5*(i/2));
+            [branch] if((validMask&outer)==outer && support>.99999 && any(fraction>0.) && any(most-least>.03*most)) {
+#else
             [branch] if(support>.99999 && any(fraction>0.) && any(most-least>.03*most)) {
+#endif
                 float4 wx=catmullWeights(fraction.x),wy=catmullWeights(fraction.y);
                 float3 cubic=0.;
                 bool whole=true;
@@ -539,7 +546,9 @@ float3 supersample(Reconstruction r,float2 pixel) {
 #else
                     int index=i%2+i/2*5+step.x+step.y*5;
                     float4 tap=unpackDetail(tile[index]);
+#ifndef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
                     whole=whole && (validMask&(1u<<index))!=0;
+#endif
 #endif
                     cubic+=tap.rgb*weight;
                 }

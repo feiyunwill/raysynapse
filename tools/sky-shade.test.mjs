@@ -245,7 +245,7 @@ test('the narrow sky rim trial needs two witnessed hits in the sky-history pass'
 test('Native grid scheduling preserves the shadow fallback, both point layers and the view request', () => {
   const read = path => readFileSync(new URL('../' + path, folder), 'utf8');
   assert.match(read('CMakeLists.txt'), /option\(RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE "[^"]+" OFF\)/);
-  assert.match(read('compile.cmake'), /EXPERIMENTAL_GRID_SCHEDULE AND shaderTarget STREQUAL "dxil" AND\s+NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND name MATCHES "\^\(bare-\)\?grid-physical\(-occlusion\)\?-center-pages-ps\$"/);
+  assert.match(read('compile.cmake'), /EXPERIMENTAL_GRID_SCHEDULE AND shaderTarget STREQUAL "dxil" AND\s+NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND name MATCHES "\^\(bare-\|points-\)\?grid-physical\(-occlusion\)\?-center-pages-ps\$"/);
   const host = read('d3d12/transport.cpp');
   assert.match(host, /#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE[^#]+fitView \|= profile.temporalScale == TemporalScale::native && packet.temporal.scale == TemporalScale::native &&\s+packet.temporal.width == viewWidth && packet.temporal.height == viewHeight;/);
   const path = read('shaders/transport.slang');
@@ -253,4 +253,35 @@ test('Native grid scheduling preserves the shadow fallback, both point layers an
   assert.match(path, /#ifndef DEFER_GRID_SUN\s+direct\*=open;/);
   assert.match(path, /#ifdef DEFER_GRID_SUN\s+else \[branch\] if\(sunShare!=0\.\)\s+direct=key\*litSurface\(s,a,v,frame.direction.xyz\)\*sunShare;/);
   assert.match(read('shaders/diffuse-grid.slang'), /defined\(RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE\) && defined\(BARE_CAMERA\)[^#]+group<8u;group\+=2u\)[^#]+col<2u;\+\+col\) \{\s+uint k=group\+col;/);
+});
+
+test('The four shifted masks cover exactly the twelve outer taps of each child', () => {
+  const shader = readFileSync(new URL('temporal.slang', folder), 'utf8');
+  const code = shader.match(/uint outer=(0x[\da-f]+)u<<uint\(i%2\+5\*\(i\/2\)\);/);
+  assert.ok(code);
+  assert.match(shader, /\(validMask&outer\)==outer && support>\.99999/);
+  for (let i = 0; i < 4; ++i) {
+    const x = i % 2, y = i >> 1;
+    const mask = Number(code[1]) << (x + y * 5);
+    let border = 0;
+    for (let j = 0; j < 16; ++j) {
+      const col = j % 4, row = j >> 2;
+      if (col === 0 || col === 3 || row === 0 || row === 3) border |= 1 << (x + col + (y + row) * 5);
+    }
+    assert.equal(mask, border);
+    for (let k = 0; k < 25; ++k) {
+      const missingOne = 0x1ffffff ^ (1 << k);
+      assert.equal((mask & missingOne) === mask, !(border & (1 << k)));
+    }
+  }
+});
+
+test('The optional front shader needs live points, uncoated stock draws and no local lights', () => {
+  const read = path => readFileSync(new URL('../' + path, folder), 'utf8');
+  assert.match(read('compile.cmake'), /name STREQUAL "grid-physical-occlusion-center-pages-ps"\)\s+engine_shader\(front [^)]*-DBARE_CAMERA=1 -DRAYSYNAPSE_GRID_FRONT=1\)/);
+  const host = read('d3d12/transport.cpp');
+  assert.match(host, /samples == 1 && !upscaleCameras && file\.filename\(\) == "bare-grid-physical-occlusion-center-pages-ps.dxil"/);
+  assert.match(host, /if \(std::filesystem::exists\(path\)\) \{\s+front.emplace\(path\);/);
+  assert.match(host, /if \(front && states.frontPoints && states.bare && stock == &\*states.bare &&\s+!reflecting && !inspect && frame.reserved\[0\].x <= 0 &&\s+glm::all\(glm::lessThanEqual\(glm::vec3\(frame.pointIntensity\), glm::vec3\(0\)\)\) &&\s+std::ranges::all_of\(ids,[^;]*packet.instances\[id\].detail\) == glm::vec3\(0\);/);
+  assert.match(host, /draw\(ids, \*states.frontPoints, opaqueStats\);\s+return;\s+\}\s+#endif\s+draw\(ids, statesForPart, opaqueStats\);/);
 });

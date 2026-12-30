@@ -949,7 +949,10 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
 #if defined(MATERIAL) && defined(LOBES)
     hostLobes(a);
 #endif
-#ifdef WEB
+#ifdef RAYSYNAPSE_GRID_FRONT
+    // Selected only for stock opaque draws with no coat, grain or local lights.
+    a.detail.xyz=0.;
+#elif defined(WEB)
     if(!holds(PART_COATS)) a.detail.xyz=0.;
 #endif
     // Estimate the triangle plane while derivatives are still uniform.
@@ -1218,6 +1221,7 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
 #else
     float3 local=0;
 #endif
+#ifndef RAYSYNAPSE_GRID_FRONT
     [branch] if(holds(PART_RARE) && any(frame.pointIntensity.rgb>0))
     {
         local=frame.pointIntensity.rgb*litSurface(s,a,v,unit(d))/max(.001,dot(d,d));
@@ -1229,6 +1233,7 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
         localLit=frame.pointIntensity.rgb*scatterLit/max(.001,dot(d,d));
 #endif
     }
+#endif
 #ifdef SHADOW_PAGES
     pageContact=bends(a)
 #ifdef LOBES
@@ -1249,7 +1254,9 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
     FieldLight field;
     field.bounce=0.;
     field.sky=1.;
-#ifdef WEB
+#ifdef RAYSYNAPSE_GRID_FRONT
+    bool search=false; // This variant always has points from the same view.
+#elif defined(WEB)
     bool search=holds(PART_PROBES);
 #else
     bool search=command.points==0;
@@ -1292,6 +1299,7 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
     bool nearBody=false;
     [branch] if(frame.direction.w>0. && a.detail.w==0 && !meter) nearBody=gatherShade(i.position);
     float3 extra=0;
+#ifndef RAYSYNAPSE_GRID_FRONT
     [branch] if(frame.reserved[0].x>0) {
         float contact=0.;
 #ifdef REFLECT
@@ -1364,6 +1372,7 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
                           unit(i.normal)*(front?1:-1),false,contact);
 #endif
     }
+#endif
     float3 exposedBounce=0;
     if(a.detail.w==0&&!meter) {
 #else

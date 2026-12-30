@@ -298,6 +298,9 @@ struct TransportStates {
         Sides opaque, shaded; // shaded follows a depth draw and writes none.
     };
     std::optional<Camera> paged, bare; // bare: only the sun casts a shadow and no body shades.
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+    std::optional<Sides> frontPoints; // Stock, uncoated, lit by the sun and the grid alone.
+#endif
     std::optional<Camera> records;     // The reflection pass: ends with the surface, before the light.
     Pipeline resolve;
     Pipeline composite, compositeLinear;
@@ -568,6 +571,9 @@ struct TransportStates {
                 maskedLayers.emplace();
         }
         std::optional<Shader> cut, few, recording;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+        std::optional<Shader> front;
+#endif
         if (early) {
             cut.emplace(dir / "cut-depth-ps.dxil"), cutDepth.emplace();
             if (upscaleCameras) upscaleCameras->source(*cut, dir / "cut-depth-ps.dxil");
@@ -575,6 +581,16 @@ struct TransportStates {
             paged.emplace();
             if (const auto file = dir / seen.name(ordinary + passName + "-ps.dxil", true); std::filesystem::exists(file)) {
                 few.emplace(file), bare.emplace();
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+                // The optional program has no upscaling variant. A missing file keeps the regular camera.
+                if (samples == 1 && !upscaleCameras && file.filename() == "bare-grid-physical-occlusion-center-pages-ps.dxil") {
+                    const auto path = dir / "points-grid-physical-occlusion-center-pages-ps.dxil";
+                    if (std::filesystem::exists(path)) {
+                        front.emplace(path);
+                        frontPoints.emplace();
+                    }
+                }
+#endif
                 if (upscaleCameras) upscaleCameras->source(*few, file);
             }
             if (const auto file = dir / detail::CameraVariant{seen.air}.name("surface-ps.dxil"); quality.screenReflections && std::filesystem::exists(file))
@@ -606,6 +622,12 @@ struct TransportStates {
                 paged->opaque[side] = opaque[side];
                 paged->shaded[side] = build(ctx, shade);
                 if (few) {
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+                    if (front) {
+                        shade.PS = front->code();
+                        (*frontPoints)[side] = build(ctx, shade);
+                    }
+#endif
                     shade.PS = few->code();
                     bare->shaded[side] = build(ctx, shade);
                     shade.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
@@ -4000,6 +4022,18 @@ struct Pipeline::Impl {
                                    // Only the surfaces in front have points. All others look for probes themselves.
                                    const bool front = pointsDrawn && statesForPart[0] == stock->shaded[0];
                                    setPoints(front ? 1u : 0u);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+                                   // Test the final instance values, including edits and emitter metadata.
+                                   if (front && states.frontPoints && states.bare && stock == &*states.bare &&
+                                       !reflecting && !inspect && frame.reserved[0].x <= 0 &&
+                                       glm::all(glm::lessThanEqual(glm::vec3(frame.pointIntensity), glm::vec3(0))) &&
+                                       std::ranges::all_of(ids, [&](unsigned id) {
+                                           return glm::vec3(packet.instances[id].detail) == glm::vec3(0);
+                                       })) {
+                                       draw(ids, *states.frontPoints, opaqueStats);
+                                       return;
+                                   }
+#endif
                                    draw(ids, statesForPart, opaqueStats);
                                },
                                effects.jointFiltering ? &states.integrated.value() : nullptr,

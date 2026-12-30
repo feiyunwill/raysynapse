@@ -195,7 +195,11 @@ function(engine_shader output directory name source entry stage)
     cmake_path(GET file PARENT_PATH place) # A name can begin with a folder.
     set(options -target "${shaderTarget}" -matrix-layout-column-major -O2 ${flags} ${ARGN})
     if(RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE AND shaderTarget STREQUAL "dxil" AND
-       NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND name MATCHES "^(bare-)?grid-physical(-occlusion)?-center-pages-ps$")
+       NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND name MATCHES "^(bare-|points-)?grid-physical(-occlusion)?-center-pages-ps$")
+        list(APPEND options -DRAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE=1)
+    endif()
+    if(RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE AND shaderTarget STREQUAL "dxil" AND
+       NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND name MATCHES "^physical-temporal(-linear)?-resolve-ps$")
         list(APPEND options -DRAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE=1)
     endif()
     if(RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS AND shaderTarget STREQUAL "dxil" AND
@@ -205,7 +209,7 @@ function(engine_shader output directory name source entry stage)
     # These three stages share one private encoding. Leave other formats and four-sample paths alone.
     if(RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY AND shaderTarget STREQUAL "dxil" AND
        NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND
-       (name STREQUAL "point-probes" OR name MATCHES "^(bare-)?grid-physical(-occlusion)?-(scene|center-pages)-ps$" OR
+       (name STREQUAL "point-probes" OR name MATCHES "^(bare-|points-)?grid-physical(-occlusion)?-(scene|center-pages)-ps$" OR
         name MATCHES "^physical-temporal(-linear)?-resolve-ps$"))
         list(APPEND options -DRAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY=1)
         if(RAYSYNAPSE_EXPERIMENTAL_SKY_RIM AND name STREQUAL "point-probes")
@@ -313,6 +317,12 @@ function(engine_shader output directory name source entry stage)
         if(NOT extra)
             engine_shader(bare "${directory}" "bare-${name}" "${source}" "${entry}" "${stage}" ${ARGN} -DBARE_CAMERA=1)
             list(APPEND file "${bare}")
+            if(RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE AND NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND
+               name STREQUAL "grid-physical-occlusion-center-pages-ps")
+                engine_shader(front "${directory}" "points-${name}" "${source}" "${entry}" "${stage}"
+                              ${ARGN} -DBARE_CAMERA=1 -DRAYSYNAPSE_GRID_FRONT=1)
+                list(APPEND file "${front}")
+            endif()
         endif()
     endif()
     set(${output} "${file}" PARENT_SCOPE)
