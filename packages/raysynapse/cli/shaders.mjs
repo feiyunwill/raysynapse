@@ -21,8 +21,11 @@ const has = (text, words) => new RegExp(`(?<![A-Za-z0-9_])(?:${words})(?![A-Za-z
 const defines = (text, type, name) => new RegExp(`${type}\\s+${name}\\s*\\(`).test(text);
 
 // Preserve offsets into the original text so only the include path changes.
-const includes = text => text.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, match => ' '.repeat(match.length))
-  .matchAll(/#[ \t]*include[ \t]*["<]([^">\n]+)[">]/g);
+// A quoted or angle-bracket path may itself contain double slashes.
+function* includes(text) {
+  const tokens = /\/\*[\s\S]*?\*\/|\/\/.*|#[ \t]*include[ \t]*["<]([^">\n]+)[">]|"(?:\\.|[^"\\\n])*"/g;
+  for (const token of text.matchAll(tokens)) if (token[1]) yield token;
+}
 
 /** A shader with every file that it includes. An include that is not beside it belongs to the engine. */
 export function gather(file) {
@@ -45,7 +48,7 @@ export function gather(file) {
 // paths. The engine sources and compiler recipes are already covered by id.
 function sourceKey(id, { files, contents }) {
   const root = dirname(files[0]);
-  return hash('surface-snapshot-1', id, ...files.flatMap(file => [near(root, file), contents.get(file)]));
+  return hash('surface-snapshot-2', id, ...files.flatMap(file => [near(root, file), contents.get(file)]));
 }
 
 // Every program of this shader must read the same bytes used for its key and

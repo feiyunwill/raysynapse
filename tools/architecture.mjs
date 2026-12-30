@@ -92,6 +92,8 @@ const stripComments = text => text.replace(/\\\r?\n/g, '').replace(
 // Keep native references even when taken by address or assigned to an alias.
 // C++ adapter APIs use PascalCase members, unlike portable commands. Include
 // the browser API in modules, Emscripten functions and inline scripts.
+const inlineScript = /\b(?:(?:MAIN_THREAD|MAIN_THREAD_ASYNC)_)?EM_ASM(?:_INT|_DOUBLE|_PTR)?\s*\(/;
+const inlineBody = new RegExp(inlineScript.source + '\\s*$');
 const browser = new Set([
   'requestAdapter requestDevice configure unconfigure getCurrentTexture getPreferredCanvasFormat',
   'createBuffer createTexture createView createSampler createBindGroup createBindGroupLayout createPipelineLayout',
@@ -127,7 +129,7 @@ function vulkanSlot(file, before, name) {
 function enclosing(head, parent) {
   // Inline scripts borrow their C++ owner's name. Stop treating members
   // as JS calls as soon as the macro's braced body closes.
-  if (/\b(?:(?:MAIN_THREAD|MAIN_THREAD_ASYNC)_)?EM_ASM(?:_INT|_DOUBLE|_PTR)?\s*\(\s*$/.test(head))
+  if (inlineBody.test(head))
     return { ...parent, function: true, js: true };
   if (parent.function) return parent;
   const type = head.match(/\b(?:class|struct)\s+([\w:]+)\s*(?:final\s*)?(?::(?!:)[^()]*)?$/);
@@ -255,6 +257,12 @@ function sourceEdges(files, report, observe, passOwners, inventory) {
       else helpers.set(file, 'use a literal include for dependency review');
     }
     if (api) {
+      if (!script.test(file)) {
+        for (const match of code.matchAll(new RegExp(inlineScript, 'g'))) {
+          if (!/^\s*\{/.test(code.slice(match.index + match[0].length)))
+            report('ARC-05', file, 'wrap inline EM_ASM scripts in braces for native operation review');
+        }
+      }
       const current = nativeOperations(file, code);
       const registered = inventory[file] ?? {};
       if (Object.keys(registered).length) pending.delete(file);

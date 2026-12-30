@@ -104,6 +104,8 @@ test('ARC-05: native references survive aliases, conditional constructors and JS
     ['webgpu/list.cpp', 'EM_JS(void, submit_frame, (), { gpu.queue.submit([]); });', /submit_frame.*submit/],
     ['webgpu/list.mjs', 'const issue = pass["dispatchWorkgroups"].bind(pass);', /dispatchWorkgroups/],
     ['webgpu/list.js', 'const { drawIndexed: issue } = pass; issue(3);', /drawIndexed/],
+    ['webgpu/list.cpp', 'void A::draw() { EM_ASM(gpu.queue.submit([])); }', /ARC-05.*braces/],
+    ['webgpu/list.cpp', 'void A::draw() { MAIN_THREAD_EM_ASM("gpu.queue.submit([])"); }', /ARC-05.*braces/],
     ['webgpu/list.cpp', 'void A::draw() { EM_ASM_INT({ if (ready) pass.draw(3); return 1; }); }', /A::draw.*draw/],
     ['webgpu/list.cpp', 'EM_ASYNC_JS(void, submit_frame, (), { gpu.queue.submit([]); });', /submit_frame.*submit/],
     ['webgpu/list.cpp', 'void A::draw() { MAIN_THREAD_EM_ASM({ cmd.finish(); }); }', /A::draw.*finish/],

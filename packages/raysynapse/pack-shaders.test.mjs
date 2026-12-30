@@ -70,6 +70,20 @@ test('one broken shader preserves successful programs for retries and reports th
   assert.equal(calls().length, 4);
 });
 
+test('a double slash inside a shader include is part of the path', async t => {
+  const { gather } = await import('./cli/shaders.mjs');
+  const { project, file, header } = await shaderFixture(t);
+  const local = join(project, 'sub', 'entry.slang');
+  mkdirSync(join(project, 'sub'));
+  writeFileSync(local, '#include <..//color.slang>\n');
+  for (const prefix of ['', project.replaceAll('\\', '/') + '/']) {
+    writeFileSync(file, '/* #include "skip" */\n#include "' + prefix + 'sub//entry.slang" // ignore\n');
+    const result = gather(file);
+    assert.deepEqual(result.files, [file, local, header]);
+    assert.equal(result.strange, false);
+  }
+});
+
 test('an include edited and restored during compilation cannot poison the original cache key', async t => {
   const { build, calls, cache, kit, file, project } = await shaderFixture(t);
   const nested = join(project, 'nested', 'entry.slang');

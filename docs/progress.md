@@ -4,11 +4,11 @@
 
 ## Retry a surface shader build
 
-31 December 2026. Rendering P3.4 and P3.5. The [surface compiler](../packages/raysynapse/cli/shaders.mjs) captures the source and local includes together for each build. A temporary save and restore can no longer cache the interim shader under the original input. The output stays intact on failure. Unchanged successful programs remain available when a different shader fails. Run `node --test packages/raysynapse/pack-shaders.test.mjs` to check both changes, the original error location and recovery.
+31 December 2026. Rendering P3.4 and P3.5. The [surface compiler](../packages/raysynapse/cli/shaders.mjs) captures the source and local includes together for each build. A temporary save and restore can no longer cache the interim shader under the original input. Doubled path separators in shader includes stay part of the filename during dependency discovery. The output stays intact on failure. Unchanged successful programs remain available when a different shader fails. Run `node --test packages/raysynapse/pack-shaders.test.mjs` to check both changes, the original error location and recovery.
 
 ## Check native operation ownership
 
-31 December 2026. Rendering P3.3–P3.5. Run `node --test tools/architecture.test.mjs` to check the [native operation register](../tools/architecture-native.json). A moved command, extra call or missing declaration names its file, scope and operation. The integration control caught the Vulkan field descriptor update before its registration. An embedded JavaScript control also injects a queue submission into an existing WebGPU material update. Review the matching code and test before accepting a new operation. These source checks cannot establish runtime order, resource identity or timing. Use the hardware comparisons for those.
+31 December 2026. Rendering P3.3–P3.5. Run `node --test tools/architecture.test.mjs` to check the [native operation register](../tools/architecture-native.json). A moved command, extra call or missing declaration names its file, scope and operation. The integration control caught the Vulkan field descriptor update before its registration. An embedded JavaScript control also injects a queue submission into an existing WebGPU material update. Inline scripts require braces so the checker can identify the owning function. Review the matching code and test before accepting a new operation. These source checks cannot establish runtime order, resource identity or timing. Use the hardware comparisons for those.
 
 ## Exercise the camera policy from a consumer
 
