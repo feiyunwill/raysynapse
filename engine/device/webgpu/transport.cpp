@@ -3176,7 +3176,7 @@ fn gone(p: vec3<f32>) -> f32 {
                                                       exposed.ambient + (hasEnvironment ? fogSky * effects.environmentScale : glm::vec3(0)),
                                                       fogged, shown, packet.volumes->reduced()),
                                   packet.lamps);
-            if (!volumes.reserve(queue, smoke, *packet.volumes)) {
+            if (!volumes.reserve(queue, smoke, *packet.volumes, packet.lamps.size())) {
                 smoke.jobs.clear();
                 packet.volumes->shrink("The browser has no graphics memory left for more cells");
             }

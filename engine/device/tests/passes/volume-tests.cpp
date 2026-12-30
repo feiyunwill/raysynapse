@@ -70,7 +70,11 @@ void simulation(const VolumeFrame& frame) {
     check(visible == 21, "lighting uses visible slots in view order");
     schedule.prepare(frame, 3, 2);
     check(!schedule.follows(), "invalid lamp suppressed");
-    schedule.prepare({}, 0);
+    schedule.prepare(frame, 3, 0);
+    check(!schedule.follows(), "removed light list");
+    schedule.prepare(frame, 3, 3);
+    check(schedule.follows(), "restored light list");
+    schedule.prepare({}, 0, 0);
     check(schedule.simulation().empty() && !schedule.lighting().jobs, "empty input clears all selections");
 }
 
@@ -115,7 +119,7 @@ void retry() {
         }
         VolumeFrame frame;
         plan.frame(frame, view, std::span<const engine::render::lights::Light>{});
-        schedule.prepare(frame, 1);
+        schedule.prepare(frame, 1, 3);
         const auto& job = frame.jobs.at(0);
         check(job.visible && job.steps.size() == expected, "warm frame or retry has unexpected steps");
         if (expected)
@@ -152,9 +156,9 @@ void refusal(const VolumeFrame& original, std::span<const VolumeStep> steps) {
     const auto reject = [&](auto change) {
         auto frame = original;
         change(frame.jobs[0]);
-        schedule.prepare(original, 3);
+        schedule.prepare(original, 3, 3);
         try {
-            schedule.prepare(frame, 3);
+            schedule.prepare(frame, 3, 3);
         } catch (const std::invalid_argument&) {
             check(schedule.simulation().empty() && !schedule.lighting().jobs, "stale dispatches after refusal");
             return;

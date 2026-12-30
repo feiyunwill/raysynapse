@@ -3307,7 +3307,7 @@ struct Pipeline::Impl {
                                                       exposed.ambient + (hasEnvironment ? fogSky * effects.environmentScale : glm::vec3(0)),
                                                       fogged, shown, packet.volumes->reduced()),
                                   packet.lamps);
-            if (!volumes.reserve(context, smoke)) {
+            if (!volumes.reserve(context, smoke, packet.lamps.size())) {
                 smoke.jobs.clear();
                 packet.volumes->shrink("The graphics card has no memory left for more cells");
             }

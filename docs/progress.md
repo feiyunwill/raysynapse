@@ -8,7 +8,7 @@
 
 ## Preserve smoke and fog across a skipped picture
 
-30 December 2026. Rendering P2.2, P4.4 and volumetric fog. A lost volume slot used to keep its job but clear its grid. The next view could then reject that grid. Keep the restart inputs in the plan, including after a reduced allocation. Advance gas and fog history only when the corresponding commands are submitted, even when a WebGPU prefix produces no picture. Run `ctest -R "engine-(volume|weather).*tests"` and `node --test tools/field-retry.test.mjs`. Exercise a throwing last pass, long shader wait and a second view on hardware before sign-off.
+30 December 2026. Rendering P2.2, P4.4 and volumetric fog. A lost volume slot used to keep its job but clear its grid. The next view could then reject that grid. A light list can change between cameras. Skip fire lights that no longer have a lamp in the current view and retry them when it returns. Keep the restart inputs in the plan, including after a reduced allocation. Advance gas and fog history only when the corresponding commands are submitted, even when a WebGPU prefix produces no picture. Run `ctest -R "engine-(volume|weather).*tests"` and `node --test tools/field-retry.test.mjs`. Exercise a throwing last pass, long shader wait and a second view on hardware before sign-off.
 
 ## Schedule mist and rain
 
@@ -28,7 +28,7 @@
 
 ## Prepare live scene edits before replacing buffers
 
-30 December 2026. Rendering P2.4–P2.5 and P3.3. All three native implementations now share [range normalization, prefix lengths and frame upload bounds](../engine/device/passes/stream.hpp). Run `ctest -R engine-stream-tests --output-on-failure` in a test build. Native and WebAssembly CPU controls covered 4,356 interval pairs, texture replacement and deformation uploads. In simulated WebGPU operations, 17 synchronous failures kept the previous buffers and spare pool available for retry. A Vulkan resource test preserved a deferred upload after the source changed and retried a failed second allocation. Check actual device retirement, memory placement and browser error delivery separately.
+30 December 2026. Rendering P2.4–P2.5 and P3.3. All three native implementations now share [range normalization, prefix lengths and upload sizes](../engine/device/passes/stream.hpp). Run `ctest -R engine-stream-schedule-tests --output-on-failure` in a test build. Native and WebAssembly CPU controls covered 4,356 interval pairs, texture replacement and deformation uploads. In simulated WebGPU operations, 17 synchronous failures kept the previous buffers and spare pool available for retry. A Vulkan resource test preserved a deferred upload after the source changed and retried a failed second allocation. Check actual device retirement, memory placement and browser error delivery separately.
 
 ## Share particle and visibility dispatch order
 

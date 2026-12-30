@@ -144,8 +144,8 @@ class VolumePass {
 
     // Makes what the jobs need. False when the browser had no memory for what an earlier frame asked for. Then
     // nothing is kept and the plan has to shrink.
-    bool reserve(const wgpu::Queue& queue, const engine::gpu::detail::VolumeFrame& frame, const engine::gpu::detail::VolumePlan& plan) {
-        schedule.prepare(frame, slots.size());
+    bool reserve(const wgpu::Queue& queue, const engine::gpu::detail::VolumeFrame& frame, const engine::gpu::detail::VolumePlan& plan, std::size_t lamps) {
+        schedule.prepare(frame, slots.size(), lamps);
         if (std::exchange(*full, false)) {
             for (auto& s : slots)
                 drop(s);

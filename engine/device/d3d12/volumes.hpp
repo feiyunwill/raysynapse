@@ -179,8 +179,8 @@ class VolumePass {
 
     // Makes what the jobs need. False when the graphics card has no room: nothing is kept and the plan has to
     // shrink. Waits for the card when it replaces something.
-    bool reserve(Context& context, const detail::VolumeFrame& frame) {
-        schedule.prepare(frame, slots.size());
+    bool reserve(Context& context, const detail::VolumeFrame& frame, std::size_t lamps) {
+        schedule.prepare(frame, slots.size(), lamps);
         for (const auto& job : frame.jobs) {
             auto& s = slots[job.slot];
             if (!job.renew || s.cells == job.cells)

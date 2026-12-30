@@ -235,12 +235,12 @@ if(BUILD_TESTING)
     endforeach()
     add_executable(engine-visibility-schedule-tests device/tests/passes/visibility-tests.cpp)
     target_link_libraries(engine-visibility-schedule-tests PRIVATE engine::render)
-    add_executable(engine-stream-tests device/tests/passes/stream-tests.cpp)
+    add_executable(engine-stream-schedule-tests device/tests/passes/stream-tests.cpp)
     if(TARGET engine-device)
-        target_link_libraries(engine-stream-tests PRIVATE engine::device)
+        target_link_libraries(engine-stream-schedule-tests PRIVATE engine::device)
     else()
-        target_sources(engine-stream-tests PRIVATE device/passes/stream.cpp device/forward.cpp device/lighting.cpp)
-        target_link_libraries(engine-stream-tests PRIVATE engine::render)
+        target_sources(engine-stream-schedule-tests PRIVATE device/passes/stream.cpp device/forward.cpp device/lighting.cpp)
+        target_link_libraries(engine-stream-schedule-tests PRIVATE engine::render)
     endif()
     add_executable(engine-particle-schedule-tests device/tests/passes/particle-tests.cpp)
     # A standalone engine has no generator. Native repository builds also
@@ -253,7 +253,7 @@ if(BUILD_TESTING)
     endif()
     foreach(test IN ITEMS engine-rhi-storage-tests engine-rhi-recording-tests engine-render-graph-tests engine-marker-tests
                           engine-focus-schedule-tests engine-field-schedule-tests engine-forward-schedule-tests
-                          engine-particle-schedule-tests engine-stream-tests engine-visibility-schedule-tests
+                          engine-particle-schedule-tests engine-stream-schedule-tests engine-visibility-schedule-tests
                           engine-sky-schedule-tests engine-volume-schedule-tests engine-weather-schedule-tests
                           engine-mixed-schedule-tests)
         target_compile_features(${test} PRIVATE cxx_std_23)

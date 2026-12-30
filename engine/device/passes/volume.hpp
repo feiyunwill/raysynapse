@@ -95,7 +95,7 @@ class Pending {
 // owns synchronization and publishes the new gas index on its own timeline.
 class Schedule {
   public:
-    void prepare(const detail::VolumeFrame& frame, std::size_t capacity, std::size_t lamps = SIZE_MAX) {
+    void prepare(const detail::VolumeFrame& frame, std::size_t capacity, std::size_t lamps) {
         count = 0;
         light = {};
         if (frame.jobs.size() > maxVolumes || !frame.layerScale)
