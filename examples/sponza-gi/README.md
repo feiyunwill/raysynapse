@@ -121,6 +121,21 @@ node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/relight-dark" --r
 
 The paired check requires a dimmer second walk, TAA, all pictures and an ordinary baseline. It compares recorded settings, sampling and history, checks the stills and saved frames through 192 for exact equality, then requires a visible RGB response in each mode. Inspect `relight.modes["contact.png"].differences` at 193, 194, 197 and 224. These values measure absolute differences in the displayed images. To measure indirect energy, inspect linear light before reconstruction and separate direct sunlight from bounce. If the check fails, compare the named frames and their history counts, confirm both runs used the same pack and build, and recapture without `--last-only`.
 
+### Check the sky above the arch
+
+Use the pack, standard timestamp build and `$pair` from [the paired walk](#isolate-sunlight-during-recovery). On Windows, build the D3D12 sky history experiment in a different directory. Keep the executable beside its own shaders.
+
+```powershell
+cmake -S examples/sponza-gi -B "$d/sky" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSPONZA_TIMESTAMPS=ON -DRAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY=ON
+cmake --build "$d/sky" --target sponza-gi --parallel 2
+$sky = "$d/sky/sponza-gi.exe"
+& $sky "$d/sponza.pack" "$d/sky-day" @pair
+& $sky "$d/sponza.pack" "$d/sky-dark" @pair --relight-energy 1e-8
+node examples/sponza-gi/check.mjs $sky "$d/sponza.pack" "$d/sky-dark" --relight-baseline "$d/sky-day"
+```
+
+Compare the two builds at the same tick and sun setting. At 960 × 540 inspect the stone over the arch around (450, 130) in `contact-192.png`, then check ticks 193, 194 and 197 as the light returns. A small part of the gallery should darken. Watch for a new dark flash or lost detail beside an opening. The paired checker tests the light change within a build. It cannot certify the shadow. The `off-192.png` pictures should match across builds. To restore ordinary rendering, use the standard build. [Results and remaining errors](../../docs/progress.md#keep-sky-visibility-out-of-colour-rejection).
+
 ### Check a lossless change
 
 Repeat the command in a second build with the same settings, naming the new directory `scaled-new`. Compare the two runs before interpreting timings.

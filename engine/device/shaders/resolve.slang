@@ -690,6 +690,9 @@ Resolved psResolve(float4 position:SV_Position) {
     // Do not filter depth across a silhouette. The photometric path
     // validates the support of the colour filter, including at a cutout.
     float historyWeight=0;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    float blockedSky=0.;
+#endif
     float weight=frame.temporal.x;
     // A current planar reflection rejects display history but can still
     // supply next frame's screen trace with a valid surface.
@@ -717,6 +720,9 @@ Resolved psResolve(float4 position:SV_Position) {
 #endif
         }
         storedDepth=sample.depth;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+        blockedSky=sample.blockedSky;
+#endif
         historyWeight=sample.weight;
 #ifdef ATMOSPHERE
         uncovered=sample.sky;
@@ -813,6 +819,11 @@ Resolved psResolve(float4 position:SV_Position) {
     }
 #else
     o.history=float4(value,storedDepth);
+#endif
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    // Subtract once, after writing unmodified linear colour history. A scalar cannot recover spectral changes.
+    if(blockedSky>0. && !programPixel)
+        value*=saturate(1.-blockedSky/max(dot(value,float3(.2126,.7152,.0722)),1.e-8));
 #endif
     [branch] if(!programPixel && opticsActive()) {
         float4 blurred=opticsGather(scenePosition,value);

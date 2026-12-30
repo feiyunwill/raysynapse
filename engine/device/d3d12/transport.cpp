@@ -3902,11 +3902,16 @@ struct Pipeline::Impl {
 #endif
         if (points) {
             const TimedPass pass(list, "Light points");
-            lightPoints.record(context, list, outputSlot, flightIndex, samples, depth,
-                               *localData.Get(),
-                               detail::pointFrame(frame.vp, glm::vec3(frame.eyeTime), packet.temporal.width,
-                                                  packet.temporal.height, reverse, atPoints.probes ? packet.diffuseBegin() / 4 : 0,
-                                                  unsigned(pointsBegin / 4), occlude, packet.shadeOffset),
+            auto constants = detail::pointFrame(frame.vp, glm::vec3(frame.eyeTime), packet.temporal.width, packet.temporal.height,
+                                                reverse, atPoints.probes ? packet.diffuseBegin() / 4 : 0,
+                                                unsigned(pointsBegin / 4), occlude, packet.shadeOffset);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+            // Point frames have no occlusion history. Reserve its unused valid bit for this view only.
+            if (atPoints.probes && samples == 1 && frame.finishBloom.w >= 8 && frame.finishBloom.w < 12 &&
+                frame.reserved[0].w == 0 && !reflecting)
+                constants.view.temporal.z = 1;
+#endif
+            lightPoints.record(context, list, outputSlot, flightIndex, samples, depth, *localData.Get(), constants,
                                {.probes = atPoints.probes, .occlusion = shadeAtPoints});
         }
         const auto drawOcclusion = [&] {

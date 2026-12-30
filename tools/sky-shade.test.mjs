@@ -47,3 +47,32 @@ test('a partially lit normal map keeps the full directional footprint and its sh
   assert.match(footprint, /normalMap\.SampleGrad\(/);
   assert.match(footprint, /orm\.SampleGrad\(/);
 });
+
+test('sky recovery requires a confirmed blocker and preserves the lamp and lock lanes', () => {
+  const read = name => readFileSync(new URL(name, folder), 'utf8');
+  assert.match(read('../CMakeLists.txt'), /option\(RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY "[^"]+" OFF\)/);
+  assert.match(read('../compile.cmake'), /RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY AND shaderTarget STREQUAL "dxil" AND\s+NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI/);
+  const driver = read('../d3d12/transport.cpp');
+  assert.match(driver, /atPoints.probes && samples == 1 && frame.finishBloom.w >= 8 && frame.finishBloom.w < 12 &&\s+frame.reserved\[0\].w == 0 && !reflecting\)\s+constants.view.temporal.z = 1/);
+  const point = read('light-points.slang');
+  assert.match(point, /occlusion.temporal.z>0\..*pointData\[base\+3u\]==0u/);
+  assert.match(point, /if\(id<miss-1u && gap>0\. && original>0\.\)/);
+  assert.match(point, /all\(code.xyz==0u\)\) code.x=f32tof16\(blocked\)/);
+  const grid = read('diffuse-grid.slang');
+  assert.match(grid, /if\(GRID\[base\+3u\]==0u\)[^}]+hue&=0xff000000u/);
+  assert.match(grid, /float corrected=fieldBend\(.*\)\.w;/);
+  assert.match(read('transport.slang'), /blockedSky>0\. && !widened && a.surface.w==0\.[^;]+o.motion.z!=-2\.[^;]+o.hdr.a=-min\(blockedSky,65000\.\)/);
+});
+
+test('a negative sky estimate survives packing and never enters colour feedback', () => {
+  const temporal = readFileSync(new URL('temporal.slang', folder), 'utf8');
+  assert.match(temporal, /clamp\(v,float4\(0\.,0\.,-65000\.,-65000\.\),65000\.\)/);
+  assert.match(temporal, /if\(prior.x<=1\.\) priorSky\+=w\*max\(0\.,-prior.z\)\*exposureRatio/);
+  assert.match(temporal, /if\(result.detail.x>1\.\) result.detail.z=surround;\s+else if\(separateSky && support>\.999 && !contour && !open/);
+  const resolve = readFileSync(new URL('resolve.slang', folder), 'utf8');
+  const history = resolve.indexOf('o.history=float4(value,storedDepth)');
+  const correction = resolve.indexOf('if(blockedSky>0. && !programPixel)');
+  const optics = resolve.indexOf('if(!programPixel && opticsActive())');
+  assert.ok(history > 0 && history < correction && correction < optics);
+  assert.match(resolve.slice(correction, optics), /value\*=saturate\(1\.-blockedSky/);
+});
