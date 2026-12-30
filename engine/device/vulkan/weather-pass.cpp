@@ -7,6 +7,24 @@
 #include "../../render/encode.hpp"
 
 namespace engine::gpu::vk {
+void AirVolume::begin(VkCommandBuffer cmd) const {
+    const auto copy = sky.shadow ? passes::weather::cloudCopy(table, sky.shadow->size, buffer.size)
+                                 : passes::weather::Transfer{};
+    VkMemoryBarrier prior{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    prior.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    prior.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                             VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &prior, 0, nullptr, 0, nullptr);
+    const auto header = detail::airHeader(table);
+    vkCmdUpdateBuffer(cmd, buffer.buffer, 0, sizeof(header), header.data());
+    if (sky.shadow) {
+        const VkBufferCopy region{copy.source, copy.target, copy.bytes};
+        vkCmdCopyBuffer(cmd, sky.shadow->buffer, buffer.buffer, 1, &region);
+    }
+}
+
 namespace {
 constexpr auto texture = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
 constexpr auto storage = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;

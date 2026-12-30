@@ -3,7 +3,6 @@
 
 #include "resources.hpp"
 #include "../open-sky-bolt.hpp"
-#include "../passes/weather.hpp"
 
 namespace engine::gpu::vk {
 // The sky's GPU light estimates and optional cloud shadow already refer
@@ -40,23 +39,8 @@ class AirVolume {
         return replace;
     }
 
-    void begin(VkCommandBuffer cmd) const {
-        const auto copy = sky.shadow ? passes::weather::cloudCopy(table, sky.shadow->size, buffer.size)
-                                     : passes::weather::Transfer{};
-        VkMemoryBarrier prior{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-        prior.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-        prior.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd,
-                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                                 VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &prior, 0, nullptr, 0, nullptr);
-        const auto header = detail::airHeader(table);
-        vkCmdUpdateBuffer(cmd, buffer.buffer, 0, sizeof(header), header.data());
-        if (sky.shadow) {
-            const VkBufferCopy region{copy.source, copy.target, copy.bytes};
-            vkCmdCopyBuffer(cmd, sky.shadow->buffer, buffer.buffer, 1, &region);
-        }
-    }
+    void begin(VkCommandBuffer cmd) const;
+
     // Apply the GPU estimate after CPU constants have been uploaded, before
     // either fog injection or the drop shaders read their uniform buffer.
     static void ambient(VkCommandBuffer cmd, const Buffer& shares, const Buffer& destination,

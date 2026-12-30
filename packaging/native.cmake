@@ -78,6 +78,21 @@ foreach(private IN ITEMS rhi graph passes tests
         message(FATAL_ERROR "Private device input in the installed SDK: ${private}")
     endif()
 endforeach()
+# Follow local device includes after relocation. Public headers must never
+# depend on a pass implementation that the SDK deliberately leaves behind.
+file(GLOB_RECURSE headers "${device}/*.hpp")
+foreach(header IN LISTS headers)
+    get_filename_component(folder "${header}" DIRECTORY)
+    file(STRINGS "${header}" includes REGEX [[^[ 	]*#[ 	]*include[ 	]*"]])
+    foreach(line IN LISTS includes)
+        if(line MATCHES [[include[ 	]*"([^"]+)"]])
+            set(input "${CMAKE_MATCH_1}")
+            if(NOT EXISTS "${folder}/${input}" AND NOT EXISTS "${prefix}/include/${input}")
+                message(FATAL_ERROR "${header} includes missing SDK file ${input}")
+            endif()
+        endif()
+    endforeach()
+endforeach()
 file(COPY "${root}/engine" DESTINATION "${work}/source")
 foreach(example IN ITEMS first-frame installed)
     file(COPY "${root}/examples/${example}/main.cpp" "${root}/examples/${example}/CMakeLists.txt"
