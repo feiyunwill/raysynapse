@@ -2,8 +2,6 @@
 
 Replace meshes, materials and textures while the game runs, spread over several frames. A handle can start as a box and become a custom mesh in the same scene. The old version stays on screen until the new one can appear whole.
 
-For direct scene edits, overlapping vertex or index ranges are uploaded once. List every changed texture exactly once, including appended textures. A mip-only change must leave geometry and draw counts alone. On WebGPU, a late queue rejection can surface on a later frame. Stop drawing and recreate the pipeline from your complete resident scene if the diagnostic calls for recreation.
-
 ## Use it
 
 **Mesh streaming needs your content.** A missing resident version can leave a hole during a swap. No `raster.hpp` tier, Quality or Effects field or extra shader starts the stream. In your scene code use `engine::render::MeshStream stream(scene, {.capacity = 8, .triangles = 12});` for the small example below, then `stream.flush(budget)` before drawing. Use the same calls in a custom loop. Keep the old mesh until the replacement is ready.
@@ -106,6 +104,8 @@ Use tightly packed mip chains, sRGB albedo and linear normals and ORM. Omitted c
 - **Not counted.** Padded rows, descriptors, instance data, initial uploads, driver storage and creation time. Budget resident pages, pending uploads and retired buffers together.
 
 ## Limits
+
+For direct scene edits, overlapping vertex or index ranges are uploaded once. List every changed texture exactly once, including appended textures. A mip-only change must leave geometry and draw counts alone. On WebGPU, a late queue rejection can surface on a later frame. Stop drawing and recreate the pipeline from your complete resident scene if the diagnostic calls for recreation.
 
 - **No setting turns it on.** Your scene code drives the stream.
 - **Raster drawing with regular vertex colours.** GPU skinning, packed motion, compute skinning and GPU bending cannot share the stream's range.

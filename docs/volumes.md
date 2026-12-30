@@ -2,8 +2,6 @@
 
 Give the renderer a box, say where gas comes in, and a fire burns there. The flame licks around logs, leans in the wind, tears when somebody runs through it, lights its own smoke and drives the lamps beside it. One call a frame, up to sixteen fires, on Windows and in the browser.
 
-The [volume schedule](../engine/device/passes/volume.hpp) separates simulation from lighting and the final transparent layers. Each active simulation step includes nine pressure sweeps. A change to the distance order of two fires must keep each simulation in its own slot. Run `ctest -R engine-volume-schedule-tests --output-on-failure` in a test build for the dispatch checks.
-
 ## Turn it on
 
 **Fire is off** until you reserve room for it, because each fire takes graphics memory. In `CMakeLists.txt` add `engine_stage_volumes(game)` after `engine_stage_fog(game)`. In `prepared()` of `raster.hpp` add `q.volumes = 4;` for up to four fires at once. In your loop set the same field before creating the Pipeline. Then call `pipeline->setVolumes` once a frame, after `setLights` and before `draw`. An empty list puts every fire out at once. Remove the field to give the memory back.
@@ -86,6 +84,8 @@ On Direct3D 12, the solid-distance volume uses two half-float channels (four byt
 - **Heat haze.** Direct3D 12 makes the scene copy only when a visible volume bends light. It costs eight bytes per scene pixel and stays available for later views. A larger view without haze leaves its size alone.
 
 ## Limits
+
+The [volume schedule](../engine/device/passes/volume.hpp) separates simulation from lighting and the final transparent layers. Each active simulation step includes nine pressure sweeps. A change to the distance order of two fires must keep each simulation in its own slot. Run `ctest -R engine-volume-schedule-tests --output-on-failure` in a test build for the dispatch checks.
 
 - **On a weaker device** the renderer draws the reduced version: the same gas in an eighth of the cells, at most 65,536, with fewer steps along a ray. It is softer and costs a quarter. Ask for it with `Quality::volumeTechnique`, for example at a low level. It also takes over when graphics memory runs out. With no room for that either nothing draws, and the lamps keep their own intensity. `Pipeline::volumeState()` gives the `technique` and the `reason`.
 - **Boxes follow the axes of the world.** Turn the sources and the solids inside.

@@ -2,8 +2,6 @@
 
 Sun, moon, stars, clouds, storms and lightning that you state as numbers. The sky lights your level, casts the shadows of its clouds and fades the distance, at every hour, from the ground up to the air above the clouds. No file to load.
 
-Each camera keeps its sky history across frames. The [sky schedule](../engine/device/passes/sky.hpp) uses that history to choose the next scattering texture and the exact range of tiles to update. To check changes to this order without a GPU, run `ctest -R engine-sky-schedule-tests --output-on-failure` in a test build.
-
 ## Turn it on
 
 **The open sky is off** because it replaces the sun and the sky light of your level. Add `engine_stage_open_sky(game)` to CMakeLists.txt. In `raster.hpp` add `q.openSky = true;` after `q.shaders = looks::shaders;` in `prepared`. In `effects` add `fx.openSky.tier = engine::render::SkyTier::low;` before `return fx;`, or `medium` or `high` for a faster card. Set the tier to `off` to return to your own light.
@@ -167,6 +165,8 @@ sky.lightning = {.color = {1, .5f, 2}, .bolts = .6f, .branches = 2}; // Violet, 
 [Rain, snow and wet ground](rain-and-snow.md) adds rain, snow, fog and dust around the camera and on the ground. Leave `driftX` and `driftZ` at 0 and the clouds go with its wind.
 
 ## Cost
+
+Each view has its own [scattering history](../engine/device/passes/sky.hpp).
 
 Explicit D3D12 mip blending added 0.013 ms per [forced diffuse refresh](progress.md#vulkan-sky-filtering) on an RTX 4090.
 

@@ -2,8 +2,6 @@
 
 Give the batch particles or a point source, a camera and your render pipeline. It simulates, depth-sorts and draws them on WebGPU or Direct3D 12, with optional mesh bounces and child particles. Start here for GPU particles. [GPU particles](gpu-particles.md) is the layer below.
 
-The native adapters follow the [C++ schedule](../engine/device/particles.hpp). The [WebGPU module](../engine/device/webgpu/particles.mjs) carries the same dispatch table so it can also run without WebAssembly. Both paths validate inputs before recording, sort equal depths consistently and support drawing a second camera without another simulation step.
-
 ## Use it
 
 [Particle Lab](../examples/particle-lab/README.md) runs the batch in the browser.
@@ -268,6 +266,8 @@ ctest --test-dir out/particle-batch -V
 ```
 
 ## Cost
+
+The standalone [WebGPU module](../engine/device/webgpu/particles.mjs) follows the [native schedule](../engine/device/particles.hpp).
 
 - **Memory.** Storage grows with the peak particle count, and `batch.bytes` reports it. [GPU particles](gpu-particles.md) lists the buffer sizes.
 - **Work.** A one-step sorted view uses 26 dispatches and no CPU readback. Benchmark the serial prefix scan before raising capacity.

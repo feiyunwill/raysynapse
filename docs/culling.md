@@ -2,8 +2,6 @@
 
 A town or a building holds far more than a player sees at once. The renderer leaves out objects outside the view and objects behind others, so a frame costs about what shows. The picture stays the same in every pixel. The stock path does this by default, and the forward device can test the view on the graphics card.
 
-For contributors, [visibility recording](../engine/device/passes/visibility.hpp) checks the depth pyramid, the order of the predicted and recovery draws and the identity of the indirect argument buffer. In a test build, run `ctest -R engine-visibility-schedule-tests --output-on-failure`. For visible results, use the moving camera and occluders described below.
-
 ## Turn it on
 
 **Hidden objects are skipped on every tier with shadow pages, Medium and High in the starter.** A game does nothing for it. To compare, add `q.occlusionCulling = false;` before `return q;` at the end of the first `quality` in `raster.hpp`. In your own loop set `q.shadowPages = 4;` for the Pipeline and leave `q.occlusionCulling` alone.
@@ -101,6 +99,8 @@ node examples/cull-probe/check.mjs out/cull-probe-web/player out/cull-probe-web/
 The browser check needs Playwright with Chromium. Set `CULL_PLAYWRIGHT` to its module path if it is installed elsewhere. It runs with the feature and again with `?fallback`.
 
 ## Cost
+
+For contributors, [visibility recording](../engine/device/passes/visibility.hpp) checks the depth pyramid, the order of the predicted and recovery draws and the identity of the indirect argument buffer. In a test build, run `ctest -R engine-visibility-schedule-tests --output-on-failure`. For visible results, use the moving camera and occluders in this guide.
 
 - **It saves the most where much is hidden.** On an RTX 4090 a town of 81 million triangles takes about half as long in a street and along a wall, and a third less over the roofs. In a browser it saves as much. All times [on Windows](progress.md#skip-objects-behind-others) and [in a browser](progress.md#time-a-browser-without-its-waits).
 - **Where nothing is hidden** it costs almost nothing. Such a view tests in every eighth frame only, which then takes 0.1 to 0.2 ms longer.
