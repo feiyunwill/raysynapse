@@ -115,12 +115,31 @@ void graphics(unsigned stride) {
     reject<std::invalid_argument>([&] { (void)fw::Batch(view, mesh, &plan, programs); });
     available = true;
     if (indirect) {
+        const auto invalid = [&] {
+            reject<std::invalid_argument>([&] { (void)fw::Batch(view, mesh, &plan, programs); });
+        };
         plan.runs.back().count = 2;
-        reject<std::invalid_argument>([&] { (void)fw::Batch(view, mesh, &plan, programs); });
+        invalid();
         plan.runs.back().count = 1;
+        plan.runs.front().material = 1;
+        invalid();
+        plan.runs.front().material = 0;
         plan.commands.back().firstIndex = 0;
-        reject<std::invalid_argument>([&] { (void)fw::Batch(view, mesh, &plan, programs); });
+        invalid();
         plan.commands.back().firstIndex = 6;
+        // The extra instance fits the buffer but belongs to another mesh.
+        plan.commands.front().count = 3;
+        invalid();
+        plan.commands.front().count = 1;
+        invalid();
+        plan.commands.front().count = 2;
+        // Both commands remain individually valid under the same material.
+        std::swap(plan.commands[0], plan.commands[1]);
+        invalid();
+        std::swap(plan.commands[0], plan.commands[1]);
+        auto separate = mesh;
+        separate.runs = false;
+        reject<std::invalid_argument>([&] { (void)fw::Batch(view, separate, &plan, programs); });
     }
     fw::Batch batch(view, mesh, &plan, programs);
     fw::Lease lease;
@@ -157,6 +176,33 @@ void graphics(unsigned stride) {
     reject<std::logic_error>([&] { fw::retire(lease, 8); });
     fw::retire(lease, 9);
     require(!lease.size() && lease.state() == rhi::QueueState::idle, "Forward resources did not retire");
+}
+
+void selectedInstances() {
+    fw::Display display;
+    display.bindArguments(55, 4 * 20, 20);
+    auto frame = packet();
+    frame.gpuDriven = true;
+    frame.opaque = {3, 0, 2};
+    frame.transparent.clear();
+    const render::Draw ranges[]{{0, 0, 0, 3, {}, {}}, {1, 0, 0, 3, {}, {}},
+                                {2, 0, 0, 3, {}, {}}, {3, 0, 0, 3, {}, {}}};
+    const auto programs = [](bool, unsigned) { return fw::Material{false, 20, 30}; };
+    for (bool merge : {false, true}) {
+        const fw::Mesh mesh{ranges, merge, {1, 3 * sizeof(render::Vertex)}, {2, 3 * 4}, 13};
+        gpu::cull::Plan plan;
+        require(plan.build(ranges, frame.opaque, merge, 4), "Prepare sparse culling list");
+        auto view = display.window(frame, {}, {97, 63}, 4, true);
+        view.cull([&] { return fw::Commands{55, plan.commands.size()}; },
+                  [&] { return fw::Selection{frame.opaque, true}; });
+        // Neither the missing ID nor a duplicate is detectable from mesh bounds.
+        for (auto id : {1u, 3u}) {
+            plan.commands[1].id = id;
+            reject<std::invalid_argument>([&] { (void)fw::Batch(view, mesh, &plan, programs); });
+        }
+        plan.commands[1].id = 0;
+        (void)fw::Batch(view, mesh, &plan, programs);
+    }
 }
 
 void culling() {
@@ -371,6 +417,7 @@ int main() try {
     graphics(0);
     graphics(20);
     graphics(24);
+    selectedInstances();
     culling();
     arguments();
     views();

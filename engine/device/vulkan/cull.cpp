@@ -78,17 +78,10 @@ std::span<const unsigned> CullPass::prepare(const render::FramePacket<>& packet,
         cull::filter(packet.view.viewProjection, packet.instances, table, packet.opaque, survivors);
         return survivors;
     }
-    const auto count = plan.commands.size();
-    if (!count)
+    if (plan.commands.empty())
         return {};
-    if (count != packet.opaque.size()) {
-        survivors.clear();
-        survivors.reserve(count);
-        for (const auto& command : plan.commands)
-            survivors.push_back(command.id);
-        active = true;
-        return survivors;
-    }
+    // A command may cover several IDs. The batch validates the full selection
+    // and records indirect draws from the plan's material runs.
     active = true;
     return packet.opaque;
 }

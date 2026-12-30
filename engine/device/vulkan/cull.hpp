@@ -12,7 +12,7 @@ class CullPass {
     CullPass(Context&, const std::filesystem::path& shaderDirectory, const render::Scene&,
              const Buffer& instances, std::span<const render::Draw> uploaded);
     // After waiting for the last submission, before starting the render pass.
-    // Returns one material lookup ID per indirect command or one ID per direct draw.
+    // Returns selected draw IDs, including all instances in merged indirect commands.
     [[nodiscard]] std::span<const unsigned> prepare(const render::FramePacket<>& packet,
                                                     unsigned firstSkinDraw);
     void upload(const glm::mat4& viewProjection);

@@ -57,6 +57,7 @@ class Batch {
                 throw std::invalid_argument("Unmatched culling plan");
             stream = {{{view.buffer, view.storage->object}, view.written, view.storage->bytes},
                       view.version, view.storage->stride, unsigned(plan->commands.size())};
+            checkPlan();
         }
         const auto check = [&](const rhi::GraphicsBinding& state) {
             auto& current = programs[state.pipeline.handle.id.slot];
@@ -125,6 +126,32 @@ class Batch {
     }
 
   private:
+    // Replay the producer's grouping against the selected IDs and uploaded
+    // mesh once, before staging. Recording then visits only material runs.
+    void checkPlan() const {
+        std::size_t group = 0;
+        unsigned next = 0, end = 0;
+        render::encodeInstances(mesh.draws, view.opaque, mesh.runs,
+            [&](unsigned, unsigned slot) {
+                if (next != end || group == plan->runs.size())
+                    throw std::invalid_argument("Incomplete culling runs");
+                const auto& run = plan->runs[group++];
+                if (run.material != slot || run.first != next || run.count > stream.count - next)
+                    throw std::invalid_argument("Invalid culling material run");
+                end = next + run.count;
+            },
+            [&](unsigned id, unsigned first, unsigned count, unsigned copies) {
+                if (next == end)
+                    throw std::invalid_argument("Missing culling command");
+                const auto& item = plan->commands[next++];
+                if (item.id != id || item.count != copies || item.firstIndex != first || item.indexCount != count)
+                    throw std::invalid_argument("Indirect command does not match the selected instance run");
+                (void)graphics->indexed({first, count, id, copies});
+            });
+        if (next != stream.count || group != plan->runs.size())
+            throw std::invalid_argument("Unexpected culling commands or runs");
+    }
+
     template<class Ref>
     rhi::Import<Ref> adopt(unsigned slot, std::uint64_t object, unsigned generation = 1) const {
         return {Ref{{owner, slot, generation}}, object};
@@ -152,26 +179,11 @@ class Batch {
                 });
             return;
         }
-        unsigned next = 0;
         for (const auto& group : plan->runs) {
             const auto command = graphics->indirect(stream, view.version, group.first, group.count);
-            if (group.first != next)
-                throw std::invalid_argument("Noncontiguous culling runs");
-            for (const auto& item : std::span(plan->commands).subspan(group.first, group.count)) {
-                (void)graphics->indexed({item.firstIndex, item.indexCount, item.id, item.count});
-                if (!item.count)
-                    throw std::invalid_argument("Empty source instance run");
-                const auto& original = mesh.draws[item.id];
-                if (original.material != group.material || item.firstIndex != original.firstIndex ||
-                    item.indexCount != original.indexCount)
-                    throw std::invalid_argument("Indirect command does not match uploaded geometry");
-            }
             select(0, group.material);
             run(command);
-            next += group.count;
         }
-        if (next != stream.count)
-            throw std::invalid_argument("Incomplete culling runs");
     }
 
     View& view;
