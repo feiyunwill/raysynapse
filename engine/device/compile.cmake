@@ -243,6 +243,11 @@ function(engine_shader output directory name source entry stage)
        NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND name MATCHES "^physical-temporal(-linear)?-resolve-ps$")
         list(APPEND options -DRAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE=1)
     endif()
+    if(RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE AND shaderTarget STREQUAL "dxil" AND
+       NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND
+       name MATCHES "^(point-probes|diffuse-field-trace|ambient-occlusion-point-(query|filter))$")
+        list(APPEND options -DRAYSYNAPSE_SCHEDULE_POINT_READS=1)
+    endif()
     if(RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS AND shaderTarget STREQUAL "dxil" AND
        NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND name MATCHES "^grid-physical(-occlusion)?-center-pages-ps$")
         list(APPEND options -DRAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS=1)

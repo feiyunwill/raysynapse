@@ -4,7 +4,7 @@ Keep fine edges steadier while the camera moves. An optional filter remembers fo
 
 ## Turn it on
 
-Omit `Quality::upscale` for this filter. See [upscaling](upscaling.md) for mode selection. [Native scheduling](../examples/sponza-gi/README.md#time-a-native-grid-camera) is opt-in on D3D12 only.
+Omit `Quality::upscale` for this filter. See [upscaling](upscaling.md) for mode selection. [Native scheduling](../examples/sponza-gi/README.md#time-a-native-grid-camera) also schedules contact reads and remains opt-in on D3D12.
 
 **Rebuilt detail is on at Medium and High.** Two values near the end of a row in `raster.hpp` choose it, `Scale::native, History::output` at Medium and `Scale::native, History::automatic` at High. To turn it off, write `Scale::off` in that row. To draw a smaller scene, write `Scale::percent67`. Low keeps the original image filter. The starter uses temporal antialiasing on every tier while you walk.
 

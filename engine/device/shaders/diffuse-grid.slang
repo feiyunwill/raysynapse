@@ -170,9 +170,15 @@ static const uint fieldOpenSky=0xffffffffu;
 static const uint fieldAnimated=0x8000u; // The sign of a distance: the ray met an animated mesh.
 // The opposite sides of each folded edge meet in reverse order.
 int2 fieldTexel(int2 c) {
+#ifdef RAYSYNAPSE_SCHEDULE_POINT_READS
+    // Crossing either edge reverses the other coordinate, even at a corner.
+    int2 inside=clamp(c,int2(0),int2(15));
+    return select(c.yx==inside.yx,inside,15-inside);
+#else
     if(c.x<0||c.x>15) { c.x=clamp(c.x,0,15); c.y=15-c.y; }
     if(c.y<0||c.y>15) { c.y=clamp(c.y,0,15); c.x=15-c.x; }
     return clamp(c,int2(0),int2(15));
+#endif
 }
 #include "light-shape.slang"
 // How much of a place a probe sees. The four nearest rays each met a plane. The place is hidden

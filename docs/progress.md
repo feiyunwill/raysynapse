@@ -545,6 +545,24 @@ Values are absolute RGB8 channel errors against the final path trace. All column
 
 **Decision.** Keep grid scheduling experimental and off by default. These checks cover one D3D12 benchmark. The goal remains below 3 ms whole-frame P95. See the [alternating full-frame timings and the frames around tick 289](#compare-reflected-sunlight-and-the-full-temporal-cost). Test independent scenes before qualifying a general speed improvement.
 
+## Schedule point reads for traced contact
+
+30 December 2026 · P1.4 and P4.1 · [Previous replay](#compare-reflected-sunlight-and-the-full-temporal-cost) · [Native comparison](../examples/sponza-gi/README.md#time-a-native-grid-camera)
+
+**Player change.** Compare scheduled D3D12 at `de1e89e4` and this revision. Clamp the two coordinates of each octahedral tap together and reverse each when the other crossed a seam. At a corner both reverse. Unroll the eight contact taps in place. The original loop remains for ordinary builds, four-sample contact and panel lighting. No new rays, allocations, resolution or history changes. The schedule remains off by default. See [shader scheduling guidance](https://developer.nvidia.com/blog/advanced-api-performance-shaders/) and [the depth study](#share-the-depth-rule-across-a-history-tile) for compiler tradeoffs.
+
+**Controls.** Slang 2026.24, Release, DXR, RTX 4090, driver 616.92. Player and pack SHA-256 prefixes `afe5b6f7` and `5d1810c1`. Rebuilding reproduced the tested 104 shaders, including four changed binaries. The CPU fixture checks all 324 taps including the one-texel border. Twenty-one unscheduled DXIL, WGSL and SPIR-V compiler pairs matched. The scheduled build matched 117 recovery images at 960 × 540 and all three 1080p fixed images byte for byte. Replacing the point filter output changed 2,020,258 pixels in the fixed contact view and none in the other modes. A separate 177-frame contact replay matched exactly. A shared tile variant changed 20 pixels and was dropped.
+
+**Timing.** Use the native walk and a fixed view without `--route --last-only` with 128 warmup and 128 measured frames, three runs each per build. Alternate AB, BA, AB for the fixed view and reverse the sequence for the walk. Whole GPU frame medians were 3.342 to 3.316 ms fixed and 3.616 to 3.588 ms over 354 ticks per walk. Tracked contact-view memory stayed at 1,231,683,584 bytes. Walk P95 was 4.385 / 4.476 / 4.343 against 4.414 / 4.264 / 4.345 ms. The candidate missed 3 ms on 1,043 of 1,062 frames. Unchanged controls also spiked above 10 ms P95. No repeatable P95 win.
+
+**Separate profile.** Split contact into GPU timestamps for trace, tile and gather on the first 117 walk ticks. Excluding four startup ticks in each run, their pooled medians changed from 0.744 / 0.022 / 0.089 to 0.725 / 0.022 / 0.080 ms. The combined median improved in all three pairs, from 0.859 / 0.855 / 0.860 to 0.826 / 0.831 / 0.841 ms. Gather P95 rose from 0.092 to 0.307 ms. Clock samples near the contact workload reported 2,760 MHz but typically came 16 ms apart. They cannot explain individual stalls. Retain the outliers and recheck queue activity before drawing conclusions about the tail.
+
+**Light and motion.** Against the same [path references](#compare-stationary-light-against-path-tracing), a directional sun return above normal-incidence reflectance reduced 1080p displayed RGB mean absolute error from 9.395 to 8.832 codes. The floor improved from 10.648 to 7.030 but the shaded arch worsened from 18.427 to 18.633. At (887, 224) and (361, 12) the temporal lock could reject a matching depth pair when surrounding light changed. Allowing extra history on matching steps removed 113 severe reversals but introduced 10 on previously calm pixels across 184 triples. Restricting it to early samples still displaced highlights. Neither change ships.
+
+**Learned sampling.** At half the eligible blocks after a full first observation, an 81-parameter network gave 0.3304 codes of mean absolute error on held motion and 0.3372 on the room. A prior range and age rule gave 0.3284 and 0.3281. Regular rotation won at transitions. This CPU replay estimates displayed corrections, not ray cost. No model in the player.
+
+**Next check.** Compare newly sampled foreground coverage with the surrounding receiver at ticks 192–195 and 258–261. Reject added flashes, dimmed openings or brighter blocked surfaces. Repeat on unrelated motion and measure queue waits, startup, other players and target hardware before changing defaults.
+
 ## Compare reflected sunlight and the full temporal cost
 
 30 December 2026 · P1.4 and P4.1 · [Depth masks](#share-the-depth-rule-across-a-history-tile) · [Native replay](../examples/sponza-gi/README.md#time-a-native-grid-camera) · [Path reference](#compare-stationary-light-against-path-tracing)

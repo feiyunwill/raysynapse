@@ -689,7 +689,12 @@ void filterPass(uint3 id:SV_DispatchThreadID) {
 #else
     float mean=0.,variance=0.,others=0.,weights=0.,closest=0.;
 #endif
-    [loop] for(uint k=0u;k<8u;++k) {
+#ifdef RAYSYNAPSE_SCHEDULE_POINT_READS
+    [ForceUnroll]
+#else
+    [loop]
+#endif
+    for(uint k=0u;k<8u;++k) {
         float near;
         uint at;
         float w=pointWeight(view,pointStart(),pointBlocks(),k,at,near);

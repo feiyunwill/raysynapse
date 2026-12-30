@@ -255,6 +255,21 @@ test('Native grid scheduling preserves the shadow fallback, both point layers an
   assert.match(read('shaders/diffuse-grid.slang'), /defined\(RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE\) && defined\(BARE_CAMERA\)[^#]+group<8u;group\+=2u\)[^#]+col<2u;\+\+col\) \{\s+uint k=group\+col;/);
 });
 
+test('Only scheduled single-sample point reads change the contact loop', () => {
+  const compile = readFileSync(new URL('../compile.cmake', folder), 'utf8');
+  const rule = compile.match(/EXPERIMENTAL_GRID_SCHEDULE AND shaderTarget STREQUAL "dxil" AND\s+NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND\s+name MATCHES "([^"]+)"\)\s+list\(APPEND options -DRAYSYNAPSE_SCHEDULE_POINT_READS=1\)/);
+  assert.ok(rule);
+  const target = new RegExp(rule[1]);
+  for (const name of ['ambient-occlusion-point-filter', 'ambient-occlusion-point-query', 'point-probes', 'diffuse-field-trace']) {
+    assert.ok(target.test(name));
+    assert.ok(!target.test(name + '4'));
+  }
+  for (const name of ['ambient-occlusion-point-rays', 'ambient-occlusion-filter', 'diffuse-field'])
+    assert.ok(!target.test(name));
+  const contact = readFileSync(new URL('ambient-occlusion.slang', folder), 'utf8');
+  assert.match(contact, /#ifdef RAYSYNAPSE_SCHEDULE_POINT_READS\s+\[ForceUnroll\]\s+#else\s+\[loop\]\s+#endif\s+for\(uint k=0u;k<8u;\+\+k\)/);
+});
+
 test('The four shifted masks cover exactly the twelve outer taps of each child', () => {
   const shader = readFileSync(new URL('temporal.slang', folder), 'utf8');
   const code = shader.match(/uint outer=(0x[\da-f]+)u<<uint\(i%2\+5\*\(i\/2\)\);/);

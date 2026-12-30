@@ -98,6 +98,23 @@ void checkWalk() {
     node(b,b+17u,1u);
     tri(b+8u,1.);
     uint failures=0u;
+#ifdef CONTACT_QUERY
+    // Include all corners, folded edges, and each tap of the 16 x 16 octahedral map.
+    [loop] for(int row=-1;row<=16;++row) {
+        [loop] for(int col=-1;col<=16;++col) {
+            int2 c=int2(col,row);
+            if(col<0 || col>15) {
+                c.x=col<0?0:15;
+                c.y=15-c.y;
+            }
+            if(c.y<0 || c.y>15) {
+                c.y=c.y<0?0:15;
+                c.x=15-c.x;
+            }
+            if(any(fieldTexel(int2(col,row))!=c)) ++failures;
+        }
+    }
+#endif
     float3 from=float3(-.25,-.25,0.),d=float3(0.,0.,1.);
 #ifdef SKY_WALK
     // Broad sky, low support, the finer levels and the existing rim stay untouched.

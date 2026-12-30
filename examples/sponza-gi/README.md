@@ -182,7 +182,7 @@ Compare `reuse-day` to `blend-only` for nearby overlays. Check the stone ledge a
 
 ### Time a native grid camera
 
-Use the same pack and PowerShell session as above. Keep the scene size and temporal technique fixed. Repeat the following build in a second directory with the scheduling option off for the control. Use separate output paths for every run.
+Use the same pack and PowerShell session as above. Keep the scene size and temporal technique fixed. Repeat the following build in a second directory with the scheduling option off for the control. To isolate [point reads](../../docs/progress.md#schedule-point-reads-for-traced-contact), keep scheduling on in both builds and compare with revision `de1e89e4`. Use `--recovery-frames` in place of `--last-only` for the separate image check. Use separate output paths for every run.
 
 ```powershell
 cmake -S examples/sponza-gi -B "$d/scheduled" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSPONZA_TIMESTAMPS=ON -DRAYSYNAPSE_EXPERIMENTAL_SKY_RIM=ON -DRAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS=ON -DRAYSYNAPSE_EXPERIMENTAL_CONTACT_REUSE=ON -DRAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY=ON -DRAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE=ON -DRAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE=ON

@@ -30,6 +30,7 @@ function(add_contact_check name)
 endfunction()
 add_contact_check(light-contact)
 add_contact_check(light-contact-query -DCONTACT_QUERY=1)
+add_contact_check(light-contact-scheduled -DCONTACT_QUERY=1 -DRAYSYNAPSE_SCHEDULE_POINT_READS=1)
 add_contact_check(light-sky-walk -DSKY_WALK=1)
 
 # Direct sun samples on a reconstructed surface, with no graphics device.
