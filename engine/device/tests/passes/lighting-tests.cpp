@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "../../passes/pages.hpp"
 #include "../../passes/lighting.hpp"
+#include "../../passes/occlusion.hpp"
 #include "../../transport.hpp"
 #include <iostream>
 
@@ -218,6 +219,105 @@ void lightPoints() {
                                   [&] { ++depthChecks; return true; });
     require(!small.bytes && !depthChecks, "Small view must trace per pixel");
 }
+namespace ao = passes::occlusion;
+
+void occlusionStorage() {
+    reject("Invalid occlusion field size", [] { (void)ao::Layout(0, 1, false); });
+    reject("Invalid occlusion field size", [] { (void)ao::Layout(65536, 65536, false); });
+    const ao::Layout pixels(65, 35, false), points(65, 35, true);
+    require(pixels.field == 4 * (65 * 35 + 32) && points.scratch == 6 * 17 * 9 * 4 &&
+            points.points == 26 * 17 * 9 * 4, "Occlusion physical layout");
+    const ao::Buffer scratch{1, pixels.scratch}, a{2, pixels.field}, b{3, pixels.field};
+    constexpr auto bad = "Missing, short or overlapping occlusion buffers";
+    pixels.check(scratch, a, b);
+    reject(bad, [&] { pixels.check(scratch, a, a); });
+    reject(bad, [&] { pixels.check({1, scratch.bytes - 1}, a, b); });
+    reject(bad, [&] { pixels.check(scratch, a, {3, b.bytes - 1}); });
+    reject(bad, [&] { pixels.check(scratch, {0, a.bytes}, b); });
+
+    ao::Storage<ao::Buffer> storage;
+    unsigned next = 0, fail = 0, retired = 0;
+    const auto reserve = [&](const ao::Layout& size) {
+        return storage.reserve(size, [&](std::uint64_t bytes, bool) {
+            if (++next == fail)
+                throw std::runtime_error("Allocation failed");
+            return ao::Buffer{next, bytes};
+        }, [](auto buffer) { return buffer; }, [&](auto buffer) { retired += !!buffer.object; });
+    };
+    require(reserve(points) && !reserve(points) && next == 3, "Stable view reallocated");
+    storage.track.valid = true;
+    for (unsigned nth : {1u, 2u, 3u}) {
+        fail = next + nth;
+        const auto before = retired;
+        reject<std::runtime_error>("Allocation failed", [&] { reserve({1024, 768, true}); });
+        require(storage.track.valid && storage.raw.object == 1 && storage.fields[0].object == 2 &&
+                    storage.fields[1].object == 3 && retired == before + nth - 1 && !reserve(points),
+                "Failed resize retired the accepted field or leaked its replacement");
+    }
+    fail = next + 1;
+    reject<std::runtime_error>("Allocation failed", [&] { reserve(pixels); });
+    require(storage.raw.object == 1 && reserve(pixels) && storage.track.valid &&
+                storage.fields[1].object == 3 && !reserve(points), "Scratch growth damaged the field pair");
+    require(reserve({1024, 768, true}) && !storage.track.valid, "Resize retry reused stale history");
+}
+
+void occlusion() {
+    detail::OcclusionTrack track;
+    const detail::OcclusionCamera camera{{}, {0, 0, -1}};
+    const AmbientOcclusion rays{.enabled = true, .quality = OcclusionQuality::traced};
+    const auto prepare = [&](bool points, bool cut = false, bool reset = false) {
+        return ao::Work({65, 35, points}, track, rays, cut, reset, camera, false, true);
+    };
+    const auto run = [](ao::Work& work, bool tiled, bool fail = false) {
+        std::string calls;
+        work.record('H', 'R', 'F', 'P', 'S', 'U', tiled, [&](char program, glm::uvec3 groups, bool first, bool last) {
+            const bool point = program == 'P' || program == 'S';
+            const unsigned layers = point && !(tiled && program == 'S') ? 2 : 1;
+            require(first == calls.empty() && last == (program == 'F' || program == 'U') &&
+                        groups == (point ? glm::uvec3(3, 2, layers) : glm::uvec3(9, 5, 1)),
+                    "Occlusion grid or barrier order");
+            if (fail && last)
+                throw std::runtime_error("Filter refused");
+            calls += program;
+        });
+        return calls;
+    };
+    detail::Constants frame{};
+    frame.vp = glm::mat4(1);
+    frame.bounce.w = -32;
+    frame.temporal.y = 42;
+    auto cold = prepare(true);
+    const auto bytes = 4096 + cold.size.points;
+    const auto lens = cold.lens(frame, true, true, 4096, bytes);
+    require(cold.step.current && cold.step.cameraField() == 1 && lens.control.y == 5 && lens.control.z == 0 &&
+                lens.depth.z == 0 && lens.depth.w == 32 && lens.eye.w == 1024, "Cold point tracing");
+    reject("Occlusion points outside light buffer", [&] { cold.lens(frame, true, false, 4096, bytes - 1); });
+    reject("Occlusion points outside light buffer", [&] { cold.lens(frame, true, false, 3, bytes); });
+    reject("Occlusion probe table outside light buffer", [&] { cold.lens(frame, false, false, 4096, 128); });
+    reject<std::runtime_error>("Filter refused", [&] { run(cold, true, true); });
+    require(!track.valid && run(cold, true) == "PSU", "Cold retry failed");
+    reject<std::logic_error>("Unexpected occlusion recording", [&] { run(cold, true); });
+    // The full camera list was rejected or only a prefix reached the queue.
+    auto retry = prepare(true);
+    require(retry.step.current && run(retry, false) == "PSU", "Prefix advanced history");
+    retry.submitted(track);
+    retry.submitted(track);
+    auto warm = prepare(false);
+    require(warm.step.history && warm.step.read == 1 && warm.step.write == 0 && warm.step.frame == 1 &&
+                warm.lens(frame, false, false, 0, bytes).control.y == 15 && run(warm, false) == "RF",
+            "Accepted point trace did not feed a warm pixel trace");
+    require(prepare(true).step.cameraField() == 1, "Unsubmitted recording changed read parity");
+    warm.submitted(track); // A later failure to present still owns the write side.
+    require(track.parity == 0 && prepare(true, true).step.current && prepare(true, false, true).step.reproject,
+            "Cut or motion reset reused an incompatible field");
+    auto fallback = ao::Work({65, 35, false}, track, detail::supportedOcclusion(rays, false),
+                             false, false, camera, false, false);
+    require(!fallback.step.history && run(fallback, false) == "HF", "Missing probes bypassed horizon fallback");
+    ao::Work off;
+    require(track.valid && !off.step.run, "Disabled recording discarded accepted history");
+    off.submitted(track);
+    require(!track.valid, "Accepted disabled view retained stale motion");
+}
 } // namespace
 
 int main() try {
@@ -225,7 +325,9 @@ int main() try {
     diffuse();
     uploads();
     lightPoints();
-    std::cout << "Shadow pages, light uploads, probe and surface schedules, light points and fallback checks passed\n";
+    occlusionStorage();
+    occlusion();
+    std::cout << "Shadow pages, light uploads, probes, light points, occlusion and fallback checks passed\n";
 } catch (const std::exception& issue) {
     std::cerr << issue.what() << '\n';
     return 1;

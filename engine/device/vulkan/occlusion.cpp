@@ -74,27 +74,34 @@ void Occlusion::Camera::prepare(const Occlusion& programs, Context& ctx, const r
     // The full-size attachments may contain a reduced scene viewport.
     const auto width = unsigned(view.screen.x), height = unsigned(view.screen.y);
     // The shared fallback uses the high horizon tier when there are no probe trees.
-    settings = detail::supportedOcclusion(effects.ambientOcclusion, probes != nullptr);
-    raysAtPoints = atPoints.occlusion && settings.quality == OcclusionQuality::traced;
-    if (atPoints.occlusion && !raysAtPoints) {
+    const auto settings = detail::supportedOcclusion(effects.ambientOcclusion, probes != nullptr);
+    const bool raysAtPoints = atPoints.occlusion && settings.quality == OcclusionQuality::traced;
+    directPoints = atPoints.occlusion && !raysAtPoints;
+    if (directPoints) {
         // The horizon kernels wrote this camera's points directly into its
         // light buffer. No pixel field is retained across the path change.
         frame.occlusion = detail::pointOcclusion(settings.strength, firstByte / 4, width, height);
         bindBuffer(d, scene, 13, storage, programs.empty);
-        *this = Camera{};
+        work = {};
         return;
     }
-    step = detail::occlusionStep(track, settings, width, height, cut, view.reset,
-                                 detail::occlusionCamera(view.inverseVP, glm::vec3(view.eyeTime)),
-                                 view.sampling == render::Sampling::temporal, raysAtPoints && !mirror);
+    const passes::occlusion::Layout size(width, height, raysAtPoints);
+    work = {size, track, settings, cut, view.reset,
+            detail::occlusionCamera(view.inverseVP, glm::vec3(view.eyeTime)),
+            view.sampling == render::Sampling::temporal, !mirror};
+    const auto& step = work.step;
     if (!step.run) {
         bindBuffer(d, scene, 13, storage, programs.empty);
         return;
     }
-    const auto count = detail::occlusionRaw(width, height, raysAtPoints, scratch.size / 4);
-    const VkDeviceSize bytes = (uint64_t(width) * height + detail::occlusionHeader) * 4;
-    detail::requireBuffer(count * 4, ctx.properties.limits.maxStorageBufferRange,
+    const auto lens = work.lens(frame, reverse, lampMoved, firstByte, probes ? probes->size : 0);
+    const auto raw = std::max(size.scratch, scratch.size);
+    const auto bytes = size.field;
+    detail::requireBuffer(raw, ctx.properties.limits.maxStorageBufferRange,
                           "Vulkan ambient occlusion scratch");
+    const auto inspect = [&](const Buffer& buffer) {
+        return passes::occlusion::Buffer{buffer.storageOn(ctx) ? std::uint64_t(buffer.buffer) : 0, buffer.size};
+    };
     if (fields[0].size < bytes) {
         detail::requireBuffer(bytes, ctx.properties.limits.maxStorageBufferRange,
                               "Vulkan ambient occlusion fields");
@@ -102,7 +109,7 @@ void Occlusion::Camera::prepare(const Occlusion& programs, Context& ctx, const r
         // bindings usable until every allocation and descriptor has succeeded.
         Camera next;
         next.uniforms = Buffer(ctx, sizeof(detail::OcclusionFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-        next.scratch = Buffer(ctx, count * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Buffer::Placement::local);
+        next.scratch = Buffer(ctx, raw, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Buffer::Placement::local);
         for (auto& field : next.fields)
             field = Buffer(ctx, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Buffer::Placement::local);
         const unsigned groups = programs.rayBindings ? 3u : 2u;
@@ -126,76 +133,54 @@ void Occlusion::Camera::prepare(const Occlusion& programs, Context& ctx, const r
             bindBuffer(d, set, 5, storage, next.fields[i]);
             bindSampler(d, set, 7, programs.nearest);
         }
-        next.step = step;
-        next.settings = settings;
-        next.raysAtPoints = raysAtPoints;
+        size.check(inspect(next.scratch), inspect(next.fields[0]), inspect(next.fields[1]));
+        next.work = work;
         next.track.frames = track.frames;
         *this = std::move(next);
-    } else if (scratch.size < count * 4) {
+    } else if (scratch.size < raw) {
         // Switching to a ray per pixel grows scratch independently of the
         // full-size fields. Keep their history when the camera is unchanged.
-        scratch = Buffer(ctx, count * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Buffer::Placement::local);
+        Buffer next(ctx, raw, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Buffer::Placement::local);
+        size.check(inspect(next), inspect(fields[0]), inspect(fields[1]));
+        scratch = std::move(next);
         for (auto set : sets)
             bindBuffer(d, set, 3, storage, scratch);
     }
-    frame.occlusion = detail::occlusionConstant(step, settings, width, height);
+    frame.occlusion = work.constant();
     bindBuffer(d, scene, 13, storage,
                step.apply || step.current ? fields[step.cameraField()] : programs.empty);
     // A fresh field never reads motion. The camera has not rendered it yet,
     // so bind the readable multisample-compatible depth image in its place.
     bindTexture(d, sets[step.write], 2, step.current ? depth.view : motion.view);
-    auto lens = detail::occlusionFrame(frame.vp, glm::vec3(frame.eyeTime), {frame.jitter.z, frame.jitter.w},
-                                       width, height, settings, step.history, step.history,
-                                       unsigned(frame.temporal.y), reverse);
-    // A changed emitter shortens the history. Match the probe table address
-    // used by the camera, in words. The allocation may have grown this frame.
     bindBuffer(d, sets[step.write], 6, storage, probes ? *probes : programs.empty);
-    if (settings.quality == OcclusionQuality::traced) {
-        if (rays) {
-            bindBuffer(d, rays, 3, storage, scratch);
-            bindBuffer(d, rays, 4, storage, fields[1 - step.write]);
-            bindBuffer(d, rays, 6, storage, probes ? *probes : programs.empty);
-            bindBuffer(d, rays, 8, storage, cloudShadow ? *cloudShadow : programs.empty);
-        }
-        lens.control.y = lampMoved ? 5.f : 15.f;
-        lens.control.z = float(step.frame);
-        lens.depth.w = -frame.bounce.w;
-        if (raysAtPoints)
-            lens.eye.w = float(firstByte / 4);
+    if (rays && work.traced()) {
+        bindBuffer(d, rays, 3, storage, scratch);
+        bindBuffer(d, rays, 4, storage, fields[step.read]);
+        bindBuffer(d, rays, 6, storage, *probes);
+        bindBuffer(d, rays, 8, storage, cloudShadow ? *cloudShadow : programs.empty);
     }
     uniforms.write(&lens, sizeof(lens));
 }
 
 void Occlusion::Camera::encode(const Occlusion& programs, VkCommandBuffer cmd, VkExtent2D extent) {
-    if (!step.run)
+    if (!active())
         return;
-    const auto x = (extent.width + 7) / 8, y = (extent.height + 7) / 8;
-    const bool cloud = rays && settings.quality == OcclusionQuality::traced;
-    const auto activeLayout = cloud ? programs.rayLayout.value : programs.layout.value;
-    const auto first = cloud ? rays : sets[step.write];
-    if (raysAtPoints) {
-        const auto blocks = detail::pointLayout(extent.width, extent.height);
-        const auto columns = (blocks.across + 7) / 8, rows = (blocks.down + 7) / 8;
-        dispatch(cmd, activeLayout, programs.pointRays, first, columns, rows, detail::pointLayers);
+    if (work.size.view != rhi::Extent{extent.width, extent.height})
+        throw std::invalid_argument("Occlusion viewport changed after preparation");
+    work.record(programs.horizon, programs.traced, programs.filter, programs.pointRays, programs.pointSmooth,
+                programs.pointFilter, false, [&](const Program& pass, glm::uvec3 groups, bool first, bool) {
+        const bool cloud = first && rays && work.traced();
+        dispatch(cmd, cloud ? programs.rayLayout.value : programs.layout.value, pass,
+                 cloud ? rays : sets[work.step.write], groups.x, groups.y, groups.z);
         publish(cmd);
-        dispatch(cmd, programs.layout, programs.pointSmooth, sets[step.write], columns, rows,
-                 detail::pointLayers);
-        publish(cmd);
-    } else {
-        const auto& pass = settings.quality == OcclusionQuality::traced ? programs.traced : programs.horizon;
-        dispatch(cmd, activeLayout, pass, first, x, y);
-        publish(cmd);
-    }
-    dispatch(cmd, programs.layout, raysAtPoints ? programs.pointFilter : programs.filter, sets[step.write], x,
-             y);
-    publish(cmd);
+    });
 }
 
-void Occlusion::Camera::submitted(VkExtent2D extent) {
-    if (step.run)
-        detail::occlusionRecorded(track, settings, extent.width, extent.height, step);
+void Occlusion::Camera::submitted() {
+    if (directPoints)
+        *this = Camera{};
     else
-        track.valid = false;
+        work.submitted(track);
 }
 
 Pass depthOnlyPass(VkDevice device, VkFormat depth, VkSampleCountFlagBits samples, bool load) {

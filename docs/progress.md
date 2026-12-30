@@ -36,7 +36,7 @@
 
 ## Order shadow pages and diffuse work
 
-30 December 2026. Rendering P4.1 and P3.5. The [page plan](../engine/device/passes/pages.hpp) orders static casters, cached copies and moving casters within each cluster selection. The [lighting plan](../engine/device/passes/lighting.hpp) checks the light list and tree upload ranges, controls probe reuse and picks light points or per-pixel evaluation. Build `engine-lighting-schedule-tests` and run `ctest -R engine-lighting-schedule-tests`. Next verify retained shadows and moving casters, cuts and probe fallback on each device.
+30 December 2026. Rendering P4.1 and P3.5. The [page plan](../engine/device/passes/pages.hpp) orders static casters, cached copies and moving casters within each cluster selection. The [lighting plan](../engine/device/passes/lighting.hpp) checks the light list and tree upload ranges, controls probe reuse and picks light points or per-pixel evaluation. The [occlusion pass](../engine/device/passes/occlusion.hpp) checks scratch space before replacing the field and advances its sample sequence only after the recorded work is accepted. It schedules horizon search, ray queries and the point smoothing and filter steps. Build `engine-lighting-schedule-tests` and run `ctest -R engine-lighting-schedule-tests`. Next verify retained shadows and moving casters, cuts and probe fallback on each device.
 
 ## Preserve smoke and fog across a skipped picture
 

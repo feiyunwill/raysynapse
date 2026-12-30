@@ -4,6 +4,7 @@
 #include "graphics.hpp"
 #include "../transport.hpp"
 #include "../passes/mixed.hpp"
+#include "../passes/occlusion.hpp"
 
 namespace engine::gpu::vk {
 // The camera normally consumes its previous filtered field. On a cut,
@@ -20,9 +21,8 @@ class Occlusion {
     Occlusion(Context&, const Config&, unsigned samples, bool grid, std::string_view airPrefix = {});
     class Camera {
         detail::OcclusionTrack track;
-        detail::OcclusionStep step;
-        AmbientOcclusion settings;
-        bool raysAtPoints{};
+        passes::occlusion::Work work;
+        bool directPoints{};
         Buffer uniforms, scratch;
         std::array<Buffer, 2> fields;
         Pool pool;
@@ -35,9 +35,9 @@ class Occlusion {
                      const Buffer* probes, bool lampMoved, LightPointState atPoints = {},
                      unsigned firstByte = 0, bool mirror = false, const Buffer* cloudShadow = nullptr);
         void encode(const Occlusion&, VkCommandBuffer, VkExtent2D);
-        [[nodiscard]] bool active() const { return step.run; }
-        [[nodiscard]] bool current() const { return step.current; }
-        void submitted(VkExtent2D);
+        [[nodiscard]] bool active() const { return work.step.run; }
+        [[nodiscard]] bool current() const { return work.step.current; }
+        void submitted();
     };
 };
 

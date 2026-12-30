@@ -3060,9 +3060,6 @@ fn gone(p: vec3<f32>) -> f32 {
         const bool raysAtPoints = pointWork.traced;
         const bool shadeAtPoints = pointWork.draws().horizon;
         if (shadeAtPoints) {
-            // Nothing from the frames before, so their fields can go.
-            if (occlusion.bytes(outputSlot))
-                occlusion.release(outputSlot);
             uniforms.occlusion = detail::pointOcclusion(occlude.strength, unsigned(pointsBegin / 4),
                                                         packet.temporal.width, packet.temporal.height);
         } else if (occlusion.ready())
@@ -3145,7 +3142,7 @@ fn gone(p: vec3<f32>) -> f32 {
                 const auto begun = encoder.Finish();
                 queue.Submit(1, &begun);
             };
-            if (media)
+            if (media || occluding)
                 historySubmission.observe(gpu, prefix);
             else
                 prefix();
@@ -3683,19 +3680,10 @@ fn gone(p: vec3<f32>) -> f32 {
                                                   unsigned(pointsBegin / 4), occlude, packet.shadeOffset),
                                pointWork.draws());
         const auto drawOcclusion = [&] {
-            auto lens = detail::occlusionFrame(uniforms.vp, glm::vec3(uniforms.eyeTime),
-                                               glm::vec2(uniforms.jitter.z, uniforms.jitter.w), packet.temporal.width,
-                                               packet.temporal.height, occlude, occlusion.history(), occlusion.history(),
-                                               unsigned(uniforms.temporal.y), reverse);
-            if (occlude.quality == OcclusionQuality::traced) {
-                lens.control.y = packet.lampMoved ? 5.f : 15.f; // The longest memory, as a stored count.
-                lens.control.z = float(occlusion.frame());
-                lens.depth.w = -uniforms.bounce.w; // The grid, as the camera pass finds it.
-                if (raysAtPoints)
-                    lens.eye.w = float(pointsBegin / 4);
-            }
+            const auto lens = occlusion.pending().lens(uniforms, reverse, packet.lampMoved, pointsBegin,
+                                                        occlusion.pending().traced() && localData ? localData.GetSize() : 0);
             occlusion.encode(queue, encoder, outputSlot, images.depth.view, images.motion.view,
-                             lens, occlude, localData, cloudsOnBounce);
+                             lens, localData, cloudsOnBounce);
         };
         if (mixed.ambient == mx::Occlusion::current)
             drawOcclusion();
@@ -4091,6 +4079,11 @@ fn gone(p: vec3<f32>) -> f32 {
             if (imports) imports->submitting();
             ScenePass::submit(encoder);
             submittedScene();
+            // Unseen prefixes do not advance the camera's motion or field history.
+            if (shadeAtPoints)
+                occlusion.release(outputSlot);
+            else if (occlusion.ready())
+                occlusion.submitted(outputSlot);
             if (imports) {
                 // Submit only transfers ownership. The browser may complete
                 // after this view and even the renderer have been destroyed.

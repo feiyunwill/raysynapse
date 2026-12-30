@@ -63,7 +63,9 @@ The renderer draws the depth of the view first. It looks for nearby objects at a
 
 On Direct3D 12, [neighbouring points share their samples](progress.md#share-light-points-within-a-group) when smoothing the result. WebGPU reads them directly. Neither path changes how many rays you request.
 
-Some views look at every pixel instead and use the depth of the frame before. They draw the same shade [one frame late](#limits). `traced` starts its rays at light points too, but it keeps a history and is one frame late as well. Set `fx.lightPoints = engine::gpu::LightPoints::everyPixel;` to compare. The [engineering record](engineering/how-it-works.md#ambient-occlusion-on-visible-surfaces) explains both.
+Some views look at every pixel instead. They filter the camera depth for the next draw, so the shade is [one frame late](#limits). Traced light points also keep a filtered field. On a cut, a view with a complete depth prepass can trace a fresh field before drawing the camera. Set `fx.lightPoints = engine::gpu::LightPoints::everyPixel;` to compare. The [engineering record](engineering/how-it-works.md#ambient-occlusion-on-visible-surfaces) explains both.
+
+The field advances when the queue accepts the camera. Retrying a rejected recording at the same size reads the previous field. A failed resize allocation leaves the old pair available. If WebGPU reports a late allocation or submission error, recreate the pipeline and restore the scene before drawing again.
 
 ## Cost
 

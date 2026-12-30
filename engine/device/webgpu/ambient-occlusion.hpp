@@ -5,7 +5,8 @@
 // it through its own copy of the scene bind group. See docs/ambient-occlusion.md.
 
 #include "scene-pass.hpp"
-#include "../ambient-occlusion.hpp"
+#include "../passes/occlusion.hpp"
+#include "submission-check.hpp"
 #include "../output.hpp"
 #include "timing.hpp"
 #include <functional>
@@ -75,42 +76,37 @@ class OcclusionPass {
     glm::vec4 prepare(unsigned slot, unsigned width, unsigned height, const gpu::AmbientOcclusion& settings, bool cut,
                       bool reset, const gpu::detail::OcclusionCamera& camera, bool accumulate, bool raysAtPoints, bool earlyPoints) {
         auto& view = views.at(slot);
-        step = gpu::detail::occlusionStep(view.track, settings, width, height, cut, reset, camera, accumulate, earlyPoints);
-        if (!step.run) {
-            view.track.valid = false; // The motion of a later frame does not lead back to this field.
+        allocation.check("Failed to allocate ambient occlusion buffers. Recreate the pipeline");
+        if (!settings.enabled) {
+            work = {};
             return glm::vec4(0);
         }
-        const bool resize = view.width != width || view.height != height;
-        if (resize)
-            release(slot);
-        const auto words = gpu::detail::occlusionRaw(width, height, raysAtPoints, view.rawWords);
-        if (words > view.rawWords) {
-            if (view.raw) {
-                view.passes = {}; // Both ping-pong bind groups name the old scratch buffer.
-                view.raw.Destroy();
-            }
+        const gpu::passes::occlusion::Layout size(width, height, raysAtPoints);
+        const auto allocate = [&](uint64_t bytes, bool) {
             const wgpu::BufferDescriptor desc{.label = "Ambient occlusion", .usage = wgpu::BufferUsage::Storage,
-                                              .size = words * 4};
-            view.raw = gpu.CreateBuffer(&desc);
-            view.rawWords = words;
+                                              .size = bytes};
+            wgpu::Buffer buffer;
+            allocation.observe(gpu, [&] { buffer = gpu.CreateBuffer(&desc); });
+            return buffer;
+        };
+        const bool resize = size.view != view.extent;
+        if (view.reserve(size, allocate, [](const wgpu::Buffer& buffer) {
+                return gpu::passes::occlusion::Buffer{reinterpret_cast<std::uintptr_t>(buffer.Get()),
+                                                       buffer ? buffer.GetSize() : 0};
+            }, [&](const wgpu::Buffer& buffer) { gpu.retire(buffer); })) {
+            view.passes = {}; // Both ping-pong bind groups name the old scratch buffer.
+            if (resize)
+                view.shading = {};
         }
-        if (resize) {
-            const wgpu::BufferDescriptor fieldDesc{.label = "Ambient occlusion", .usage = wgpu::BufferUsage::Storage,
-                                                   .size = (uint64_t(width) * height + gpu::detail::occlusionHeader) * 4};
-            for (auto& field : view.fields)
-                field = gpu.CreateBuffer(&fieldDesc);
-            view.width = width;
-            view.height = height;
-            step = gpu::detail::occlusionStep(view.track, settings, width, height, cut, reset, camera, accumulate, earlyPoints);
-        }
-        return gpu::detail::occlusionConstant(step, settings, width, height);
+        work = {size, view.track, settings, cut, reset, camera, accumulate, earlyPoints};
+        return work.constant();
     }
-    [[nodiscard]] bool current() const { return step.current; }
-    [[nodiscard]] bool running() const { return step.run; }
-    [[nodiscard]] bool history() const { return step.history; }
-    [[nodiscard]] unsigned frame() const { return step.frame; }
+    [[nodiscard]] bool current() const { return work.step.current; }
+    [[nodiscard]] bool running() const { return work.step.run; }
+    [[nodiscard]] const auto& pending() const { return work; }
+    void submitted(unsigned slot) { work.submitted(views.at(slot).track); }
 
-    unsigned readIndex() const { return step.cameraField(); }
+    unsigned readIndex() const { return work.step.cameraField(); }
     const wgpu::Buffer& readField(unsigned slot) const { return views.at(slot).fields[readIndex()]; }
 
     // The camera pass's scene group for this view, with the field selected for this draw.
@@ -129,9 +125,9 @@ class OcclusionPass {
     // leave of the sun, null for programs that do not know them.
     void encode(const wgpu::Queue& queue, const wgpu::CommandEncoder& encoder, unsigned slot,
                 const wgpu::TextureView& depth, const wgpu::TextureView& motion, const gpu::detail::OcclusionFrame& frame,
-                const gpu::AmbientOcclusion& settings, const wgpu::Buffer& trees, const wgpu::Buffer& clouds) {
+                const wgpu::Buffer& trees, const wgpu::Buffer& clouds) {
         auto& view = views.at(slot);
-        queue.WriteBuffer(constants, slot * 256, &frame, sizeof(frame));
+        const auto& step = work.step;
         auto& images = view.passes[step.write];
         if (!images.group || images.depth.Get() != depth.Get() || images.motion.Get() != motion.Get() ||
             images.trees.Get() != trees.Get() || images.clouds.Get() != clouds.Get()) {
@@ -148,39 +144,30 @@ class OcclusionPass {
                                      bind(7, nearest),
                                      bind(8, clouds)};
             const wgpu::BindGroupDescriptor desc{.layout = layout, .entryCount = entries.size() - !clouds, .entries = entries.data()};
-            images = {gpu.CreateBindGroup(&desc), depth, motion, trees, clouds};
+            auto next = gpu.CreateBindGroup(&desc);
+            if (!next)
+                throw std::runtime_error("WebGPU ambient occlusion binding failed");
+            images = {std::move(next), depth, motion, trees, clouds};
         }
-        const unsigned groupsX = (view.width + 7) / 8, groupsY = (view.height + 7) / 8;
+        queue.WriteBuffer(constants, slot * 256, &frame, sizeof(frame));
         const wgpu::ComputePassDescriptor label{.label = "Ambient occlusion"};
         auto pass = beginPass(encoder, label);
         pass.SetBindGroup(0, images.group);
         // Dispatches in one pass see each other's storage writes.
-        const bool points = frame.eye.w > 0;
-        if (points) {
-            for (const auto* program : {&atPoints[0], &atPoints[1]}) {
-                pass.SetPipeline(*program);
-                pass.DispatchWorkgroups((view.width + 31) / 32, (view.height + 31) / 32, 2);
-            }
-        } else {
-            pass.SetPipeline(settings.quality == gpu::OcclusionQuality::traced ? traced : horizon);
-            pass.DispatchWorkgroups(groupsX, groupsY, 1);
-        }
-        pass.SetPipeline(points ? atPoints[2] : filter);
-        pass.DispatchWorkgroups(groupsX, groupsY, 1);
+        work.record(horizon, traced, filter, atPoints[0], atPoints[1], atPoints[2], false,
+                    [&](const wgpu::ComputePipeline& program, glm::uvec3 groups, bool, bool) {
+            pass.SetPipeline(program);
+            pass.DispatchWorkgroups(groups.x, groups.y, groups.z);
+        });
         pass.End();
-        gpu::detail::occlusionRecorded(view.track, settings, view.width, view.height, step);
     }
     void release(unsigned slot) {
         auto& view = views.at(slot);
         for (auto* buffer : {&view.raw, &view.fields[0], &view.fields[1]})
-            if (*buffer)
-                buffer->Destroy();
+            gpu.retire(*buffer);
         view = {};
     }
-    [[nodiscard]] uint64_t bytes(unsigned slot) const {
-        const auto& view = views.at(slot);
-        return view.raw ? (view.rawWords + 2 * (uint64_t(view.width) * view.height + gpu::detail::occlusionHeader)) * 4 : 0;
-    }
+    [[nodiscard]] uint64_t bytes(unsigned slot) const { return views.at(slot).bytes; }
 
   private:
     struct Shading {
@@ -192,14 +179,9 @@ class OcclusionPass {
         wgpu::TextureView depth, motion;
         wgpu::Buffer trees, clouds;
     };
-    struct View {
-        wgpu::Buffer raw;
-        uint64_t rawWords = 0;
-        std::array<wgpu::Buffer, 2> fields;
+    struct View : gpu::passes::occlusion::Storage<wgpu::Buffer> {
         std::array<Shading, 2> shading;
         std::array<Images, 2> passes;
-        unsigned width = 0, height = 0;
-        gpu::detail::OcclusionTrack track;
     };
     Device gpu;
     wgpu::BindGroupLayout layout;
@@ -208,7 +190,8 @@ class OcclusionPass {
     wgpu::Buffer constants, empty;
     wgpu::Sampler nearest;
     std::vector<View> views;
-    gpu::detail::OcclusionStep step; // Of the view being recorded.
+    SubmissionCheck allocation;
+    gpu::passes::occlusion::Work work; // Of the view being recorded.
 };
 
 } // namespace engine::webgpu

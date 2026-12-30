@@ -2546,7 +2546,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         if (p.mapping)
             p.mapping->submitted(view, serial); // Manual views count even without a linear pass.
         if (p.occlusion)
-            camera.field.submitted(viewport);
+            camera.field.submitted();
         if (camera.reflection)
             camera.reflection->submitted();
         if (geometry.deformation && geometry.deformation->active())

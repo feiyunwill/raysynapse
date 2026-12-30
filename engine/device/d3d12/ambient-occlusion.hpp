@@ -4,7 +4,7 @@
 // field from prepass depth in time for the same camera pass. Root signature,
 // descriptors and buffers are this pass's own. See docs/ambient-occlusion.md.
 
-#include "../ambient-occlusion.hpp"
+#include "../passes/occlusion.hpp"
 #include "../output.hpp"
 #include "pipeline.hpp"
 #include <vector>
@@ -86,53 +86,43 @@ class OcclusionPass {
     glm::vec4 prepare(Context& context, UINT slot, UINT width, UINT height, const AmbientOcclusion& settings,
                       bool cut, bool reset, const detail::OcclusionCamera& camera, bool accumulate, bool raysAtPoints, bool earlyPoints) {
         auto& view = views.at(slot);
-        step = detail::occlusionStep(view.track, settings, width, height, cut, reset, camera, accumulate, earlyPoints);
-        if (!step.run) {
-            view.track.valid = false; // The motion of a later frame does not lead back to this field.
+        if (!settings.enabled) {
+            work = {};
             return glm::vec4(0);
         }
-        const bool resize = view.width != width || view.height != height;
-        const auto words = detail::occlusionRaw(width, height, raysAtPoints, resize ? 0 : view.rawWords);
-        const auto uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        if (resize)
-            view.width = view.height = 0; // A failed allocation starts again.
-        if (resize || words > view.rawWords) {
-            if (view.raw)
+        const passes::occlusion::Layout size(width, height, raysAtPoints);
+        const auto allocate = [&](UINT64 bytes, bool field) {
+            if (!field && view.raw)
                 context.drain();
-            view.raw = context.buffer(words * 4, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT,
-                                      L"Ambient occlusion horizons", uav);
-            view.rawWords = words;
-        }
-        if (resize) {
-            const UINT64 bytes = (UINT64(width) * height + detail::occlusionHeader) * 4;
-            for (auto& field : view.fields)
-                field = context.buffer(bytes, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT,
-                                       L"Ambient occlusion field", uav);
-            view.width = width;
-            view.height = height;
-            view.track = {};
-            step = detail::occlusionStep(view.track, settings, width, height, cut, reset, camera, accumulate, earlyPoints);
-        }
-        return detail::occlusionConstant(step, settings, width, height);
+            return context.buffer(bytes, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT,
+                                  field ? L"Ambient occlusion field" : L"Ambient occlusion horizons",
+                                  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        };
+        view.reserve(size, allocate, [](const Resource& buffer) {
+            return passes::occlusion::Buffer{reinterpret_cast<std::uintptr_t>(buffer.Get()),
+                                              buffer ? buffer->GetDesc().Width : 0};
+        }, [](const Resource&) {}); // The drained resources retire by reference count.
+        work = {size, view.track, settings, cut, reset, camera, accumulate, earlyPoints};
+        return work.constant();
     }
     // The field the camera pass reads, valid after prepare returned a nonzero strength.
     [[nodiscard]] D3D12_GPU_VIRTUAL_ADDRESS field(UINT slot) const {
         const auto& view = views.at(slot);
-        return view.fields[step.cameraField()]->GetGPUVirtualAddress();
+        return view.fields[work.step.cameraField()]->GetGPUVirtualAddress();
     }
-    [[nodiscard]] bool current() const { return step.current; }
-    [[nodiscard]] bool running() const { return step.run; }
-    [[nodiscard]] bool history() const { return step.history; }
-    [[nodiscard]] unsigned frame() const { return step.frame; }
-    [[nodiscard]] bool reprojecting() const { return step.reproject; }
+    [[nodiscard]] bool current() const { return work.step.current; }
+    [[nodiscard]] bool running() const { return work.step.run; }
+    [[nodiscard]] const auto& pending() const { return work; }
+    void submitted(UINT slot) { work.submitted(views.at(slot).track); }
 
     // Depth is in DEPTH_WRITE. Motion is a render target for a cold point trace and
     // pixel-readable otherwise. Restores both states. Rebinds nothing of the caller's. A frame that names light
     // points traces from them. `clouds`: what they leave of the sun, or zeros, for programs with a prefix. Else 0.
     void record(Context& context, List& list, UINT slot, UINT flight, ID3D12Resource& depth, ID3D12Resource& motion,
-                const detail::OcclusionFrame& frame, const AmbientOcclusion& settings, ID3D12Resource* trees, GpuAddress clouds,
+                const detail::OcclusionFrame& frame, ID3D12Resource* trees, GpuAddress clouds,
                 std::array<GpuAddress, 3> query) {
         auto& view = views.at(slot);
+        const auto& step = work.step;
         const UINT first = (slot * FRAME_COUNT + flight) * 2;
         D3D12_SHADER_RESOURCE_VIEW_DESC z{};
         z.Format = DXGI_FORMAT_R32_FLOAT;
@@ -152,52 +142,42 @@ class OcclusionPass {
         // bound for the upcoming camera pass, so restore it before drawing.
         const auto motionState = step.current ? D3D12_RESOURCE_STATE_RENDER_TARGET : pixel;
         transition(list, motion, motionState, both);
-        const bool rays = settings.quality == OcclusionQuality::traced;
+        const bool rays = work.traced();
         if (rays)
             transition(list, *trees, pixel, both);
         ID3D12DescriptorHeap* heaps[] = {heap.get()};
         list.SetDescriptorHeaps(1, heaps);
-        const bool inlineRays = rays && frame.eye.w > 0 && query[0] && contactQuery;
-        if (inlineRays) {
-            list.SetComputeRootSignature(contactRoot.Get());
-            list.SetComputeRoot32BitConstants(0, sizeof(frame) / 4, &frame, 0);
-            list.SetComputeRootDescriptorTable(1, heap.gpu(first));
-            list.SetComputeRootUnorderedAccessView(2, view.raw->GetGPUVirtualAddress());
-            list.SetComputeRootShaderResourceView(3, trees->GetGPUVirtualAddress());
-            for (UINT i = 0; i < 3; ++i)
-                list.SetComputeRootShaderResourceView(4 + i, query[i]);
-            if (clouds)
-                list.SetComputeRootShaderResourceView(7, clouds);
-            list.SetPipelineState(contactQuery.Get());
-            list.Dispatch((view.width + 31) / 32, (view.height + 31) / 32, 2);
-            uavBarrier(list, *view.raw.Get());
-        }
-        list.SetComputeRootSignature(root.Get());
-        list.SetComputeRoot32BitConstants(0, sizeof(frame) / 4, &frame, 0);
-        list.SetComputeRootDescriptorTable(1, heap.gpu(first));
-        list.SetComputeRootUnorderedAccessView(2, view.raw->GetGPUVirtualAddress());
-        list.SetComputeRootShaderResourceView(3, view.fields[step.read]->GetGPUVirtualAddress());
-        list.SetComputeRootUnorderedAccessView(4, view.fields[step.write]->GetGPUVirtualAddress());
-        if (rays)
-            list.SetComputeRootShaderResourceView(5, trees->GetGPUVirtualAddress());
-        if (rays && clouds)
-            list.SetComputeRootShaderResourceView(6, clouds);
-        const UINT groupsX = (view.width + 7) / 8, groupsY = (view.height + 7) / 8;
-        const bool points = frame.eye.w > 0;
-        if (points) {
-            for (std::size_t i = inlineRays ? 1 : 0; i < 2; ++i) {
-                list.SetPipelineState(atPoints[i].Get());
-                // Trace both point layers. Native smoothPass gathers both in its first group.
-                list.Dispatch((view.width + 31) / 32, (view.height + 31) / 32, i == 0 ? 2 : 1);
-                uavBarrier(list, *view.raw.Get());
+        const bool inlineRays = work.size.points && query[0] && contactQuery;
+        bool bound = false;
+        work.record(horizon, traced, filter, inlineRays ? contactQuery : atPoints[0], atPoints[1], atPoints[2],
+                    true, [&](const Pipeline& program, glm::uvec3 groups, bool firstPass, bool last) {
+            const bool hardware = firstPass && inlineRays;
+            if (!bound) {
+                list.SetComputeRootSignature(hardware ? contactRoot.Get() : root.Get());
+                list.SetComputeRoot32BitConstants(0, sizeof(frame) / 4, &frame, 0);
+                list.SetComputeRootDescriptorTable(1, heap.gpu(first));
+                list.SetComputeRootUnorderedAccessView(2, view.raw->GetGPUVirtualAddress());
+                if (hardware) {
+                    list.SetComputeRootShaderResourceView(3, trees->GetGPUVirtualAddress());
+                    for (UINT i = 0; i < 3; ++i)
+                        list.SetComputeRootShaderResourceView(4 + i, query[i]);
+                    if (clouds)
+                        list.SetComputeRootShaderResourceView(7, clouds);
+                } else {
+                    list.SetComputeRootShaderResourceView(3, view.fields[step.read]->GetGPUVirtualAddress());
+                    list.SetComputeRootUnorderedAccessView(4, view.fields[step.write]->GetGPUVirtualAddress());
+                    if (rays)
+                        list.SetComputeRootShaderResourceView(5, trees->GetGPUVirtualAddress());
+                    if (rays && clouds)
+                        list.SetComputeRootShaderResourceView(6, clouds);
+                    bound = true;
+                }
             }
-        } else {
-            list.SetPipelineState(rays ? traced.Get() : horizon.Get());
-            list.Dispatch(groupsX, groupsY, 1);
-            uavBarrier(list, *view.raw.Get());
-        }
-        list.SetPipelineState(points ? atPoints[2].Get() : filter.Get());
-        list.Dispatch(groupsX, groupsY, 1);
+            list.SetPipelineState(program.Get());
+            list.Dispatch(groups.x, groups.y, groups.z);
+            if (!last)
+                uavBarrier(list, *view.raw.Get());
+        });
         if (step.current)
             transition(list, *view.fields[step.write].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, pixel);
         else
@@ -207,26 +187,13 @@ class OcclusionPass {
             transition(list, *trees, both, pixel);
         transition(list, depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
         // Buffers decay to COMMON when the list finishes, so every list starts there.
-        detail::occlusionRecorded(view.track, settings, view.width, view.height, step);
     }
     // The view's buffers and history. Only while no submitted list can use them.
     void release(UINT slot) { views.at(slot) = {}; }
-    // Forget the history only: the next frame of the view starts again.
-    void forget(UINT slot) { views.at(slot).track = {}; }
-    // Bytes held for a view.
-    [[nodiscard]] UINT64 bytes(UINT slot) const {
-        const auto& view = views.at(slot);
-        return view.raw ? (view.rawWords + 2 * (UINT64(view.width) * view.height + detail::occlusionHeader)) * 4 : 0;
-    }
+    [[nodiscard]] UINT64 bytes(UINT slot) const { return views.at(slot).bytes; }
 
   private:
-    struct View {
-        Resource raw;
-        UINT64 rawWords = 0;
-        std::array<Resource, 2> fields;
-        UINT width = 0, height = 0;
-        detail::OcclusionTrack track;
-    };
+    using View = passes::occlusion::Storage<Resource>;
     static void uavBarrier(List& list, ID3D12Resource& resource) {
         D3D12_RESOURCE_BARRIER barrier{};
         barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
@@ -240,7 +207,7 @@ class OcclusionPass {
     std::array<Pipeline, 3> atPoints; // Rays, smoothing and the filter from light points.
     Descriptors heap;
     std::vector<View> views;
-    detail::OcclusionStep step; // Of the view being recorded.
+    passes::occlusion::Work work; // Of the view being recorded.
     UINT samples = 1;
 };
 

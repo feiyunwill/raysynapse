@@ -2822,8 +2822,6 @@ struct Pipeline::Impl {
         }
         if (mapping.ready())
             mapping.abandon();
-        if (occlusion.ready())
-            occlusion.forget(frame.view);
         if (overlay)
             overlay->pass.lost();
         if (rays)
@@ -3105,11 +3103,9 @@ struct Pipeline::Impl {
         const bool raysAtPoints = pointWork.traced;
         const bool shadeAtPoints = pointWork.draws().horizon;
         if (shadeAtPoints) {
-            // Nothing from the frames before, so their fields can go.
-            if (occlusion.bytes(outputSlot)) {
+            // This path never binds a field. Retire the drained pair on acceptance.
+            if (occlusion.bytes(outputSlot))
                 context.drain();
-                occlusion.release(outputSlot);
-            }
             frame.occlusion = detail::pointOcclusion(occlude.strength, unsigned(pointsBegin / 4),
                                                      packet.temporal.width, packet.temporal.height);
         } else if (occlusion.ready())
@@ -3980,28 +3976,22 @@ struct Pipeline::Impl {
                                pointWork.draws());
         }
         const auto drawOcclusion = [&] {
-            auto lens = detail::occlusionFrame(frame.vp, glm::vec3(frame.eyeTime), glm::vec2(frame.jitter.z, frame.jitter.w),
-                                               packet.temporal.width, packet.temporal.height, occlude,
-                                               occlusion.history(), occlusion.history(), unsigned(frame.temporal.y), reverse);
-            if (occlude.quality == OcclusionQuality::traced) {
-                lens.control.y = packet.lampMoved ? 5.f : 15.f; // The longest memory, as a stored count.
-                lens.control.z = float(occlusion.frame());
-                lens.depth.w = -frame.bounce.w; // The grid, as the camera pass finds it.
-                if (raysAtPoints)
-                    lens.eye.w = float(pointsBegin / 4);
+            auto lens = occlusion.pending().lens(frame, reverse, packet.lampMoved, pointsBegin,
+                                                  occlusion.pending().traced() && localData ? localData->GetDesc().Width : 0);
 #ifdef RAYSYNAPSE_EXPERIMENTAL_CONTACT_REUSE
+            if (occlusion.pending().traced()) {
                 // Only a completed probe pass fills the directional point rows. Traced contact
                 // never needs the horizon slice count. Reserve a negative value for this draw.
                 if (queryContact && atPoints.probes && samples == 1 && !reflecting && lens.temporal.z > 0 &&
                     frame.temporal.x > 0 && passes::temporal::Feedback::recoversEdges(frame.finishBloom.w) &&
                     packet.temporal.width < viewWidth && packet.temporal.height < viewHeight)
                     lens.control.x = -1.f;
-#endif
             }
+#endif
             const TimedPass pass(list, "Ambient occlusion");
             occlusion.record(context, list, outputSlot, UINT(offscreen ? offscreen->cursor : cursor), depth,
                              *surface(*raster, MOTION, offscreen).Get(),
-                             lens, occlude, localData.Get(), cloudsOnBounce,
+                             lens, localData.Get(), cloudsOnBounce,
                              queryContact ? diffuse.contactScene(geometry) : std::array<d3d12::GpuAddress, 3>{});
             list.SetDescriptorHeaps(1, heaps);
         };
@@ -4588,6 +4578,11 @@ struct Pipeline::Impl {
             slot.serial = context.submit(list);
             flightImports.submitted(slot.serial);
             submittedScene();
+            // A vendor prefix alone does not advance this camera or its motion.
+            if (shadeAtPoints)
+                occlusion.release(outputSlot);
+            else if (occlusion.ready())
+                occlusion.submitted(outputSlot);
             if (foregroundDrawn) upscale->foreground->lastUse = slot.serial;
             exposure.submitted(track);
             if (unsent.upscaleTicket.value) {
