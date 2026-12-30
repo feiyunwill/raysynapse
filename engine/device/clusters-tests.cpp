@@ -171,6 +171,9 @@ void growth() {
                lists.before(0, 10, 1ull << 40, {7680, 4320}) == Room::MOST,
            "the first frame guesses");
     expect(lists.before(Room::LEAST, 40000, 0, {1920, 1080}) == 8 * Room::LEAST, "the first queue holds every object");
+    expect(lists.before(0, 0, UINT64_MAX / 2 + 1, {UINT32_MAX, UINT32_MAX}) == Room::MOST &&
+               lists.before(Room::LEAST, SIZE_MAX / 4 + 1, 0, {1, 1}) == Room::MOST,
+           "oversized inputs saturate before scaling");
     const auto queue = [&](std::size_t seeds) { return Room(lists.least(seeds)).queue; };
     expect(lists.least(0) == Room::LEAST && lists.least(queue(0)) == Room::LEAST && lists.least(queue(0) + 1) == 2 * Room::LEAST && queue(100000) >= 100000 &&
                lists.least(SIZE_MAX) == Room::MOST,

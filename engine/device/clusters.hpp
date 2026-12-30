@@ -89,15 +89,22 @@ class Growth {
     // triangles that the lists should hold. Guesses for the first frame and leaves the rest to saw(): a picture
     // seldom needs more than three triangles for each pixel.
     [[nodiscard]] unsigned before(unsigned now, std::size_t seeds, std::uint64_t detail, glm::uvec2 pixels) const {
-        if (!now)
-            now = unsigned(std::clamp((std::min)(2 * detail, std::uint64_t(3) * pixels.x * pixels.y), std::uint64_t(Room::LEAST), std::uint64_t(Room::MOST)));
-        while (now < most && seeds * 4 > Room(now).queue)
+        if (!now) {
+            // Saturate before multiplying. The raw counts need not fit the GPU budget.
+            const auto objects = (std::min)(detail, std::uint64_t(Room::MOST));
+            const auto area = (std::min)(std::uint64_t(pixels.x) * pixels.y, std::uint64_t(Room::MOST));
+            now = unsigned(std::clamp((std::min)(2 * objects, 3 * area),
+                                      std::uint64_t(Room::LEAST), std::uint64_t(Room::MOST)));
+        }
+        while (now < most && seeds > Room(now).queue / 4)
             now *= 2;
         return (std::min)(now, most);
     }
     // The shortest lists whose first queue holds `seeds`, or as many of them as one can.
     [[nodiscard]] unsigned least(std::size_t seeds) const {
         const auto one = std::uint64_t(Room::LEAST) / Room(Room::LEAST).queue; // Triangles for each.
+        if (seeds > most / one)
+            return most;
         return unsigned((std::min)(std::bit_ceil((std::max)(seeds * one, std::uint64_t(Room::LEAST))), std::uint64_t(most)));
     }
     // After a turn that has finished. One that had to take more error waits less. A cut draws every shadow at once.
