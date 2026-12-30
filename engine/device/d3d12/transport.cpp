@@ -48,6 +48,7 @@
 #include <unordered_map>
 
 namespace engine::gpu {
+namespace mx = passes::mixed;
 namespace d3d12 {
 namespace {
 struct PipelineVendors final : VendorSession {
@@ -2904,11 +2905,10 @@ struct Pipeline::Impl {
         // Which program draws a surface, with and without its lobes.
         const detail::LobeRoute route = effects.disableLobes ? detail::LobeRoute{} : detail::LobeRoute{lobeProgram, lobedHosts};
         // Glass shows a copy of the solid scene, and so do the surfaces of host shaders that look behind them.
-        const bool blendedSee = detail::anySeeing(packet.transparent, scene, seeing);
-        const bool sees = blendedSee || detail::anySeeing(packet.opaque, scene, seeing);
-        const bool needColour = sees || (!effects.disableLobes && lobeProgram >= 0 &&
-                                         (detail::anyTransmissive(packet.opaque, scene, route) ||
-                                          detail::anyTransmissive(packet.transparent, scene, route)));
+        const auto copies = mx::copies(scene, packet.opaque, packet.transparent, seeing, route,
+                                       !effects.disableLobes, lobeProgram >= 0);
+        const bool sees = copies.distance;
+        const bool needColour = copies.first;
         if (needColour)
             growColour(viewWidth, viewHeight);
         Lighting exposed = lights;
@@ -3133,6 +3133,18 @@ struct Pipeline::Impl {
                 packet.effectCut || (offscreen && !views->drawn[packet.target]), packet.view.reset,
                 detail::occlusionCamera(packet.view.inverseVP, glm::vec3(packet.view.eyeTime)), accumulate, raysAtPoints,
                 raysAtPoints && packet.mirror.index == UINT32_MAX);
+        const auto sceneImage = [&](UINT attachment) {
+            return reinterpret_cast<std::uintptr_t>(surface(*raster, attachment, offscreen).Get());
+        };
+        auto& depth = offscreen ? *offscreen->images[TargetView::DEPTH].Get() : *raster->window.depth.Get();
+        const mx::Camera mixed(
+            {.slot = outputSlot, .samples = samples, .raster = {packet.temporal.width, packet.temporal.height},
+             .output = {viewWidth, viewHeight}, .reverse = reverse, .points = points, .traced = tracing,
+             .occlusion = !shadeAtPoints && occlusion.ready() && occlusion.running(), .current = occlusion.current(),
+             .upscale = fsr, .spatial = spatial, .linear = linear},
+            {reinterpret_cast<std::uintptr_t>(&depth), sceneImage(HDR), sceneImage(MOTION),
+             {sceneImage(HISTORY0 + 1 - historyWrite), sceneImage(HISTORY0 + historyWrite)}},
+            contact ? &contactPlan : nullptr, contact ? localData->GetDesc().Width : 0);
         const bool scatters = colour && !effects.disableLobes && detail::anyScattering(packet.opaque, scene);
         const bool blurs = scatters && scatter.ready() && detail::scatterShown(effects) &&
                            scatterFits(outputSlot, viewWidth, viewHeight);
@@ -3637,7 +3649,7 @@ struct Pipeline::Impl {
             list.ClearRenderTargetView(first, &clear.x, 0, nullptr);
             list.ClearRenderTargetView(rtv(id + 1), black, 0, nullptr);
             if (!keepDepth)
-                list.ClearDepthStencilView(z, D3D12_CLEAR_FLAG_DEPTH, zslot == 0 && reverse ? 0.f : 1.f, 0, 0,
+                list.ClearDepthStencilView(z, D3D12_CLEAR_FLAG_DEPTH, zslot == 0 ? mixed.clear : 1.f, 0, 0,
                                            nullptr);
         };
         const auto finish = [&](UINT id) {
@@ -3941,7 +3953,7 @@ struct Pipeline::Impl {
         const auto* const stock = !states.paged ? nullptr : sunOnly && states.bare ? &*states.bare : &*states.paged;
         const auto& solid = inspect ? states.layers.value() : stock ? stock->opaque : states.opaque;
         const bool early = stock || std::ranges::any_of(states.hosts, [](const auto& host) { return host.cutDepth.has_value(); });
-        const bool whole = depthDrawn || points || contact || tracing || recovery.active() ||
+        const bool whole = depthDrawn || mixed.prepass || recovery.active() ||
                            (early && !inspect && !effects.jointFiltering &&
                             detail::depthPays(opaqueDraws, triangleDraws, packet.temporal.width, packet.temporal.height));
         const bool cutFirst = stock && cutsFirst && !inspect;
@@ -3952,14 +3964,13 @@ struct Pipeline::Impl {
             const TimedPass pass(list, "Depth");
             depthFirst(opaqueDraws, whole);
         }
-        auto& depth = offscreen ? *offscreen->images[TargetView::DEPTH].Get() : *raster->window.depth.Get();
 #ifdef ENGINE_STUDIO_BENCHMARK
         if (contact || traced.any())
             timer.mark(list, StudioTimestamps::SHADE_START);
 #endif
-        if (contact) {
+        if (mixed.contacts.count) {
             const TimedPass pass(list, "Contact shadows");
-            contacts.record(context, list, outputSlot, flightIndex, samples, depth, *localData.Get(), contactPlan);
+            contacts.record(context, list, mixed.view.slot, flightIndex, mixed.view.samples, depth, *localData.Get(), mixed.contacts);
         }
         if (traced.any()) {
             const TimedPass pass(list, "Trees for shadow rays");
@@ -4013,7 +4024,7 @@ struct Pipeline::Impl {
                              queryContact ? diffuse.contactScene(geometry) : std::array<d3d12::GpuAddress, 3>{});
             list.SetDescriptorHeaps(1, heaps);
         };
-        if (!shadeAtPoints && occlusion.ready() && occlusion.running() && occlusion.current()) {
+        if (mixed.ambient == mx::Occlusion::current) {
             drawOcclusion();
             // Keep the new field out of earlier passes, including the depth prepass.
             if (states.occlusionField) {
@@ -4021,7 +4032,7 @@ struct Pipeline::Impl {
                 list.SetGraphicsRootShaderResourceView(states.occlusionField, cameraField);
             }
         }
-        if (points || contact || tracing)
+        if (mixed.prepass)
             restore(reflecting);
         pointsDrawn = atPoints.probes;
         lastPoints = atPoints;
@@ -4187,7 +4198,7 @@ struct Pipeline::Impl {
                     drawGas(0, gasDrawn);
             }
         }
-        if (needColour) {
+        if (copies.first) {
             // Transmissive surfaces see the opaque scene. Then blended surfaces draw over them.
             const TimedPass pass(list, "Transmissive");
             const bool sharpMotion = fsr && reflecting && lobeProgram >= 0;
@@ -4208,6 +4219,7 @@ struct Pipeline::Impl {
                 viewport(list, packet.temporal.width, packet.temporal.height);
             };
             copyScene();
+            const bool twice = copies.again(!heldSeeing.empty(), !held.empty());
             const auto measure = [&](bool on) {
                 measured = on;
                 list.SetGraphicsRootDescriptorTable(states.reflectTable + 1, secondTable(reflecting));
@@ -4222,7 +4234,7 @@ struct Pipeline::Impl {
                 measure(false);
                 heldSeeing.clear();
                 // Glass and blended surfaces that look behind them see these too, in a second copy.
-                if (!held.empty() || blendedSee || (!effects.disableLobes && detail::anyTransmissive(packet.transparent, scene, route)))
+                if (twice)
                     copyScene();
             }
             if (!held.empty()) {
@@ -4241,8 +4253,8 @@ struct Pipeline::Impl {
                     list.SetGraphicsRootDescriptorTable(states.reflectTable, active.gpu(reflectBase));
                 held.clear();
             }
-            if (blendedSee != measured)
-                measure(blendedSee);
+            if (copies.blendedDistance != measured)
+                measure(copies.blendedDistance);
             if (sharpMotion)
                 transition(list, *upPart->result(), READ, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
@@ -4324,7 +4336,7 @@ struct Pipeline::Impl {
             auto& targetMirror = offscreen ? offscreen->mirror : windowReflection.mirror;
             transition(list, *targetMirror.motion.Get(), READ, DRAWING);
         }
-        if (!shadeAtPoints && occlusion.ready() && occlusion.running() && !occlusion.current())
+        if (mixed.ambient == mx::Occlusion::next)
             drawOcclusion();
 #ifdef ENGINE_STUDIO_BENCHMARK
         timer.mark(list, StudioTimestamps::RESOLVE_START);
@@ -4397,14 +4409,15 @@ struct Pipeline::Impl {
         // Offscreen views never touch the swap chain. presentTargets acquires it once per frame.
         const UINT index = offscreen ? 0 : display.acquire();
         auto& target = offscreen ? *offscreen->images[TargetView::COLOR].Get() : display.surface(index);
-        const auto idle = offscreen ? READ : PRESENTING;
+        const auto delivery = mixed.output(reinterpret_cast<std::uintptr_t>(&target));
+        const auto idle = delivery.presents() ? PRESENTING : READ;
         auto& feedback = fsr ? *upPart->result() : *surface(*raster, spatial ? HDR : HISTORY0 + historyWrite, offscreen).Get();
         transition(list, target, idle, DRAWING);
         const auto shown = offscreen ? offscreen->rtvs.cpu(TargetView::COLOR) : rtvs.cpu(index);
-        if (linear)
+        if (delivery.linear)
             transition(list, mapping.image(outputSlot), READ, DRAWING);
-        const D3D12_CPU_DESCRIPTOR_HANDLE resolved[]{linear ? linearTarget : shown, rtv(HISTORY0 + historyWrite)};
-        if (fsr) {
+        const D3D12_CPU_DESCRIPTOR_HANDLE resolved[]{delivery.linear ? linearTarget : shown, rtv(HISTORY0 + historyWrite)};
+        if (delivery.resolve == mx::Resolve::upscale) {
             upscaling::fsr31::Constants c;
             const auto render = packet.upscale.render;
             const auto half = packet.camera.halfExtent();
@@ -4422,7 +4435,7 @@ struct Pipeline::Impl {
             // The bridge keeps its result in compute-read state between frames. Existing
             // depth consumers below enter and leave pixel-read state.
             transition(list, feedback, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, READ);
-        } else if (spatial) {
+        } else if (delivery.resolve == mx::Resolve::spatial) {
             upPart->spatial(list, packet.upscale.render, packet.upscale.output, resolveBase, resolved[0], linear,
                 linear ? mapping.stateFor(list, outputSlot) : 0);
         } else {
@@ -4657,7 +4670,7 @@ struct Pipeline::Impl {
         skins.committed();
         posed = offscreen != nullptr;
         beside = beside || !offscreen;
-        if (offscreen) {
+        if (!delivery.presents()) {
 #ifdef ENGINE_STUDIO_BENCHMARK
             measureTarget(slot.serial, false);
 #endif

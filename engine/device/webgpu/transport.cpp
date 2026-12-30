@@ -47,6 +47,7 @@ namespace engine::gpu {
 using namespace engine::webgpu;
 namespace fp = passes::field;
 namespace st = passes::stream;
+namespace mx = passes::mixed;
 
 struct Pipeline::Impl final : MapScene {
     using MapScene::cameraPending;
@@ -3076,6 +3077,15 @@ fn gone(p: vec3<f32>) -> f32 {
                 detail::occlusionCamera(packet.view.inverseVP, glm::vec3(packet.view.eyeTime)), accumulate, raysAtPoints,
                 raysAtPoints && packet.mirror.index == UINT32_MAX);
         const bool occluding = !shadeAtPoints && occlusion.ready() && occlusion.running();
+        const auto imageId = [](const wgpu::Texture& t) { return reinterpret_cast<std::uintptr_t>(t.Get()); };
+        const mx::Camera mixed(
+            {.slot = outputSlot, .samples = camera.samples, .raster = {packet.temporal.width, packet.temporal.height},
+             .output = {viewWidth, viewHeight}, .reverse = reverse, .points = points,
+             .occlusion = occluding, .current = occlusion.current(),
+             .upscale = fsr, .spatial = spatial, .linear = linear},
+            {imageId(images.depth.texture), imageId(images.hdr.texture), imageId(images.motion.texture),
+             {imageId(images.history[1 - images.write].texture), imageId(images.history[images.write].texture)}},
+            contact ? &contactPlan : nullptr, contact ? localData.GetSize() : 0);
         const bool reflectionCut = packet.effectCut || (fsr && packet.view.reset);
         const bool reflections = reflect.ready() && profile.screenReflections && effects.reflections > 0 &&
                                  effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
@@ -3261,10 +3271,11 @@ fn gone(p: vec3<f32>) -> f32 {
                 .depthLoadOp = drawnDepth ? wgpu::LoadOp::Load : wgpu::LoadOp::Clear,
                 // Quality::lobes keeps depth for its own passes; ambient occlusion reads the camera
                 // depth after the scene.
-                .depthStoreOp = keepDepth || ((occluding || fsr) && z.Get() == images.depth.view.Get()) ? wgpu::StoreOp::Store
-                                                                                          : wgpu::StoreOp::Discard,
-                .depthClearValue = reverse && (z.Get() == images.depth.view.Get() ||
-                                               z.Get() == images.reflect.depth.view.Get()) ? 0.f : 1.f};
+                .depthStoreOp = keepDepth || (z.Get() == images.depth.view.Get() &&
+                                              mixed.opaque(drawnDepth, false).store == graph::Store::store)
+                                    ? wgpu::StoreOp::Store : wgpu::StoreOp::Discard,
+                .depthClearValue = z.Get() == images.depth.view.Get() || z.Get() == images.reflect.depth.view.Get()
+                                       ? mixed.clear : 1.f};
             const wgpu::RenderPassDescriptor desc{.label = label,
                                                   .colorAttachmentCount = colors.size(),
                                                   .colorAttachments = colors.data(),
@@ -3376,7 +3387,7 @@ fn gone(p: vec3<f32>) -> f32 {
         const bool canDepth = camera.depth && !inspect && !effects.jointFiltering;
         // A tile-based GPU always gains. Elsewhere a view full of triangles draws once.
         const std::span<const render::Draw> triangleDraws = packet.ranges.empty() ? scene.draws : packet.ranges;
-        bool depthFirst = canDepth && (tiled || points || contact || recovery.active() ||
+        bool depthFirst = canDepth && (tiled || mixed.prepass || recovery.active() ||
                                        (measured && detail::depthPays(opaqueDraws, triangleDraws, packet.temporal.width,
                                                                       packet.temporal.height, 2)));
         // Only the surfaces in front have points. All others look for probes themselves.
@@ -3450,14 +3461,14 @@ fn gone(p: vec3<f32>) -> f32 {
             const wgpu::RenderPassDepthStencilAttachment depthTarget{.view = images.depth.view,
                                                                      .depthLoadOp = begin ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load,
                                                                      .depthStoreOp = wgpu::StoreOp::Store,
-                                                                     .depthClearValue = reverse ? 0.f : 1.f};
+                                                                     .depthClearValue = mixed.clear};
             const wgpu::RenderPassDescriptor desc{.label = "Depth",
                                                   .colorAttachmentCount = colors.size(),
                                                   .colorAttachments = colors.data(),
                                                   .depthStencilAttachment = &depthTarget};
             auto cmds = beginPass(encoder, desc);
             // A cold traced field does not exist until this depth has placed the points.
-            cmds.SetBindGroup(0, occluding && occlusion.current() ? sun.shading : shading);
+            cmds.SetBindGroup(0, mixed.ambient == mx::Occlusion::current ? sun.shading : shading);
             viewport(cmds);
             depthDraws(cmds, opaqueDraws, everyHost);
             cmds.End();
@@ -3582,11 +3593,10 @@ fn gone(p: vec3<f32>) -> f32 {
                                          [&](const wgpu::Buffer& field) { return shadingGroup(sun, field); });
         }
         // Glass shows a copy of the solid scene, and so do the surfaces of host shaders that look behind them.
-        const bool blendedSee = detail::anySeeing(packet.transparent, scene, seeing);
-        const bool sees = blendedSee || detail::anySeeing(packet.opaque, scene, seeing);
-        const bool needColour = sees || (!effects.disableLobes && images.colour &&
-                                         (detail::anyTransmissive(packet.opaque, scene, route) ||
-                                          detail::anyTransmissive(packet.transparent, scene, route)));
+        const auto copies = mx::copies(scene, packet.opaque, packet.transparent, seeing, route,
+                                       !effects.disableLobes, bool(images.colour));
+        const bool sees = copies.distance;
+        const bool needColour = copies.first;
         const bool scatters = images.colour && !effects.disableLobes && detail::anyScattering(packet.opaque, scene);
         const bool blurs = scatters && scatter.ready() && packedLobes && detail::scatterShown(effects) &&
                            scatterFits(outputSlot, viewWidth, viewHeight);
@@ -3642,10 +3652,10 @@ fn gone(p: vec3<f32>) -> f32 {
         lastDiffuseTail = std::max(pointBytes, snapshotBytes);
         // Occlusion and contact shadows need the depth of every surface, also of one that cannot shade after
         // it yet.
-        if ((points || contact) && !depthDrawn)
-            depthPass(true, atPoints.occlusion || contact);
-        if (contact)
-            contacts.encode(queue, encoder, outputSlot, camera.samples, images.depth.view, localData, contactPlan);
+        if (mixed.drawDepth(depthDrawn))
+            depthPass(true, atPoints.occlusion || mixed.contacts.count);
+        if (mixed.contacts.count)
+            contacts.encode(queue, encoder, mixed.view.slot, mixed.view.samples, images.depth.view, localData, mixed.contacts);
         if (points)
             lightPoints.encode(queue, encoder, outputSlot, camera.samples, images.depth.view, localData,
                                detail::pointFrame(uniforms.vp, glm::vec3(uniforms.eyeTime), packet.temporal.width,
@@ -3667,16 +3677,17 @@ fn gone(p: vec3<f32>) -> f32 {
             occlusion.encode(queue, encoder, outputSlot, images.depth.view, images.motion.view,
                              lens, occlude, localData, cloudsOnBounce);
         };
-        if (occluding && occlusion.current())
+        if (mixed.ambient == mx::Occlusion::current)
             drawOcclusion();
         const bool smoky = smoke.any();
         const bool cloudy = opened && pictured && openSky->marched();
         const bool split = needColour || blurs || smoky || cloudy || (fsr && !packet.transparent.empty());
+        const auto opaqueDepth = mixed.opaque(depthDrawn, split);
         pass(split ? "Opaque" : "Opaque and transparent", shading, images.hdr.view, images.motion.view,
              images.depth.view,
              [&](auto& cmds) {
                  viewport(cmds);
-                 if (depthFirst && !points && !contact && !depthDrawn)
+                 if (depthFirst && opaqueDepth.load == graph::Load::clear)
                      depthDraws(cmds, opaqueDraws, false);
                  detail::splitShaders(opaqueDraws, scene, custom, route, [&](auto run, int shader) {
                      if (detail::seesBehind(seeing, route.host(shader))) { // What is glass too goes with the glass.
@@ -3749,7 +3760,7 @@ fn gone(p: vec3<f32>) -> f32 {
                  if (!split)
                      transparentDraws(cmds);
              },
-             {0, 0, 0, 0}, split, points || contact || depthDrawn);
+             {0, 0, 0, 0}, opaqueDepth.store == graph::Store::store, opaqueDepth.load == graph::Load::load);
         if (cameraPending())
             return sendUnseen(); // Keep the submitted picture until its biased camera programs are ready.
         if (blurs) {
@@ -3802,7 +3813,7 @@ fn gone(p: vec3<f32>) -> f32 {
             if (sees)
                 images.colour->measure(encoder, camera.distance);
         };
-        if (needColour)
+        if (copies.first)
             copyScene();
         if (needColour || smoky || ((blurs || cloudy || fsr) && !packet.transparent.empty())) {
             // Transmissive surfaces see the copied opaque scene. Then blended surfaces draw over them.
@@ -3810,8 +3821,7 @@ fn gone(p: vec3<f32>) -> f32 {
             wgpu::RenderPassEncoder cmds;
             bool masked = false;
             // Glass and blended surfaces that look behind them see the solid ones that do so too, in a second copy.
-            const bool twice = !heldSeeing.empty() && (!held.empty() || blendedSee ||
-                                                 (!effects.disableLobes && detail::anyTransmissive(packet.transparent, scene, route)));
+            const bool twice = copies.again(!heldSeeing.empty(), !held.empty());
             const auto resume = [&](bool blend = false) {
                 const bool wantsMask = fsr && blend;
                 if (cmds && masked != wantsMask) { cmds.End(); cmds = nullptr; }
@@ -3820,12 +3830,12 @@ fn gone(p: vec3<f32>) -> f32 {
                 masked = wantsMask;
                 std::array colors{attachment(images.hdr.view, true), attachment(images.motion.view, true),
                     masked ? attachment(upPart->maskView(), true) : wgpu::RenderPassColorAttachment{}};
-                const wgpu::RenderPassDepthStencilAttachment depthTarget{.view = images.depth.view,
-                                                                         .depthLoadOp = wgpu::LoadOp::Load,
-                                                                         // Smoke, ambient occlusion and a second copy read it after this pass.
-                                                                         .depthStoreOp = occluding || smoky || twice || fsr ? wgpu::StoreOp::Store
-                                                                                                                     : wgpu::StoreOp::Discard,
-                                                                         .depthClearValue = 0}; // Unused, but must be finite.
+                // Smoke, ambient occlusion and a second copy read depth after this pass.
+                const auto depthStore = mixed.opaque(true, smoky || twice).store;
+                const wgpu::RenderPassDepthStencilAttachment depthTarget{
+                    .view = images.depth.view, .depthLoadOp = wgpu::LoadOp::Load,
+                    .depthStoreOp = depthStore == graph::Store::store ? wgpu::StoreOp::Store : wgpu::StoreOp::Discard,
+                    .depthClearValue = 0}; // Unused, but must be finite.
                 const wgpu::RenderPassDescriptor desc{.label = needColour ? "Transmissive and transparent" : "Transparent",
                                                       .colorAttachmentCount = masked ? 3u : 2u,
                                                       .colorAttachments = colors.data(),
@@ -3912,13 +3922,15 @@ fn gone(p: vec3<f32>) -> f32 {
                     upPart->reactive(encoder, {unsigned(low.x), unsigned(low.y), unsigned(high.x-low.x), unsigned(high.y-low.y)});
             }
         }
-        if (occluding && !occlusion.current())
+        if (mixed.ambient == mx::Occlusion::next)
             drawOcclusion();
         const auto feedback = fsr ? upPart->resultView() : images.history[images.write].view;
         if (cameraPending() || (spatial && !upPart->status().spatialReady))
             return sendUnseen();
         wgpu::TextureView output;
+        mx::Image outputImage;
         if (target) {
+            outputImage = imageId(target->texture);
             output = target->view;
         } else {
             const auto surfaceImage = acquire();
@@ -3926,8 +3938,10 @@ fn gone(p: vec3<f32>) -> f32 {
                 display.recorded = 0;
                 return sendUnseen();
             }
+            outputImage = imageId(surfaceImage);
             output = surfaceImage.CreateView();
         }
+        const auto delivery = mixed.output(outputImage);
         // A camera or surface wait can submit a prefix and retry the same
         // simulation tick. Only the encoder that resolves this view may
         // change its persistent state or write the requested snapshot.
@@ -3939,7 +3953,7 @@ fn gone(p: vec3<f32>) -> f32 {
         const auto& bindings = field.program.enabled() ? field.resolve[images.write][fieldPlan.result]
                                : useCustom             ? extension.groups[images.write]
                                                        : images.resolve[images.write];
-        if (fsr) {
+        if (delivery.resolve == mx::Resolve::upscale) {
             upscaling::fsr31::Constants c;
             const auto render = packet.upscale.render;
             const auto half = packet.camera.halfExtent();
@@ -3959,11 +3973,11 @@ fn gone(p: vec3<f32>) -> f32 {
             c.reset = packet.view.reset;
             upscaleSubmission.ticket = upPart->encode(encoder, c, linear ? linearTarget : output, linear, images.write,
                                                       linear ? mapping.viewState(outputSlot) : wgpu::BindGroup{});
-        } else if (spatial) {
+        } else if (delivery.resolve == mx::Resolve::spatial) {
             (void)upPart->spatial(encoder, packet.upscale.render, packet.upscale.output,
                                   linear ? linearTarget : output, linear, images.write,
                                   linear ? mapping.viewState(outputSlot) : wgpu::BindGroup{});
-        } else pass("Temporal resolve", bindings, linear ? linearTarget : output,
+        } else pass("Temporal resolve", bindings, delivery.linear ? linearTarget : output,
              images.history[images.write].view, {},
              [&](auto& cmds) {
                  cmds.SetPipeline(useCustom ? extension.post : kept ? camera.postKept : linear ? camera.postLinear : camera.post);
@@ -4100,7 +4114,7 @@ fn gone(p: vec3<f32>) -> f32 {
         lastHistoryBytes = fsr ? upPart->status().bytes : images.temporal.bytes;
         lastSupersampled = images.temporal.supersampled;
         images.write = 1 - images.write;
-        if (target) {
+        if (!delivery.presents()) {
             display.rendered[packet.target] = 1;
             ++display.recorded;
         } else {

@@ -3,7 +3,7 @@
 // of a view and its colour. The shade lies in the light buffer, so the camera pass needs no other
 // binding. Mirrors webgpu/contact-shadows.hpp. See shaders/contact-shadows.slang.
 
-#include "../contact-shadows.hpp"
+#include "../passes/mixed.hpp"
 #include "../output.hpp"
 #include "pipeline.hpp"
 #include <array>
@@ -36,7 +36,7 @@ class ContactPass {
     // After the view's depth draws, with the depth in DEPTH_WRITE and the light buffer readable by
     // pixel shaders. Leaves both as it found them. The caller binds its descriptor heap again.
     void record(Context& context, List& list, UINT slot, UINT flight, UINT samples, ID3D12Resource& depth,
-                ID3D12Resource& light, const detail::ContactPlan& plan) {
+                ID3D12Resource& light, const passes::mixed::Contacts& plan) {
         const UINT at = slot * FRAME_COUNT + flight;
         D3D12_SHADER_RESOURCE_VIEW_DESC z{};
         z.Format = DXGI_FORMAT_R32_FLOAT;
@@ -57,20 +57,18 @@ class ContactPass {
         list.SetComputeRootSignature(root.Get());
         list.SetComputeRootDescriptorTable(1, heap.gpu(at));
         list.SetComputeRootUnorderedAccessView(2, light.GetGPUVirtualAddress());
-        const auto run = [&](const Pipeline& pass, const detail::ContactFrame& frame, UINT groups) {
-            list.SetPipelineState(pass.Get());
+        for (const auto& step : plan.dispatches()) {
+            const auto& frame = plan.frames[step.frame];
+            list.SetPipelineState((step.clear ? clear : march)[samples > 1].Get());
             list.SetComputeRoot32BitConstants(0, sizeof(frame) / 4, &frame, 0);
-            list.Dispatch(detail::contactRow, (groups + detail::contactRow - 1) / detail::contactRow, 1);
-        };
-        const auto& whole = plan.frames[0];
-        run(clear[samples > 1], whole, (whole.layout.y * whole.layout.z * UINT(whole.lamp.z) + 63) / 64);
-        D3D12_RESOURCE_BARRIER barrier{};
-        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        barrier.UAV.pResource = &light;
-        list.ResourceBarrier(1, &barrier);
-        // They write apart or add to what is there, so none waits for another.
-        for (UINT i = 0; i < plan.count; ++i)
-            run(march[samples > 1], plan.frames[i], detail::contactLines(plan.frames[i]));
+            list.Dispatch(step.x, step.y, 1);
+            if (step.clear) {
+                D3D12_RESOURCE_BARRIER barrier{};
+                barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                barrier.UAV.pResource = &light;
+                list.ResourceBarrier(1, &barrier);
+            }
+        }
         transition(list, light, write, pixel);
         transition(list, depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     }

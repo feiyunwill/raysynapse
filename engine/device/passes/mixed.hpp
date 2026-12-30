@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "../material-route.hpp"
+#include "../hud.hpp"
+#include "../contact-shadows.hpp"
+#include "../graph/plan.hpp"
+#include <array>
+#include <cstdint>
+#include <span>
+#include <stdexcept>
+
+namespace engine::gpu::passes::mixed {
+
+// One short-lived recording. The owner pins these dedicated, whole images
+// through completion. Supply the parent image, never the address of a view.
+using Image = std::uint64_t;
+struct Inputs {
+    Image depth, color, motion;
+    std::array<Image, 2> history; // Previous, then current for the stock resolve.
+};
+
+struct View {
+    unsigned slot, samples;
+    rhi::Extent raster, output;
+    bool reverse = false, points = false, traced = false, occlusion = false, current = false;
+    bool upscale = false, spatial = false, linear = false;
+};
+
+struct Dispatch {
+    unsigned frame, x, y;
+    bool clear;
+};
+
+// Depth is sampled only after depth rendering ends. Clear initializes the
+// exact light-buffer tail that the marches update and the camera consumes.
+// No barriers are needed between marches that write apart or use atomics.
+struct Contacts {
+    std::span<const detail::ContactFrame> frames;
+    rhi::ByteRange coverage{};
+    std::array<Dispatch, 2 + detail::contactSlots> work{};
+    unsigned count = 0;
+
+    [[nodiscard]] std::span<const Dispatch> dispatches() const { return {work.data(), count}; }
+
+    Contacts(const View& view, const detail::ContactPlan* plan, std::uint64_t capacity) {
+        if (!plan)
+            return;
+        if (plan->count > plan->frames.size() || (plan->sun && !plan->count))
+            throw std::invalid_argument("Invalid contact light count");
+        frames = std::span(plan->frames).first(std::max(1u, plan->count));
+        const auto& whole = frames.front();
+        if (whole.layout.y != view.raster.width || whole.layout.z != view.raster.height ||
+            (whole.lamp.z != 1 && whole.lamp.z != 2))
+            throw std::invalid_argument("Contact shadows require matching camera depth");
+        const auto words = std::uint64_t(whole.layout.y) * whole.layout.z;
+        if (!words || words > UINT32_MAX / unsigned(whole.lamp.z))
+            throw std::length_error("Contact coverage exceeds the shader address range");
+        coverage = {4ull * whole.layout.x, detail::contactBytes(whole.layout.y, whole.layout.z, whole.lamp.z == 2)};
+        if (!coverage.fits(capacity) || (coverage.offset + coverage.size) / 4 > UINT32_MAX)
+            throw std::length_error("Contact coverage exceeds the light buffer");
+        const auto add = [&](unsigned index, std::uint64_t groups, bool clear) {
+            constexpr auto row = detail::contactRow;
+            const auto rows = (groups + row - 1) / row;
+            if (rows > 65535)
+                throw std::length_error("Contact dispatch exceeds the portable group limit");
+            work[count++] = {index, row, unsigned(rows), clear};
+        };
+        add(0, (coverage.size / 4 + 63) / 64, true);
+        for (unsigned i = 0; i < plan->count; ++i) {
+            const auto& f = frames[i];
+            if (f.layout.x != whole.layout.x || f.layout.y != whole.layout.y || f.layout.z != whole.layout.z ||
+                f.lamp.z != whole.lamp.z || f.layout.w > f.fans.size() || f.depth.x != (view.reverse ? 0.f : 1.f))
+                throw std::invalid_argument("Contact march disagrees with the cleared view");
+            // Bound every signed product and their sum before counting lines.
+            const auto cells = INT32_MAX / detail::contactLine / f.fans.size();
+            for (unsigned j = 0; j < f.layout.w; ++j) {
+                const auto& fan = f.fans[j];
+                if (fan.z <= 0 || fan.w <= 0 || std::uint64_t(fan.z) * fan.w > cells)
+                    throw std::invalid_argument("Invalid contact fan");
+            }
+            add(i, detail::contactLines(f), false);
+        }
+    }
+};
+
+// Read the packet once before the adapter partitions the opaque list. The
+// second copy must include opaque readers of the first if glass or blended
+// draws will see them. Never merge across that intermediate color write.
+struct Copies {
+    bool first = false, distance = false, blendedDistance = false, blendedGlass = false;
+
+    [[nodiscard]] bool again(bool opaqueReaders, bool glass) const {
+        return first && opaqueReaders && (glass || blendedDistance || blendedGlass);
+    }
+};
+[[nodiscard]] inline Copies copies(const render::Scene& scene, std::span<const unsigned> opaque,
+                                   std::span<const unsigned> blended, std::span<const std::uint8_t> seeing,
+                                   const detail::LobeRoute& route, bool lobes, bool reserved) {
+    Copies work;
+    work.blendedDistance = detail::anySeeing(blended, scene, seeing);
+    work.distance = work.blendedDistance || detail::anySeeing(opaque, scene, seeing);
+    work.blendedGlass = lobes && (reserved || work.distance) && detail::anyTransmissive(blended, scene, route);
+    work.first = work.distance || (lobes && reserved && (work.blendedGlass || detail::anyTransmissive(opaque, scene, route)));
+    return work;
+}
+
+enum class Occlusion { off, current, next };
+enum class Resolve { stock, upscale, spatial };
+
+struct Depth {
+    graph::Load load;
+    graph::Store store;
+    graph::Access solid; // Depth test for opaque draws with matching coverage.
+    float clear;
+};
+
+struct Output {
+    Resolve resolve;
+    bool linear;
+    graph::Effect handoff;
+    [[nodiscard]] bool presents() const { return handoff == graph::Effect::present; }
+};
+
+// Direct recording for a fixed chain. No ownership or cached native IDs cross
+// a view boundary. The prefix can be submitted without acquiring a surface.
+// A sampleable depth and a writable depth never share a render-pass scope.
+class Camera {
+  public:
+    const View view;
+    const Contacts contacts;
+    const bool prepass;
+    const Occlusion ambient;
+    const float clear;
+
+    Camera(View settings, Inputs attachments, const detail::ContactPlan* contact, std::uint64_t lightBytes)
+        : view(settings), contacts(view, contact, lightBytes), prepass(view.points || view.traced || contact),
+          ambient(!view.occlusion ? Occlusion::off : view.current ? Occlusion::current : Occlusion::next),
+          clear(view.reverse ? 0.f : 1.f), images(attachments) {
+        if (view.slot > maxTargets || (view.samples != 1 && view.samples != 4) ||
+            !view.raster.width || !view.raster.height ||
+            view.raster.width > view.output.width || view.raster.height > view.output.height ||
+            (view.spatial && view.upscale))
+            throw std::invalid_argument("Invalid camera viewport or sample mode");
+        if (ambient == Occlusion::current && !view.points)
+            throw std::invalid_argument("Current occlusion needs early light points");
+        if (!images.depth || !images.color || !images.motion || images.depth == images.color ||
+            images.depth == images.motion || images.color == images.motion)
+            throw std::invalid_argument("Camera attachments require distinct storage");
+        if (!view.spatial && !view.upscale) {
+            for (auto id : images.history)
+                if (!id || aliasesScene(id))
+                    throw std::invalid_argument("Camera history overlaps the scene");
+            if (images.history[0] == images.history[1])
+                throw std::invalid_argument("Camera history cannot sample its own output");
+        }
+    }
+
+    // An earlier visibility pass can already have supplied complete depth.
+    [[nodiscard]] bool drawDepth(bool ready) const { return prepass && !ready; }
+    [[nodiscard]] Depth opaque(bool ready, bool keep, bool matchingCoverage = false) const {
+        return {prepass || ready ? graph::Load::load : graph::Load::clear,
+                keep || view.occlusion || view.upscale ? graph::Store::store : graph::Store::discard,
+                prepass && matchingCoverage && !view.upscale ? graph::Access::depthRead : graph::Access::depthWrite,
+                clear};
+    }
+
+    // Resolve is a fullscreen shader read of 1x or 4x color and motion, not
+    // a fixed-function MSAA resolve. It writes one history and one output.
+    // Bind the late destination only after successful surface acquisition.
+    [[nodiscard]] Output output(Image target) const {
+        if (!target || aliasesScene(target) || target == images.history[0] || target == images.history[1])
+            throw std::invalid_argument("Camera output overlaps its inputs");
+        return {view.upscale ? Resolve::upscale : view.spatial ? Resolve::spatial : Resolve::stock,
+                view.linear, view.slot ? graph::Effect::publish : graph::Effect::present};
+    }
+
+  private:
+    Inputs images;
+    [[nodiscard]] bool aliasesScene(Image id) const {
+        return id == images.depth || id == images.color || id == images.motion;
+    }
+};
+
+} // namespace engine::gpu::passes::mixed

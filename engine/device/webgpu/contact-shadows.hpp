@@ -4,7 +4,7 @@
 // other binding. Mirrors d3d12/contact-shadows.hpp. See shaders/contact-shadows.slang.
 
 #include "scene-pass.hpp"
-#include "../contact-shadows.hpp"
+#include "../passes/mixed.hpp"
 #include "../output.hpp"
 #include "timing.hpp"
 #include <array>
@@ -52,8 +52,8 @@ class ContactPass {
 
     // After the view's depth pass, before its colour pass.
     void encode(const wgpu::Queue& queue, const wgpu::CommandEncoder& encoder, unsigned slot, unsigned samples,
-                const wgpu::TextureView& depth, const wgpu::Buffer& light, const gpu::detail::ContactPlan& plan) {
-        for (unsigned i = 0; i < std::max(1u, plan.count); ++i)
+                const wgpu::TextureView& depth, const wgpu::Buffer& light, const gpu::passes::mixed::Contacts& plan) {
+        for (unsigned i = 0; i < plan.frames.size(); ++i)
             queue.WriteBuffer(constants, (slot * LIGHTS + i) * 256, &plan.frames[i], sizeof(plan.frames[i]));
         const auto& kind = kinds[samples > 1];
         auto& cached = groups.at(slot);
@@ -71,16 +71,11 @@ class ContactPass {
         }
         const wgpu::ComputePassDescriptor label{.label = "Contact shadows"};
         auto pass = beginPass(encoder, label);
-        const auto run = [&](const wgpu::ComputePipeline& program, unsigned which, unsigned count) {
-            constexpr auto row = gpu::detail::contactRow;
-            pass.SetPipeline(program);
-            pass.SetBindGroup(0, cached.lights[which]);
-            pass.DispatchWorkgroups(row, (count + row - 1) / row, 1);
-        };
-        const auto& whole = plan.frames[0];
-        run(kind.clear, 0, (whole.layout.y * whole.layout.z * unsigned(whole.lamp.z) + 63) / 64);
-        for (unsigned i = 0; i < plan.count; ++i)
-            run(kind.march, i, gpu::detail::contactLines(plan.frames[i]));
+        for (const auto& step : plan.dispatches()) {
+            pass.SetPipeline(step.clear ? kind.clear : kind.march);
+            pass.SetBindGroup(0, cached.lights[step.frame]);
+            pass.DispatchWorkgroups(step.x, step.y, 1);
+        }
         pass.End();
     }
 

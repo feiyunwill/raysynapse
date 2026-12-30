@@ -6,6 +6,7 @@
 #include "../render/weather-state.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <span>

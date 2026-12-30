@@ -22,6 +22,7 @@
 #include "focus.hpp"
 #include "field.hpp"
 #include "fog.hpp"
+#include "fog-environment.hpp"
 #include "open-sky.hpp"
 #include "shelter.hpp"
 #include "weather.hpp"

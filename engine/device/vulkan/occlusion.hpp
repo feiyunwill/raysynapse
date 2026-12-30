@@ -3,6 +3,7 @@
 
 #include "graphics.hpp"
 #include "../transport.hpp"
+#include "../passes/mixed.hpp"
 
 namespace engine::gpu::vk {
 // The camera normally consumes its previous filtered field. On a cut,
@@ -68,6 +69,7 @@ class Contacts {
     void bind(const Image& depth, const Buffer& lights);
     [[nodiscard]] bool enabled() const { return active; }
     [[nodiscard]] unsigned lamps() const { return plan.count - unsigned(plan.sun); }
-    void encode(VkCommandBuffer, const Image& depth) const;
+    [[nodiscard]] const detail::ContactPlan& selected() const { return plan; }
+    void encode(VkCommandBuffer, const Image& depth, const passes::mixed::Contacts&) const;
 };
 } // namespace engine::gpu::vk

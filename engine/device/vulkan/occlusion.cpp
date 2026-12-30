@@ -313,15 +313,9 @@ void beginDepth(VkCommandBuffer cmd, VkRenderPass depthPass, VkFramebuffer frame
     vkCmdSetScissor(cmd, 0, 1, &pass.renderArea);
 }
 
-void Contacts::encode(VkCommandBuffer cmd, const Image& depth) const {
-    constexpr auto row = detail::contactRow;
-    const auto& first = plan.frames[0];
-    const auto words = first.layout.y * first.layout.z * unsigned(first.lamp.z);
-    dispatch(cmd, layout, clear, sets[activeSlot][0], row, ((words + 63) / 64 + row - 1) / row);
-    publish(cmd);
-    for (unsigned i = 0; i < plan.count; ++i) {
-        const auto lines = detail::contactLines(plan.frames[i]);
-        dispatch(cmd, layout, march, sets[activeSlot][i], row, (lines + row - 1) / row);
+void Contacts::encode(VkCommandBuffer cmd, const Image& depth, const passes::mixed::Contacts& work) const {
+    for (const auto& step : work.dispatches()) {
+        dispatch(cmd, layout, step.clear ? clear : march, sets[activeSlot][step.frame], step.x, step.y);
         publish(cmd);
     }
     restoreDepth(cmd, depth);

@@ -2,6 +2,7 @@
 // the integrate pass walks and the scene's lookup between slices, against the closed forms of
 // render/emission.hpp and render/medium.hpp. Also validation, defaults and constant packing.
 #include "fog.hpp"
+#include "fog-environment.hpp"
 #include "../render/emission.hpp"
 #include "../render/medium.hpp"
 #include <cmath>

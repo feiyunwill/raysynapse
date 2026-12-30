@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Declare camera depth and composition together
+
+30 December 2026. Rendering P1.4–P1.6 and P2.3. The [camera pass](../engine/device/passes/mixed.hpp) checks depth, colour and history identity before recording contact shadows and opaque work. It chooses the contact dispatches, depth operations and whether the picture feeds another camera or the window. Run `ctest -R engine-mixed-schedule-tests` in the build tree. CPU checks include reversed depth, two views, multisampling, overlapping inputs, missing outputs and retry. Next compare the receiver and contact views, including a refused presentation, on each adapter.
+
 ## Schedule mist and rain
 
 30 December 2026. Rendering P2.2 and volumetric fog. The [fog plan](../engine/device/passes/fog.hpp) decides when to reuse a grid or restart after a cut. The [weather plan](../engine/device/passes/weather.hpp) separates shelter changes from moving and painting drops. Run `ctest -R engine-weather-schedule-tests` in the build directory to check history selection, upload ranges and layer order. Check recovery after a skipped or rejected submission on hardware before qualifying either effect.

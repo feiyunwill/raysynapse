@@ -1,5 +1,6 @@
 #pragma once
 #include "pipeline.hpp"
+#include "material-route.hpp"
 #include "../render/thin.hpp"
 #include <algorithm>
 #include <array>
@@ -256,24 +257,6 @@ void checkForwardLobes(const render::Scene& scene);
 // layout no device accepts. Byte counts are checked by the device that uploads them.
 void checkImages(const render::Scene& scene, std::span<const std::uint32_t> ids);
 
-// Which program draws a material. -1 is the stock one and a host shader has its index in Quality::shaders. With
-// Quality::lobes, `stock` is the program of lobed stock materials, behind all of those. The host shaders of
-// `hosts`, see lobedShaders, have one each for their lobed materials after it, in the same order.
-struct LobeRoute {
-    int stock = -1;
-    std::span<const uint8_t> hosts;
-    LobeRoute(int stockProgram = -1, std::span<const uint8_t> lobedHosts = {}) : stock(stockProgram), hosts(lobedHosts) {}
-    // Whether the lobes of a material with this shader can draw at all.
-    [[nodiscard]] bool keeps(int shader) const {
-        return shader < 0 || (stock >= 0 && size_t(shader) < hosts.size() && hosts[size_t(shader)]);
-    }
-    [[nodiscard]] int program(const render::Material& m) const {
-        return stock >= 0 && keeps(m.shader) && m.lobes.active() ? stock + 1 + m.shader : m.shader;
-    }
-    [[nodiscard]] bool lobed(int program) const { return stock >= 0 && program >= stock; }
-    // The host shader behind a program, or -1.
-    [[nodiscard]] int host(int program) const { return lobed(program) ? program - stock - 1 : program; }
-};
 // Appends the lobes of every such material to the words of the lights, seven for each as render::lobes::pack gives them,
 // and tells its draws where: in the first lane of the normal transform, which a host shader has free. See hostLobes in
 // material.slang. Returns where they begin, or 0 when no draw has any.
@@ -352,21 +335,6 @@ inline VolumePlan::Scene volumeScene(const Constants& frame, const render::Persp
     return {.vp = frame.vp, .eye = glm::vec3(frame.eyeTime), .ambient = ambient, .size = size, .gain = frame.reserved[1].x,
             .samples = samples, .orthographic = camera.orthographic(), .fog = fogged, .shown = shown,
             .layerScale = reduced ? 2u : 1u, .stepScale = reduced ? 1.6f : 1.f};
-}
-inline bool transmissive(const render::Material& m, const LobeRoute& route = {}) {
-    return m.lobes.transmission > 0 && route.keeps(m.shader);
-}
-inline bool anyTransmissive(std::span<const unsigned> ids, const render::Scene& scene, const LobeRoute& route = {}) {
-    return std::ranges::any_of(ids, [&](unsigned id) { return transmissive(scene.materials[scene.draws.at(id).material], route); });
-}
-inline bool seesBehind(std::span<const uint8_t> seeing, int shader) {
-    return shader >= 0 && size_t(shader) < seeing.size() && seeing[size_t(shader)];
-}
-// `seeing` is that of seeingShaders.
-inline bool anySeeing(std::span<const unsigned> ids, const render::Scene& scene, std::span<const uint8_t> seeing) {
-    return !seeing.empty() && std::ranges::any_of(ids, [&](unsigned id) {
-        return seesBehind(seeing, scene.materials[scene.draws.at(id).material].shader);
-    });
 }
 // Without a route only those whose light can be blurred. A host shader gets the softer edge alone.
 inline bool anyScattering(std::span<const unsigned> ids, const render::Scene& scene, const LobeRoute& route = {}) {

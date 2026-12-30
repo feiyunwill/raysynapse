@@ -40,6 +40,7 @@
 #include <stdexcept>
 
 namespace engine::gpu::vk {
+namespace mx = passes::mixed;
 namespace {
 constexpr VkImageUsageFlags sampledTarget = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
 constexpr auto sampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1587,11 +1588,9 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         lobes ? detail::LobeRoute(int(p.solids.hosts.size()), p.lobedHosts) : detail::LobeRoute{};
     const auto behind = [&](const render::Material& m) { return detail::seesBehind(p.seeing, m.shader); };
     const auto glass = [&](const render::Material& m) { return lobes && detail::transmissive(m, route); };
-    const bool copy = p.copy && !inspect &&
-                      (detail::anySeeing(opaque, source, p.seeing) ||
-                       detail::anySeeing(packet.transparent, source, p.seeing) ||
-                       (lobes && (detail::anyTransmissive(opaque, source, route) ||
-                                  detail::anyTransmissive(packet.transparent, source, route))));
+    const auto copies = p.copy && !inspect ? mx::copies(source, opaque, packet.transparent, p.seeing, route, lobes, lobes)
+                                           : mx::Copies{};
+    const bool copy = copies.first;
     // A view without visible glass or a behind-reading surface needs no
     // scene pyramid. Keep it once requested, including across material edits.
     if (copy && !camera.copy)
@@ -1690,6 +1689,16 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const float white = high ? high->white : 0.f;
     const bool linear = p.mapping && p.mapping->prepare(view, effects, frame, camera.color, camera.history,
                                                        drops, high, camera.write, feedback.view);
+    const auto imageId = [](const Image& image) { return std::bit_cast<std::uint64_t>(image.image); };
+    const mx::Camera mixed(
+        {.slot = view, .samples = unsigned(p.samples), .raster = {viewport.width, viewport.height},
+         .output = {extent.width, extent.height}, .reverse = p.reversed, .points = bool(pointBytes),
+         .traced = bool(rayBytes), .occlusion = p.occlusion && camera.field.active(), .current = camera.field.current(),
+         .upscale = fsr, .spatial = upscale && !fsr, .linear = linear},
+        {imageId(camera.scene.depth), imageId(camera.scene.a), imageId(camera.scene.b),
+         {imageId(camera.history[1 - camera.write]), imageId(camera.history[camera.write])}},
+        contactBytes ? &p.contacts->selected() : nullptr, lights->size);
+    const auto delivery = mixed.output(imageId(view ? camera.color : display()));
     const bool fogged = p.fog && camera.medium->prepare(*p.fog, p.context, eye, viewport, light, effects,
                                                         effectCut || !camera.valid, frame.reserved[1].x,
                                                         *lights, sceneSet, p.air, p.weather.get(), flight);
@@ -2054,7 +2063,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             nullptr, &solid);
         vkCmdEndRenderPass(cmd);
     };
-    const bool early = pointBytes || contactBytes || rayBytes;
+    const bool early = mixed.prepass;
     const bool reuseEarlyDepth = test && !picks && !p.trace && p.depthLoadPass.value != VK_NULL_HANDLE;
     const bool reuseOpaqueDepth = reuseEarlyDepth && !early && !inspect && !effects.jointFiltering &&
                                   p.afterDepth.value != VK_NULL_HANDLE;
@@ -2086,14 +2095,14 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         }
     });
     if (early) {
-        if (!reuseEarlyDepth) {
+        if (mixed.drawDepth(reuseEarlyDepth)) {
             p.timing.pass("Depth");
             drawDepth(false);
         }
         if (pointBytes) {
             p.timing.pass("Light points");
             p.points->encode(cmd);
-            if (p.occlusion && camera.field.current()) {
+            if (mixed.ambient == mx::Occlusion::current) {
                 p.timing.pass("Ambient occlusion");
                 camera.field.encode(*p.occlusion, cmd, viewport);
             }
@@ -2106,9 +2115,9 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             p.timing.pass("Ray shadows");
             p.rays->encode(cmd);
         }
-        if (contactBytes) {
+        if (mixed.contacts.count) {
             p.timing.pass("Contact shadows");
-            p.contacts->encode(cmd, camera.scene.depth);
+            p.contacts->encode(cmd, camera.scene.depth, mixed.contacts);
         } else
             restoreDepth(cmd, camera.scene.depth);
 #ifdef ENGINE_STUDIO_BENCHMARK
@@ -2119,12 +2128,14 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         restoreDepth(cmd, camera.scene.depth);
     }
     p.timing.pass("Opaque");
-    beginPass(cmd, early || reuseOpaqueDepth ? p.afterDepth : p.scenePass, camera.scene.frame, viewport, {},
-              true, p.reversed ? 0.f : 1.f);
+    const bool matchingCoverage = p.context.setDepthWrite && p.holes && !test && !picks && !inspect && !effects.jointFiltering;
+    const auto opaqueDepth = mixed.opaque(reuseOpaqueDepth, copy || smoke || blur || cloudy, matchingCoverage);
+    beginPass(cmd, opaqueDepth.load == graph::Load::load ? p.afterDepth : p.scenePass, camera.scene.frame,
+              viewport, {}, true, opaqueDepth.clear);
     {
         // Only a complete, unfiltered depth pass covers both solid and alpha-tested
         // draws. Keep the same depth comparison and preserve all partial paths.
-        const bool prepassed = early && p.holes && !test && !picks && !fsr && !inspect && !effects.jointFiltering;
+        const bool prepassed = opaqueDepth.solid == graph::Access::depthRead;
         DrawBindings opaqueBound;
         detail::drawOpaque(
             opaque, cutOut,
@@ -2205,7 +2216,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sceneLayout, 0, 1, &sceneSet, 0,
                                     nullptr);
         };
-        if (copy) {
+        if (copies.first) {
             p.timing.pass("Opaque copy");
             camera.copy->encode(*p.copy, cmd);
             copied = true;
@@ -2218,9 +2229,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                 draw(p.heldBehind, p.sceneLayout, cameraSolids, stats ? &stats->opaque : nullptr);
                 // Later readers must also see opaque host surfaces which
                 // themselves used the first view of the wall behind them.
-                if (!p.heldBehind.empty() &&
-                    (!p.heldGlass.empty() || detail::anySeeing(packet.transparent, source, p.seeing) ||
-                     (lobes && detail::anyTransmissive(packet.transparent, source, route)))) {
+                if (copies.again(!p.heldBehind.empty(), !p.heldGlass.empty())) {
                     vkCmdEndRenderPass(cmd);
                     camera.copy->encode(*p.copy, cmd);
                     resume();
@@ -2308,7 +2317,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         vkCmdEndRenderPass(cmd);
 
     copied = false;
-    if (p.occlusion && camera.field.active() && !camera.field.current()) {
+    if (mixed.ambient == mx::Occlusion::next) {
         p.timing.pass("Ambient occlusion");
         camera.field.encode(*p.occlusion, cmd, viewport);
     }
@@ -2341,14 +2350,14 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &memory, 0, nullptr, 0, nullptr);
     }
-    if (linear && upscale) {
+    if (delivery.linear && delivery.resolve != mx::Resolve::stock) {
         upscale->finish(cmd, p.mapping->beginLinear(cmd, view, camera.write));
         vkCmdEndRenderPass(cmd);
-    } else if (linear)
+    } else if (delivery.linear)
         p.mapping->resolve(cmd, view, camera.write, camera.sets[flight][camera.write]);
     else {
-        beginPass(cmd, view ? p.feedPass : p.outputPass, camera.frames[camera.write], extent, {}, true, -1.f);
-        if (upscale)
+        beginPass(cmd, delivery.presents() ? p.outputPass : p.feedPass, camera.frames[camera.write], extent, {}, true, -1.f);
+        if (delivery.resolve != mx::Resolve::stock)
             upscale->finish(cmd);
         else if (custom)
             extension->draw(cmd);
@@ -2440,7 +2449,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     upload.finish();
     const auto priorSerial = p.context.submittedSerial();
     try {
-        p.timing.submit(view ? VK_NULL_HANDLE : display().image, extent);
+        p.timing.submit(delivery.presents() ? display().image : VK_NULL_HANDLE, extent);
     } catch (...) {
         // A present error can follow an accepted submit. Its state and
         // readback slots still belong to that submission.
