@@ -299,6 +299,7 @@ struct TransportStates {
     };
     std::optional<Camera> paged, bare; // bare: only the sun casts a shadow and no body shades.
 #ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+    std::optional<Sides> solidCaster; // Stock shadow pages without an alpha test.
     std::optional<Sides> frontPoints; // Stock, uncoated, lit by the sun and the grid alone.
 #endif
     std::optional<Camera> records;     // The reflection pass: ends with the surface, before the light.
@@ -705,12 +706,27 @@ struct TransportStates {
         }
         if (pages || quality.weather) { // The map of what keeps rain away is drawn like a shadow page.
             const Shader pageVs(dir / "page-vs.dxil"), pagePs(dir / "page-ps.dxil");
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+            std::optional<Shader> onlyPosition;
+            const auto solidFile = dir / "solid-page-vs.dxil";
+            if (pages && frontPoints && std::filesystem::exists(solidFile)) {
+                onlyPosition.emplace(solidFile);
+                solidCaster.emplace();
+            }
+#endif
             for (size_t side = 0; side < 2; ++side) {
                 auto depth = graphics(mesh.Get(), pageVs, pagePs.code(), side != 0);
                 depth.NumRenderTargets = 0;
                 depth.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
                 depth.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
                 caster[side] = build(ctx, depth);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+                if (solidCaster) {
+                    depth.VS = onlyPosition->code();
+                    depth.PS = {};
+                    (*solidCaster)[side] = build(ctx, depth);
+                }
+#endif
             }
         }
         if (!trace) {
@@ -986,6 +1002,10 @@ struct Pipeline::Impl {
     d3d12::Display display;
     d3d12::Descriptors rtvs, dsv, heap;
     d3d12::Geometry geometry;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+    // Raw scenes can supply signed alpha even though imported colours are normalized.
+    bool solidPageInputs = false;
+#endif
     struct MapSets {
         std::vector<render::MaterialMaps> originals;
         bool hidden = false;
@@ -1424,6 +1444,11 @@ struct Pipeline::Impl {
         }
         auto bindings = render::bindMaterials(scene);
         const auto lobeMaps = quality.lobes ? render::bindLobeMaps(scene) : std::vector<render::LobeMaps>{};
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+        solidPageInputs = quality.shadowPages && !quality.materialMaps && !quality.skinning && !quality.computeBend &&
+                          std::ranges::none_of(scene.textures, [](const auto& map) { return map.format == render::Format::rgba16f; }) &&
+                          std::ranges::all_of(scene.vertices, [](const auto& vertex) { return vertex.color.a >= 0; });
+#endif
         geometry.compression.forceUncompressed = config.forceUncompressedTextures;
         geometry.upload(context, heap, scene, bindings,
                         {.reserved = firstMaterial, .hitRecords = trace, .bakedLight = quality.bakedLight,
@@ -1898,6 +1923,11 @@ struct Pipeline::Impl {
         const auto vertices = geometry.vbv.SizeInBytes / sizeof(render::Vertex);
         const auto indices = geometry.ibv.SizeInBytes / sizeof(std::uint32_t);
         const auto result = geometry.edit(context, heap, scene, change);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+        // New streams need not obey the original alpha bounds. Avoid a full scan on edits.
+        if (!change.vertices.empty() || !change.textures.empty())
+            solidPageInputs = false;
+#endif
         const auto serial = context.latest();
         if (!change.levelsOnly) {
             diffuse.edited(change, vertices, indices, scene);
@@ -3550,6 +3580,18 @@ struct Pipeline::Impl {
                     list.SetGraphicsRootConstantBufferView(FRAME, matrices + update.slot *
                                                                                  sizeof(detail::PageFrame));
                     detail::splitShaders(casting, scene, custom, effects.disableLobes ? -1 : lobeProgram, [&](auto ids, int shader) {
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+                        // Stock psPage only discards below the resolved alpha cutoff. Check every
+                        // instance before material batching, including overrides on shared meshes.
+                        // Cluster draws use their own vertex program. Keep their usual caster.
+                        if (shader < 0 && states.solidCaster && solidPageInputs && !standing.any() &&
+                            std::ranges::all_of(ids, [&](unsigned id) { return packet.instances[id].base.a >= 0; })) {
+                            detail::drawOpaque(ids, detail::Holes(packet.instances), states.caster, {}, [&](auto part, const auto& chosen) {
+                                drawWith(maps, part, chosen, nullptr, update.ranges);
+                            }, nullptr, &*states.solidCaster);
+                            return;
+                        }
+#endif
                         drawWith(maps, ids, shader < 0 ? states.caster : states.hosts[size_t(shader)].caster, nullptr,
                                  update.ranges);
                     });
@@ -4028,7 +4070,9 @@ struct Pipeline::Impl {
                                        !reflecting && !inspect && frame.reserved[0].x <= 0 &&
                                        glm::all(glm::lessThanEqual(glm::vec3(frame.pointIntensity), glm::vec3(0))) &&
                                        std::ranges::all_of(ids, [&](unsigned id) {
-                                           return glm::vec3(packet.instances[id].detail) == glm::vec3(0);
+                                           // A cluster corner has a hash key rather than a bounded vertex ID.
+                                           return (!standing.any() || standing.bin(id) == clusters::NONE) &&
+                                                  glm::vec3(packet.instances[id].detail) == glm::vec3(0);
                                        })) {
                                        draw(ids, *states.frontPoints, opaqueStats);
                                        return;

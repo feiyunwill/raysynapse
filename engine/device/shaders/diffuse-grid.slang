@@ -199,12 +199,24 @@ float3 fieldSees(uint slot,float3 probe,float3 p,float3 foot,float3 n) {
     float range=length(foot-probe);
     float2 block=0.;
 #endif
+#if defined(RAYSYNAPSE_SCHEDULE_POINT_READS) && !defined(DIFFUSE_FIELD)
+    // All four addresses are known before decoding the first plane.
+    uint planes[4];
+    [unroll] for(int j=0;j<4;++j) {
+        int2 t=fieldTexel(lo+int2(j&1,j>>1));
+        planes[j]=GRID[slot+10u+uint(t.x+16*t.y)];
+    }
+#endif
     float4 facing[4]={float4(0),float4(0),float4(0),float4(0)};
     [unroll] for(int k=0;k<4;++k) {
         int2 c=fieldTexel(lo+int2(k&1,k>>1));
         float2 b=select(int2(k&1,k>>1)==1,f,1.-f);
         float w=b.x*b.y;
+#if defined(RAYSYNAPSE_SCHEDULE_POINT_READS) && !defined(DIFFUSE_FIELD)
+        uint plane=planes[k];
+#else
         uint plane=GRID[slot+10u+uint(c.x+16*c.y)];
+#endif
         if(plane==fieldOpenSky) continue;
         float3 m=octahedron(float2(float((plane>>16u)&255u),float(plane>>24u))/255.);
         float depth=f16tof32(plane&0x7fffu);
@@ -480,6 +492,14 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
 #endif
                 float support=w;
                 w*=visibility.y;
+#if defined(RAYSYNAPSE_SCHEDULE_POINT_READS) && !defined(DIFFUSE_FIELD)
+                // A fully blocked probe still contributes to the denominator.
+                // All remaining terms carry either this weight or the transmission.
+                [branch] if(w==0.) {
+                    weights+=support;
+                    continue;
+                }
+#endif
                 float2 a=fieldHalf(GRID[slot+2u]),b=fieldHalf(GRID[slot+3u]),c=fieldHalf(GRID[slot+4u]);
                 float2 d=fieldHalf(GRID[slot+5u]),e=fieldHalf(GRID[slot+6u]),g=fieldHalf(GRID[slot+7u]);
                 float2 h=fieldHalf(GRID[slot+8u]),j=fieldHalf(GRID[slot+9u]);

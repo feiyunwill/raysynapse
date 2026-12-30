@@ -917,9 +917,16 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
     bool faulty=false; // See showingFaults.
 #endif
 #ifdef SURFACE_SAMPLES
+#ifdef RAYSYNAPSE_GRID_FRONT
+    // The widened vertex program uses its own pipeline. Keep its coverage
+    // gradients out of the ordinary front pass.
+    bool widened=false;
+    float2 acrossX=0.,acrossY=0.;
+#else
     float2 acrossX=ddx(i.coveredTint.xz),acrossY=ddy(i.coveredTint.xz);
     // Convert back to camera coordinates for lighting, fog and velocity.
     bool widened=holds(PART_RARE) && i.leadingVertex==0xffffffffu;
+#endif
     if(widened && frame.finishBloom.w>=4.)
         cameraPixel=(cameraPixel/frame.reserved[2].zw+frame.jitter.xy)*frame.screen.xy;
 #endif

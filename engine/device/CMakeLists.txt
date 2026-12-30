@@ -314,6 +314,10 @@ set_property(TARGET engine-differential-motion-shaders PROPERTY FILES "${motionP
 set(page "${CMAKE_CURRENT_SOURCE_DIR}/shaders/shadow-pages.slang")
 engine_shader(pageVS "${dir}" page-vs "${page}" vsPage vertex -DPAGE_CAST=1)
 engine_shader(pagePS "${dir}" page-ps "${page}" psPage fragment -DPAGE_CAST=1)
+if(WIN32 AND NOT groupedBindings AND RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE AND NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI)
+    engine_shader(solidPage "${dir}" solid-page-vs "${page}" vsSolidPage vertex -DPAGE_CAST=1 -DSOLID_PAGE=1)
+    list(APPEND physical "${solidPage}")
+endif()
 # Only page receivers need the extra centroid interpolant. Keep the
 # non-page vertex signatures and precise native camera path unchanged.
 set(pageCameraOptions -DSHADOW_PAGES=1 -DPHOTOMETRIC=1)

@@ -3,6 +3,7 @@
 #include "lights.hpp"
 #include "profile.hpp"
 #include "visibility.hpp"
+#include <array>
 #include <bit>
 #include <cstring>
 #include <numbers>
@@ -369,14 +370,38 @@ inline void partition(const Scene& scene, Draw draw, Object& object) {
     for (auto i = draw.firstIndex; i < end;) {
         const auto limit = i + std::min(end - i, PIECE);
         auto lo = glm::vec3(std::numeric_limits<float>::max()), hi = -lo;
-        for (; i < limit; ++i) {
-            const auto v = scene.indices[i];
-            if (v >= scene.vertices.size() || !finite(scene.vertices[v].position)) {
-                pieces.clear();
-                return;
+        // Preserve the first reference to each vertex, in order. A hash collision only repeats
+        // a bound check. Compact a short block before touching the much larger vertex stream.
+        std::array<uint32_t, 256> seen{};
+        seen[0] = 1; // No initial entry equals a vertex that maps to it.
+        bool compact = true;
+        while (i < limit) {
+            uint32_t unique[128];
+            auto count = limit - i;
+            const auto* refs = scene.indices.data() + i;
+            if (compact) {
+                const auto stop = i + std::min(count, 128u);
+                count = 0;
+                for (; i < stop; ++i) {
+                    const auto v = scene.indices[i];
+                    auto& previous = seen[v % seen.size()];
+                    unique[count] = v;
+                    count += previous != v;
+                    previous = v;
+                }
+                refs = unique;
+                compact = count <= 96; // Little sharing: read the rest of the piece directly.
+            } else
+                i = limit;
+            for (uint32_t k = 0; k < count; ++k) {
+                const auto v = refs[k];
+                if (v >= scene.vertices.size() || !finite(scene.vertices[v].position)) {
+                    pieces.clear();
+                    return;
+                }
+                lo = glm::min(lo, scene.vertices[v].position);
+                hi = glm::max(hi, scene.vertices[v].position);
             }
-            lo = glm::min(lo, scene.vertices[v].position);
-            hi = glm::max(hi, scene.vertices[v].position);
         }
         auto box = worldBounds(lo, hi, stamp.world);
         box.half += 32 * std::numeric_limits<float>::epsilon() * (glm::abs(box.center) + box.half + 1.f);
@@ -959,8 +984,12 @@ inline void Set::gather(const Scene& scene, std::span<const Instance> instances,
                                       levelled ? state.levelError : 0};
             same = hadStamp && state.revision == object.stamp.revision && stamp == object.stamp;
             if (!same) {
-                object.pieces.clear();
-                if (!hadStamp || !stamp.sameTriangles(object.stamp))
+                const bool triangles = hadStamp && stamp.sameTriangles(object.stamp);
+                // A new alpha or cutoff still redraws the page. Only the positions,
+                // transform and shader eligibility affect the world bounds of the pieces.
+                if (!object.pieces.empty() && (!triangles || stamp.world != object.stamp.world || stamp.shader != object.stamp.shader))
+                    object.pieces.clear();
+                if (!triangles)
                     object.longest = glm::vec3(-1);
                 if (levelled && (!hadStamp || !object.stamp.levelCount || object.stamp.world != inst.world))
                     object.stretch = float(ErrorScale::stretch(inst.world));

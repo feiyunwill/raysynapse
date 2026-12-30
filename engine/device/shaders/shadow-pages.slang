@@ -20,6 +20,14 @@ Varying vsPage(Input v,uint id:SV_InstanceID) {
     return o;
 }
 
+#ifdef SOLID_PAGE
+// Keep the caster transform and precise clip calculation identical to vsPage.
+// With no coverage test only position crosses the rasterizer.
+float4 vsSolidPage(Input v,uint id:SV_InstanceID) : SV_Position {
+    return vertex(v,id,pageVP.matrix).clip;
+}
+#endif
+
 void psPage(Varying i
 #ifdef MATERIAL
             ,bool front:SV_IsFrontFace
