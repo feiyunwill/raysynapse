@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 #include "geometry.hpp"
 #include "lobes.hpp"
+#include "../passes/stream.hpp"
 #include "../transcode.hpp"
 #include <algorithm>
 #include <bit>
 #include <cstring>
 
 namespace engine::gpu::vk {
+namespace st = passes::stream;
 namespace {
 constexpr auto editableUsage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 constexpr auto vertexUsage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | editableUsage;
@@ -363,9 +365,8 @@ void Geometry::updateBindings(Context& context, const Bindings& target, std::spa
 }
 
 void Geometry::upload(std::span<const render::Instance> values) {
-    if (values.size() != draws.size())
-        throw std::invalid_argument("Unexpected Vulkan instance count");
-    const auto ranges = skin.ranges();
+    const st::Frame frame(skin, values, draws.size(), vertices.size, instances.size);
+    const auto& ranges = frame.skin;
     if (vertices.hostMapped()) {
         for (const auto& range : ranges)
             vertices.write(range.bytes.data(), range.bytes.size(), range.offset);
@@ -378,8 +379,8 @@ void Geometry::upload(std::span<const render::Instance> values) {
             stream.write(range.bytes.data(), range.bytes.size(), range.offset);
         stream.flush();
     }
-    if (!values.empty())
-        instances.write(values.data(), values.size_bytes());
+    if (!frame.instances.empty())
+        instances.write(frame.instances.data(), frame.instances.size_bytes());
 }
 
 void Geometry::use(VkCommandBuffer cmd) const {
@@ -402,33 +403,17 @@ void Geometry::bindLight(VkCommandBuffer cmd) const {
 }
 
 namespace {
-// Union overlapping writes before recording. Vulkan copy regions may not
-// overlap, and each byte should count once toward the upload budget.
-std::vector<VkBufferCopy> ranges(std::span<const render::SceneEdit::Range> changes, size_t elements,
-                                 size_t stride, size_t& offset) {
+// The edit has already merged overlapping rows. Pack each stream into the
+// same staging allocation while keeping the original destination offsets.
+std::vector<VkBufferCopy> ranges(std::span<const st::Edit::Range> changes, size_t stride, size_t& offset) {
     std::vector<VkBufferCopy> result;
     result.reserve(changes.size());
     for (const auto& r : changes) {
-        if (r.first > elements || r.count > elements - r.first)
-            throw std::invalid_argument("Edited vertices or indices are outside the scene");
-        if (r.count)
-            result.push_back({0, r.first * stride, r.count * stride});
-    }
-    std::ranges::sort(result, {}, &VkBufferCopy::dstOffset);
-    size_t used = 0;
-    for (const auto& copy : result) {
-        if (used && result[used - 1].dstOffset + result[used - 1].size >= copy.dstOffset) {
-            auto& prev = result[used - 1];
-            prev.size = std::max(prev.size, copy.dstOffset + copy.size - prev.dstOffset);
-        } else
-            result[used++] = copy;
-    }
-    result.resize(used);
-    for (auto& copy : result) {
-        if (copy.size > SIZE_MAX - offset)
+        const auto bytes = size_t(r.count) * stride;
+        if (bytes > SIZE_MAX - offset)
             throw std::length_error("Scene edit upload is too large");
-        copy.srcOffset = offset;
-        offset += size_t(copy.size);
+        result.push_back({offset, size_t(r.first) * stride, bytes});
+        offset += bytes;
     }
     return result;
 }
@@ -437,82 +422,39 @@ std::vector<VkBufferCopy> ranges(std::span<const render::SceneEdit::Range> chang
 SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& sourceScene,
                          const render::SceneEdit& edit, const Quality& quality, const Config& config)
     : context(ctx), old(current), scene(sourceScene), nextSkin(current.skin), levelsOnly(edit.levelsOnly) {
-    nextVertexBytes = scene.vertices.size() * sizeof(render::Vertex);
-    nextIndexBytes = scene.indices.size() * sizeof(uint32_t);
-    if (nextVertexBytes < old.vertexBytes || nextIndexBytes < old.indexBytes ||
-        scene.draws.size() < old.draws.size() || scene.materials.size() < old.maps.size() ||
-        scene.textures.size() < old.textures.images.size())
-        throw std::invalid_argument("A scene can only grow under its device");
-    if (levelsOnly && (nextVertexBytes != old.vertexBytes || nextIndexBytes != old.indexBytes ||
-                       scene.draws.size() != old.draws.size() || scene.materials.size() != old.maps.size() ||
-                       !edit.vertices.empty() || !edit.indices.empty() || !edit.draws.empty()))
-        throw std::invalid_argument("SceneEdit::levelsOnly takes images alone");
+    const st::Edit patch(scene, edit,
+                         {old.vertexBytes / sizeof(render::Vertex), old.indexBytes / sizeof(uint32_t),
+                          old.draws.size(), old.maps.size(), old.textures.images.size()});
+    nextVertexBytes = size_t(patch.vertexBytes);
+    nextIndexBytes = size_t(patch.indexBytes);
     if (scene.draws.size() > ctx.properties.limits.maxStorageBufferRange / sizeof(render::Instance) ||
-        scene.materials.size() > UINT32_MAX / 3 || scene.indices.size() > UINT32_MAX ||
-        scene.vertices.size() > UINT32_MAX)
+        scene.materials.size() > UINT32_MAX / 3)
         throw std::length_error("Scene exceeds Vulkan geometry or descriptor limits");
-    if (!levelsOnly) {
+    // Pipeline::edit already checked the scene topology before calling store.
+    if (!levelsOnly)
         nextSkin.rebind();
-        for (const auto& draw : scene.draws) {
-            if (draw.material >= scene.materials.size() || draw.node >= scene.nodes.size() ||
-                draw.firstIndex > scene.indices.size() ||
-                draw.indexCount > scene.indices.size() - draw.firstIndex)
-                throw std::invalid_argument("Vulkan draw references a missing material, node or index range");
-        }
-    }
 
     size_t bytes = 0;
-    vertexCopies = ranges(edit.vertices, scene.vertices.size(), sizeof(render::Vertex), bytes);
+    vertexCopies = ranges(patch.vertices, sizeof(render::Vertex), bytes);
     const size_t vertexUploadBytes = bytes;
-    indexCopies = ranges(edit.indices, scene.indices.size(), sizeof(uint32_t), bytes);
-    if (!levelsOnly) {
-        // Previously uploaded indices stay valid because vertices only grow.
-        // Validate only changed and newly appended index rows.
-        const size_t oldIndexCount = old.indexBytes / sizeof(uint32_t);
-        for (const auto& copy : indexCopies) {
-            const size_t first = size_t(copy.dstOffset) / sizeof(uint32_t);
-            const size_t end = std::min(oldIndexCount, first + size_t(copy.size) / sizeof(uint32_t));
-            for (size_t i = first; i < end; ++i)
-                if (scene.indices[i] >= scene.vertices.size())
-                    throw std::invalid_argument("Vulkan index references a missing vertex");
-        }
-        for (size_t i = oldIndexCount; i < scene.indices.size(); ++i)
-            if (scene.indices[i] >= scene.vertices.size())
-                throw std::invalid_argument("Vulkan index references a missing vertex");
-    }
+    indexCopies = ranges(patch.indices, sizeof(uint32_t), bytes);
     if (quality.bakedLight) {
         const auto stride = old.lampBytes ? sizeof(BounceSky) : sizeof(render::BakedLight);
         nextBakedBytes = scene.vertices.size() * stride;
-        bakedCopies = ranges(edit.vertices, scene.vertices.size(), stride, bytes);
+        bakedCopies = ranges(patch.vertices, stride, bytes);
         if (old.lampBytes) {
             const bool varying =
-                old.lampBytes > sizeof(Lamps) || std::ranges::any_of(edit.vertices, [&](auto r) {
+                old.lampBytes > sizeof(Lamps) || std::ranges::any_of(patch.vertices, [&](auto r) {
                     return r.count && !allOpen(scene, r.first, r.count);
                 });
             nextLampBytes = (varying ? scene.vertices.size() : 1) * sizeof(Lamps);
             if (varying)
-                lampCopies = ranges(edit.vertices, scene.vertices.size(), sizeof(Lamps), bytes);
+                lampCopies = ranges(patch.vertices, sizeof(Lamps), bytes);
         }
     }
     storage.uploaded = bytes;
 
-    // Validate texture IDs and material bindings before touching GPU resources.
-    const bool editTextures = scene.textures.size() > old.textures.images.size() || !edit.textures.empty();
-    std::vector<uint8_t> replaced;
-    if (editTextures) {
-        if (scene.textures.size() > UINT32_MAX)
-            throw std::invalid_argument("A scene cannot shrink or overflow its texture table");
-        replaced.assign(scene.textures.size(), 0);
-        for (const auto id : edit.textures) {
-            if (id >= scene.textures.size() || replaced[id])
-                throw std::invalid_argument("List each edited texture once");
-            replaced[id] = 1;
-        }
-        for (size_t id = old.textures.images.size(); id < scene.textures.size(); ++id)
-            if (!replaced[id])
-                throw std::invalid_argument("List every appended texture");
-    }
-
+    const bool editTextures = !edit.textures.empty();
     unsigned fallbackWhite = old.fallbackWhite;
     unsigned fallbackFlat = old.fallbackFlat;
     if (editTextures || !isRgba1x1(scene, fallbackWhite, {255, 255, 255, 255}) ||
@@ -533,7 +475,6 @@ SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& sourceS
                                        mat.orm < 0 ? fallbackWhite : unsigned(mat.orm)};
         const bool grown = m >= old.maps.size();
         const bool changed = grown || row != old.maps[m];
-        const bool imageChanged = editTextures && (replaced[row[0]] || replaced[row[1]] || replaced[row[2]]);
         if (changed) {
             if (nextMaps.empty()) {
                 nextMaps = old.maps;
@@ -541,7 +482,7 @@ SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& sourceS
             }
             nextMaps[m] = row;
         }
-        if (changed || imageChanged)
+        if (patch.dirty(m, old.maps, row))
             dirtyMaterials.push_back(unsigned(m));
     }
 
@@ -555,7 +496,8 @@ SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& sourceS
             if (editTextures && old.lobes && old.lobeKeys.size() == scene.materials.size() &&
                 fallbackWhite == old.fallbackWhite && fallbackFlat == old.fallbackFlat &&
                 old.fallbackDirection != UINT32_MAX && findLobeDirection1x1(scene) == old.fallbackDirection &&
-                !replaced[fallbackWhite] && !replaced[fallbackFlat] && !replaced[old.fallbackDirection]) {
+                !patch.replaced(fallbackWhite) && !patch.replaced(fallbackFlat) &&
+                !patch.replaced(old.fallbackDirection)) {
                 lobesDirty = false;
                 for (size_t m = 0; m < scene.materials.size(); ++m) {
                     const Geometry::LobeKey key{scene.materials[m].lobes.maps(),
@@ -566,7 +508,7 @@ SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& sourceS
                     }
                     if (key.active) {
                         for (const int id : key.maps)
-                            if (id >= 0 && (size_t(id) >= scene.textures.size() || replaced[id])) {
+                            if (id >= 0 && (size_t(id) >= scene.textures.size() || patch.replaced(unsigned(id)))) {
                                 lobesDirty = true;
                                 break;
                             }
@@ -599,9 +541,9 @@ SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& sourceS
     if (materialsGrew)
         nextOriginal = old.bind(ctx, maps(), textures(), nullptr, config);
 
-    const auto grow = [&](Buffer& buffer, const Buffer& prior, size_t required, VkBufferUsageFlags usage,
-                          bool allowLocal = false) {
-        if (required <= prior.size)
+    const auto grow = [&](Buffer& buffer, const Buffer& prior, size_t used, size_t required,
+                          VkBufferUsageFlags usage, bool allowLocal = false) {
+        if (!st::growth(used, required, prior.size).replace)
             return;
         // A little spare room avoids reallocating for each appended mesh.
         const auto wanted = std::bit_ceil(required);
@@ -610,10 +552,11 @@ SceneUpdate::SceneUpdate(Context& ctx, Geometry& current, render::Scene& sourceS
         buffer = Buffer(ctx, capacity, usage, placement);
         storage.grew = true;
     };
-    grow(nextVertices, old.vertices, nextVertexBytes, vertexUsage | RayDevice::input(ctx.rayQueries), true);
-    grow(nextIndices, old.indices, nextIndexBytes, indexUsage | RayDevice::input(ctx.rayQueries));
-    grow(nextBaked, old.baked, nextBakedBytes, vertexUsage);
-    grow(nextLamps, old.lamps, nextLampBytes, vertexUsage);
+    grow(nextVertices, old.vertices, old.vertexBytes, nextVertexBytes,
+         vertexUsage | RayDevice::input(ctx.rayQueries), true);
+    grow(nextIndices, old.indices, old.indexBytes, nextIndexBytes, indexUsage | RayDevice::input(ctx.rayQueries));
+    grow(nextBaked, old.baked, old.bakedBytes, nextBakedBytes, vertexUsage);
+    grow(nextLamps, old.lamps, old.lampBytes, nextLampBytes, vertexUsage);
     const auto instanceBytes = scene.draws.size() * sizeof(render::Instance);
     if (instanceBytes > old.instances.size) {
         const auto wanted = std::bit_ceil(instanceBytes);

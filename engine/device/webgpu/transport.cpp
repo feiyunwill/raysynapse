@@ -1,5 +1,6 @@
 #include "../transport.hpp"
 #include "../passes/field.hpp"
+#include "../passes/stream.hpp"
 #include "../lobe-packing.hpp"
 #include <map>
 #include <set>
@@ -43,6 +44,7 @@
 namespace engine::gpu {
 using namespace engine::webgpu;
 namespace fp = passes::field;
+namespace st = passes::stream;
 
 struct Pipeline::Impl final : MapScene {
     using MapScene::cameraPending;
@@ -1476,7 +1478,17 @@ fn gone(p: vec3<f32>) -> f32 {
         return monitor;
     }
 
+    SubmissionCheck editSubmission;
+    bool incompleteEdit = false;
+
+    void checkEdits() const {
+        if (incompleteEdit)
+            throw std::runtime_error("Incomplete WebGPU scene bindings. Recreate the pipeline before drawing");
+        editSubmission.check("WebGPU rejected a scene update. Recreate the pipeline from the current scene");
+    }
+
     SceneStorage edit(const render::SceneEdit& change) {
+        checkEdits();
         checkMaps();
         if (mapsEnabled || bent)
             throw std::logic_error("Scene edits need Quality::computeBend = false and Quality::materialMaps = false");
@@ -1488,7 +1500,19 @@ fn gone(p: vec3<f32>) -> f32 {
         if (lobeLayout)
             (void)render::boundLobeMaps(scene); // Refuse a wrong map before anything changes.
         if (lazyRaster && rasterCandidate.checked) retryRaster();
+        SceneStorage outcome{};
+        editSubmission.observe(gpu, [&] { outcome = replaceScene(change, maps); });
+        return outcome;
+    }
+
+    SceneStorage replaceScene(const render::SceneEdit& change, const std::vector<render::MaterialMaps>& maps) {
+        // Reserve host tables before replacing any native allocation. A synchronous
+        // refusal in ScenePass still leaves the last published set available.
+        bound.reserve(maps.size());
+        modes.reserve(scene.textures.size());
+        formats.reserve(scene.textures.size());
         const auto result = ScenePass::edit(scene, change, bound, maps, sceneViews);
+        incompleteEdit = true;
         if (!change.levelsOnly) {
             skin.rebind();
             skins.edited();
@@ -1508,6 +1532,7 @@ fn gone(p: vec3<f32>) -> f32 {
         bindLobes(!change.textures.empty());
         if (!display.monitor.empty())
             display.monitor = monitorMaterials(display.items);
+        incompleteEdit = false;
         return {result.uploaded, reserved(), result.retiring, skins.reserved(), result.grew};
     }
 
@@ -1911,6 +1936,7 @@ fn gone(p: vec3<f32>) -> f32 {
 
     // Replace what `next` keeps differently. The images and pictures of every view stay.
     void configureViews(const ViewProfile& next) {
+        checkEdits();
         checkMaps();
         if (lazyRaster) retryRaster();
         std::vector<RenderTarget> shapes;
@@ -1946,6 +1972,7 @@ fn gone(p: vec3<f32>) -> f32 {
     }
 
     void resize(unsigned w, unsigned h) {
+        checkEdits();
         checkMaps();
         if (!w || !h)
             throw std::invalid_argument("Invalid pipeline extent");
@@ -2775,6 +2802,7 @@ fn gone(p: vec3<f32>) -> f32 {
     }
 
     void presentTargets(const Hud& hud, glm::vec4 clear) {
+        checkEdits();
         validateLighting({.clear = clear});
         requireFixedMaps();
         if (!overlay)
@@ -2830,6 +2858,7 @@ fn gone(p: vec3<f32>) -> f32 {
     std::set<int> layersMade;   // Of PictureLayer, whose programs were all there in some frame.
     PictureLayer lastLayer{};   // In the last picture.
     bool record(const Packet& packet, const Lighting& lights, const Effects& asked, FrameStats::Totals* stats) {
+        checkEdits();
         watch.errors();
         if (const auto& stopped = watch.lost(adapterName()))
             throw DeviceLost(*stopped);
@@ -2908,6 +2937,7 @@ fn gone(p: vec3<f32>) -> f32 {
             uniforms.bounce.w = -float(packet.patchOffset);
         if (packet.diffuseOffset)
             uniforms.bounce.w = -float(packet.diffuseBegin() / 4);
+        checkEdits();
         checkMaps();
         // Reject CPU tail revisions and unsupported packing before acquiring.
         const auto skinning = skins.profile(effects.packedMotion, effects.firstPackedDraw);
@@ -2989,7 +3019,8 @@ fn gone(p: vec3<f32>) -> f32 {
         }
         if (packet.bend.count)
             (void)skin.bindPose();
-        for (const auto& range : skin.ranges())
+        const st::Frame streams(skin, packet.instances, draws.size(), vertices.GetSize(), instances.GetSize());
+        for (const auto& range : streams.skin)
             queue.WriteBuffer(vertices, range.offset, range.bytes.data(), range.bytes.size());
         if (reverse)
             detail::reverseDepth(uniforms, packet.clipPlanes);
@@ -3057,7 +3088,7 @@ fn gone(p: vec3<f32>) -> f32 {
             queue.WriteBuffer(surfaceFrame, 0, &surface, sizeof(surface));
             detail::enableReflections(uniforms, effects.screenReflections, packet.mirror.moving);
         }
-        writeFrame(std::as_bytes(std::span(&uniforms, 1)), packet.instances);
+        writeFrame(std::as_bytes(std::span(&uniforms, 1)), streams.instances);
         // The resolve reads its own copy, one for each history. The next frame can then write the shared
         // constants and start while this resolve still runs.
         for (unsigned i = 0; i < 2; ++i)

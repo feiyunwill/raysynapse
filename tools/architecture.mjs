@@ -29,6 +29,8 @@ const owners = new Map([
   ['engine/device/passes/field-order.hpp', 'Persistent fields'],
   ['engine/device/passes/field.cpp', 'Persistent fields'],
   ['engine/device/passes/forward.hpp', 'Forward views'],
+  ['engine/device/passes/stream.hpp', 'Geometry streaming'],
+  ['engine/device/passes/stream.cpp', 'Geometry streaming'],
 ]);
 const device = 'engine/device/';
 const tests = /(?:^|\/)tests\/|(?:^|[./_-])tests?\.\w+$/;

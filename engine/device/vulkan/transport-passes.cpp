@@ -26,6 +26,7 @@
 #include "scatter.hpp"
 #include "field.hpp"
 #include "../fog.hpp"
+#include "../passes/stream.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
 
@@ -1502,20 +1503,21 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const auto lightSet = p.lightSets[flight];
     const auto sceneSet = p.sceneSets[flight];
     auto& activeInstances = flight ? p.extraInstances : geometry.instances;
-    if (packet.instances.size() != geometry.draws.size())
-        throw std::invalid_argument("Unexpected Vulkan instance count");
+    const passes::stream::Frame stream(geometry.skin, packet.instances, geometry.draws.size(),
+                                       geometry.vertices.size, activeInstances.size);
     // Keep skin staging on the existing drained path. Otherwise recording
     // only needs the buffer handle and can overlap a large coherent write.
-    const auto bytes = std::as_bytes(std::span(packet.instances));
-    const auto writable = geometry.skin.ranges().empty()
-                              ? activeInstances.coherentWriteRange(bytes.size())
-                              : std::span<std::byte>{};
+    if (flight && !stream.skin.empty())
+        throw std::logic_error("A Vulkan skin upload requires a drained scene");
+    const auto bytes = std::as_bytes(stream.instances);
+    const auto writable = stream.skin.empty() ? activeInstances.coherentWriteRange(bytes.size())
+                                               : std::span<std::byte>{};
     InstanceUploads::Copy upload(p.uploads, writable, bytes);
     if (!upload.started()) {
-        if (flight)
+        if (stream.skin.empty())
             activeInstances.write(bytes.data(), bytes.size());
         else
-            geometry.upload(packet.instances);
+            geometry.upload(stream.instances);
     }
     auto& camera = view ? *p.feeds.cameras.at(view - 1) : *p.window;
     const auto extent = camera.color.extent;

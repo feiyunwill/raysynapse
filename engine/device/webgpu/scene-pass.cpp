@@ -1,4 +1,5 @@
 #include "scene-pass.hpp"
+#include "../passes/stream.hpp"
 #include "../transcode.hpp"
 #include "../../render/encode.hpp"
 #include "../../render/input-file.hpp"
@@ -9,6 +10,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -57,6 +59,7 @@ namespace engine::webgpu {
 using namespace wgpu;
 using render::Format;
 using render::Vertex;
+namespace st = gpu::passes::stream;
 namespace {
 TextureFormat format(Format f) {
     switch (f) {
@@ -866,6 +869,8 @@ Buffer ScenePass::buffer(BufferUsage type, size_t bytes, const void* data, const
                                                             : limits.maxBufferSize, what);
     BufferDescriptor desc{.label = what, .usage = type | BufferUsage::CopyDst, .size = bytes};
     auto buf = gpu.CreateBuffer(&desc);
+    if (!buf)
+        throw std::runtime_error("WebGPU could not allocate a scene buffer");
     if (data)
         queue.WriteBuffer(buf, 0, data, bytes);
     return buf;
@@ -886,6 +891,8 @@ Image ScenePass::image(Extent3D extent, TextureFormat fmt, TextureUsage usage, c
                            .mipLevelCount = mips,
                            .sampleCount = samples};
     auto tex = gpu.CreateTexture(&desc);
+    if (!tex)
+        throw std::runtime_error("WebGPU could not allocate a scene texture");
     return {tex, tex.CreateView()};
 }
 
@@ -1071,11 +1078,19 @@ std::vector<TextureView> ScenePass::uploadScene(const render::Scene& scene,
 }
 
 // Draws that the graphics card has not counted read the number of an object at its place.
-void ScenePass::number(size_t count) {
-    if (numbers && numbers.GetSize() >= count * sizeof(uint32_t))
-        return;
-    std::vector<uint32_t> all(std::bit_ceil(std::max<size_t>(count, 64)));
+static std::vector<uint32_t> drawNumbers(size_t count) {
+    const auto rows = std::bit_ceil(std::max<uint64_t>(count, 64));
+    if (rows > std::numeric_limits<size_t>::max() / sizeof(uint32_t))
+        throw std::length_error("Scene draw numbers exceed addressable memory");
+    std::vector<uint32_t> all(static_cast<size_t>(rows));
     std::iota(all.begin(), all.end(), 0u);
+    return all;
+}
+
+void ScenePass::number(size_t count) {
+    if (numbers && numbers.GetSize() >= uint64_t(count) * sizeof(uint32_t))
+        return;
+    const auto all = drawNumbers(count);
     gpu.replace(numbers, buffer(BufferUsage::Vertex, all.size() * sizeof(uint32_t), all.data(), "Draw numbers"));
 }
 
@@ -1083,22 +1098,10 @@ ScenePass::Growth ScenePass::edit(const render::Scene& scene, const render::Scen
                                   std::span<const MaterialMaps> before, std::span<const MaterialMaps> after,
                                   std::vector<TextureView>& views) {
     // The spans may point at freed storage by now. Only their sizes are read.
-    const size_t oldIndices = triangles.size(), oldDraws = draws.size(), oldTextures = views.size();
     if (materials.empty() || before.size() != materials.size() || after.size() != scene.materials.size())
         throw std::invalid_argument("Invalid material bindings");
-    if (scene.vertices.size() < vertexCount || scene.indices.size() < oldIndices || scene.draws.size() < oldDraws ||
-        scene.materials.size() < materials.size() || scene.textures.size() < oldTextures)
-        throw std::invalid_argument("A scene edit can grow or rewrite the scene, not shrink it");
-    const auto inside = [](std::span<const render::SceneEdit::Range> ranges, size_t size) {
-        return std::ranges::all_of(ranges, [&](auto r) { return r.first <= size && r.count <= size - r.first; });
-    };
-    if (!inside(change.vertices, scene.vertices.size()) || !inside(change.indices, scene.indices.size()))
-        throw std::invalid_argument("Edited vertices or indices are outside the scene");
-    std::vector<bool> touched(scene.textures.size());
+    const st::Edit patch(scene, change, {vertexCount, triangles.size(), draws.size(), materials.size(), views.size()});
     for (const auto id : change.textures) {
-        if (id >= touched.size() || touched[id])
-            throw std::invalid_argument("List each edited texture once");
-        touched[id] = true;
         const auto& src = scene.textures[id];
         if (!src.width || !src.height || !src.levels || src.width > limits.maxTextureDimension2D ||
             src.height > limits.maxTextureDimension2D ||
@@ -1109,116 +1112,201 @@ ScenePass::Growth ScenePass::edit(const render::Scene& scene, const render::Scen
         (void)format(targetFmt);
         (void)targetBytes;
     }
-    for (size_t id = oldTextures; id < touched.size(); ++id)
-        if (!touched[id])
-            throw std::invalid_argument("List every appended texture in the edit");
-    for (const auto& ids : after)
-        for (const auto id : ids)
-            if (id >= touched.size() || (id < oldTextures && !touched[id] && !views[id]))
+    std::vector<std::pair<size_t, BindGroup>> groups;
+    for (size_t i = 0; i < after.size(); ++i) {
+        if (!patch.dirty(i, before, after[i]))
+            continue;
+        for (const auto id : after[i])
+            if (!patch.replaced(id) && !views[id])
                 throw std::invalid_argument("Material binding requires a 2D texture");
-    const uint64_t vertexBytes = uint64_t(scene.vertices.size()) * sizeof(Vertex);
-    const uint64_t indexBytes = uint64_t(scene.indices.size()) * sizeof(uint32_t);
+        groups.emplace_back(i, BindGroup{});
+    }
     const uint64_t most = limits.maxBufferSize & ~3ull;
-    gpu::detail::requireBuffer(vertexBytes, most, "Scene vertices");
-    gpu::detail::requireBuffer(indexBytes, most, "Scene indices");
-    const uint64_t instanceLimit = std::min<uint64_t>(most, limits.maxStorageBufferBindingSize) / sizeof(render::Instance);
+    gpu::detail::requireBuffer(patch.vertexBytes, most, "Scene vertices");
+    gpu::detail::requireBuffer(patch.indexBytes, most, "Scene indices");
+    const uint64_t bakedBytes = uint64_t(scene.vertices.size()) * sizeof(render::BakedLight);
+    if (baked) {
+        (void)scene.bakedCount();
+        gpu::detail::requireBuffer(bakedBytes, most, "Baked light");
+    }
+    const uint64_t instanceLimit = std::min<uint64_t>({most, limits.maxStorageBufferBindingSize,
+                                                       std::numeric_limits<size_t>::max()}) / sizeof(render::Instance);
     const uint64_t wanted = uint64_t(scene.draws.size()) + spareInstances;
     if (wanted > instanceLimit)
         throw std::length_error("Scene draws need " + std::to_string(wanted) + " instances. This WebGPU device allows " +
                                 std::to_string(instanceLimit) + " (maxStorageBufferBindingSize)");
 
+    // Prepare everything that can fail before submitting copies or writing any live buffer.
+    // A claimed spare still belongs to the pool until publication. Its next use rewrites all levels.
+    struct Replacement {
+        Image image;
+        TextureSlot info;
+        bool reused = false;
+    };
+    struct Pending {
+        Buffer vertices, indices, baked, instances, numbers;
+        std::unordered_map<unsigned, Replacement> images;
+        ~Pending() {
+            for (auto* buffer : {&vertices, &indices, &baked, &instances, &numbers})
+                if (*buffer)
+                    buffer->Destroy();
+            for (auto& [id, item] : images)
+                if (!item.reused && item.image.texture)
+                    item.image.texture.Destroy();
+        }
+    } next;
+    materials.reserve(after.size());
+    if (!change.textures.empty()) {
+        views.reserve(scene.textures.size());
+        textureInfo.reserve(scene.textures.size());
+        sourceFormatList.reserve(scene.textures.size());
+        sceneTextures.reserve(scene.textures.size());
+        spareImages.reserve(spareImages.size() + change.textures.size());
+        next.images.reserve(change.textures.size());
+    }
+
     Growth result;
     CommandEncoder encoder;
-    std::array<Buffer, 3> old;
-    const auto grow = [&](Buffer& held, uint64_t& capacity, uint64_t used, uint64_t need, BufferUsage type, Buffer& retired) {
-        if (need <= capacity)
+    const auto grow = [&](const Buffer& held, uint64_t capacity, uint64_t used, uint64_t need, BufferUsage type,
+                          const char* label, Buffer& candidate) {
+        const auto plan = st::growth(used, need, capacity);
+        if (!plan.replace)
             return;
-        const BufferDescriptor desc{.label = &held == &vertices ? "Scene vertices" : &held == &indices ? "Scene indices" : "Baked light",
-                                    .usage = type | BufferUsage::CopySrc | BufferUsage::CopyDst,
+        const BufferDescriptor desc{.label = label, .usage = type | BufferUsage::CopySrc | BufferUsage::CopyDst,
                                     .size = std::min(std::bit_ceil(need), most)};
-        auto next = gpu.CreateBuffer(&desc);
-        if (!next)
+        candidate = gpu.CreateBuffer(&desc);
+        if (!candidate)
             throw std::runtime_error("WebGPU could not allocate a scene buffer");
-        if (!encoder)
-            encoder = gpu.CreateCommandEncoder();
-        encoder.CopyBufferToBuffer(held, 0, next, 0, used);
+        if (plan.preserve) {
+            if (!encoder)
+                encoder = gpu.CreateCommandEncoder();
+            if (!encoder)
+                throw std::runtime_error("WebGPU could not create a scene copy encoder");
+            encoder.CopyBufferToBuffer(held, 0, candidate, 0, plan.preserve);
+        }
         result.retiring += capacity;
         result.grew = true;
-        retired = std::exchange(held, std::move(next));
-        capacity = desc.size;
     };
-    grow(vertices, vertexCapacity, uint64_t(vertexCount) * sizeof(Vertex), vertexBytes, BufferUsage::Vertex, old[0]);
-    grow(indices, indexCapacity, uint64_t(oldIndices) * sizeof(uint32_t), indexBytes, BufferUsage::Index, old[1]);
+    grow(vertices, vertexCapacity, uint64_t(vertexCount) * sizeof(Vertex), patch.vertexBytes,
+         BufferUsage::Vertex, "Scene vertices", next.vertices);
+    grow(indices, indexCapacity, uint64_t(triangles.size()) * sizeof(uint32_t), patch.indexBytes,
+         BufferUsage::Index, "Scene indices", next.indices);
     if (baked)
-        grow(baked, bakedCapacity, uint64_t(vertexCount) * sizeof(render::BakedLight),
-             uint64_t(scene.vertices.size()) * sizeof(render::BakedLight), BufferUsage::Vertex, old[2]);
-    if (encoder) {
-        const auto commands = encoder.Finish();
-        queue.Submit(1, &commands);
-        // The queue keeps a destroyed buffer until the copy above has run.
-        for (auto& buffer : old)
-            if (buffer)
-                buffer.Destroy();
+        grow(baked, bakedCapacity, uint64_t(vertexCount) * sizeof(render::BakedLight), bakedBytes,
+             BufferUsage::Vertex, "Baked light", next.baked);
+    if (wanted > instanceCapacity) {
+        const size_t count = size_t(std::min(std::bit_ceil(wanted), instanceLimit));
+        next.instances = buffer(BufferUsage::Storage, sizeof(render::Instance) * count, nullptr, "Scene draws");
     }
-    // Queue writes follow the copy, so listed ranges win over what was copied.
-    for (const auto r : change.vertices)
-        if (r.count) {
-            queue.WriteBuffer(vertices, uint64_t(r.first) * sizeof(Vertex), scene.vertices.data() + r.first,
-                              size_t(r.count) * sizeof(Vertex));
-            result.uploaded += uint64_t(r.count) * sizeof(Vertex);
-            if (baked) {
-                render::detail::writeBaked(scene, r.first, r.count, [&](size_t first, std::span<const render::BakedLight> data) {
-                    queue.WriteBuffer(baked, uint64_t(first) * sizeof(render::BakedLight), data.data(), data.size_bytes());
-                    result.uploaded += data.size_bytes();
-                });
-            }
-        }
-    for (const auto r : change.indices)
-        if (r.count) {
-            queue.WriteBuffer(indices, uint64_t(r.first) * sizeof(uint32_t), scene.indices.data() + r.first,
-                              size_t(r.count) * sizeof(uint32_t));
-            result.uploaded += uint64_t(r.count) * sizeof(uint32_t);
-        }
-    views.resize(scene.textures.size());
-    textureInfo.resize(scene.textures.size());
-    sourceFormatList.resize(scene.textures.size());
-    sceneTextures.resize(scene.textures.size());
-    std::vector<SpareImage> replaced;
+    if (!numbers || numbers.GetSize() < uint64_t(scene.draws.size()) * sizeof(uint32_t)) {
+        const auto all = drawNumbers(scene.draws.size());
+        next.numbers = buffer(BufferUsage::Vertex, all.size() * sizeof(uint32_t), all.data(), "Draw numbers");
+    }
+
+    std::vector<bool> claimed(change.textures.empty() ? 0 : spareImages.size());
     for (const auto id : change.textures) {
         const auto& src = scene.textures[id];
         const auto resolved = gpu::detail::resolveTexture(src, compression, "WebGPU Pipeline::edit");
         const auto& ready = resolved.texture();
-        Image target;
-        if (const auto same = std::ranges::find_if(spareImages, [&](const SpareImage& spare) {
-                return spare.texture.GetWidth() == ready.width && spare.texture.GetHeight() == ready.height &&
-                       spare.texture.GetMipLevelCount() == ready.levels && spare.texture.GetFormat() == format(ready.format);
-            }); same != spareImages.end()) {
-            target = {same->texture, same->texture.CreateView()};
-            spareImages.erase(same);
-        } else {
-            target = image({ready.width, ready.height, 1}, format(ready.format),
-                           TextureUsage::TextureBinding | TextureUsage::CopyDst, "Textures", ready.levels);
+        auto& item = next.images[id];
+        const auto fmt = format(ready.format);
+        for (size_t i = 0; i < claimed.size(); ++i) {
+            const auto& spare = spareImages[i].texture;
+            if (!claimed[i] && spare.GetWidth() == ready.width && spare.GetHeight() == ready.height &&
+                spare.GetMipLevelCount() == ready.levels && spare.GetFormat() == fmt) {
+                claimed[i] = item.reused = true;
+                item.image = {spare, spare.CreateView()};
+                break;
+            }
         }
-        upload(target.texture, ready, 0);
-        views[id] = target.view;
-        if (auto old = std::exchange(sceneTextures[id], target.texture))
-            replaced.push_back({std::move(old), textureInfo[id].gpuBytes});
-        textureInfo[id] = {src.byteCount(), ready.bytes.size(), src.format, ready.format,
-                           render::isBlockFormat(ready.format), resolved.transcoded};
-        sourceFormatList[id] = src.format;
+        if (!item.reused)
+            item.image = image({ready.width, ready.height, 1}, fmt, TextureUsage::TextureBinding | TextureUsage::CopyDst,
+                               "Textures", ready.levels);
+        if (!item.image.view)
+            throw std::runtime_error("WebGPU could not create a scene texture view");
+        upload(item.image.texture, ready, 0);
+        item.info = {src.byteCount(), ready.bytes.size(), src.format, ready.format,
+                     render::isBlockFormat(ready.format), resolved.transcoded};
         result.uploaded += ready.bytes.size();
     }
-    materials.resize(after.size());
-    for (size_t i = 0; i < after.size(); ++i) {
+    const auto view = [&](unsigned id) -> const TextureView& {
+        return patch.replaced(id) ? next.images.at(id).image.view : views[id];
+    };
+    for (auto& [i, maps] : groups) {
         const auto& ids = after[i];
-        if (i >= before.size() || before[i] != ids || touched[ids[0]] || touched[ids[1]] || touched[ids[2]])
-            materials[i].maps =
-                group(materialLayout, {bind(0, views[ids[0]]), bind(1, views[ids[1]]), bind(2, views[ids[2]])});
-        materials[i].doubleSided = scene.materials[i].doubleSided;
+        maps = group(materialLayout, {bind(0, view(ids[0])), bind(1, view(ids[1])), bind(2, view(ids[2]))});
+        if (!maps)
+            throw std::runtime_error("WebGPU could not create a material bind group");
     }
-    // Frames that were submitted keep what they read. Left to the browser, the memory comes back whenever it likes.
-    spareImages.insert(spareImages.end(), std::make_move_iterator(replaced.begin()), std::make_move_iterator(replaced.end()));
-    const bool streams = change.levelsOnly || std::ranges::any_of(scene.textures, [](const auto& t) { return t.finer != nullptr; });
+    if (encoder) {
+        const auto commands = encoder.Finish();
+        if (!commands)
+            throw std::runtime_error("WebGPU could not finish scene copies");
+        queue.Submit(1, &commands);
+    }
+
+    // The queue retains each old buffer through its prefix copy. Later patch writes win.
+    const auto publish = [](Buffer& held, Buffer& candidate, uint64_t& capacity) {
+        if (candidate) {
+            auto old = std::exchange(held, std::move(candidate));
+            capacity = held.GetSize();
+            old.Destroy();
+        }
+    };
+    publish(vertices, next.vertices, vertexCapacity);
+    publish(indices, next.indices, indexCapacity);
+    publish(baked, next.baked, bakedCapacity);
+    if (next.instances) {
+        instanceCapacity = size_t(next.instances.GetSize() / sizeof(render::Instance));
+        gpu.replace(instances, std::move(next.instances));
+        result.instances = true;
+    }
+    if (next.numbers)
+        gpu.replace(numbers, std::move(next.numbers));
+    for (const auto r : patch.vertices) {
+        queue.WriteBuffer(vertices, uint64_t(r.first) * sizeof(Vertex), scene.vertices.data() + r.first,
+                          size_t(r.count) * sizeof(Vertex));
+        if (baked)
+            render::detail::writeBaked(scene, r.first, r.count, [&](size_t first, std::span<const render::BakedLight> data) {
+                queue.WriteBuffer(baked, uint64_t(first) * sizeof(render::BakedLight), data.data(), data.size_bytes());
+            });
+    }
+    for (const auto r : patch.indices)
+        queue.WriteBuffer(indices, uint64_t(r.first) * sizeof(uint32_t), scene.indices.data() + r.first,
+                          size_t(r.count) * sizeof(uint32_t));
+    result.uploaded += patch.vertexRows * (sizeof(Vertex) + (baked ? sizeof(render::BakedLight) : 0)) +
+                       patch.indexRows * sizeof(uint32_t);
+
+    if (!claimed.empty()) {
+        size_t kept = 0;
+        for (size_t i = 0; i < claimed.size(); ++i)
+            if (!claimed[i]) {
+                if (kept != i)
+                    spareImages[kept] = std::move(spareImages[i]);
+                ++kept;
+            }
+        spareImages.resize(kept);
+    }
+    views.resize(scene.textures.size());
+    textureInfo.resize(scene.textures.size());
+    sourceFormatList.resize(scene.textures.size());
+    sceneTextures.resize(scene.textures.size());
+    for (const auto id : change.textures) {
+        auto& item = next.images.at(id);
+        if (sceneTextures[id])
+            spareImages.push_back({std::move(sceneTextures[id]), textureInfo[id].gpuBytes});
+        views[id] = std::move(item.image.view);
+        sceneTextures[id] = std::move(item.image.texture);
+        textureInfo[id] = item.info;
+        sourceFormatList[id] = item.info.sourceFormat;
+    }
+    materials.resize(after.size());
+    for (auto& [i, maps] : groups)
+        materials[i].maps = std::move(maps);
+    for (size_t i = 0; i < after.size(); ++i)
+        materials[i].doubleSided = scene.materials[i].doubleSided;
+    const bool streams = change.levelsOnly || (!spareImages.empty() &&
+        std::ranges::any_of(scene.textures, [](const auto& t) { return t.finer != nullptr; }));
     uint64_t spare = 0;
     for (const auto& item : spareImages)
         spare += item.bytes;
@@ -1230,15 +1318,9 @@ ScenePass::Growth ScenePass::edit(const render::Scene& scene, const render::Scen
     result.retiring += spare;
     if (change.levelsOnly)
         return result; // The triangles are the same.
-    if (wanted > instanceCapacity) {
-        instanceCapacity = size_t(std::min<uint64_t>(std::bit_ceil(wanted), instanceLimit));
-        gpu.replace(instances, buffer(BufferUsage::Storage, sizeof(render::Instance) * instanceCapacity, nullptr, "Scene draws"));
-        result.instances = true;
-    }
     draws = scene.draws;
     triangles = scene.indices;
     vertexCount = scene.vertices.size();
-    number(draws.size());
     // Edge lists are rebuilt for the new draws by the next updateWires.
     wireframe.clear();
     wireOffsets.clear();

@@ -5,6 +5,7 @@
 #include "pipeline.hpp"
 #include "overlay.hpp"
 #include "cull.hpp"
+#include "../passes/stream.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -184,6 +185,12 @@ struct Device::Impl {
         });
     }
 
+    // Slot::begin and the display ring allocate exactly the requested instance
+    // span (plus uniforms). Reuse the first skin upload for all views on a list.
+    auto uploads(std::span<const render::Instance> values, std::size_t draws, bool skipSkin = false) const {
+        return passes::stream::Frame(skin, values, draws, geometry.vbv.SizeInBytes, values.size_bytes(), skipSkin);
+    }
+
     void submit(const render::FramePacket<>& packet, const Lighting& lighting) {
         requireUsable();
         if (views && views->open)
@@ -193,12 +200,13 @@ struct Device::Impl {
                   [&] { return culling.prepare(geometry, view.opaque, skin.firstDraw()); },
                   [&] { return culling.survivors(view.uniforms.viewProjection, view.instances, view.opaque); });
         auto& slot = slots[cursor];
-        const auto changes = slot.stageVertices(context, skin);
-        auto& list = slot.begin(context, view.uniforms, view.instances);
+        const auto batch = uploads(view.instances, geometry.draws.size());
+        slot.stageVertices(context, skin, batch.skin);
+        auto& list = slot.begin(context, view.uniforms, batch.instances);
         const auto* current = maps.active();
         const auto& active = current ? current->heap : heap;
         const auto base = slot.upload->GetGPUVirtualAddress();
-        slot.updateVertices(list, geometry, changes);
+        slot.updateVertices(list, geometry, batch.skin);
         view.dispatch([&] { return commands(); }, [&] {
             culling.record(list, static_cast<UINT>(cursor), view.uniforms.viewProjection,
                            base + sizeof(view.uniforms), view.instances.size());
@@ -238,11 +246,11 @@ struct Device::Impl {
     }
 
     // One command list per displayed frame. Its slot fence is waited here only.
-    d3d12::List& open(Views& v) {
+    d3d12::List& open(Views& v, const detail::SkinUpload::Ranges& changes) {
         auto& slot = v.slots[v.cursor];
         if (v.open)
             return *slot.list.Get();
-        const auto changes = slot.stageVertices(context, skin);
+        slot.stageVertices(context, skin, changes);
         if (!slot.allocator) {
             auto next = context.allocator();
             slot.list = context.commandList(*next.Get());
@@ -353,11 +361,12 @@ struct Device::Impl {
         auto& v = *views;
         auto& feed = v.feeds[id];
         auto view = forward.target(id, feed.identity, packet, lighting, geometry.draws.size());
-        auto& list = open(v);
-        const auto upload = v.rings[v.cursor].allocate(context, sizeof(view.uniforms) + view.instances.size_bytes());
+        const auto batch = uploads(view.instances, geometry.draws.size(), v.open);
+        auto& list = open(v, batch.skin);
+        const auto upload = v.rings[v.cursor].allocate(context, sizeof(view.uniforms) + batch.instances.size_bytes());
         std::memcpy(upload.cpu, &view.uniforms, sizeof(view.uniforms));
-        if (!view.instances.empty())
-            std::memcpy(upload.cpu + sizeof(view.uniforms), view.instances.data(), view.instances.size_bytes());
+        if (!batch.instances.empty())
+            std::memcpy(upload.cpu + sizeof(view.uniforms), batch.instances.data(), batch.instances.size_bytes());
         if (view.monitors) {
             // Monitors stay black until drawn. Drawing them first avoids this one-time clear.
             constexpr float black[4]{0, 0, 0, 1};
@@ -388,7 +397,7 @@ struct Device::Impl {
         detail::checkHud(hud.quads(), v.hud.modes(), forward.drawn(), v.hud.formats(), geometry.sourceFormats());
         // Past this point a failure can leave partial commands or work without a fence value.
         try {
-            auto& list = open(v);
+            auto& list = open(v, uploads({}, 0, v.open).skin);
             const auto index = display.acquire();
             auto& target = display.surface(index);
             const auto color = rtvs.cpu(index);

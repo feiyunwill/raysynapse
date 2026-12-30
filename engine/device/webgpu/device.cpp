@@ -1,5 +1,6 @@
 #include "../transport.hpp"
 #include "../passes/forward.hpp"
+#include "../passes/stream.hpp"
 #include "map-scene.hpp"
 #include "submission-check.hpp"
 #include "cull.hpp"
@@ -10,6 +11,7 @@
 namespace engine::gpu {
 using namespace engine::webgpu;
 namespace fw = passes::forward;
+namespace st = passes::stream;
 
 struct Device::Impl : MapScene {
     using MapScene::replace;
@@ -173,9 +175,10 @@ struct Device::Impl : MapScene {
     // One submission per view keeps writes to the shared frame buffers ordered.
     void encode(fw::View& view, const wgpu::TextureView& target, const wgpu::TextureView& depthView,
                 const char* label) {
-        for (const auto& range : skin.ranges())
+        const st::Frame upload(skin, view.instances, draws.size(), vertices.GetSize(), instances.GetSize());
+        for (const auto& range : upload.skin)
             queue.WriteBuffer(vertices, range.offset, range.bytes.data(), range.bytes.size());
-        writeFrame(std::as_bytes(std::span(&view.uniforms, 1)), view.instances);
+        writeFrame(std::as_bytes(std::span(&view.uniforms, 1)), upload.instances);
         auto color = attachment(target);
         const auto& clear = view.clear;
         color.clearValue = {clear.r, clear.g, clear.b, clear.a};

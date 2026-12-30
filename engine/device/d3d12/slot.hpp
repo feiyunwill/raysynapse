@@ -64,10 +64,9 @@ struct Slot {
 
     // Wait before replacing a buffer or writing its bytes. Allocate and map
     // vertex staging before opening the list so pressure can be retried.
-    detail::SkinUpload::Ranges stageVertices(Context& context, const detail::SkinUpload& skin) {
-        const auto ranges = skin.ranges();
+    void stageVertices(Context& context, const detail::SkinUpload& skin, const detail::SkinUpload::Ranges& ranges) {
         if (ranges.empty())
-            return ranges;
+            return;
         context.wait(serial);
         if (!deformation || deformation->GetDesc().Width < ranges.bytes)
             replaceMapped(context, deformation, deformationMapping,
@@ -80,6 +79,12 @@ struct Slot {
             std::memcpy(dst + packed, range.bytes.data(), range.bytes.size());
             packed += range.bytes.size();
         }
+    }
+
+    // Existing native callers may stage a tail without preparing a complete frame.
+    detail::SkinUpload::Ranges stageVertices(Context& context, const detail::SkinUpload& skin) {
+        const auto ranges = skin.ranges();
+        stageVertices(context, skin, ranges);
         return ranges;
     }
 

@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Prepare live scene edits before replacing buffers
+
+30 December 2026. Rendering P2.4–P2.5 and P3.3. All three native implementations now share [range normalization, prefix lengths and frame upload bounds](../engine/device/passes/stream.hpp). Run `ctest -R engine-stream-tests --output-on-failure` in a test build. Native and WebAssembly CPU controls covered 4,356 interval pairs, texture replacement and deformation uploads. In simulated WebGPU operations, 17 synchronous failures kept the previous buffers and spare pool available for retry. A Vulkan resource test preserved a deferred upload after the source changed and retried a failed second allocation. Check actual device retirement, memory placement and browser error delivery separately.
+
 ## Share particle and visibility dispatch order
 
 30 December 2026. Rendering P2.2 and P3.1. The [particle batch](particle-batch.md) and visibility helpers share C++ dispatch schedules with their standalone WebGPU modules. The [schedule tests](../engine/device/tests/passes/particle-tests.cpp) check empty, unchanged and stepped batches, stable sorting, the second camera and dispatch bounds. The table check rejected a changed table in each browser module and accepted the restored results. Run `node --test tools/particle-batch.test.mjs` to exercise the JavaScript adapters. The separate device test needs hardware and an active browser.

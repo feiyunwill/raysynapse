@@ -1,5 +1,6 @@
 #include "../transport.hpp"
 #include "../camera-names.hpp"
+#include "../passes/stream.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
 #include <cstring>
@@ -3007,9 +3008,10 @@ struct Pipeline::Impl {
         const auto skinning = skins.profile(effects.packedMotion, effects.firstPackedDraw);
         if (skinning.count)
             (void)skin.bindPose();
-        const auto changes = skinning.count || packet.bend.count
-                                 ? detail::SkinUpload::Ranges{}
-                                 : slot.stageVertices(context, skin);
+        const std::span<const render::Instance> rows = packet.instances;
+        const passes::stream::Frame streams(skin, rows, geometry.draws.size(), geometry.vbv.SizeInBytes,
+                                            rows.size_bytes(), skinning.count || packet.bend.count);
+        slot.stageVertices(context, skin, streams.skin);
         auto& lightStage = flight ? flight->lights : localUpload[cursor];
         const auto lightBytes = packet.lightWords.size_bytes();
         const auto uploadBytes = lightBytes + packet.diffuseUpload.size_bytes();
@@ -3208,9 +3210,9 @@ struct Pipeline::Impl {
             foregroundFrame.spare[0].x = 0;
             return foregroundFrame;
         };
-        auto& list = upscaleForeground ? slot.begin(context, std::array{frame, post(), foreground()}, packet.instances)
-                     : separateResolve ? slot.begin(context, std::array{frame, post()}, packet.instances)
-                                     : slot.begin(context, frame, packet.instances);
+        auto& list = upscaleForeground ? slot.begin(context, std::array{frame, post(), foreground()}, streams.instances)
+                     : separateResolve ? slot.begin(context, std::array{frame, post()}, streams.instances)
+                                     : slot.begin(context, frame, streams.instances);
         unsent.list = &list;
         PassTimer::Submission timed(timing, context); // After the wait for this slot, so that its times are there.
         if (fsr) upPart->beginMasks(list);
@@ -3332,7 +3334,7 @@ struct Pipeline::Impl {
                            D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER |
                                D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
         } else {
-            deformed = slot.updateVertices(list, geometry, changes);
+            deformed = slot.updateVertices(list, geometry, streams.skin);
         }
 #ifdef ENGINE_STUDIO_BENCHMARK
         // The light phase builds the shadow map or updates the DXR hierarchy.

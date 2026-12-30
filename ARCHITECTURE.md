@@ -75,6 +75,10 @@ When an invariant changes, record the old constraint, problem, alternatives, new
 
 Use the [exception register](tools/architecture-exceptions.json). Register a necessary exception by exact operation, path and symbol with the rule, owner, reason, safety contract, test and expiry or review trigger. A supported interop contract is distinct from a temporary migration exception. Do not exempt a directory, silence a test or expand an old exception to accommodate new work. Remove each temporary exception when its operation moves. Unclassified boundaries fail review.
 
+### Live scene edits
+
+Keep changed ranges, texture identities, buffer growth and upload bounds in the [shared edit planner](engine/device/passes/stream.hpp). Copy any bytes needed after the call. A native allocator may reserve spare capacity, but a growth copy reads only the used prefix. Apply updates after that copy, retain the previous allocation through its last use and advance deformation history only after submission. Preserve published resources on preparation failure. Report a late failure that requires recreation before another draw can reuse affected storage.
+
 ## Adding or changing a pass
 
 1. Reproduce a player-visible need. Locate the shared owner and record expected outputs, controls and allowed cost.

@@ -1,6 +1,7 @@
 #include "geometry.hpp"
 #include "texture-share.hpp"
 #include "../transport.hpp"
+#include "../passes/stream.hpp"
 #include <algorithm>
 #include <bit>
 #include <cstring>
@@ -605,36 +606,24 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
     constexpr UINT limit = D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1;
     if (hitDraws)
         throw std::logic_error("Scene edits need Tracing::raster. Create a new pipeline for a ray traced scene");
-    const UINT64 vertexBytes = scene.vertices.size() * sizeof(Vertex);
-    const UINT64 indexBytes = scene.indices.size() * sizeof(uint32_t);
+    namespace stream = passes::stream;
     const UINT64 vertexUsed = vbv.SizeInBytes, indexUsed = ibv.SizeInBytes;
-    if (vertexBytes < vertexUsed || indexBytes < indexUsed || scene.draws.size() < draws.size() ||
-        scene.materials.size() < materialOffset.size() || scene.textures.size() < textures.size())
-        throw std::invalid_argument("A scene can only grow under its device");
-    gpu::detail::requireBuffer(vertexBytes, UINT32_MAX, "Scene vertices");
-    gpu::detail::requireBuffer(indexBytes, UINT32_MAX, "Scene indices");
+    const stream::Edit patch(scene, change, {vertexUsed / sizeof(Vertex), indexUsed / sizeof(uint32_t), draws.size(),
+                                            materialOffset.size(), textures.size()});
+    gpu::detail::requireBuffer(patch.vertexBytes, UINT32_MAX, "Scene vertices");
+    gpu::detail::requireBuffer(patch.indexBytes, UINT32_MAX, "Scene indices");
     if (scene.materials.size() > (limit - tableFirst) / stride)
         throw std::length_error("Scene materials exceed the descriptor limit of this device");
-    // Appended elements that are not listed stay unwritten until a later edit lists them.
-    const auto inside = [](std::span<const render::SceneEdit::Range> ranges, size_t count) {
-        return std::ranges::all_of(ranges, [&](const auto& r) { return r.first <= count && r.count <= count - r.first; });
-    };
-    if (!inside(change.vertices, scene.vertices.size()) || !inside(change.indices, scene.indices.size()))
-        throw std::invalid_argument("Edited vertices or indices are outside the scene");
-    std::vector<uint8_t> replaced(scene.textures.size(), 0);
-    for (const auto id : change.textures) {
-        if (id >= scene.textures.size() || replaced[id])
-            throw std::invalid_argument("List each edited texture once");
-        replaced[id] = 1;
-    }
-    for (size_t id = textures.size(); id < scene.textures.size(); ++id)
-        if (!replaced[id])
-            throw std::invalid_argument("List every appended texture");
-    const auto bindings = render::boundMaterials(scene);
-    const auto lobeBindings = stride == LOBED_STRIDE ? render::boundLobeMaps(scene) : std::vector<render::LobeMaps>{};
+    const auto vertexPlan = stream::growth(vertexUsed, patch.vertexBytes, vertexCapacity);
+    const auto indexPlan = stream::growth(indexUsed, patch.indexBytes, indexCapacity);
+    auto bindings = render::boundMaterials(scene);
+    auto lobeBindings = stride == LOBED_STRIDE ? render::boundLobeMaps(scene) : std::vector<render::LobeMaps>{};
     const auto texture = [&](UINT m, UINT j) { return j < 3 ? bindings[m][j] : lobeBindings[m][j - 3]; };
 
     // Allocate everything that can fail first. Nothing the frames read has changed yet.
+    draws.reserve(scene.draws.size());
+    twoSided.reserve(scene.materials.size());
+    sourceFormatList.reserve(scene.textures.size());
     context.wait(0); // Throws when the graphics card has stopped. Most edits ask it for nothing new.
     SceneChange result;
     const bool pictures = !change.textures.empty();
@@ -656,22 +645,26 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
     const UINT64 lightStep = lamps ? sizeof(BounceSky) : baked ? sizeof(render::BakedLight) : 0;
     const UINT64 bakedBytes = scene.vertices.size() * lightStep;
     const bool promote = lamps && !lampsView.StrideInBytes &&
-        std::ranges::any_of(change.vertices, [&](auto r) { return !openLamps(scene, r.first, r.count); });
+        std::ranges::any_of(patch.vertices, [&](auto r) { return !openLamps(scene, r.first, r.count); });
     const bool varying = lamps && (promote || lampsView.StrideInBytes);
     const UINT64 lampBytes = varying ? scene.vertices.size() * sizeof(LampRow) : 0;
     // Previously every published row was open. Rebuild that exact state
-    // without depending on CPU values outside the published edit.
+    // without depending on CPU values outside the published patch.
     const UINT64 whiteBytes = promote ? std::min<UINT64>(lampBytes, 65536) : 0;
-    if (varying && lampBytes > lamps->GetDesc().Width)
+    const auto lampPlan = varying ? stream::growth(promote ? 0 : lampsView.SizeInBytes, lampBytes, lamps->GetDesc().Width)
+                                  : stream::Growth{};
+    const auto bakedPlan = baked ? stream::growth(bakedView.SizeInBytes, bakedBytes, baked->GetDesc().Width)
+                                 : stream::Growth{};
+    if (lampPlan.replace)
         nextLamps = context.buffer(roomFor(lampBytes), D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT,
                                    L"Baked lamp shares");
-    if (vertexBytes > vertexCapacity)
-        nextVertices = context.buffer(roomFor(vertexBytes), D3D12_RESOURCE_STATE_COMMON,
+    if (vertexPlan.replace)
+        nextVertices = context.buffer(roomFor(patch.vertexBytes), D3D12_RESOURCE_STATE_COMMON,
                                       D3D12_HEAP_TYPE_DEFAULT, L"Scene vertices", vertices->GetDesc().Flags);
-    if (indexBytes > indexCapacity)
-        nextIndices = context.buffer(roomFor(indexBytes), D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT,
+    if (indexPlan.replace)
+        nextIndices = context.buffer(roomFor(patch.indexBytes), D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT,
                                      L"Scene indices");
-    if (baked && bakedBytes > baked->GetDesc().Width)
+    if (bakedPlan.replace)
         nextBaked = context.buffer(roomFor(bakedBytes), D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT,
                                    L"Baked light");
     std::vector<uint32_t> all;
@@ -680,14 +673,8 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
         nextNumbers = context.buffer(all.size() * sizeof(uint32_t), D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT,
                                      L"Object numbers");
     }
-    const auto amount = [](std::span<const render::SceneEdit::Range> ranges) {
-        UINT64 count = 0;
-        for (const auto& r : ranges)
-            count += r.count;
-        return count;
-    };
-    const UINT64 bytes = whiteBytes + amount(change.vertices) * (sizeof(Vertex) + lightStep + (varying ? sizeof(LampRow) : 0)) +
-                         amount(change.indices) * sizeof(uint32_t) + all.size() * sizeof(uint32_t);
+    const UINT64 bytes = whiteBytes + patch.vertexRows * (sizeof(Vertex) + lightStep + (varying ? sizeof(LampRow) : 0)) +
+                         patch.indexRows * sizeof(uint32_t) + all.size() * sizeof(uint32_t);
     const auto staged = bytes ? context.stage(bytes) : Context::Staged{};
     const bool copies = bytes || nextVertices || nextIndices || nextBaked || nextLamps;
     auto* const list = copies || pictures ? &context.ahead() : nullptr;
@@ -704,8 +691,8 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
         images.resize(scene.textures.size());
         nextPlaces.resize(scene.textures.size());
         nextInfo.resize(scene.textures.size());
-        for (size_t id = 0; id < images.size(); ++id) {
-            if (!replaced[id])
+        for (UINT id = 0; id < images.size(); ++id) {
+            if (!patch.replaced(id))
                 continue;
             // Placed streaming heaps in `places` come only from Geometry::edit(levelsOnly) and are never shared;
             // keep the placed unshared fast path to skip the alias scan during streaming updates.
@@ -729,13 +716,9 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
     std::vector<UINT> spare(spareTables);
     UINT end = tableEnd;
     for (UINT m = 0; m < bindings.size(); ++m) {
-        const bool known = m < maps.size();
-        if (known && bindings[m] == maps[m] &&
-            std::ranges::none_of(bindings[m], [&](unsigned id) { return replaced[id] != 0; }) &&
-            (stride == 3 || (lobeBindings[m] == lobeMaps[m] &&
-                             std::ranges::none_of(lobeBindings[m], [&](unsigned id) { return replaced[id] != 0; }))))
+        if (!patch.dirty(m, maps, bindings[m]) && (stride == 3 || !patch.dirty(m, lobeMaps, lobeBindings[m])))
             continue;
-        if (known)
+        if (m < maps.size())
             leaving.push_back({latest, {}, {}, offsets[m], 0});
         if (!spare.empty()) {
             offsets[m] = spare.back();
@@ -776,31 +759,26 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
         barrier.Transition = {target.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_DEST,
                               D3D12_RESOURCE_STATE_COMMON};
     };
-    const auto fill = [&](Resource& live, Resource& next, UINT64 used,
-                          std::span<const render::SceneEdit::Range> ranges, UINT64 size, const auto& write) {
+    const auto fill = [&](Resource& live, Resource& next, stream::Growth plan,
+                          std::span<const stream::Edit::Range> ranges, UINT64 size, const auto& write) {
         auto& target = next ? next : live;
-        bool written = false;
-        if (next && used)
-            list->CopyBufferRegion(next.Get(), 0, live.Get(), 0, used);
-        if (next)
-            written = true;
-        for (const auto& r : ranges)
-            if (r.count) {
-                write(here(), r);
-                put(*target.Get(), r.first * size, r.count * size);
-                written = true;
-            }
-        if (written)
+        if (plan.preserve)
+            list->CopyBufferRegion(next.Get(), 0, live.Get(), 0, plan.preserve);
+        for (const auto& r : ranges) {
+            write(here(), r);
+            put(*target.Get(), r.first * size, r.count * size);
+        }
+        if (next || !ranges.empty())
             settle(target);
     };
-    fill(vertices, nextVertices, vertexUsed, change.vertices, sizeof(Vertex), [&](std::byte* to, auto r) {
+    fill(vertices, nextVertices, vertexPlan, patch.vertices, sizeof(Vertex), [&](std::byte* to, auto r) {
         std::memcpy(to, scene.vertices.data() + r.first, r.count * sizeof(Vertex));
     });
-    fill(indices, nextIndices, indexUsed, change.indices, sizeof(uint32_t), [&](std::byte* to, auto r) {
+    fill(indices, nextIndices, indexPlan, patch.indices, sizeof(uint32_t), [&](std::byte* to, auto r) {
         std::memcpy(to, scene.indices.data() + r.first, r.count * sizeof(uint32_t));
     });
     if (baked)
-        fill(baked, nextBaked, bakedView.SizeInBytes, change.vertices, lightStep,
+        fill(baked, nextBaked, bakedPlan, patch.vertices, lightStep,
              [&](std::byte* to, auto r) { writeLight(scene, to, r.first, r.count, lamps != nullptr); });
     if (promote) {
         std::memset(here(), 255, whiteBytes);
@@ -809,7 +787,7 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
         at += whiteBytes;
     }
     if (varying)
-        fill(lamps, nextLamps, promote ? 0 : lampsView.SizeInBytes, change.vertices, sizeof(LampRow),
+        fill(lamps, nextLamps, lampPlan, patch.vertices, sizeof(LampRow),
              [&](std::byte* to, auto r) { writeLamps(scene, to, r.first, r.count); });
     if (nextNumbers) {
         std::memcpy(here(), all.data(), all.size() * sizeof(uint32_t));
@@ -835,8 +813,8 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
         numbersView = {numbers->GetGPUVirtualAddress(), static_cast<UINT>(all.size() * sizeof(uint32_t)), sizeof(uint32_t)};
     vertexCapacity = vertices->GetDesc().Width;
     indexCapacity = indices->GetDesc().Width;
-    vbv = {vertices->GetGPUVirtualAddress(), static_cast<UINT>(vertexBytes), sizeof(Vertex)};
-    ibv = {indices->GetGPUVirtualAddress(), static_cast<UINT>(indexBytes), DXGI_FORMAT_R32_UINT};
+    vbv = {vertices->GetGPUVirtualAddress(), static_cast<UINT>(patch.vertexBytes), sizeof(Vertex)};
+    ibv = {indices->GetGPUVirtualAddress(), static_cast<UINT>(patch.indexBytes), DXGI_FORMAT_R32_UINT};
     if (baked)
         lightViews(static_cast<UINT>(scene.vertices.size()), varying);
     result.uploaded += bytes;
@@ -868,8 +846,8 @@ SceneChange Geometry::edit(Context& context, Descriptors& heap, const render::Sc
     materialOffset = std::move(offsets);
     spareTables = std::move(spare);
     tableEnd = end;
-    maps = bindings;
-    lobeMaps = lobeBindings;
+    maps = std::move(bindings);
+    lobeMaps = std::move(lobeBindings);
     twoSided.resize(maps.size());
     for (size_t m = 0; m < maps.size(); ++m)
         twoSided[m] = scene.materials[m].doubleSided;

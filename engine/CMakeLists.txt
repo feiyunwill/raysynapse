@@ -229,6 +229,13 @@ if(BUILD_TESTING)
     add_executable(engine-field-schedule-tests device/passes/field.cpp device/graph/plan.cpp
                    device/tests/passes/field-tests.cpp)
     target_link_libraries(engine-field-schedule-tests PRIVATE engine::render)
+    add_executable(engine-stream-tests device/tests/passes/stream-tests.cpp)
+    if(TARGET engine-device)
+        target_link_libraries(engine-stream-tests PRIVATE engine::device)
+    else()
+        target_sources(engine-stream-tests PRIVATE device/passes/stream.cpp device/forward.cpp device/lighting.cpp)
+        target_link_libraries(engine-stream-tests PRIVATE engine::render)
+    endif()
     add_executable(engine-particle-schedule-tests device/tests/passes/particle-tests.cpp)
     # A standalone engine has no generator. Native repository builds also
     # compare the self-contained JavaScript tables with the C++ schedules.
@@ -240,7 +247,7 @@ if(BUILD_TESTING)
     endif()
     foreach(test IN ITEMS engine-rhi-storage-tests engine-rhi-recording-tests engine-render-graph-tests engine-marker-tests
                           engine-focus-schedule-tests engine-field-schedule-tests engine-forward-schedule-tests
-                          engine-particle-schedule-tests)
+                          engine-particle-schedule-tests engine-stream-tests)
         target_compile_features(${test} PRIVATE cxx_std_23)
         if(EMSCRIPTEN)
             target_compile_options(${test} PRIVATE -fexceptions)
