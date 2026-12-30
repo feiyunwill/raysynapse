@@ -1356,6 +1356,21 @@ void cameraVersions() {
     require(one([](auto& f) { f.bounce = {1, 1.5f, 0, -40}; }) == 0 && one([](auto& f) { f.bounce = {0, 1.5f, 0, 8}; }) == 0 &&
                 one([](auto& f) { f.bounce = {1, 0, 0, 8}; }) == 0,
             "A probe grid, no weight or no radius leaves the bounce map unread");
+    engine::gpu::Effects gather;
+    gather.diffuseLight = engine::gpu::DiffuseLight::probes;
+    require(needsSunMap(table, gather, 0) && !needsSunMap(table, gather, 40),
+            "Only an active grid replaces the sun gather. A requested grid can fall back");
+    require(needsSunMap({}, gather, 40) && needsSunMap(std::span(table).first(4), gather, 40),
+            "Without a sun table the single map still lights surfaces and fog");
+    auto lampsOnly = table;
+    lampsOnly[4] = 0;
+    lampsOnly[5] = 9;
+    require(needsSunMap(lampsOnly, gather, 40), "Lamp pages do not replace the sun map");
+    gather.bounceRadius = 0;
+    require(!needsSunMap(table, gather, 0), "No radius leaves the map unread with sun pages");
+    gather.bounceRadius = 1;
+    gather.indirect = 0;
+    require(!needsSunMap(table, gather, 0), "No indirect lighting leaves the map unread with sun pages");
     require(listed([](auto& w) { w[4] = 0; }) == PART_RARE && listed([](auto& w) { w.clear(); }) == PART_RARE,
             "A sun without pages reads its single map");
     require(listed([](auto& w) { w[5] = 9; }) == PART_LAMP_PAGES && listed([](auto& w) { w[10] = 9; }) == PART_LAMP_PAGES,

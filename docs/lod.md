@@ -16,6 +16,8 @@ stage.detail(0);    // Always draw every triangle.
 
 `stage.stats().simplified` counts the parts the last frame drew with fewer triangles.
 
+For rigid parts with simpler meshes the stage stores the transformed sphere and stretch when it places or moves a copy. Cameras still choose their own levels on every view. The extra CPU storage is about 40 bytes per slot up to the highest reserved rigid slot that has levels, plus vector capacity. Reusing or mirroring a slot refreshes its bounds. Animated copies use the current pose. Use `stage.detail(0)` as a full-detail comparison, and inspect [draw classification time](profiler.md#find-expensive-draw-or-shadow-work).
+
 ### Animated models on a stage
 
 They have simpler versions too, and there is nothing to turn on. The importer bends every joint in a few poses and measures there how far each version strays, so that it still fits when an arm bends. Where many detailed bodies are in view, [virtual geometry](virtual-geometry.md#animated-models) draws them and their shadows.

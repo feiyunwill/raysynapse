@@ -7,6 +7,7 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
@@ -1788,6 +1789,35 @@ void distant() {
     camera.eye.z = -20;
     packet = &frame();
     check(first(-40) == fine + 3, "This one coarsens by itself");
+    // At a fixed distance a change in stretch alone can change the selected indices.
+    // Check both sides of the fine level's exact projected error against the uncached calculation.
+    const auto nearId = idAt(-3);
+    auto skewed = glm::scale(at(0, 0, -120), glm::vec3(3, 5, 2));
+    skewed[1].x = 2;
+    check(stage.move(near, skewed), "Move a rigid copy with shear");
+    packet = &frame();
+    check(first(-120) == fine + 3, "A moved copy follows its new distance");
+    const auto& draw = scene[nearId];
+    const render::ErrorScale scale(packet->view.viewProjection, glm::vec2(packet->view.screen));
+    const auto unit = scale.pixels(skewed, .5f * (draw.minimum + draw.maximum), .5f * glm::length(draw.maximum - draw.minimum));
+    const float boundary = float(.01f * unit);
+    stage.detail(std::nextafter(boundary, 1.f));
+    packet = &frame();
+    check(first(-120) == fine, "The fine level fits just above its projected error");
+    stage.detail(std::nextafter(boundary, 0.f));
+    packet = &frame();
+    check(first(-120) == whole, "The fine level fails just below its projected error");
+    stage.detail(.5f);
+    check(stage.move(near, glm::scale(at(0, 0, -120), glm::vec3(32))), "Change scale at the same distance");
+    packet = &frame();
+    check(first(-120) == fine, "Changing scale refreshes the world radius and stretch");
+    check(stage.remove(near), "Remove the scaled copy");
+    const auto replacement = stage.spawn(plank, at(0, 0, -22));
+    packet = &frame();
+    check(idAt(-22) == nearId && first(-22) == whole, "A reused slot measures the new copy");
+    check(stage.move(replacement, at(0, 0, -3), stage::Motion::teleport), "Teleport the replacement");
+    packet = &frame();
+    check(first(-3) == fine + 3, "A teleport refreshes the world centre");
     // A mirrored copy draws the same version of its reversed triangles.
     check(stage.move(far, glm::scale(at(0, 0, -300), glm::vec3(-1, 1, 1))), "Mirrored");
     render::Renderer<1> second(stage.scene());

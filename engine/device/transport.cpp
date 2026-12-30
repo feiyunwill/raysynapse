@@ -417,6 +417,7 @@ void Pipeline::prepareLobes(Packet& packet, const render::Scene& scene) {
     packet.lightWords = shadeWords;
 }
 void Pipeline::prepareHidden(Packet& packet, const Effects& effects) {
+    const render::Zone scope("Prepare occlusion");
     const auto& scene = renderer.source();
     auto& plan = packet.hidden;
     plan.begin(cullingRuns ? scene.draws.size() : 0);
@@ -473,6 +474,7 @@ const char* Pipeline::posesCasters(const Packet& packet, const Lighting& light, 
 // Which animated draws the rays of this view meet, and the simplest version of each that looks the same where it stands and
 // wherever its shadow falls. One whose clusters stream keeps its map.
 void Pipeline::chooseRays(Packet& packet, const Lighting& light, const Effects& effects) {
+    const render::Zone scope("Select ray shadows");
     packet.rayBodies.clear(), packet.rayLevels.clear();
     const auto& scene = renderer.source();
     const auto first = scene.deform.firstDraw;
@@ -560,6 +562,7 @@ CullingState Pipeline::occlusionCulling(unsigned target) const {
 }
 
 void Pipeline::prepareGeometry(Packet& packet, const Effects& effects, bool reflecting) {
+    const render::Zone scope("Choose clusters");
     using clusters::Worth;
     packet.store = packet.feed = nullptr;
     packet.picked.begin(0, 0);
@@ -739,6 +742,7 @@ GeometryState Pipeline::virtualGeometry(unsigned target) const {
 }
 
 void Pipeline::prepareGeometryPages(Packet& packet, const Lighting& light, const Effects& effects) {
+    const render::Zone scope("Prepare cluster shadows");
     auto& picked = packet.picked;
     picked.changes.assign(packet.changes.begin(), packet.changes.end());
     // Bodies cast from clusters where the view draws them from clusters and nothing else reads their vertices. One that the
@@ -747,23 +751,26 @@ void Pipeline::prepareGeometryPages(Packet& packet, const Lighting& light, const
         const char* const all = posesAll(packet, effects);
         const char* const whole = all ? all : posesCasters(packet, light, effects);
         picked.casts = !whole;
-        castSeen.assign(packet.choices.size(), false);
-        for (const auto& change : picked.changes)
-            for (const auto* ids : {&change.draws, &change.movers})
-                for (const auto id : *ids) {
-                    const auto& choice = packet.choices[id];
-                    const auto* const body = choice.joints && packet.store->has(choice.mesh) && !castSeen[id] ? packet.body(id) : nullptr;
-                    if (!body)
-                        continue;
-                    castSeen[id] = true;
-                    // Without room for its matrices its triangles cast.
-                    const char* const why = whole                                 ? whole
-                                            : !packet.store->settled(choice.mesh) ? COMING
-                                            : picked.posed(id)                    ? nullptr
-                                                                                  : picked.pose(*packet.store, id, choice, body->joints, body->fresh || packet.view.reset);
-                    if (why && packet.target == UINT32_MAX && !geometryShadows.draws++)
-                        geometryShadows.why = why;
-                }
+        // With no posed body every lookup would fail, including offscreen casters.
+        if (!packet.bodies.empty()) {
+            castSeen.assign(packet.choices.size(), false);
+            for (const auto& change : picked.changes)
+                for (const auto* ids : {&change.draws, &change.movers})
+                    for (const auto id : *ids) {
+                        const auto& choice = packet.choices[id];
+                        const auto* const body = choice.joints && packet.store->has(choice.mesh) && !castSeen[id] ? packet.body(id) : nullptr;
+                        if (!body)
+                            continue;
+                        castSeen[id] = true;
+                        // Without room for its matrices its triangles cast.
+                        const char* const why = whole                                 ? whole
+                                                : !packet.store->settled(choice.mesh) ? COMING
+                                                : picked.posed(id)                    ? nullptr
+                                                                                      : picked.pose(*packet.store, id, choice, body->joints, body->fresh || packet.view.reset);
+                        if (why && packet.target == UINT32_MAX && !geometryShadows.draws++)
+                            geometryShadows.why = why;
+                    }
+        }
     }
     picked.side = float(packet.shadowWords.front());
     const auto aim = clusters::aim(clusters::SHADOWS, geometryRoom());
@@ -1291,6 +1298,7 @@ void Pipeline::setSunCascades(unsigned cascades, float distance, float reach) {
 
 void Pipeline::prepareShadows(Packet& packet, const Lighting& light, const Effects& effects,
                               const render::Perspective& camera, unsigned target) {
+    const render::Zone scope("Prepare shadows");
     if (pendingMasks) {
         for (auto& state : mapState) {
             state.revision += state.overrideAlpha || state.pendingAlpha;

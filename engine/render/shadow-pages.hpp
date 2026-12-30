@@ -1,6 +1,7 @@
 #pragma once
 #include "error-scale.hpp"
 #include "lights.hpp"
+#include "profile.hpp"
 #include "visibility.hpp"
 #include <bit>
 #include <cstring>
@@ -660,6 +661,8 @@ class Set {
     std::vector<detail::Object> otherObjects;
     std::vector<detail::Demand> otherDemand;
     std::vector<detail::Active> activeMovers;
+    // Bits for partial pages. A mover that stopped casting still has to leave a saved layer.
+    std::vector<uint64_t> moverBits, casterBits;
     std::vector<detail::SunBound> sunBounds;
     std::vector<detail::Change> casterEdits;
     size_t dynamicReceiverCount{};
@@ -683,7 +686,7 @@ class Set {
                 const FrameView& view);
     void source(uint32_t id, uint32_t kind, std::span<const detail::Projection> faces, bool all, float radius,
                 const Options& options, uint32_t localDivisions = 0, uint64_t view = 0);
-    void refineSun(uint32_t cascades, std::span<const State> states);
+    void refineSun(uint32_t cascades, std::span<const State> states, std::span<const Instance> instances);
     void select(const Perspective& camera, glm::vec3 toSun, float distance, Readers readers,
                 std::span<const detail::Projection> faces);
     void prepare(uint32_t count, uint32_t pageSize, const Options& options, const Scene& scene,
@@ -711,6 +714,8 @@ class Set {
         otherObjects.clear();
         otherDemand.clear();
         activeMovers.clear();
+        casterBits.clear();
+        moverBits.clear();
         sunBounds.clear();
         casterEdits.clear();
         dynamicReceiverCount = staticReceiverCount = receiverEditCount = staticReceiverEditCount = sunCandidateCount = 0;
@@ -885,6 +890,7 @@ struct CellGrid {
 
 inline void Set::gather(const Scene& scene, std::span<const Instance> instances,
                         std::span<const State> states, const FrameView& view) {
+    const render::Zone scope("Gather casters");
     const auto count = scene.draws.size();
     if (count > UINT32_MAX || instances.size() < count || states.size() != count ||
         !detail::finite(view.viewProjection))
@@ -897,6 +903,8 @@ inline void Set::gather(const Scene& scene, std::span<const Instance> instances,
         otherObjects.clear();
         otherDemand.clear();
         activeMovers.clear();
+        casterBits.clear();
+        moverBits.clear();
         sunBounds.clear();
         casterEdits.clear();
         owner = &scene;
@@ -908,6 +916,8 @@ inline void Set::gather(const Scene& scene, std::span<const Instance> instances,
     dynamicReceiverCount = staticReceiverCount = receiverEditCount = staticReceiverEditCount = sunCandidateCount = 0;
     detailed = false;
     objects.resize(count);
+    moverBits.assign(count / 64 + 1, 0);
+    casterBits.assign(count / 64 + 1, 0);
     for (size_t i = 0; i < count; ++i) {
         const auto& d = scene.draws[i];
         const auto& inst = instances[i];
@@ -926,20 +936,39 @@ inline void Set::gather(const Scene& scene, std::span<const Instance> instances,
             throw std::invalid_argument("Non-finite shadow bounds");
         box.half += 32 * std::numeric_limits<float>::epsilon() * (glm::abs(box.center) + box.half + 1.f);
         const bool dynamic = state.dynamic || i >= scene.deform.firstDraw;
-        const auto host = [&](const glm::vec4& value) { return m.shader >= 0 ? value : glm::vec4(0); };
-        const detail::Stamp stamp{inst.world,   inst.base.a, inst.surface.w, d.material,    d.firstIndex,
-                                  d.indexCount, m.albedo,    m.doubleSided,
-                                  lobes::shadowStrength(m.lobes.transmission, inst.surface.y) == 0, state.revision,
-                                  m.shader,     host(inst.inverseTranspose[3]), host(inst.base),
-                                  // Its fourth number holds light layers and cutaways, which no shadow reads.
-                                  host({glm::vec3(inst.emissive), 0}), host(inst.surface), host(inst.detail),
-                                  m.shader >= 0 ? m.normal : 0, m.shader >= 0 ? m.orm : 0,
-                                  levelled ? 0 : state.firstIndex, levelled ? 0 : state.indexCount,
-                                  levelled ? state.levels.data() : nullptr,
-                                  levelled ? uint32_t(state.levels.size()) : 0, levelled ? state.levelShift : 0,
-                                  levelled ? state.levelError : 0};
         auto& object = objects[i];
-        const bool same = !fresh && stamp == object.stamp;
+        const bool caster = state.visible && state.castsShadow;
+        const bool other = levelled || dynamic || state.padding > 0 || state.otherTriangles;
+        // A non-casting receiver needs its box. Only coarse() can need its triangle
+        // data, and that uses the whole box for a draw with other triangles.
+        const bool stamped = caster || !other;
+        const bool hadStamp = !fresh && (object.caster || !object.other);
+        bool same = false;
+        if (stamped) {
+            const auto host = [&](const glm::vec4& value) { return m.shader >= 0 ? value : glm::vec4(0); };
+            const detail::Stamp stamp{inst.world,   inst.base.a, inst.surface.w, d.material,    d.firstIndex,
+                                      d.indexCount, m.albedo,    m.doubleSided,
+                                      lobes::shadowStrength(m.lobes.transmission, inst.surface.y) == 0, state.revision,
+                                      m.shader,     host(inst.inverseTranspose[3]), host(inst.base),
+                                      // Its fourth number holds light layers and cutaways, which no shadow reads.
+                                      host({glm::vec3(inst.emissive), 0}), host(inst.surface), host(inst.detail),
+                                      m.shader >= 0 ? m.normal : 0, m.shader >= 0 ? m.orm : 0,
+                                      levelled ? 0 : state.firstIndex, levelled ? 0 : state.indexCount,
+                                      levelled ? state.levels.data() : nullptr,
+                                      levelled ? uint32_t(state.levels.size()) : 0, levelled ? state.levelShift : 0,
+                                      levelled ? state.levelError : 0};
+            same = hadStamp && state.revision == object.stamp.revision && stamp == object.stamp;
+            if (!same) {
+                object.pieces.clear();
+                if (!hadStamp || !stamp.sameTriangles(object.stamp))
+                    object.longest = glm::vec3(-1);
+                if (levelled && (!hadStamp || !object.stamp.levelCount || object.stamp.world != inst.world))
+                    object.stretch = float(ErrorScale::stretch(inst.world));
+                else if (!levelled)
+                    object.stretch = 0;
+                object.stamp = stamp;
+            }
+        }
         if (levelled && !same)
             for (const auto& level : state.levels) {
                 const uint32_t first = level.firstIndex + state.levelShift; // Wraps for a negative shift.
@@ -949,9 +978,7 @@ inline void Set::gather(const Scene& scene, std::span<const Instance> instances,
             }
         detailed |= levelled;
         const bool rests = !state.moves && !dynamic, moves = apart && !rests;
-        const bool other = levelled || dynamic || state.padding > 0 || state.otherTriangles;
         const bool receiver = state.visible && (dynamic || camera.intersects(box));
-        const bool caster = state.visible && state.castsShadow;
         if (!fresh) {
             const bool resized = box.center != object.bounds.center || box.half != object.bounds.half ||
                                  dynamic != object.dynamic;
@@ -959,7 +986,10 @@ inline void Set::gather(const Scene& scene, std::span<const Instance> instances,
             const bool updateCaster = resized || dynamic || object.caster != caster || !same || object.moves != moves ||
                                       (trimSunCasters && (object.rests != rests || object.other != other)) ||
                                       (wideFace != UINT32_MAX && object.rests != rests);
-            if ((updateReceiver && object.receiver) || (updateCaster && object.caster)) {
+            // A new revision with identical coverage needs one invalidation. Retain the
+            // added record for tiled shadows and both sides of any receiver change.
+            const bool repeated = caster && !updateReceiver && object.moves == moves && object.rests == rests;
+            if ((updateReceiver && object.receiver) || (updateCaster && object.caster && !repeated)) {
                 const bool rec = updateReceiver && object.receiver;
                 edits.push_back({object.bounds, uint32_t(i), object.dynamic, rec,
                                  updateCaster && object.caster, false, object.moves, object.rests});
@@ -978,12 +1008,6 @@ inline void Set::gather(const Scene& scene, std::span<const Instance> instances,
                 }
             }
         }
-        if (!same) {
-            object.pieces.clear();
-            if (!stamp.sameTriangles(object.stamp))
-                object.longest = glm::vec3(-1);
-            object.stamp = stamp, object.stretch = levelled ? float(ErrorScale::stretch(inst.world)) : 0;
-        }
         object.bounds = box;
         object.receiver = receiver;
         object.caster = caster;
@@ -997,9 +1021,13 @@ inline void Set::gather(const Scene& scene, std::span<const Instance> instances,
         if (receiver)
             ++(dynamic ? dynamicReceiverCount : staticReceiverCount);
         sunCandidateCount += size_t(caster || receiver || (wideFace != UINT32_MAX && state.visible && rests));
-        if (moves) {
-            const auto flags = uint8_t((dynamic ? detail::ACTIVE_DYNAMIC : 0u) | (rests ? detail::ACTIVE_RESTS : 0u) |
-                                       (caster ? detail::ACTIVE_CASTER : 0u));
+        const uint64_t bit = uint64_t(1) << (i % 64);
+        if (caster)
+            casterBits[i / 64] |= bit;
+        if (moves)
+            moverBits[i / 64] |= bit;
+        if (moves && caster) {
+            const auto flags = uint8_t((dynamic ? detail::ACTIVE_DYNAMIC : 0u) | (rests ? detail::ACTIVE_RESTS : 0u));
             activeMovers.push_back({box, uint32_t(i), flags});
         }
     }
@@ -1112,7 +1140,7 @@ inline void Set::source(uint32_t id, uint32_t kind, std::span<const detail::Proj
 // The directional projection is affine. Project the original box into
 // light space once, without reboxing the rotated instance in world space.
 // This never affects caster selection or the persistent overlap counts.
-inline void Set::refineSun(uint32_t cascades, std::span<const State> states) {
+inline void Set::refineSun(uint32_t cascades, std::span<const State> states, std::span<const Instance> instances) {
     for (uint32_t i = 0; i < cascades && pending.size() > slots.size(); ++i) {
         const auto& face = demand[i];
         const uint32_t n = face.divisions;
@@ -1128,7 +1156,7 @@ inline void Set::refineSun(uint32_t cascades, std::span<const State> states) {
             const auto& obj = objects[j];
             if (!obj.receiver)
                 continue;
-            const auto& world = obj.stamp.world;
+            const auto& world = instances[j].world;
             if (obj.dynamic || world[0].w != 0 || world[1].w != 0 || world[2].w != 0 || world[3].w != 1)
                 return;
             const auto& d = owner->draws[j];
@@ -1213,6 +1241,7 @@ inline void Set::select(const Perspective& camera, glm::vec3 toSun, float distan
 }
 
 inline void Set::schedule(bool cache, bool all, bool keep) {
+    const render::Zone scope("Schedule pages");
     info.requests = uint32_t(pending.size());
     if (all && pending.size() > slots.size())
         throw std::invalid_argument("Full shadow reference exceeds page capacity");
@@ -1327,12 +1356,17 @@ inline void Set::schedule(bool cache, bool all, bool keep) {
         const bool current = !changed && !moved;
         // A caster that was left out may be needed now that the camera or the caster has moved.
         if (!changed && !slot.drawn.empty())
-            for (uint32_t id = 0; id < objects.size() && !changed; ++id) {
-                const auto& object = objects[id];
-                if (!slot.holds(id) && object.caster && (object.rests || !wide) &&
-                    detail::reaches(getVolume(), object.bounds, object.dynamic, padded) &&
-                    selection.wants(cascade, object, false))
-                    (object.moves ? moved : changed) = true;
+            for (size_t w = 0; w < casterBits.size() && !changed; ++w) {
+                const auto held = w < slot.drawn.size() ? slot.drawn[w] : 0;
+                auto missing = casterBits[w] & ~held;
+                if (moved)
+                    missing &= ~moverBits[w]; // The movers already have to draw.
+                for (; missing && !changed; missing &= missing - 1) {
+                    const auto& object = objects[w * 64 + std::countr_zero(missing)];
+                    if ((object.rests || !wide) && detail::reaches(getVolume(), object.bounds, object.dynamic, padded) &&
+                        selection.wants(cascade, object, false))
+                        (object.moves ? moved : changed) = true;
+                }
             }
         // The fit can stay identical while a camera, floor or finer cascade changes.
         if (!changed && slot.trimmed) {
@@ -1386,11 +1420,12 @@ inline void Set::schedule(bool cache, bool all, bool keep) {
         const auto& vol = getVolume();
         const bool hasDrawn = !slot.drawn.empty();
         if (!still) {
+            if (hasDrawn)
+                for (size_t w = 0; w < moverBits.size(); ++w)
+                    slot.drawn[w] &= ~moverBits[w];
             for (const auto& entry : activeMovers) {
                 const unsigned id = entry.id;
-                if (hasDrawn)
-                    slot.drawn[id / 64] &= ~(uint64_t(1) << (id % 64));
-                if (!(entry.flags & detail::ACTIVE_CASTER) || (wide && !(entry.flags & detail::ACTIVE_RESTS)))
+                if (wide && !(entry.flags & detail::ACTIVE_RESTS))
                     continue;
                 const bool dyn = (entry.flags & detail::ACTIVE_DYNAMIC) != 0;
                 if (!detail::reaches(vol, entry.bounds, dyn, padded))
@@ -1495,6 +1530,7 @@ inline void Set::prepare(uint32_t count, uint32_t pageSize, const Options& optio
                          std::span<const lights::Light> sources, glm::vec3 toSun, glm::vec3 point,
                          glm::vec3 focus, float extent, const FrameView& view, const Perspective* camera,
                          uint32_t viewId, Readers readers, bool drawSun) {
+    const render::Zone scope("Fit shadow maps");
     using namespace detail;
     validate(count, pageSize, options);
     lights::validate(sources);
@@ -1708,7 +1744,7 @@ inline void Set::prepare(uint32_t count, uint32_t pageSize, const Options& optio
     if (options.allPages)
         demand.clear();
     else if (options.refineDirectional && options.directional && pending.size() > count)
-        refineSun(options.cascades, states);
+        refineSun(options.cascades, states, instances);
 }
 inline void Set::guards(uint32_t endOfSources) {
     using namespace detail;

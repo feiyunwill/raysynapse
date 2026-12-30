@@ -2251,6 +2251,16 @@ void sunCache() {
     for (int i = 0; i < 4; ++i)
         require(frame().sunCascades && !f.set.stats().sunTiles, "Cold frame has no sharp sun");
     settle();
+    // The box stays put while a new material revision changes its coverage. A local
+    // lamp updating is not evidence that the resident tiles followed that change.
+    const auto tileDrawsPost = [&] {
+        return std::ranges::any_of(f.set.updates(), [](const Update& u) {
+            return (u.key & Tiles::key(0, 0, 0)) && std::ranges::find(u.draws, 1u) != u.draws.end();
+        });
+    };
+    ++f.states[1].revision;
+    require(frame().sunTiles && tileDrawsPost(), "A fixed caster changed without refreshing its sun tiles");
+    require(frame().sunTiles && !tileDrawsPost(), "Unchanged coverage kept invalidating sun tiles");
     f.sources[1].position.x += .2f;
     const auto lamps = frame();
     require(lamps.sunTiles && lamps.hits && lamps.updates >= 6, "Moving cube disabled the sun cache");
@@ -2470,10 +2480,180 @@ void denseEquivalence() {
     }
 }
 
+// Two render targets retain distinct pages but share the latest object edits. The
+// second must restore its own still depth even after the first consumed an edit.
+void savedMoverViews() {
+    Fitted f;
+    f.set = Set(true);
+    f.options = Options::sun(1, 20);
+    f.count = 2;
+    f.readers = Readers::view;
+    const auto center = f.camera.eye + f.camera.forward * 3.f;
+    while (f.states.size() < 64) {
+        f.add(center, center);
+        f.states.back().castsShadow = false;
+    }
+    const auto mover = f.add(center - vec3(.2f), center + vec3(.2f));
+    f.states[mover].moves = true;
+    Layers layers;
+    std::array<unsigned, 2> slots{};
+    const auto eye = f.camera.eye;
+    for (unsigned tick = 0; tick < 6; ++tick) {
+        if (tick == 1)
+            ++f.states[mover].revision; // Split frequently updated pages into two layers.
+        const bool casts = tick < 2 || tick % 2 == 1;
+        f.states[mover].castsShadow = casts;
+        for (unsigned target = 0; target < 2; ++target) {
+            f.viewId = target + 1;
+            f.camera.eye.x = eye.x + .25f * float(target);
+            f.build();
+            const auto updates = f.set.updates();
+            require(updates.size() == 1, "A retained target missed its mover change");
+            const auto& update = updates.front();
+            if (!tick)
+                slots[target] = update.slot;
+            require(update.slot == slots[target] && (!target || slots[0] != slots[1]),
+                    "Two targets did not retain separate sun pages");
+            require(update.still == (tick == 0 ? Still::none : tick == 1 ? Still::draw : Still::load),
+                    "A mover change lost the saved still layer");
+            layers.take(f.set, f.instances);
+            const auto& page = layers.pages.at(update.slot);
+            require(page.page.contains(mover) == casts && !page.second.contains(mover),
+                    "A retained target lost or kept a mover after its casting flag changed");
+            require(page.page.contains(0) && (!tick || page.second.contains(0)),
+                    "Restoring a target's still layer lost its ground");
+        }
+    }
+}
+
+// A vertex shader can change its shadow with no change in world bounds.
+void revisionChanges() {
+    for (bool apart : {false, true}) {
+        Fitted f;
+        f.set = Set(apart);
+        f.options = Options::sun(4, 20, 320);
+        f.readers = Readers::view;
+        f.scene.indices.resize(36);
+        f.scene.materials[0].shader = 0;
+        std::array<engine::render::MeshLevel, 1> levels{{{0, 3, 0}}};
+        for (unsigned i = 0; i < 135; ++i) {
+            const auto center = f.camera.eye + f.camera.forward * 3.f;
+            const auto id = f.add(center - vec3(.2f), center + vec3(.2f));
+            f.states[id].moves = true;
+            f.states[id].levels = levels;
+            f.states[id].castsShadow = i % 2 == 0;
+        }
+        f.build();
+        const auto draws = [&](unsigned id) {
+            for (const auto& change : f.set.updates())
+                for (const auto* ids : {&change.draws, &change.movers})
+                    if (std::ranges::find(*ids, id) != ids->end())
+                        return true;
+            return false;
+        };
+        for (unsigned tick = 1; tick <= 8; ++tick) {
+            for (unsigned i = 2; i < f.states.size(); ++i)
+                f.states[i].revision = uint64_t(tick) << 32;
+            f.states[64].castsShadow = tick % 2 == 0;
+            f.states[65].castsShadow = !f.states[64].castsShadow;
+            f.build();
+            require(draws(2) && !draws(3) && draws(64) == f.states[64].castsShadow &&
+                    draws(65) == f.states[65].castsShadow, "Revision or casting transition missed");
+        }
+        f.build();
+        require(f.set.updates().empty(), "A repeated revision redrew an unchanged page");
+        f.instances[64].inverseTranspose[3].x += .25f;
+        f.build();
+        require(draws(64), "A shader parameter change at constant time did not redraw");
+        f.states[3].levels = levels;
+        f.states[3].revision++;
+        levels[0].indexCount = 37;
+        rejects([&] { f.build(); });
+        levels[0].indexCount = 3;
+        f.build();
+        require(draws(64), "Recovery after a bad receiver level missed a caster");
+    }
+}
+// Time the shadow scheduler only. A fixed sequence catches a faster but stale page,
+// including when a mover becomes a receiver only and when a hidden draw reappears.
+void profileMovers(bool sparse, bool apart) {
+    Fitted f;
+    f.set = Set(apart);
+    f.readers = Readers::view;
+    f.options = Options::sun(4, 8, 512);
+    f.sun = glm::normalize(vec3(.29f, .05f, -.97f));
+    f.count = 6;
+    f.scene.materials[0].shader = 0;
+    f.scene.indices.resize(50000 * 36);
+    constexpr std::array<engine::render::MeshLevel, 3> levels{{{0, 18, .004f}, {18, 9, .03f}, {27, 3, .2f}}};
+    std::mt19937 rng(37);
+    const auto offset = [&] { return float(rng() >> 8) * 0x1p-23f - 1.f; };
+    for (unsigned i = 2; i < 50000; ++i) {
+        const auto id = f.add({-.12f, 0, -.12f}, {.12f, .85f, .12f});
+        const float span = i < 40000 ? 12.f : 512.f;
+        auto& world = f.instances[id].world;
+        world[3] = {offset() * span, offset(), (.75f * offset() - .25f) * span, 1};
+        world[1].y = 1 + .2f * offset();
+        auto& s = f.states[id];
+        s.castsShadow = glm::length(vec3(world[3])) < 8.f || i >= 40000;
+        s.visible = i < 46000;
+        s.moves = !sparse || i % 2500 == 0;
+        s.padding = .15f;
+        s.levels = levels;
+        s.levelShift = id * 36;
+        s.levelError = .5f;
+    }
+    uint64_t hash = 0xcbf29ce484222325ULL;
+    const auto put = [&](uint64_t w) { hash = (hash ^ w) * 0x100000001b3ULL; };
+    std::array<double, 120> times;
+    for (unsigned n = 0; n < times.size() + 20; ++n) {
+        for (auto& s : f.states)
+            if (s.moves)
+                s.revision = uint64_t(n) << 32;
+        if (n >= 70 && n < 100) {
+            f.camera.eye.x += .1f;
+            f.states[127].castsShadow = n % 2 != 0;
+            f.states[128].visible = n % 2 != 0;
+            f.instances[256].world[3].z += .2f;
+        }
+        const auto begin = std::chrono::steady_clock::now();
+        f.build();
+        const auto end = std::chrono::steady_clock::now();
+        if (n >= 20)
+            times[n - 20] = std::chrono::duration<double, std::micro>(end - begin).count();
+        for (const auto w : f.set.words())
+            put(w);
+        for (const auto& change : f.set.updates()) {
+            put(change.key);
+            put(change.slot);
+            put(uint32_t(change.still));
+            for (const auto* ids : {&change.draws, &change.movers}) {
+                put(ids->size());
+                for (const auto id : *ids) {
+                    put(id);
+                    if (!change.ranges.empty()) {
+                        put(change.ranges[id].firstIndex);
+                        put(change.ranges[id].indexCount);
+                    }
+                }
+            }
+        }
+    }
+    std::ranges::sort(times);
+    std::cout << (sparse ? "sparse" : "dense") << ' ' << apart << ' ' << times[59] << ' ' << times[113] << ' '
+              << times[118] << ' ' << times.back() << ' ' << std::hex << hash << std::dec << '\n';
+}
 } // namespace
 
 int main(int argc, char** argv) try {
     const auto mode = argc == 2 ? std::string_view(argv[1]) : std::string_view{};
+    if (mode == "--profile-movers") {
+        std::cout << "motion separate p50_us p95_us p99_us max_us checksum\n";
+        profileMovers(false, true);
+        profileMovers(true, true);
+        profileMovers(true, false);
+        return 0;
+    }
     if (mode == "--profile" || mode == "--profile-pressure" || mode == "--profile-refined") {
         profile(mode != "--profile", mode == "--profile-refined");
         return 0;
@@ -2515,6 +2695,8 @@ int main(int argc, char** argv) try {
     stillLayers();
     stillCost();
     denseEquivalence();
+    savedMoverViews();
+    revisionChanges();
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

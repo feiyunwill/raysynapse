@@ -20,6 +20,16 @@ The panel appears in the corner. [Physics Yard](../examples/physics-yard/README.
 | `Graphics card`, `Game` | Average and worst time of each step |
 | The last lines | Counters, and why the newest stutter happened |
 
+### Find expensive draw or shadow work
+
+In a [starter](agents.md) build, run the player with `--smoke 420 --warm 60 --size 1672x941 --record out/run-01`. Use a new directory each time. Open `profile.json` for the averages and `trace.json` to inspect the slowest frames. Look under `Draw` in the game thread.
+
+- `Classify draws` includes the caller's policy, per-draw appearance, detail selection and submitting visible draw IDs. `Finish draw lists` includes sorting.
+- `Choose clusters` and `Prepare cluster shadows` are work on the processor. The graphics card reports its own cluster and depth passes separately.
+- Expand `Prepare shadows`. `Fit shadow maps` includes `Gather casters`, which validates geometry and finds changes. `Schedule pages` decides what can stay. Use `ownMs` when adding work together. Parent durations already include children.
+
+A zone can be absent when its path is disabled. GPU times depend on timestamp support. For a CPU-only check, build `engine-shadow-pages-tests` with testing enabled and run it with `--profile-movers`. Compare its checksums on the same toolchain before comparing times. See [the controls and results](progress.md#profile-dense-animated-shadows).
+
 ### Name your own work
 
 Put a `Zone` where a piece of work begins. It ends with its scope, may hold others and works on any thread:

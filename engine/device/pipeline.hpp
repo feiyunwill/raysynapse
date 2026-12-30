@@ -645,6 +645,12 @@ struct Effects {
     }
 };
 namespace detail {
+// Sun pages cover both surfaces and fog. A positive gather radius alone does not mean
+// the camera reads a reflective map. Check what prepareDiffuse actually supplied.
+inline bool needsSunMap(std::span<const uint32_t> pages, const Effects& effects, unsigned diffuseOffset) {
+    return pages.size() <= 4 || pages[4] == 0 ||
+           (!diffuseOffset && effects.indirect > 0 && effects.bounceRadius > 0);
+}
 // Whether two still views show the same. The clock of a clear sky changes nothing in it, once the last cloud has left.
 inline bool sameStill(const Effects& was, Effects now, bool cloudy) {
     if (!now.groundWater.any()) // Drops draw over the picture later. Only puddles would show their time.
@@ -2006,9 +2012,7 @@ class Pipeline final {
                 prepareWeather(active.output(), effects, target, {w, h}, hostCut);
             if (shadowSet) {
                 prepareShadows(active.output(), lighting, effects, input.camera, target);
-                // Surfaces and fog read the sun from its pages. Only the gathered bounce needs the map.
-                if (!output.shadowWords.empty() && output.shadowWords[4] != 0 &&
-                    (effects.indirect <= 0 || effects.bounceRadius <= 0))
+                if (!detail::needsSunMap(output.shadowWords, effects, output.diffuseOffset))
                     output.shadows[0].clear();
                 if (output.store)
                     prepareGeometryPages(output, lighting, effects);

@@ -207,6 +207,10 @@ On Windows pass the executable directory and an HWND. Leave the window null for 
 
 For the forward path stage `engine_stage_forward(my_player)` and keep a `render::Renderer<>` and `gpu::Device` on the same scene. Use `device.render(renderer.prepare(input), light)` with `Sampling::single`. To apply a material policy, call `renderer.prepare(input, {}, policy)` or `pipeline.draw(input, light, effects, policy)`.
 
+### Interpret the reflective shadow map timer
+
+When the sun has shadow pages and the frame uses a diffuse grid or probes, the pipeline leaves the single map's caster list empty. Clears and resource transitions can still show up under `Reflective shadow map`. If no grid was built and a sun bounce is requested, the map draws again. Without sun pages, it also supplies direct visibility for surfaces and fog. Check the active `Pipeline::diffuseLight()` and `Pipeline::shadowStats()` alongside [the frame profile](../../docs/profiler.md#find-expensive-draw-or-shadow-work).
+
 ## Prepare a second raster profile
 
 Use [the starter example](../../docs/engineering/quality-plan.md#change-coverage-during-gameplay) for changes to scene MSAA (1 or 4) and directional map edge (32–8192). Set `Quality::alternateRaster` to a different pair before constructing the Pipeline. Call `selectRaster` between frames, outside drawing and target batches. A real switch invalidates view history and retains the device, display, scene and HUD. Reselecting the active pair succeeds without resetting history. Unsupported selections return false. Query `rasterProfile()` for the effective pair. With no alternate, only the original pair can be selected.

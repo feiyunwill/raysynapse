@@ -347,6 +347,13 @@ class Stage {
         float stretch = 1;
     };
     std::vector<Source> sources;
+    // Rigid draws keep the world-space inputs to ErrorScale::pixels across cameras.
+    // Only the animated tail moves when the stage grows, and it always uses live bounds.
+    struct DetailSphere {
+        glm::dvec3 center{0};
+        double radius = 0, stretch = 1;
+    };
+    std::vector<DetailSphere> rigidDetail;
     // The part of a model that a scene draw shows, for static and animated copies.
     struct Shows {
         std::uint32_t model = none, part = 0;
@@ -432,9 +439,15 @@ class Stage {
         const auto& part = assets[source.model].parts[source.part];
         if (part.simpler.empty())
             return nullptr;
-        const auto& box = source.pose ? glm::mat2x3(scene_.draws[id].minimum, scene_.draws[id].maximum)
-                                      : glm::mat2x3(part.minimum, part.maximum);
-        const double unit = source.stretch * scale.pixels(worlds[id], .5f * (box[0] + box[1]), .5f * glm::length(box[1] - box[0]));
+        double unit;
+        if (source.pose) {
+            const auto& draw = scene_.draws[id];
+            unit = source.stretch * scale.pixels(worlds[id], .5f * (draw.minimum + draw.maximum),
+                                                  .5f * glm::length(draw.maximum - draw.minimum));
+        } else {
+            const auto& sphere = rigidDetail[id];
+            unit = sphere.stretch * scale.pixels(sphere.center, sphere.radius);
+        }
         const auto fits = [&](std::size_t level, double limit) {
             const double error = part.simpler[level].error;
             return error <= 0 || error * unit <= limit;
@@ -730,7 +743,16 @@ class Stage {
         const auto& asset = assets[thing.model];
         for (std::size_t i = 0; i < thing.slots.size(); ++i) {
             const auto id = thing.slots[i];
-            worlds[id] = asset.parts[i].placed ? thing.at * asset.parts[i].rest : thing.at;
+            const auto& part = asset.parts[i];
+            worlds[id] = part.placed ? thing.at * part.rest : thing.at;
+            if (!part.simpler.empty()) {
+                // Match ErrorScale's float local sphere and double world transform. A reshape
+                // discards the levels. A reused or mirrored slot always passes through place.
+                const glm::dvec3 local(.5f * (part.minimum + part.maximum));
+                const float radius = .5f * glm::length(part.maximum - part.minimum);
+                const double stretch = render::ErrorScale::stretch(worlds[id]);
+                rigidDetail[id] = {glm::dvec3(glm::dmat4(worlds[id]) * glm::dvec4(local, 1)), radius * stretch, stretch};
+            }
             if (restart)
                 stamps[id] = ++stamp;
         }
@@ -779,6 +801,8 @@ class Stage {
             constexpr std::uint32_t sizes[] = {1, 3, 4, 8, 16};
             const auto count = chunks.size() < std::size(sizes) ? sizes[chunks.size()] : 32u;
             const Range chunk{takeFixedDraws(count), count};
+            if (!part.simpler.empty() && rigidDetail.size() < chunk.first + count)
+                rigidDetail.resize(chunk.first + count);
             const auto firstIndex = mirrored ? part.firstIndex - asset.indices.first + asset.flipped.first : part.firstIndex;
             for (auto id = chunk.first + count; id-- > chunk.first;) {
                 scene_.draws[id] = {0, part.material, firstIndex, part.indexCount, part.minimum, part.maximum};

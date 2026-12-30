@@ -1,4 +1,5 @@
 #pragma once
+#include "profile.hpp"
 
 #include "draw-queue.hpp"
 #include "frame.hpp"
@@ -470,6 +471,7 @@ class Renderer {
             anyWireframe = anyWireframe || wire;
         }
         packet.gpuDriven = input.gpuDriven && !anyWireframe;
+        render::Zone setupTrees("Update visibility");
         scene.updateVisibility(visible);
         const Frustum view(packet.view.viewProjection);
         policy.begin(packet.view, view);
@@ -487,6 +489,8 @@ class Renderer {
             }
             materialStamp = 1;
         }
+        setupTrees.end();
+        render::Zone classifyDraws("Classify draws");
         const glm::vec3 neutralBaked = detail::packBaked({}, {});
         for (unsigned id = 0; id < scene.draws.size(); ++id) {
             if constexpr (requires {
@@ -646,6 +650,8 @@ class Renderer {
                                                                    : DrawMode::opaque;
             queue.submit(id, d, world, mode, style.castsShadow && style.castsShadowMap, style.padding);
         }
+        classifyDraws.end();
+        render::Zone finishLists("Finish draw lists");
         queue.finish(!ordered);
         for (const auto id : reborn) {
             if (hosted[id] & excludedBit)

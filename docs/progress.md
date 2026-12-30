@@ -2,6 +2,46 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Profile dense animated shadows
+
+30 December 2026. Rendering P1.5, P3.1, P3.2, P4.1 and P4.5, including sun shadows. Baseline `a7f1301c`. This is a local performance investigation. The [production gates](qualification.md) remain open.
+
+### What changes during play
+
+A rigid mesh with levels transforms its detail sphere on placement. Each camera still chooses a level using the same projected error, pose and hysteresis rules. The scheduler records a single change for a caster whose revision changes within identical bounds and the same layer. Receiver edits still carry both sides. A partial page tests missing caster bits, clears movers in words of 64 and visits the moving casters. A mover that stopped casting must leave the page. The two masks use about a quarter byte per draw together. Posed shadows still collect joint transforms when any body is present.
+
+A view with sun pages and an active diffuse grid has no reader of the single reflective map. The pass still clears and transitions its resources. A grid request that fell back to the sun gather, or pages for lamps alone, must still draw. This follows the camera's actual bounce source. Neither the visibility samples nor the light estimate change. The new [profile zones](profiler.md#find-expensive-draw-or-shadow-work) separate the CPU and GPU sides. Compare to the previous revision to disable these internal changes. Use `stage.detail(0)` or turn off page caching only to isolate a cause.
+
+### Reproduce the scheduler check
+
+In a Release build run `out/core/engine/engine-shadow-pages-tests --profile-movers`. For the earlier implementation compile the same test file against the earlier headers. This measures only `shadows::Set::build`, with 50,000 draws, six 1024² slots, seed 37, 20 warmups and 120 samples. The camera moves on ticks 70–99. Compare the table, layer, draw and range checksums on the same toolchain. A changed checksum rejects the timing comparison.
+
+| Motion and layer | Median before, ms | Median after, ms | p95 before and after, ms | Checksum |
+|---|---:|---:|---:|---|
+| Dense, separate | 11.68 | 8.71 | 13.42 → 9.54 | `9a089e7b5111c` |
+| Sparse, separate | 9.70 | 8.67 | 14.57 → 13.32 | `1d2aec53fe2eb79c` |
+| Sparse, together | 11.00 | 10.08 | 14.26 → 13.62 | `34ec03d1442c981` |
+
+Medians of three runs in AB, BA, AB order, Ryzen 9 7900X, MSVC 19.51 x64 /O2, Windows. Dense median ranges 11.43–12.13 and 8.26–8.78 ms. All checksums matched. Other builds were active. The worst dense sample grew from 14.80 to 25.43 ms in a single run, despite lower p95. Earlier sparse trials were noisy. These results do not establish a tail latency guarantee.
+
+### Controls and limits
+
+The CPU suite checks malformed levels, recovery, shear, detail thresholds, replacement, animated shadows, two retained views and a mover leaving and returning across a word boundary. On RTX 4090 driver 616.92 the D3D12 and Vulkan `engine-vulkan-pages` captures matched exactly across 16 views. The 13 `engine-vulkan-diffuse` views differed by at most one 8-bit code. Six matched exactly. Restoring disabled bounce and retaining the same shared view were exact on both APIs. The tests take the staged shader directory followed by a fresh output directory.
+
+An integrated 2560×1440, four-sample D3D12 view used clustered geometry, probe light, wind and four sun cascades. At tick 60 both versions selected 216,755 clusters. Mean absolute RGB error was 0.0163 codes out of 255 compared with 0.0176 between two baseline runs. Maximum differences of 86 and 103 respectively on fine edges prevent a deterministic match. The independent reviewer found no new shadow jumps or loss of coverage across 32 wind and 90 moving-camera pairs at 1672×941. Residual differences include a three-pixel ridge edge. A shared ambient filter tile and a conditional probe shader were dropped because their timings were inconclusive. The full frame still misses 16.67 ms. Recheck the opaque pass and draw policy before changing quality. Retest end-to-end timings, hardware browser and Vulkan motion, DXR, additional consumers and packaging before qualification.
+
+### Integrated timing
+
+On a Windows D3D12 fixed-tick player, 60 warmups then 360 measured ticks per run, three pairs, no readback or presentation, the 1440p median of run means changed from 25.86 to 24.65 ms. CPU work changed from 22.84 to 20.94 ms, GPU time from 25.76 to 24.22 ms. The reflective map cost 1.26 then 0.01 ms. Opaque shading still took 16.80 ms. Median frame p95 changed from 27.27 to 25.78 ms and p99 from 30.12 to 28.08 ms. The worst frame increased from 39.85 to 52.38 ms. On the latter tick the CPU spent 26.59 ms classifying and 11.05 ms scheduling, while the GPU took 24.13 ms. The graphics clock stayed at 2760 MHz in that run's sampled interval. Samples every roughly 310 ms cannot isolate an individual stall.
+
+Frame means ranged from 25.80–26.99 and 24.33–27.95 ms respectively. The ranges overlap. At 1672×941 the first order regressed from 23.40 to 25.27 ms. The reverse order improved from 22.92 to 20.67 ms. GPU times improved in both orders, but CPU load varied with concurrent builds. Treat the lower-resolution frame result as inconclusive. The application reported about 1947 MB of graphics memory at 1440p including scene content. No production budget pass.
+
+The Chromium starter drew 120 frames with probe lighting and four cascades on NVIDIA Lovelace. The browser reported the RTX 4090 as active and WebGPU enabled. Disabling the adapter stopped the player before drawing. The starter uses mesh levels. It does not qualify the dense workload on WebGPU. The site, lint, CPU and device suites passed. The first contribution run found a comment encoding error and a missing external GLM include path. Regeneration after restoring the comment left no binding or digest changes. Supplying the existing GLM include path fixed the compiler check. Recipe and release gates are separate.
+
+### Design references
+
+The [reflective shadow map paper](https://users.soe.ucsc.edu/~pang/160/s13/proposal/mijallen/proposal/media/p203-dachsbacher.pdf) describes flux and normals for indirect light. [Resolution Matched Virtual Shadow Maps](https://cescg.org/wp-content/uploads/2025/04/Sakmary-Resolution-Matched-Virtual-Shadow-Maps.pdf) separates marking and drawing costs under different cache pressure. [Unreal's page invalidation guidance](https://dev.epicgames.com/documentation/en-us/unreal-engine/virtual-shadow-maps-in-unreal-engine) and [Unity HDRP mixed shadows](https://docs.unity3d.com/Packages/com.unity.render-pipelines.high-definition@14.0/manual/Shadows-in-HDRP.html) inform the moving-caster and retained-depth controls. In particular, vertex animation still requires redraws even with stationary bounds. No outside code or data was imported.
+
 ## Stream and replace texture levels for an hour (29 December 2026)
 
 At `e4d86e6c`, a paced 384×256 D3D12 debug workload on an RTX 4090 read mip levels from an immutable pack, rotated demand, cancelled reads, evicted and restored finer levels and applied edits to a live pipeline. It completed 3,606.2 seconds, 13,895 cycles, 175,172 frames, 161,272 edits, 663,030 level transitions and 13,895 cancellations. All 1,399 full-image checks matched. The watchdog collected 1,200 samples. There were no validation warnings or errors.

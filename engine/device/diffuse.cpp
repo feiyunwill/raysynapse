@@ -249,6 +249,7 @@ void Pipeline::editDiffuse(const render::SceneEdit& change) {
 }
 
 void Pipeline::prepareDiffuse(Packet& packet, const Lighting& lighting, const Effects& effects) {
+    const render::Zone scope("Prepare diffuse light");
     const auto& scene = renderer.source();
     if (packet.nearby.empty())
         return;
