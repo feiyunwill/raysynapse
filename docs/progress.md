@@ -2,6 +2,12 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Match the sampled Vulkan image format
+
+30 December 2026. Rendering P2.3, P3.4 and P3.5. On the RTX 4090, Vulkan synchronization validation reported an image format mismatch even though the captures matched. Slang 2026.24 inferred a four-channel 32-bit unsigned format for samples of the 16-bit focus shares and the stencil aspect of the outline mask. Those reads can produce undefined values.
+
+The [shader helper](../engine/device/compile.cmake) now leaves the sampled format to the view in the focus composite and the one- and four-sample outline readers. The [binding test](../tools/focus-bindings.test.mjs) checks the emitted types and keeps the storage formats explicit. In a separate build, one format word changed in each of the three SPIR-V files. The two Vulkan storage producers and all ten matching DXIL and WGSL files were unchanged. Restage both groups before comparing captures.
+
 ## Share field ordering and snapshot admission
 
 30 December 2026. Rendering P1.4–P1.6 and P3.4–P3.5. The [field schedule](../engine/device/passes/field.cpp) checks bound buffers, the host dependency graph and the order of the fragment resolve and optional copy. D3D12 retains the current index on reset and takes the copy after resolve. WebGPU and Vulkan restart at zero and record the copy before resolve. In either case reset clears both state buffers for a two-buffer field.

@@ -172,6 +172,13 @@ function(engine_shader output directory name source entry stage)
         # Keep -DENGINE_EXPERIMENTAL_VULKAN=1 as the internal Slang guard so SPIR-V binaries stay unchanged.
         set(flags -profile ${profile} -DWEB=1 -DENGINE_EXPERIMENTAL_VULKAN=1
             -DSV_InstanceID=SV_VulkanInstanceID -DSV_VertexID=SV_VulkanVertexID)
+        # Slang infers Rgba32ui for Texture2D<uint4> loads. These sampled
+        # views expose 16-bit focus shares or a stencil aspect. Let the view
+        # supply its format without changing the storage image writers.
+        if((entry STREQUAL "psFocus" AND name STREQUAL "focus-ps") OR
+           (entry STREQUAL "psFind" AND name MATCHES "^outline-find4?-ps$"))
+            list(APPEND flags -default-image-format-unknown)
+        endif()
     else()
         set(format dxil)
         set(flags -profile sm_6_5)
