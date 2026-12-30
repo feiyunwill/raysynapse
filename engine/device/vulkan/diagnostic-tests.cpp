@@ -5,6 +5,7 @@
 #include "device-watch.hpp"
 #include "graphics.hpp"
 #include "page-order.hpp"
+#include "pass-timing.hpp"
 #include "raster-switch.hpp"
 #include "surface.hpp"
 #include "surface-transform.hpp"
@@ -14,6 +15,7 @@
 #include "../capture-tool.hpp"
 #include "../lost-device.hpp"
 #include "../output.hpp"
+#include "../rhi/imports.hpp"
 #include "geometry-memory.hpp"
 #include "instance-upload.hpp"
 #include <algorithm>
@@ -32,6 +34,65 @@ using gpu::vk::Diagnostics;
 void require(bool ok, const char* text) {
     if (!ok)
         throw std::runtime_error(text);
+}
+
+void submissionOwnership() {
+    using namespace gpu::rhi;
+    struct Queue {
+        std::uint64_t serial = 41;
+        std::uint64_t submittedSerial() const { return serial; }
+    };
+    enum Failure { none, ordinary, lost };
+    struct SubmitError {};
+    const auto check = [](bool queued, Failure failure) {
+        constexpr Domain owner{1, 1};
+        Queue queue;
+        Lease<1> lease;
+        lease.begin(owner);
+        lease.retain(Import<Buffer>{{{owner, 0, 1}}, 77});
+        lease.seal();
+        lease.submitting();
+
+        const auto submit = [&] {
+            if (queued)
+                ++queue.serial;
+            if (failure == lost)
+                throw gpu::DeviceLost(gpu::LostDevice{.reason = "Submission interrupted"});
+            if (failure == ordinary)
+                throw SubmitError{};
+        };
+        const auto accept = [&](std::uint64_t serial, bool returned) {
+            require(queued && returned == (failure == none), "Incorrect acceptance after submission");
+            require(lease.submitted({owner, serial}), "Duplicate or invalid ticket");
+        };
+        const auto reject = [&] {
+            require(!queued && failure == ordinary && lease.rejected(), "Unsafe release after submission");
+        };
+        Failure caught = none;
+        try {
+            gpu::vk::trackSubmission(queue, submit, accept, reject);
+        } catch (const gpu::DeviceLost&) {
+            caught = lost;
+        } catch (const SubmitError&) {
+            caught = ordinary;
+        }
+        require(caught == failure, "Changed or swallowed submission failure");
+        if (queued) {
+            require(lease.ticket().serial == 42 && !lease.rejected() && !lease.complete({owner, 41}) &&
+                        lease.complete({owner, 42}),
+                    "Queued resources must wait for the accepted ticket");
+        } else if (failure == lost) {
+            require(lease.state() == QueueState::uncertain && !lease.abandon() && lease.size() == 1,
+                    "Device loss without a ticket must quarantine resources");
+            lease.queueDestroyed(owner);
+        }
+        require(lease.state() == QueueState::idle && lease.size() == 0, "Submission prevented safe reuse");
+    };
+    check(true, none);
+    for (auto failure : {ordinary, lost}) {
+        check(false, failure);
+        check(true, failure);
+    }
 }
 
 void instanceUploads() {
@@ -613,6 +674,7 @@ void drawBindings() {
 } // namespace
 
 int main() try {
+    submissionOwnership();
     surfaceTransforms();
     geometryMemory();
     instanceUploads();

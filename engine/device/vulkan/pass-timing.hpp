@@ -7,6 +7,27 @@
 #include <memory>
 
 namespace engine::gpu::vk {
+// Context advances its serial immediately after vkQueueSubmit succeeds.
+// Acquisition and recording can fail before that point. Presentation can
+// fail afterwards. Device loss without a ticket stays uncertain.
+inline void trackSubmission(const auto& context, auto&& submit, auto&& accepted, auto&& rejected) {
+    const auto before = context.submittedSerial();
+    try {
+        submit();
+    } catch (const DeviceLost&) {
+        if (context.submittedSerial() != before)
+            accepted(context.submittedSerial(), false);
+        throw;
+    } catch (...) {
+        if (context.submittedSerial() == before)
+            rejected();
+        else
+            accepted(context.submittedSerial(), false);
+        throw;
+    }
+    accepted(context.submittedSerial(), true);
+}
+
 // One query pool per Context flight slot. Its owner waits for the last use of
 // the context before destroying the timer, like other resources.
 class PassTimer {
@@ -35,26 +56,9 @@ class PassTimer {
     // acquisition and the swapchain blit are outside the measured passes.
     void submit(VkImage display = VK_NULL_HANDLE, VkExtent2D extent = {});
 
-    // Context advances its serial immediately after vkQueueSubmit succeeds.
-    // Acquisition and recording can fail before that point. Presentation
-    // can fail afterwards. Device loss without a ticket stays uncertain.
     template<class Accepted, class Rejected>
     void submitChecked(VkImage display, VkExtent2D extent, Accepted accepted, Rejected rejected) {
-        const auto before = context.submittedSerial();
-        try {
-            submit(display, extent);
-        } catch (const DeviceLost&) {
-            if (context.submittedSerial() != before)
-                accepted(context.submittedSerial(), false);
-            throw;
-        } catch (...) {
-            if (context.submittedSerial() == before)
-                rejected();
-            else
-                accepted(context.submittedSerial(), false);
-            throw;
-        }
-        accepted(context.submittedSerial(), true);
+        trackSubmission(context, [&] { submit(display, extent); }, accepted, rejected);
     }
 
   private:
