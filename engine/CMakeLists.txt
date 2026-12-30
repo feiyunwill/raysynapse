@@ -212,7 +212,7 @@ if(BUILD_TESTING)
     # runnable when the SDK, shader compiler and GPU are absent.
     add_executable(engine-rhi-storage-tests device/tests/rhi/storage-tests.cpp)
     add_executable(engine-rhi-recording-tests device/tests/rhi/recording-tests.cpp)
-    add_executable(engine-graph-tests device/graph/plan.cpp device/tests/graph/tests.cpp device/tests/graph/focus.cpp)
+    add_executable(engine-render-graph-tests device/graph/plan.cpp device/tests/graph/tests.cpp device/tests/graph/focus.cpp)
     target_compile_definitions(engine-rhi-recording-tests PRIVATE RHI_TEST_FAILURES=1)
     add_executable(engine-marker-tests device/tests/marker-tests.cpp)
     target_link_libraries(engine-marker-tests PRIVATE engine::render)
@@ -222,7 +222,7 @@ if(BUILD_TESTING)
     add_executable(engine-field-schedule-tests device/passes/field.cpp device/graph/plan.cpp
                    device/tests/passes/field-tests.cpp)
     target_link_libraries(engine-field-schedule-tests PRIVATE engine::render)
-    foreach(test IN ITEMS engine-rhi-storage-tests engine-rhi-recording-tests engine-graph-tests engine-marker-tests
+    foreach(test IN ITEMS engine-rhi-storage-tests engine-rhi-recording-tests engine-render-graph-tests engine-marker-tests
                           engine-focus-schedule-tests engine-field-schedule-tests)
         target_compile_features(${test} PRIVATE cxx_std_23)
         if(EMSCRIPTEN)
