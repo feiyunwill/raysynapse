@@ -142,6 +142,25 @@ function(_engine_is_vulkan out)
     set(${out} "${_resolved}" PARENT_SCOPE)
 endfunction()
 
+# The only additional camera families. Stage and install both replay the
+# eligible base recipe with this prefix and these extra defines, in order.
+function(_engine_camera_profile kind prefix)
+    set_property(GLOBAL APPEND PROPERTY _ENGINE_CAMERA_KINDS "${kind}")
+    set_property(GLOBAL PROPERTY "_ENGINE_CAMERA_PROFILE_${kind}" "${prefix}" ${ARGN})
+endfunction()
+set_property(GLOBAL PROPERTY _ENGINE_CAMERA_KINDS "")
+_engine_camera_profile(GRID grid- -DDIFFUSE_GRID=1)
+_engine_camera_profile(BAKED baked- -DBAKED_LIGHT=1)
+_engine_camera_profile(RAYS rays- -DRAY_SHADOWS=1)
+_engine_camera_profile(SKY sky- -DSKY=1)
+if(EMSCRIPTEN)
+    _engine_camera_profile(WEATHER air/ -DWEATHER=1)
+else()
+    _engine_camera_profile(WEATHER weather- -DWEATHER=1)
+endif()
+_engine_camera_profile(UPSCALE upscale-camera- -DUPSCALE_CAMERA=1)
+_engine_camera_profile(UPSCALE_BLEND upscale-camera-blend- -DUPSCALE_CAMERA=1 -DUPSCALE_BLEND=1)
+
 # Shared by the stock forward pass and host pipelines. Passes may add -D flags.
 function(engine_shader output directory name source entry stage)
     find_program(SLANGC slangc REQUIRED NO_CMAKE_FIND_ROOT_PATH)
@@ -285,6 +304,7 @@ function(engine_shader output directory name source entry stage)
             -I "${_compile_include}" ${options} ${depOptions} -o "${shaderOutput}"
         ${finish}
         DEPENDS ${deps} ${loops} ${ENGINE_SHADER_DEPENDS} ${depCommand} VERBATIM)
+    set(families "")
     # Optional camera sampling for temporal upscalers. Store recipes only; an
     # absent option neither compiles nor downloads a changed camera program.
     # One-sample cameras retain their ordinary output unless the blended
@@ -297,11 +317,9 @@ function(engine_shader output directory name source entry stage)
             endif()
         endforeach()
         if(upscale)
-            set_property(GLOBAL PROPERTY "ENGINE_UPSCALE_${file}" "${name};${source};${entry};${stage};${ARGN}")
-            set_property(GLOBAL PROPERTY "ENGINE_UPSCALE_DEPS_${file}" "${ENGINE_SHADER_DEPENDS}")
+            list(APPEND families UPSCALE)
             if(entry STREQUAL "psScene" AND NOT "-DSCATTER=1" IN_LIST ARGN)
-                set_property(GLOBAL PROPERTY "ENGINE_UPSCALE_BLEND_${file}" "${name};${source};${entry};${stage};${ARGN}")
-                set_property(GLOBAL PROPERTY "ENGINE_UPSCALE_BLEND_DEPS_${file}" "${ENGINE_SHADER_DEPENDS}")
+                list(APPEND families UPSCALE_BLEND)
             endif()
         endif()
     endif()
@@ -311,8 +329,7 @@ function(engine_shader output directory name source entry stage)
        NOT "-DINDIRECT_SURFACES=1" IN_LIST ARGN AND NOT "-DRAY=1" IN_LIST ARGN AND NOT "-DRAY_SHADOWS=1" IN_LIST ARGN AND
        NOT "-DDIFFUSE_GRID=1" IN_LIST ARGN AND NOT "-DPLAIN_MATERIAL=1" IN_LIST ARGN AND
        NOT "-DBAKED_LIGHT=1" IN_LIST ARGN AND NOT "-DSURFACE_ONLY=1" IN_LIST ARGN)
-        set_property(GLOBAL PROPERTY "ENGINE_GRID_${file}" "${name};${source};${entry};${stage};${ARGN}")
-        set_property(GLOBAL PROPERTY "ENGINE_GRID_DEPS_${file}" "${ENGINE_SHADER_DEPENDS}")
+        list(APPEND families GRID)
     endif()
     # Ray-traced shadows take time in every pixel even while they are off, so only the cameras of a target that
     # stages them read rays. See engine_stage_ray_shadows. The bare program of a stock camera comes along.
@@ -321,8 +338,7 @@ function(engine_shader output directory name source entry stage)
        NOT "-DBARE_CAMERA=1" IN_LIST ARGN AND NOT "-DSURFACE_ONLY=1" IN_LIST ARGN AND NOT "-DRAY_SHADOWS=1" IN_LIST ARGN AND
        NOT "-DUPSCALE_CAMERA=1" IN_LIST ARGN AND
        NOT "-DSKY=1" IN_LIST ARGN AND NOT "-DWEATHER=1" IN_LIST ARGN) # These come last, for the cameras with rays too.
-        set_property(GLOBAL PROPERTY "ENGINE_RAYS_${file}" "${name};${source};${entry};${stage};${ARGN}")
-        set_property(GLOBAL PROPERTY "ENGINE_RAYS_DEPS_${file}" "${ENGINE_SHADER_DEPENDS}")
+        list(APPEND families RAYS)
     endif()
     # Baked light adds vertex values, so it needs a variant of both camera stages. Skip the
     # programs of settings that Quality::bakedLight refuses.
@@ -344,8 +360,7 @@ function(engine_shader output directory name source entry stage)
         endif()
     endforeach()
     if(eligible)
-        set_property(GLOBAL PROPERTY "ENGINE_BAKED_${file}" "${name};${source};${entry};${stage};${ARGN}")
-        set_property(GLOBAL PROPERTY "ENGINE_BAKED_DEPS_${file}" "${ENGINE_SHADER_DEPENDS}")
+        list(APPEND families BAKED)
     endif()
     # The air of the open sky, and that with rain, snow and wet ground: a variant of every camera pixel program, of grid and
     # baked ones too, of the fog, fire and smoke that stand in this air, and of the rays that meet what the sun lights. So all
@@ -353,15 +368,15 @@ function(engine_shader output directory name source entry stage)
     # not need. See _engine_air_programs.
     if((ENGINE_SHADER_IN_AIR OR (entry STREQUAL "psScene" AND "-DPHOTOMETRIC=1" IN_LIST ARGN)) AND NOT "-DRAY=1" IN_LIST ARGN AND
        NOT "-DATMOSPHERE=1" IN_LIST ARGN AND NOT "-DWEATHER=1" IN_LIST ARGN AND NOT "-DSKY=1" IN_LIST ARGN)
-        set(kinds SKY WEATHER)
-        if(EMSCRIPTEN)
-            set(kinds WEATHER)
+        if(NOT EMSCRIPTEN)
+            list(APPEND families SKY)
         endif()
-        foreach(kind IN LISTS kinds)
-            set_property(GLOBAL PROPERTY "ENGINE_${kind}_${file}" "${name};${source};${entry};${stage};${ARGN}")
-            set_property(GLOBAL PROPERTY "ENGINE_${kind}_DEPS_${file}" "${ENGINE_SHADER_DEPENDS}")
-        endforeach()
+        list(APPEND families WEATHER)
     endif()
+    foreach(kind IN LISTS families)
+        set_property(GLOBAL PROPERTY "ENGINE_${kind}_${file}" "${name};${source};${entry};${stage};${ARGN}")
+        set_property(GLOBAL PROPERTY "ENGINE_${kind}_DEPS_${file}" "${ENGINE_SHADER_DEPENDS}")
+    endforeach()
     # On Windows a stock camera with shadow pages has a second program for frames where only the
     # sun casts a shadow. The browser leaves the same code out with a pipeline constant.
     if(NOT EMSCRIPTEN AND NOT _vulkan AND entry STREQUAL "psScene" AND "-DCENTER_PAGES=1" IN_LIST ARGN)

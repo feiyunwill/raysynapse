@@ -48,11 +48,12 @@ test('only optional blended camera pipelines add max-combined masks and retain o
   assert.match(source, /pipeline\(biasedRecipe\.program\(recipe\.parts\), recipe\.transparent/);
   const staging = read('engine/device/compile.cmake');
   assert.match(staging, /entry STREQUAL "psScene" AND NOT "-DSCATTER=1" IN_LIST ARGN/);
-  assert.match(read('engine/device/stage.cmake'), /UPSCALE_BLEND .*upscale-camera-blend- "-DUPSCALE_CAMERA=1;-DUPSCALE_BLEND=1"/);
+  assert.match(staging, /_engine_camera_profile\(UPSCALE_BLEND upscale-camera-blend- -DUPSCALE_CAMERA=1 -DUPSCALE_BLEND=1\)/);
+  assert.match(read('engine/device/stage.cmake'), /_engine_camera_variants\(UPSCALE_BLEND \$\{blendGroup\} \$\{blended\}\)/);
 });
 
 test('main upscaling preserves receiver motion without changing traced glass or virtual-camera history', () => {
-  const source = read('engine/device/shaders/transport.slang');
+  const source = read('engine/device/shaders/transport-output.slang');
   const trace = source.indexOf('if(traceGlass) {');
   const guard = source.indexOf('if(frame.spare[0].y<=0. || frame.occlusion.y==-2.) {');
   const reflected = source.indexOf('if(currentReflection) {', guard);
