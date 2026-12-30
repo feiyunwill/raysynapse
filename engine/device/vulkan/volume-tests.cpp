@@ -228,7 +228,7 @@ void mixedTransmission(const gpu::Config& config, const fs::path& output, unsign
                             .sceneSamples = samples,
                             .photometric = true,
                             .lobes = true,
-                            .volumes = 1,
+                            .volumes = 2,
                             .volumeCells = 16384});
     const auto view = gpu::test::camera(config);
     const gpu::Lighting light{.clear = {0, 0, 0, 1}, .ambient = glm::vec3(0), .radiance = glm::vec3(0)};
@@ -256,13 +256,13 @@ void mixedTransmission(const gpu::Config& config, const fs::path& output, unsign
     left.upper.x = -.2f;
     left.sources = std::span(burners).first(1);
     const auto prefix = "volume-order-" + std::to_string(samples) + "-";
-    const auto draw = [&](const char* name, const gpu::Volume* fire) {
+    const auto draw = [&](const char* name, const gpu::Volume* fire, unsigned layers = 1) {
         scene.updateWorld();
-        pipeline.setVolumes(fire ? std::span(fire, 1) : std::span<const gpu::Volume>{}, 0);
+        pipeline.setVolumes(fire ? std::span(fire, layers) : std::span<const gpu::Volume>{}, 0);
         gpu::FrameStats::Totals stats{};
         pipeline.draw(view, light, effects, engine::render::ScenePolicy{}, nullptr, &stats);
         const auto state = pipeline.volumeState();
-        const auto count = fire ? 1u : 0u;
+        const auto count = fire ? layers : 0u;
         const auto blends = unsigned(scene.nodes[1].visible) + unsigned(scene.nodes[4].visible);
         if (!pipeline.hasLobes() || pipeline.plainLobes() || stats.views != 1 ||
             stats.transparent.calls != blends || state.technique != Technique::full || state.drawn != count ||
@@ -312,6 +312,23 @@ void mixedTransmission(const gpu::Config& config, const fs::path& output, unsign
     scene.nodes[4].local = scene.nodes[3].local;
     scene.nodes[4].visible = true;
     draw("left-reader", &right);
+
+    // Left fire, green blend, right fire, right window in depth order.
+    // Switching the right window on must keep the blend in front of its fire.
+    scene.nodes[4].visible = false;
+    overlay.visible = true;
+    auto back = burners.front();
+    back.a.z = back.b.z = .3f;
+    left.lower.z = 0;
+    left.upper.z = .6f;
+    left.sources = std::span(&back, 1);
+    right.id = 2;
+    const std::array pair{left, right};
+    draw("two-open", pair.data(), 2);
+    scene.nodes[2].visible = true;
+    draw("two-window", pair.data(), 2);
+    scene.nodes[2].visible = false;
+    draw("two-recovered", pair.data(), 2);
     std::printf("Mixed transmission %ux on %s\n", samples, pipeline.adapter().c_str());
 }
 

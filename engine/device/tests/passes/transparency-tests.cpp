@@ -112,8 +112,14 @@ void routes() {
     require(isolate().jobs == 3 && !isolate().surfaces, "Unrelated water hid a flame behind glass");
     gas.jobs.front().rect = {{5, 40}, {20, 60}};
     require(isolate().jobs == 2, "A distant plume in front of its window hid a separate plume");
-    gas.jobs.front().rect = {{40, 40}, {60, 60}};
     s.scene.materials[0].shader = -1;
+    instances[3].world[3].x = -.9f;
+    require(isolate().jobs == 2 && !isolate().surfaces, "A blend passed smoke waiting for its window");
+    instances[3].world[3].x = .75f;
+    require(isolate().jobs == 3 && isolate().surfaces == 1, "A blend passed farther smoke");
+    gas.jobs.front().rect = {{5, 40}, {45, 60}};
+    require(isolate().jobs == 3, "Smoke beside a pane hid a flame behind it");
+    gas.jobs.front().rect = {{40, 40}, {60, 60}};
     late.begin();
     require(late.skin.empty() && late.readers.empty() && late.glass.empty(), "A retry kept previous draw IDs");
     require(late.partition(ids, solids, s.scene, s.route, s.seeing, false, false, false).data() == ids,
@@ -125,6 +131,55 @@ void routes() {
     instances[2].world[3].x = .75f;
     require(!late.beforeCopy(s.work({}, pane), gas, pane, view, s.seeing, s.route, distance).jobs,
             "An unrelated blended pane moved a volume to the snapshot");
+}
+
+// Every pair of overlapping smoke and blend draws must retain its order
+// through the split. Sweep the left and right box assignments, including
+// a full-width box, ties and a foreground surface over the distant smoke.
+void ordering() {
+    Scene s;
+    tx::Lists late;
+    late.glass = {2};
+    constexpr unsigned pane[]{2}, blend[]{0, 5};
+    std::array<engine::render::Instance, 7> instances{};
+    for (auto& instance : instances)
+        instance.world = glm::mat4(1);
+    const tx::Projection view{s.scene, instances, glm::mat4(1), {100, 100}};
+    const auto place = [&](unsigned id, int region) {
+        auto& draw = s.scene.draws[id];
+        draw.minimum = {region == 1 ? .4f : -.6f, -.1f, 0};
+        draw.maximum = {region == 0 ? -.4f : .6f, .1f, 0};
+        return view.project(id);
+    };
+    (void)place(2, 1);
+    detail::VolumeFrame gas;
+    gas.jobs.resize(2);
+    for (auto& job : gas.jobs)
+        job.visible = true;
+    gas.jobs[0].distance = 40;
+    gas.jobs[1].distance = 20;
+    const auto copies = s.work(pane, blend);
+    for (unsigned code = 0; code < 81; ++code) {
+        gas.jobs[0].rect = place(1, code % 3);
+        gas.jobs[1].rect = place(3, code / 3 % 3);
+        (void)place(0, code / 9 % 3);
+        (void)place(5, code / 27);
+        for (int far = 10; far <= 50; far += 10)
+            for (int near = 10; near <= far; near += 10) {
+                const auto distance = [&](unsigned id) { return float(id == 2 ? 10 : id == 0 ? far : near); };
+                const auto prefix = late.beforeCopy(copies, gas, blend, view, s.seeing, s.route, distance);
+                for (std::size_t j = 0; j < gas.jobs.size(); ++j)
+                    for (std::size_t i = 0; i < std::size(blend); ++i) {
+                        const auto& job = gas.jobs[j];
+                        if (!view.overlaps(blend[i], job.rect))
+                            continue;
+                        const bool earlyBlend = i < prefix.surfaces;
+                        const bool earlySmoke = prefix.jobs & (1u << j);
+                        require(earlyBlend == earlySmoke || earlyBlend == (distance(blend[i]) > job.distance),
+                                "The copy reversed two overlapping draws");
+                    }
+            }
+    }
 }
 
 void versions() {
@@ -254,6 +309,7 @@ void refusals() {
 
 int main() try {
     routes();
+    ordering();
     versions();
     mips();
     refusals();

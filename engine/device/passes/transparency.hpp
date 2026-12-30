@@ -136,6 +136,16 @@ struct Lists {
         const auto panes = [&](auto match) {
             return std::ranges::any_of(glass, match) || std::ranges::any_of(readers, match);
         };
+        // A farther layer may be safe to move even without a reader.
+        // Commit the safe prefix only when a reader actually needs it.
+        std::uint32_t ready = 0;
+        const auto crossesLateSmoke = [&](std::size_t end, detail::VolumeRect box) {
+            for (std::size_t j = 0; j < end; ++j)
+                if (frame.jobs[j].visible && !(ready & (1u << j)) &&
+                    Projection::overlap(frame.jobs[j].rect, box))
+                    return true;
+            return false;
+        };
         std::size_t at = 0, movable = 0;
         for (std::size_t i = 0; i < frame.jobs.size(); ++i) {
             const auto& job = frame.jobs[i];
@@ -146,7 +156,8 @@ struct Lists {
                 if (at == movable && !samplesCopy(id)) {
                     const auto box = view.project(id);
                     const auto depth = distance(id);
-                    if (!panes([&](unsigned pane) { return distance(pane) >= depth && view.overlaps(pane, box); }))
+                    if (!crossesLateSmoke(i, box) &&
+                        !panes([&](unsigned pane) { return distance(pane) >= depth && view.overlaps(pane, box); }))
                         ++movable;
                 }
                 ++at;
@@ -154,12 +165,7 @@ struct Lists {
             const auto touches = [&](unsigned id) { return view.overlaps(id, job.rect); };
             if (std::ranges::any_of(blended.subspan(movable, at - movable), touches))
                 continue;
-            bool blockedBySmoke = false;
-            for (std::size_t j = 0; j < i; ++j)
-                if (frame.jobs[j].visible && !(prefix.jobs & (1u << j)) &&
-                    Projection::overlap(frame.jobs[j].rect, job.rect))
-                    blockedBySmoke = true;
-            if (blockedBySmoke)
+            if (crossesLateSmoke(i, job.rect))
                 continue;
             bool behind = false;
             const auto blocked = [&](unsigned id) {
@@ -172,6 +178,7 @@ struct Lists {
             };
             if (panes(blocked))
                 continue;
+            ready |= 1u << i;
             if (!behind && (copies.blendedDistance || copies.blendedGlass)) {
                 for (auto id : blended.subspan(at))
                     if (samplesCopy(id) && distance(id) < job.distance && view.overlaps(id, job.rect)) {
@@ -179,10 +186,8 @@ struct Lists {
                         break;
                     }
             }
-            if (behind) {
-                prefix.jobs |= 1u << i;
-                prefix.surfaces = movable;
-            }
+            if (behind)
+                prefix = {ready, movable};
         }
         return prefix;
     }

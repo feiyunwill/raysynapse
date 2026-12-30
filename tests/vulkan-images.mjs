@@ -644,6 +644,10 @@ function mixedTransmission(get) {
   // left may keep that fire out of the near pane's transmission.
   const overlay = get('left-overlay'), overlayFire = get('left-overlay-fire');
   const rightOnly = get('right-only'), reader = get('left-reader');
+  const open = get('two-open'), window = get('two-window');
+  same(open, window, 0, 192, 0, 256);
+  compare(open, get('two-recovered'), 0);
+  same(rightOnly, window, 192, 384, 0, 256);
   same(overlay, overlayFire, 0, 192, 0, 256);
   same(rightOnly, overlayFire, 192, 384, 0, 256);
   same(rightOnly, reader, 192, 384, 0, 256);
@@ -659,7 +663,7 @@ function mixedTransmission(get) {
     const i = 4 * (60 * image.width + x) + channel;
     if (image.data[i] >= plain.data[i]) throw new Error(`${image.path} missing tinted pane at (${x},60)`);
   }
-  for (const [image, x] of [[blend, 128], [left, 128], [right, 256], [mixed, 256], [rightOnly, 256]]) {
+  for (const [image, x] of [[blend, 128], [left, 128], [right, 256], [mixed, 256], [rightOnly, 256], [open, 144]]) {
     let lit = 0;
     for (let y = 100; y < 160; ++y)
       for (let column = x - 24; column < x + 24; ++column) {
