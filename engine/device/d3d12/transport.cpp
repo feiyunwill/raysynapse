@@ -1159,7 +1159,7 @@ struct Pipeline::Impl {
     }
     std::vector<d3d12::Resource> resolveTextures;
     std::unique_ptr<d3d12::FieldPass> field;
-    bool fieldFailure = false;
+    bool submissionFailed = false;
     // The solid scene behind transmissive surfaces (Quality::lobes) and those of `seeing`, and the lobe program.
     std::unique_ptr<d3d12::SceneColour> colour;
     std::vector<uint8_t> seeing; // Host shaders that call behind, by Quality::shaders index, or empty.
@@ -2517,7 +2517,7 @@ struct Pipeline::Impl {
     }
 
     void requireUsable() const {
-        if (views && views->failed)
+        if (submissionFailed || (views && views->failed))
             throw std::logic_error("Recreate the pipeline after a failed submission");
     }
 
@@ -2846,11 +2846,11 @@ struct Pipeline::Impl {
     bool record(const Packet& packet, const Lighting& lights, const Effects& effects, FrameStats::Totals* stats,
                 bool separateResolve) {
         using namespace d3d12;
+        requireUsable();
+        if (sets && sets->budget.failed())
+            throw std::logic_error("Recreate the pipeline after a failed submission");
         if (!geometry.retired.empty())
             (void)geometry.collect(context);
-        if (fieldFailure || (sets && sets->budget.failed()))
-            throw std::logic_error("Recreate the pipeline after a failed submission");
-        requireUsable();
         const auto plan = field ? field->prepare(context, packet.field) : FieldPass::Plan{};
         auto* const offscreen = selectTarget(packet);
         passes::pages::Batch pageWork;
@@ -4349,6 +4349,8 @@ struct Pipeline::Impl {
             try {
                 accepted = upPart->evaluateVendor(list, *slot.allocator.Get(), input, resolveBase, flightIndex, &progress, transfer);
             } catch (...) {
+                if (progress.sceneClosed && !progress.sceneSubmitted)
+                    submissionFailed = true;
                 if (progress.sceneSubmitted)
                     submittedScene();
                 if (context.latest() != beforeSerial) slot.serial = context.latest();
@@ -4635,7 +4637,7 @@ struct Pipeline::Impl {
             // this generation through an older fence after that point.
             if (sets)
                 sets->budget.fail();
-            fieldFailure = bool(field);
+            submissionFailed = true;
             if (linear)
                 mapping.abandon();
             throw;
@@ -5378,11 +5380,13 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     return true;
 }
 bool Pipeline::pollField(uint64_t tag, std::span<glm::vec4> destination) {
+    impl_->requireUsable();
     if (!impl_->field)
         throw std::invalid_argument("Enable a field program before polling a field copy");
     return impl_->field->poll(impl_->context, tag, destination);
 }
 void Pipeline::capture(const std::filesystem::path& path) const {
+    impl_->requireUsable();
     d3d12::capture(impl_->context, impl_->display, impl_->rendered, path,
                    impl_->hdrActive ? impl_->request.paperWhite : 0.f);
 }

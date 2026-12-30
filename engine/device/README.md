@@ -31,7 +31,6 @@ Try [debug lines or per-view triangle ordering](../../docs/draw-tools.md) with t
 
 On Windows `Config::preferLowPower` asks DXGI to try power-saving adapters first. The default prefers high performance. On WebGPU the host requests the adapter before device creation. Pass `powerPreference: "low-power"` to `requestAdapter` there. Verify the selected hardware in either case. See the [two-player timing guide](../../examples/game/measure/README.md).
 
-<a id="try-experimental-vulkan"></a>
 Use the public pipeline settings for [contact shadows](../../docs/contact-shadows.md). Each [camera](passes/mixed.hpp) describes the depth prepass, lighting work and destination together. Keep the two history images distinct and provide a separate depth image for each active view. The SDK no longer installs `contact-shadows.hpp` from the D3D12 and WebGPU directories or Vulkan's `occlusion.hpp`. The common contact shadow and ambient occlusion headers remain available. Rebuild consumers against a fresh installation.
 
 For [indirect light](../../docs/indirect-light.md), the [lighting plan](passes/lighting.hpp) checks the whole reserved light prefix, including probe and triangle data. A light layout that cannot be represented exactly by the shader falls back to per-pixel evaluation. The [shadow page plan](passes/pages.hpp) keeps moving casters after cached copies.
@@ -40,6 +39,9 @@ For [ray-traced shadows](../../docs/ray-traced-shadows.md), set the camera polic
 
 For [glass and transparent surfaces](../../docs/surfaces.md), keep each scene copy alive until the last material that reads it has finished. The [transparent pass](passes/transparency.hpp) checks the source, mip chain and motion images. It requests a second copy only when later readers need the picture after the first group of draws.
 
+A failed D3D12 fence signal or an asynchronous WebGPU rejection can leave scene history unconfirmed. Stop using that pipeline, recreate it and restore the scene before another draw. A WebGPU prefix can produce this error even when no picture reached the screen. A synchronous exception before submission lets the next view rebuild the affected resources. Each view retains its own camera cut after a sky restart.
+
+<a id="try-experimental-vulkan"></a>
 ## Try Vulkan
 
 Set `ENGINE_VULKAN` before adding the engine in a **separate native build directory** to select Vulkan for `engine::device`. The older `ENGINE_EXPERIMENTAL_VULKAN` option still works. A regular Windows build still defaults to D3D12, and browser builds use WebGPU and reject Vulkan. For an [installed Vulkan SDK](../../examples/installed/README.md#vulkan-on-linux-or-windows), point CMake at that SDK prefix and call `find_package(RaySynapse CONFIG REQUIRED COMPONENTS device)`. Setting `ENGINE_VULKAN=ON` in the consumer is optional and enforces a Vulkan SDK match. The [capture studio](#studio-captures-on-vulkan) supports native Windows and offscreen Linux builds.

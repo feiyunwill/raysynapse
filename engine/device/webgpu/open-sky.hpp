@@ -178,9 +178,9 @@ class OpenSkyPass final : public OpenSkyPart {
     [[nodiscard]] bool cloudy() const override { return work.clouds.on; }
     // Clouds are wanted, and what draws them is still on its way.
     [[nodiscard]] bool waits() const override { return work.clouds.coming || work.clouds.grows; }
-    [[nodiscard]] bool arrives(unsigned slot) const override { return restart || work.clouds.arrives(slot); }
+    [[nodiscard]] bool arrives(unsigned slot) const override { return recovery.arrives(slot) || work.clouds.arrives(slot); }
     [[nodiscard]] std::string fault() const override { return waits() ? graph.fault() : std::string(); }
-    [[nodiscard]] unsigned age() const override { return restart ? 0 : work.track.age(); }
+    [[nodiscard]] unsigned age() const override { return recovery.rebuild ? 0 : work.track.age(); }
     [[nodiscard]] CloudInputs cloudInputs() const override {
         const auto& c = work.clouds;
         CloudInputs in;
@@ -193,7 +193,7 @@ class OpenSkyPass final : public OpenSkyPart {
     }
     // No allocation on the exception path. The next view rebuilds the
     // scattering tables, atlas and cloud histories on the existing device.
-    void abandon() noexcept override { restart = true; }
+    void abandon() noexcept override { recovery.abandon(); }
     void release(unsigned slot) override {
         work.track.release(slot);
         work.clouds.release(slot);
@@ -201,15 +201,7 @@ class OpenSkyPass final : public OpenSkyPart {
 
     // What this frame of a view has to do. After it scale() is known, and encode() must follow.
     void plan(unsigned slot, const render::OpenSky& sky, const render::Perspective& camera, Inputs in) override {
-        if (restart) {
-            work.clouds = gpu::detail::CloudWork(1 + unsigned(gpu::maxTargets));
-            work.track = gpu::detail::SkyTrack(1 + unsigned(gpu::maxTargets));
-            work.stored = 1;
-            work.burned = false;
-            newest = 0;
-            blank = true;
-            restart = false;
-        }
+        recovery.prepare(slot, work, in, newest, blank);
         in.ready = work.clouds.wants(sky) && graph.want([this](ComputePrograms& to, const Load& load) { covers(to, load); });
         work.plan(slot, sky, camera, in);
         schedule.prepare(work, newest, blank);
@@ -505,7 +497,7 @@ class OpenSkyPass final : public OpenSkyPart {
     gpu::passes::sky::Schedule schedule;
     std::uint64_t bytes = 0;
     unsigned tile = 0, newest = 0;
-    bool restart = false;
+    gpu::passes::sky::Recovery<1 + gpu::maxTargets> recovery;
     bool blank = false; // The atlases have no table yet.
     glm::uvec2 galaxySize{0}; // Texels of the milky way, once it has its texture.
 };

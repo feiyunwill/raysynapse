@@ -63,7 +63,13 @@ run("${CMAKE_COMMAND}" --install "${producer}" --config Release --prefix "${work
 set(prefix "${work}/moved SDK")
 file(RENAME "${work}/original" "${prefix}" NO_REPLACE)
 set(device "${prefix}/include/engine/device")
-foreach(private IN ITEMS rhi graph passes vulkan/test-scene.hpp vulkan/test-sky.hpp
+foreach(private IN ITEMS rhi graph passes tests
+                         d3d12/focus.hpp webgpu/focus.hpp vulkan/focus.hpp
+                         d3d12/field.hpp webgpu/submission-check.hpp
+                         d3d12/open-sky.hpp webgpu/open-sky.hpp d3d12/volumes.hpp webgpu/volumes.hpp
+                         d3d12/weather.hpp webgpu/weather.hpp d3d12/fog.hpp webgpu/fog.hpp
+                         d3d12/contact-shadows.hpp webgpu/contact-shadows.hpp vulkan/occlusion.hpp
+                         d3d12/ray-shadows.hpp vulkan/test-scene.hpp vulkan/test-sky.hpp
                          vulkan/hdr-tests.hpp vulkan/cluster-panel.hpp vulkan/reflection-scene.hpp)
     if(EXISTS "${device}/${private}")
         message(FATAL_ERROR "Private device input in the installed SDK: ${private}")

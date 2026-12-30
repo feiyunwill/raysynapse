@@ -4,7 +4,7 @@
 
 ## Declare camera depth and composition together
 
-30 December 2026. Rendering P1.4–P1.6 and P2.3. The [camera pass](../engine/device/passes/mixed.hpp) checks depth, colour and history identity before recording contact shadows and opaque work. It chooses the contact dispatches, depth operations and whether the picture feeds another camera or the window. Run `ctest -R engine-mixed-schedule-tests` in the build tree. CPU checks include reversed depth, two views, multisampling, overlapping inputs, missing outputs and retry. Next compare the receiver and contact views, including a refused presentation, on each adapter.
+30 December 2026. Rendering P1.4–P1.6 and P2.3. The [camera pass](../engine/device/passes/mixed.hpp) checks depth, colour and history identity before recording contact shadows and opaque work. It chooses the contact dispatches and whether the picture feeds another camera or the window. WebGPU also uses the declared depth load and store operations. Run `ctest -R engine-mixed-schedule-tests` in the build tree. CPU checks include reversed depth, two views, multisampling, overlapping inputs, missing outputs and retry. Next compare the receiver and contact views, including a refused presentation, on each adapter.
 
 ## Order transparent readers and copies
 
@@ -20,7 +20,7 @@
 
 ## Preserve smoke and fog across a skipped picture
 
-30 December 2026. Rendering P2.2, P4.4 and volumetric fog. A lost volume slot used to keep its job but clear its grid. The next view could then reject that grid. A light list can change between cameras. Skip fire lights that no longer have a lamp in the current view and retry them when it returns. Keep the restart inputs in the plan, including after a reduced allocation. A throw before submission invalidates the WebGPU shelter and sky caches so the next view rebuilds them. Advance gas and fog history only when the corresponding commands are submitted, even when a WebGPU prefix produces no picture. Run `ctest -R "engine-(volume|weather).*tests"` and `node --test tools/field-retry.test.mjs`. Exercise a throwing last pass, long shader wait and a second view on hardware before sign-off.
+30 December 2026. Rendering P2.2, P4.4 and volumetric fog. A lost volume slot used to keep its job but clear its grid. The next view could then reject that grid. A light list can change between cameras. Skip the entire lamp update for a fire if any of its lamps is absent in this view. Retry when all of them return. Keep the restart inputs in the plan, including after a reduced allocation. A throw before submission invalidates the WebGPU shelter and sky caches so the next view rebuilds them. Advance gas and fog history only when the corresponding commands are submitted, even when a WebGPU prefix produces no picture. Run `ctest -R "engine-(volume|weather).*tests"` and `node --test tools/field-retry.test.mjs`. Each restarted sky view keeps its own cut. A late submission rejection invalidates the pipeline, including on a view with no field. Exercise a throwing last pass, rejected prefix, long shader wait and a second view on hardware before sign-off.
 
 ## Schedule mist and rain
 
@@ -40,7 +40,7 @@
 
 ## Prepare live scene edits before replacing buffers
 
-30 December 2026. Rendering P2.4–P2.5 and P3.3. All three native implementations now share [range normalization, prefix lengths and upload sizes](../engine/device/passes/stream.hpp). Run `ctest -R engine-stream-schedule-tests --output-on-failure` in a test build. Native and WebAssembly CPU controls covered 4,356 interval pairs, texture replacement and deformation uploads. In simulated WebGPU operations, 17 synchronous failures kept the previous buffers and spare pool available for retry. A Vulkan resource test preserved a deferred upload after the source changed and retried a failed second allocation. Check actual device retirement, memory placement and browser error delivery separately.
+30 December 2026. Rendering P2.4–P2.5 and P3.3. All three native implementations now share [range normalization, prefix lengths and upload sizes](../engine/device/passes/stream.hpp). Run `ctest -R engine-stream-schedule-tests --output-on-failure` in a test build. Native and WebAssembly CPU controls covered 4,356 interval pairs, texture replacement and deformation uploads. In a local simulation of WebGPU operations, 17 synchronous failures kept the previous buffers and spare pool available for retry. A Vulkan resource test preserved a deferred upload after the source changed and retried a failed second allocation. Check actual device retirement, memory placement and browser error delivery separately.
 
 ## Share particle and visibility dispatch order
 

@@ -15,7 +15,7 @@ const calls = [...record.matchAll(/\b(field\.copies\.available|field\.schedule\.
   .map(match => match[1]);
 
 test('WebGPU camera and surface retries submit a prefix without changing the persistent field', () => {
-  assert.ok(/const auto sendUnseen\s*=[^{}]+{[^{}]*queue\.Submit\([^;]+;\s*submittedScene\(\);\s*return false;/.test(record),
+  assert.ok(/const auto sendUnseen\s*=[^{}]+{\s*const auto prefix = [^{}]+{[^{}]*queue\.Submit\([^;]+;\s*};\s*if \(media\)\s*historySubmission\.observe\(gpu, prefix\);\s*else\s*prefix\(\);\s*submittedScene\(\);\s*return false;/.test(record),
     'The wait path must submit the earlier command prefix and report no picture');
   assert.ok(/if \(cameraPending\(\)[^;]+return sendUnseen\(\);/.test(record),
     'Missing late camera retry boundary');
@@ -50,6 +50,13 @@ test('WebGPU commits the field and the reserved snapshot exactly once after full
     'Copy the state selected by the field plan');
   assert.ok(/snapshot->submitted\(\s*fieldPlan\.copy\s*\)/.test(record),
     'Publish the same planned snapshot');
+});
+
+test('WebGPU rejects late media failures before mutating another view', () => {
+  assert.match(source, /void checkEdits\(\) const {\s*historySubmission\.check\([^;]+;\s*field\.submission\.check\(/);
+  assert.match(record, /const bool media = opened \|\| falling \|\| fog\.ready\(\) \|\| \(packet\.volumes && !packet\.volumes->empty\(\)\)/);
+  assert.match(record, /field\.submission\.observe\(gpu, send\);\s*else if \(media \|\| automatic \|\| fsr\)\s*historySubmission\.observe\(gpu, send\)/);
+  assert.ok(record.indexOf('checkEdits();') >= 0 && record.indexOf('checkEdits();') < record.indexOf('queue.WriteBuffer('));
 });
 
 test('WebGPU validates prior submission and selects the requested slot before new queue writes', () => {

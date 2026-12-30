@@ -1470,10 +1470,12 @@ fn gone(p: vec3<f32>) -> f32 {
         return monitor;
     }
 
-    SubmissionCheck editSubmission;
+    SubmissionCheck editSubmission, historySubmission;
     bool incompleteEdit = false;
 
     void checkEdits() const {
+        historySubmission.check("WebGPU rejected a view update. Recreate the pipeline and restore the scene");
+        field.submission.check("Unconfirmed WebGPU field update. Recreate the pipeline and restore the field");
         if (incompleteEdit)
             throw std::runtime_error("Incomplete WebGPU scene bindings. Recreate the pipeline before drawing");
         editSubmission.check("WebGPU rejected a scene update. Recreate the pipeline from the current scene");
@@ -3095,9 +3097,19 @@ fn gone(p: vec3<f32>) -> f32 {
             fogWork.submitted();
             weatherRecording.submitted();
         };
+        // A prefix can advance the atmosphere or gas even when there is no
+        // new picture or field update. A later queue rejection invalidates
+        // all dependent views. Do not retry using unconfirmed history.
+        const bool media = opened || falling || fog.ready() || (packet.volumes && !packet.volumes->empty());
         const auto sendUnseen = [&] {
-            const auto begun = encoder.Finish();
-            queue.Submit(1, &begun);
+            const auto prefix = [&] {
+                const auto begun = encoder.Finish();
+                queue.Submit(1, &begun);
+            };
+            if (media)
+                historySubmission.observe(gpu, prefix);
+            else
+                prefix();
             submittedScene();
             return false;
         };
@@ -4043,6 +4055,8 @@ fn gone(p: vec3<f32>) -> f32 {
         };
         if (fieldPlan.clearStates || !fieldPlan.steps.empty() || snapshot)
             field.submission.observe(gpu, send);
+        else if (media || automatic || fsr)
+            historySubmission.observe(gpu, send);
         else
             send();
         if (upscaleSubmission.ticket.value) {
@@ -4131,6 +4145,7 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
 }
 Pipeline::~Pipeline() = default;
 bool Pipeline::pollField(uint64_t tag, std::span<glm::vec4> destination) {
+    impl_->checkEdits();
     impl_->field.checkSubmission();
     return impl_->field.copies.poll(tag, destination);
 }
