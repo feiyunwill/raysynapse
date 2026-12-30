@@ -388,6 +388,7 @@ class ScenePass {
     struct Collected {
         gpu::clusters::Current now;
         unsigned bins = 0; // Of the frame.
+        std::uint64_t argumentBytes = 0;
         wgpu::Buffer indices, arguments;
         wgpu::BindGroup corners, none;
     } collected;

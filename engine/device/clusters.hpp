@@ -1107,7 +1107,7 @@ class Current {
         marked.clear();
     }
     [[nodiscard]] bool any() const { return !marked.empty(); }
-    [[nodiscard]] unsigned bin(unsigned id) const { return binOf[id]; }
+    [[nodiscard]] unsigned bin(unsigned id) const { return binOf.at(id); }
 
   private:
     std::vector<unsigned> binOf, marked;
@@ -1162,7 +1162,13 @@ class Lists {
     // By view: the camera, then two for each changed page: what stands still and what moves.
     static constexpr unsigned page(std::size_t change, bool movers) { return unsigned(1 + 2 * change + movers); }
     [[nodiscard]] std::span<const Bin> of(unsigned view) const {
-        return view < places.size() ? std::span(parts[places[view].turn].bins).subspan(places[view].first, places[view].count) : std::span<const Bin>();
+        if (view >= places.size())
+            return {};
+        const auto& place = places[view];
+        const auto& bins = parts.at(place.turn).bins;
+        if (place.first > bins.size() || place.count > bins.size() - place.first)
+            throw std::invalid_argument("Incomplete cluster view bins");
+        return std::span(bins).subspan(place.first, place.count);
     }
     [[nodiscard]] unsigned first(unsigned view) const { return places.at(view).first; }
     [[nodiscard]] bool active() const { return std::ranges::any_of(parts, &Part::active); }
@@ -1452,12 +1458,19 @@ class Lists {
 };
 
 void Current::enter(const Lists& lists, unsigned view, std::size_t draws, Rounds which) {
-    leave();
-    rounds = which;
-    if (binOf.size() < draws)
-        binOf.resize(draws, NONE);
     const auto first = lists.first(view);
-    for (const auto& bin : lists.of(view)) {
+    const auto bins = lists.of(view);
+    if (first > MOST_BINS || bins.size() > MOST_BINS - first ||
+        std::ranges::any_of(bins, [&](const auto& bin) { return bin.draw >= draws; }))
+        throw std::invalid_argument("Invalid cluster view bins");
+    // Both reservations can fail. Keep the previous turn intact until we
+    // have space and can safely forget even IDs beyond a smaller scene.
+    binOf.reserve(draws);
+    marked.reserve(bins.size());
+    leave();
+    binOf.resize(draws, NONE);
+    rounds = which;
+    for (const auto& bin : bins) {
         binOf[bin.draw] = first + unsigned(marked.size());
         marked.push_back(bin.draw);
     }

@@ -61,11 +61,12 @@ struct Visibility::State {
     std::array<Flight, flights> slots;
     unsigned activeSlot = 0;
     passes::visibility::Bindings bindings() const {
-        const auto& bits = slots[activeSlot].bits;
-        return {{reinterpret_cast<uintptr_t>(bits.buffer), bits.size},
-                {reinterpret_cast<uintptr_t>(prefixes.buffer), prefixes.size},
-                {reinterpret_cast<uintptr_t>(objects.buffer), objects.size},
-                {reinterpret_cast<uintptr_t>(args.buffer), args.size}};
+        const auto& s = slots[activeSlot];
+        const auto binding = [](const Buffer& b) {
+            return passes::visibility::Binding{reinterpret_cast<uintptr_t>(b.buffer), b.size};
+        };
+        return {binding(s.bits), binding(prefixes), binding(objects), binding(args), binding(s.frame),
+                binding(s.boxes), binding(s.groups), binding(s.commands), binding(s.expected)};
     }
     struct Eye {
         std::vector<unsigned> seen;
@@ -181,13 +182,15 @@ void Visibility::prepare(hidden::Plan& plan, unsigned view, const glm::mat4& vp,
     const glm::vec4 screen{float(viewport.width), float(viewport.height), reverse ? 1.f : 0.f, 0};
     const pyramid::Constants extent{screen, s.size.mips};
     p.grow(p.farthest, 4ull * s.size.texels, input, true, false);
-    p.grow(s.boxes, s.tested * sizeof(hidden::Box), input);
-    p.grow(s.bits, 4ull * (hidden::PARTS * s.words + hidden::COUNTS), input);
-    p.grow(p.prefixes, 16ull * s.words, input, true);
-    p.grow(s.expected, 4ull * plan.places(), vertex);
-    p.grow(s.commands, sizeof(hidden::Command) * plan.calls(), input);
-    p.grow(p.objects, 4ull * plan.places(), input | vertex, true);
-    p.grow(p.args, sizeof(VkDrawIndexedIndirectCommand) * plan.calls(), input | indirect, true);
+    static_assert(sizeof(VkDrawIndexedIndirectCommand) == hidden::Storage::stride);
+    const hidden::Storage need(s.tested, s.words);
+    p.grow(s.boxes, need.boxes, input);
+    p.grow(s.bits, need.bits, input);
+    p.grow(p.prefixes, need.prefixes, input, true);
+    p.grow(s.expected, need.objects, vertex);
+    p.grow(s.commands, need.commands, input);
+    p.grow(p.objects, need.objects, input | vertex, true);
+    p.grow(p.args, need.arguments, input | indirect, true);
     auto& work = p.work.emplace();
     const auto data = work.prepare(p.writer, p.bindings(), plan, p.eyes.at(view).seen, p.guess,
                                    vp, screen, s.size.mips);
@@ -214,27 +217,23 @@ void Visibility::draw(VkCommandBuffer cmd, hidden::Plan& plan, VkBuffer numbers,
                       unsigned count, unsigned copies, DrawBindings* bound) {
     auto& p = *state;
     const auto& s = p.slots[p.activeSlot];
-    const auto call = plan.ask(id, copies, first, count);
-    using Way = hidden::Plan::Way;
-    if (call.way == Way::nothing)
-        return;
-    const auto buffer = call.way == Way::direct   ? numbers
-                        : call.way == Way::listed ? s.expected.buffer
-                                                  : p.objects.buffer;
-    const VkDeviceSize offset = call.region * sizeof(unsigned);
-    if (bound)
-        bound->bindVertex1(p.context, cmd, buffer, offset, sizeof(uint32_t));
-    else
-        p.context.bindVertex(cmd, 1, buffer, offset, sizeof(uint32_t));
-    if (call.way == Way::counted) {
+    const auto bind = [&](VkBuffer buffer, VkDeviceSize offset) {
+        if (bound)
+            bound->bindVertex1(p.context, cmd, buffer, offset, sizeof(uint32_t));
+        else
+            p.context.bindVertex(cmd, 1, buffer, offset, sizeof(uint32_t));
+    };
+    hidden::encode(&plan, id, first, count, copies, [&](hidden::Plan::Way way, unsigned base, unsigned many) {
+        const bool direct = way == hidden::Plan::Way::direct;
+        bind(direct ? numbers : s.expected.buffer, direct ? 0 : 4ull * base);
+        vkCmdDrawIndexed(cmd, count, many, first, 0, direct ? base : 0);
+    }, [&](unsigned command, VkDeviceSize offset, VkDeviceSize) {
         // The shared grouped shader leaves firstInstance zero. The bound
         // region selects the compacted list even on devices without drawIndirectFirstInstance.
+        bind(p.objects.buffer, offset);
         constexpr auto stride = sizeof(VkDrawIndexedIndirectCommand);
-        vkCmdDrawIndexedIndirect(cmd, p.args.buffer, call.command * stride, 1, stride);
-    } else {
-        const bool direct = call.way == Way::direct;
-        vkCmdDrawIndexed(cmd, count, direct ? copies : call.copies, first, 0, direct ? id : 0);
-    }
+        vkCmdDrawIndexedIndirect(cmd, p.args.buffer, command * stride, 1, stride);
+    });
 }
 
 void Visibility::encode(VkCommandBuffer cmd) {

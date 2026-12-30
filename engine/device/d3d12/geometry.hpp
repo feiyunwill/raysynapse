@@ -238,25 +238,16 @@ struct Geometry {
                     list.SetGraphicsRootDescriptorTable(materialRoot, heap.gpu(materialOffset[material]));
             },
             [&](unsigned id, unsigned start, unsigned count, unsigned copies) {
-                using Way = hidden::Plan::Way;
-                const auto call = counting ? counting->ask(id, copies, start, count) : hidden::Plan::Call{Way::direct};
-                if (call.way == Way::nothing)
-                    return;
-                if (call.way == Way::counted) {
+                hidden::encode(counting, id, start, count, copies, [&](hidden::Plan::Way way, unsigned base, unsigned many) {
+                    flush();
+                    list.SetGraphicsRoot32BitConstant(drawRoot, id, 0);
+                    objects(way == hidden::Plan::Way::listed ? counted->listed() : numbersView);
+                    list.DrawIndexedInstanced(count, many, start, 0, base);
+                }, [&](unsigned command, UINT64, UINT64) {
                     objects(counted->counted());
                     if (!waiting++)
-                        first = call.command;
-                    return;
-                }
-                flush();
-                list.SetGraphicsRoot32BitConstant(drawRoot, id, 0);
-                if (call.way == Way::listed) {
-                    objects(counted->listed());
-                    list.DrawIndexedInstanced(count, call.copies, start, 0, call.region);
-                } else {
-                    objects(numbersView);
-                    list.DrawIndexedInstanced(count, copies, start, 0, id);
-                }
+                        first = command;
+                });
             });
         flush();
         objects(numbersView);

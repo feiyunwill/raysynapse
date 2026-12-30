@@ -366,12 +366,12 @@ void ClusterPass::State::run(VkCommandBuffer cmd, unsigned turn, bool again) {
         dispatch(cmd, plans.layout, program, plans.sets[turn], 1, 1);
         publish(cmd);
     };
-    const auto choose = [&](const Program& program, Argument at) {
-        const auto& group = at == INDEX_ARGS ? write : walk;
+    const auto choose = [&](const Program& program, passes::selection::Dispatch call) {
+        const auto& group = call.indices ? write : walk;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, program);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, group.layout, 0, 1, &group.sets[turn], 0,
                                 nullptr);
-        vkCmdDispatchIndirect(cmd, args.buffer, 4ull * at);
+        vkCmdDispatchIndirect(cmd, args.buffer, call.arguments.offset);
         publish(cmd);
     };
     passes::selection::Walk<Program>::record(turn, part.steps, source.plan.tries, again, args.size,
@@ -659,7 +659,7 @@ std::span<const unsigned> ClusterDraw::draw(VkCommandBuffer cmd, ClusterPass& pi
         else if (m.shader >= 0 && geometry.pictures)
             bind(2, geometry.pictures->set);
         bind(3, p.set);
-        passes::selection::draw(bin, unsigned(p.lists->parts[PICTURE].bins.size()), p.current.rounds,
+        passes::selection::draw(bin, unsigned(p.lists->parts[PICTURE].bins.size()), p.current.rounds, p.args.size,
                                 [&](VkDeviceSize offset) {
             constexpr auto stride = sizeof(VkDrawIndexedIndirectCommand);
             static_assert(stride == sizeof(gpu::visibility::Indexed));

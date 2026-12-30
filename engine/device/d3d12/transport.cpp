@@ -3452,6 +3452,7 @@ struct Pipeline::Impl {
             if (stand.empty())
                 return;
             const auto triangles = picks.indexView();
+            const auto argumentBytes = picks.argumentBytes();
             list.IASetIndexBuffer(&triangles);
             const bool clusterView = effects.finish.debug == int(PictureLayer::clusters);
             bool clusterFlag = false;
@@ -3468,7 +3469,7 @@ struct Pipeline::Impl {
                 list.SetPipelineState(states.upscaleCameras ? states.upscaleCameras->pick(program) : program.Get());
                 list.SetGraphicsRootDescriptorTable(MATERIAL, maps.gpu(geometry.materialOffset[material]));
                 passes::selection::draw(standing.bin(id), unsigned(packet.picked.parts[clusters::PICTURE].bins.size()),
-                                        standing.rounds, [&](UINT64 offset) { picks.draw(list, offset); });
+                                        standing.rounds, argumentBytes, [&](UINT64 offset) { picks.draw(list, offset); });
             }
             if (clusterFlag)
                 list.SetGraphicsRoot32BitConstant(DRAW, pointsWord, 2);

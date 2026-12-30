@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../cull.hpp"
+#include "../passes/cull.hpp"
 #include "geometry.hpp"
 #include "pipeline.hpp"
 #include <cstdio>
@@ -43,40 +43,34 @@ class CullPass {
                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
         listOffset = sizeof(cull::Params) + UINT64(draws) * sizeof(cull::Bounds);
         const auto bytes = listOffset + UINT64(draws) * sizeof(cull::Command);
-        for (auto& stage : stages)
+        const auto outputBytes = args->GetDesc().Width;
+        for (auto& stage : stages) {
             stage.upload = context.buffer(bytes, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD,
                                           L"Culling inputs");
+            stage.room = passes::Cull::Buffers::packed(stage.upload->GetDesc().Width, listOffset, outputBytes);
+        }
         source = &scene;
         capacity = draws;
     }
 
     [[nodiscard]] bool enabled() const { return pipeline != nullptr; }
     [[nodiscard]] ID3D12Resource* argumentBuffer() const { return args.Get(); }
-    [[nodiscard]] size_t commandCount() const { return plan.commands.size(); }
+    [[nodiscard]] size_t commandCount() const { return selection.plan.commands.size(); }
 
     // Host only. Call before recording so a rejected packet leaves the list untouched.
     // Returns false when this frame must use survivors() and direct draws instead.
     bool prepare(const Geometry& geometry, std::span<const unsigned> ids, uint32_t firstSkinned) {
         if (!enabled())
             throw std::logic_error("Enable Config::gpuCulling for gpuDriven frames");
-        if (source->draws.size() != geometry.draws.size() || source->draws.size() != capacity)
-            throw std::invalid_argument("Rebuild the device after scene topology changes");
-        if (cull::refresh(source->draws, firstSkinned, table))
-            ++revision;
-        if (plan.build(geometry.draws, ids, geometry.instanceRuns, capacity))
-            return true;
-        if (!warned) {
+        return selection.prepare(source->draws, geometry.draws, ids, firstSkinned, capacity, geometry.instanceRuns, true, [] {
             std::fprintf(stderr, "GPU culling capacity exceeded. Culling this frame on the host.\n");
-            warned = true;
-        }
-        return false;
+        });
     }
 
     std::span<const unsigned> survivors(const glm::mat4& viewProjection,
                                         std::span<const render::Instance> instances,
                                         std::span<const unsigned> ids) {
-        cull::filter(viewProjection, instances, table, ids, kept);
-        return kept;
+        return selection.survivors(viewProjection, instances, ids);
     }
 
     // After Slot::begin has waited on this slot. Instances stay in the slot upload.
@@ -86,19 +80,18 @@ class CullPass {
         if (slot >= stages.size() || !instances || !instanceCount)
             throw std::invalid_argument("Invalid culling frame");
         auto& stage = stages[slot];
-        const auto count = plan.commands.size();
-        const auto p = cull::params(viewProjection, count, cull::ROOT_ID, instanceCount);
+        const auto work = selection.dispatch(viewProjection, cull::ROOT_ID, instanceCount, stage.room);
         {
             const Mapping mapped(*stage.upload.Get());
-            std::memcpy(mapped.data(), &p, sizeof(p));
-            if (stage.revision != revision) {
-                std::memcpy(mapped.data() + sizeof(p), table.data(), table.size() * sizeof(cull::Bounds));
-                stage.revision = revision;
+            std::memcpy(mapped.data(), &work.params, sizeof(work.params));
+            if (stage.revision != selection.revision) {
+                std::memcpy(mapped.data() + sizeof(work.params), selection.table.data(), work.boundsBytes);
+                stage.revision = selection.revision;
             }
-            if (count)
-                std::memcpy(mapped.data() + listOffset, plan.commands.data(), count * sizeof(cull::Command));
+            if (work.commandBytes)
+                std::memcpy(mapped.data() + listOffset, selection.plan.commands.data(), work.commandBytes);
         }
-        if (!count)
+        if (!work.groups)
             return;
         const auto base = stage.upload->GetGPUVirtualAddress();
         transition(list, *args.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -109,13 +102,13 @@ class CullPass {
         list.SetComputeRootShaderResourceView(2, base + sizeof(cull::Params));
         list.SetComputeRootShaderResourceView(3, base + listOffset);
         list.SetComputeRootUnorderedAccessView(4, args->GetGPUVirtualAddress());
-        list.Dispatch(cull::groups(count), 1, 1);
+        list.Dispatch(work.groups, 1, 1);
         transition(list, *args.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                    D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
         recorded = true;
     }
 
-    [[nodiscard]] const cull::Plan& selected() const noexcept { return plan; }
+    [[nodiscard]] const cull::Plan& selected() const noexcept { return selection.plan; }
     [[nodiscard]] ID3D12CommandSignature* drawSignature() const noexcept { return commands.Get(); }
 
     void finish(List& list) {
@@ -127,6 +120,7 @@ class CullPass {
   private:
     struct Stage {
         Resource upload;
+        passes::Cull::Buffers room{};
         uint64_t revision = 0;
     };
     ComPtr<ID3D12RootSignature> root;
@@ -135,12 +129,9 @@ class CullPass {
     Resource args;
     std::array<Stage, FRAME_COUNT> stages;
     const render::Scene* source = nullptr;
-    std::vector<cull::Bounds> table;
-    std::vector<unsigned> kept;
-    cull::Plan plan;
+    passes::Cull selection;
     UINT64 listOffset = 0;
-    uint64_t revision = 0;
     size_t capacity = 0;
-    bool recorded = false, warned = false;
+    bool recorded = false;
 };
 } // namespace engine::gpu::d3d12

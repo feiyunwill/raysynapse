@@ -398,6 +398,7 @@ void ScenePass::bindCollected(const Corners& of, const Buffer& pool, const Buffe
     collected.corners = group(cornerLayout, {bind(0, of.drawn), bind(1, pool), bind(2, of.tree)});
     collected.indices = indices;
     collected.arguments = arguments;
+    collected.argumentBytes = arguments.GetSize();
 }
 
 // A program borrows its parts. This keeps them, because it may start later or be asked for before it is ready.
@@ -1389,7 +1390,7 @@ void ScenePass::draw(const RenderPassEncoder& pass, std::span<const unsigned> id
             pass.SetBindGroup(2, m.lobes);
         else if (program.blank)
             pass.SetBindGroup(2, collected.none);
-        gpu::passes::selection::draw(collected.now.bin(id), collected.bins, collected.now.rounds,
+        gpu::passes::selection::draw(collected.now.bin(id), collected.bins, collected.now.rounds, collected.argumentBytes,
                                      [&](std::uint64_t at) { pass.DrawIndexedIndirect(collected.arguments, at); });
     }
 }
@@ -1428,23 +1429,19 @@ void ScenePass::drawOwn(const RenderPassEncoder& pass, std::span<const unsigned>
             using enum gpu::hidden::Plan::Way;
             if (missing)
                 return;
-            const auto call = showing.plan && active != 2 ? showing.plan->ask(id, copies, firstIndex, indexCount) : gpu::hidden::Plan::Call{direct};
-            if (call.way == nothing)
-                return;
-            const auto before = std::exchange(bound, call.way);
-            if (call.way == counted) {
-                pass.SetVertexBuffer(NUMBERS, showing.counted, 4ull * call.region, 4ull * copies);
-                pass.DrawIndexedIndirect(showing.arguments, 20ull * call.command);
-                return;
-            }
-            if (before != call.way)
-                pass.SetVertexBuffer(NUMBERS, call.way == listed ? showing.listed : numbers);
-            if (call.way == listed)
-                pass.DrawIndexed(indexCount, call.copies, firstIndex, 0, call.region);
-            else if (active == 2)
-                pass.DrawIndexed(2 * indexCount, copies, wireOffsets[id], 0, id);
-            else
-                pass.DrawIndexed(indexCount, copies, firstIndex, 0, id);
+            gpu::hidden::encode(active == 2 ? nullptr : showing.plan, id, firstIndex, indexCount, copies,
+                [&](gpu::hidden::Plan::Way way, unsigned base, unsigned many) {
+                    if (std::exchange(bound, way) != way)
+                        pass.SetVertexBuffer(NUMBERS, way == listed ? showing.listed : numbers);
+                    if (active == 2)
+                        pass.DrawIndexed(2 * indexCount, many, wireOffsets[id], 0, base);
+                    else
+                        pass.DrawIndexed(indexCount, many, firstIndex, 0, base);
+                }, [&](unsigned command, std::uint64_t offset, std::uint64_t bytes) {
+                    bound = counted;
+                    pass.SetVertexBuffer(NUMBERS, showing.counted, offset, bytes);
+                    pass.DrawIndexedIndirect(showing.arguments, gpu::hidden::Storage::stride * command);
+                });
         });
 }
 

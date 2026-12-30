@@ -82,14 +82,14 @@ class HiddenPass {
             return true;
         };
         const auto aligned = [](UINT64 at) { return (at + 255) / 256 * 256; };
-        const UINT64 flags = 4ull * (hidden::PARTS * plan.words() + hidden::COUNTS);
-        now->guess = aligned(BOXES + plan.boxes.size() * sizeof(hidden::Box));
-        now->commands = aligned(now->guess + flags);
-        now->list = aligned(now->commands + UINT64(plan.calls()) * sizeof(hidden::Command));
+        const hidden::Storage need(plan.boxes.size(), plan.words());
+        now->guess = aligned(BOXES + need.boxes);
+        now->commands = aligned(now->guess + need.bits);
+        now->list = aligned(now->commands + need.commands);
         now->places = plan.places();
-        return fit(bits, flags, L"What shows") && fit(starts, 8ull * 2 * plan.words(), L"Where lists start") &&
-               fit(objects, 4ull * plan.places(), L"Objects that show") && fit(args, 20ull * plan.calls(), L"Draws of what shows") &&
-               fit(now->upload, now->list + 4ull * now->places, L"Occlusion culling", D3D12_HEAP_TYPE_UPLOAD) &&
+        return fit(bits, need.bits, L"What shows") && fit(starts, need.prefixes, L"Where lists start") &&
+               fit(objects, need.objects, L"Objects that show") && fit(args, need.arguments, L"Draws of what shows") &&
+               fit(now->upload, now->list + need.objects, L"Occlusion culling", D3D12_HEAP_TYPE_UPLOAD) &&
                fit(now->results, 4ull * (hidden::MOST / 32 + 1 + hidden::COUNTS), L"Hidden objects", D3D12_HEAP_TYPE_READBACK);
     }
     // Upload the boxes of this frame and what the first round draws, after reserve(). Every buffer starts the list
@@ -159,7 +159,7 @@ class HiddenPass {
     void lost(UINT slot, UINT flight) { eyes[slot].flights[flight].words = 0; } // No results come from this frame.
     // Draws that follow each other in the plan and share a program and a material.
     void draw(List& list, UINT command, UINT many) const {
-        list.ExecuteIndirect(indexed.Get(), many, args.Get(), 20ull * command, nullptr, 0);
+        list.ExecuteIndirect(indexed.Get(), many, args.Get(), hidden::Storage::stride * command, nullptr, 0);
     }
     // The objects of those draws, one number for each copy, and those that Plan::list names.
     [[nodiscard]] D3D12_VERTEX_BUFFER_VIEW counted() const { return {objects->GetGPUVirtualAddress(), UINT(objects->GetDesc().Width), 4}; }
@@ -169,15 +169,21 @@ class HiddenPass {
 
   private:
     template<class Work> typename Work::Storage occlusionStorage() const {
+        const auto upload = reinterpret_cast<uintptr_t>(now->upload.Get());
+        const auto size = now->upload->GetDesc().Width;
         return {{reinterpret_cast<uintptr_t>(bits.Get()), bits->GetDesc().Width},
                 {reinterpret_cast<uintptr_t>(starts.Get()), starts->GetDesc().Width},
                 {reinterpret_cast<uintptr_t>(objects.Get()), objects->GetDesc().Width},
-                {reinterpret_cast<uintptr_t>(args.Get()), args->GetDesc().Width}};
+                {reinterpret_cast<uintptr_t>(args.Get()), args->GetDesc().Width},
+                {upload, size}, {upload, size, BOXES}, {upload, size, GROUPS},
+                {upload, size, now->commands}, {upload, size, now->list}, {upload, size, now->guess}};
     }
     enum Root : UINT { FRAME, READ, WRITTEN = READ + 5 };
     enum Buffer : UINT { BITS, STARTS, OBJECTS, ARGS };
     static constexpr UINT64 GROUPS = 448, BOXES = 512; // In the upload buffer, behind the constants.
     static_assert(sizeof(hidden::Constants) <= GROUPS);
+    static_assert(sizeof(D3D12_DISPATCH_ARGUMENTS) == hidden::Storage::dispatch);
+    static_assert(sizeof(D3D12_DRAW_INDEXED_ARGUMENTS) == hidden::Storage::stride);
     struct Flight {
         Resource upload, results;
         UINT64 guess = 0, commands = 0, list = 0; // Where they start in the upload buffer.

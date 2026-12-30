@@ -114,7 +114,9 @@ struct Scene {
         for (unsigned id = 0; id < objects; ++id)
             plan.add(id, {glm::vec3(0), glm::vec3(1)}, 1000);
         bound = {{1, 4ull * (hidden::PARTS * plan.words() + hidden::COUNTS)}, {2, 16ull * plan.words()},
-                 {3, 4ull * plan.places()}, {4, 20ull * plan.calls()}};
+                 {3, 4ull * plan.places()}, {4, 20ull * plan.calls()},
+                 {5, sizeof(hidden::Constants)}, {6, sizeof(hidden::Box) * objects},
+                 {7, 12}, {8, sizeof(hidden::Command) * plan.calls()}, {9, 4ull * plan.places()}};
     }
     void begin(vis::Writer& owner, vis::Occlusion& work, std::span<const unsigned> shown = {}) {
         const auto info = work.prepare(owner, bound, plan, shown, bits, glm::mat4(1), {17, 9, 1, 0},
@@ -134,9 +136,11 @@ void clusterWalk() {
         Walk::record(turn, steps, tries, second, bytes,
                      {'N', 'T', 'L', 'S', 'R', 'P', 'G', 'B', 'I', 'D'},
                      [&](char kernel) { calls += kernel; },
-                     [&](char kernel, Argument at) {
-            require((kernel == 'L' && at == LATER_ARGS) || (kernel == 'R' && at == RECORD_ARGS) ||
-                        (kernel == 'G' && at == GROUP_ARGS) || (kernel == 'I' && at == INDEX_ARGS),
+                     [&](char kernel, selection::Dispatch call) {
+            const auto at = call.arguments.offset;
+            require(call.indices == (kernel == 'I') && call.arguments.size == 12 &&
+                        ((kernel == 'L' && at == 4ull * LATER_ARGS) || (kernel == 'R' && at == 4ull * RECORD_ARGS) ||
+                         (kernel == 'G' && at == 4ull * GROUP_ARGS) || (kernel == 'I' && at == 4ull * INDEX_ARGS)),
                     "Unexpected indirect argument range");
             calls += kernel;
         });
@@ -167,13 +171,18 @@ void clusterWalk() {
     using enum Current::Rounds;
     std::vector<std::uint64_t> draws;
     const auto emit = [&](auto offset) { draws.push_back(offset); };
-    selection::draw(0, 0, none, emit);
-    selection::draw(5, 2, first, emit); // The shadow turn has more bins than the camera.
-    selection::draw(1, 2, second, emit);
-    selection::draw(0, 2, both, emit);
+    selection::draw(0, 0, none, 0, emit);
+    selection::draw(5, 2, first, 216, emit); // The shadow turn has more bins than the camera.
+    selection::draw(1, 2, second, 176, emit);
+    selection::draw(0, 2, both, 156, emit);
     require(draws == std::vector<std::uint64_t>{196, 156, 96, 136}, "Indirect draw prefix and stride");
-    reject("Invalid cluster draw bin", [&] { selection::draw(2, 2, both, emit); });
+    reject("Invalid cluster draw bin", [&] { selection::draw(2, 2, both, capacity, emit); });
+    reject("Invalid cluster draw bin", [&] { selection::draw(0, 1, Current::Rounds(7), capacity, emit); });
+    reject("Cluster draw exceeds its buffer", [&] { selection::draw(0, 2, both, 155, emit); });
+    reject("Cluster draw exceeds its buffer", [&] { selection::draw(5, 2, first, 215, emit); });
     require(draws.size() == 4, "Partial draw before rejection");
+    selection::draw(MOST_BINS - 1, MOST_BINS, second, capacity, emit);
+    require(draws.back() + sizeof(visibility::Indexed) == capacity, "Final recovery bin");
 }
 
 void commands() {
@@ -208,6 +217,78 @@ void commands() {
     }
 }
 
+void routing() {
+    Scene scene(4);
+    vis::Writer owner;
+    vis::Occlusion original, retry;
+    auto& plan = scene.plan;
+    scene.begin(owner, original, std::array{15u});
+    require(!plan.looks(), "First prediction covers the scene");
+    scene.begin(owner, retry, std::array{5u});
+    require(plan.looks() && scene.bits[0] == 5, "Retry forgot to replace a full prediction");
+
+    using enum hidden::Plan::Way;
+    std::string calls;
+    auto run = [&](hidden::Plan* input, unsigned id, unsigned copies) {
+        hidden::encode(input, id, 6, 12, copies, [&](hidden::Plan::Way way, unsigned base, unsigned many) {
+            if (way == listed)
+                require(!base && many == 2 && plan.list == std::vector<unsigned>{0, 2}, "Wrong predicted objects");
+            else
+                require(way == direct && base == id && many == copies, "Wrong direct draw");
+            calls += way == listed ? 'L' : 'D';
+        }, [&](unsigned command, std::uint64_t offset, std::uint64_t bytes) {
+            const auto& item = plan.commands.at(command);
+            require(item.first == id && item.copies == copies && item.firstIndex == 6 && item.indexCount == 12 &&
+                        offset == 16ull * command && bytes == 4ull * copies, "Wrong compacted draw");
+            calls += 'C';
+        });
+    };
+    plan.enter(hidden::FIRST);
+    run(nullptr, 1, 3);
+    run(&plan, 0, 1);
+    run(&plan, 1, 1);
+    run(&plan, 0, 4);
+    plan.enter(hidden::SECOND);
+    run(&plan, 0, 1);
+    run(&plan, 0, 4);
+    plan.enter(hidden::BOTH);
+    run(&plan, 3, 1);
+    reject("Occlusion instance run outside the scene", [&] { run(&plan, 2, UINT32_MAX); });
+    require(calls == "DDLCC" && plan.commands.size() == 2 && !plan.commands[0].both && plan.commands[1].both,
+            "Direct, predicted, empty and compacted routes");
+}
+
+void uploads() {
+    Scene scene;
+    auto& b = scene.bound;
+    vis::Writer owner;
+    vis::Occlusion work;
+    for (auto* slot : {&b.frame, &b.boxes, &b.dispatch, &b.commands, &b.listed}) {
+        --slot->bytes;
+        reject("Missing or short occlusion storage", [&] { scene.begin(owner, work); });
+        ++slot->bytes;
+    }
+    // One upload allocation with independently bounded constants, dispatch
+    // parameters, objects, predictions, commands and listed draws.
+    const auto bytes = 40960ull;
+    b.frame = {5, bytes};
+    b.dispatch = {5, bytes, 448};
+    b.boxes = {5, bytes, 512};
+    b.prediction = {5, bytes, 2816};
+    b.commands = {5, bytes, 3072};
+    b.listed = {5, bytes, UINT64_MAX - 3};
+    reject("Missing or short occlusion storage", [&] { scene.begin(owner, work); });
+    b.listed.offset = b.commands.offset + sizeof(hidden::Command) * scene.plan.calls() - 4;
+    reject("Aliased occlusion storage", [&] { scene.begin(owner, work); });
+    b.listed.offset += 4;
+    scene.begin(owner, work);
+    b.prediction.offset += 4;
+    unsigned issued = 0;
+    auto issue = [&](auto...) { ++issued; };
+    reject<std::logic_error>("Stale or unordered occlusion recording", [&] { work.record(b, issue, issue, issue); });
+    require(!issued, "Stale upload reached encoder");
+}
+
 void refusals() {
     vis::Writer owner;
     vis::Occlusion work;
@@ -235,7 +316,7 @@ void refusals() {
     reject<std::logic_error>(stale, [&] { draw(work); });
     require(!issued, "Stale writer issued commands");
     draw(replacement);
-    ++scene.bound.arguments.object;
+    scene.bound.arguments.object = 42;
     reject<std::logic_error>(stale, [&] { (void)replacement.close(scene.bound, scene.plan); });
     const auto old = owner.arguments;
     vis::Occlusion retry;
@@ -256,6 +337,8 @@ int main() try {
     rounds();
     clusterWalk();
     commands();
+    routing();
+    uploads();
     refusals();
     std::cout << "Depth, recovery rounds, page views, cluster descent, retries, indirect limits and stale storage checks passed\n";
     return 0;

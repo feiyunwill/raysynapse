@@ -56,7 +56,7 @@
 
 ## Order depth reductions and hidden draws
 
-30 December 2026. Rendering P3.1–P3.2 and P4.5. The [visibility schedule](../engine/device/passes/visibility.hpp) checks level placement against the available storage and distinguishes predicted, recovery and full visibility work. Its [CPU controls](../engine/device/tests/passes/visibility-tests.cpp) cover one and four samples, stale argument versions, empty and full lists and mirrored cameras. Native adapters still own resource transitions. Moving occluders and shadow casters require hardware comparison.
+30 December 2026. Rendering P3.1–P3.2 and P4.5. The [visibility schedule](../engine/device/passes/visibility.hpp) checks level placement against the available storage and distinguishes predicted, recovery and full visibility work. Its [CPU controls](../engine/device/tests/passes/visibility-tests.cpp) cover one and four samples, stale argument versions, empty and full lists and mirrored cameras. The [forward cull pass](../engine/device/passes/cull.hpp) shares bounds between CPU selection and indirect generation. The visibility pass checks packed upload slices and indirect offsets against the current allocation before issuing commands. Native adapters still own resource transitions. Moving occluders and shadow casters require hardware comparison.
 
 ## Prepare live scene edits before replacing buffers
 

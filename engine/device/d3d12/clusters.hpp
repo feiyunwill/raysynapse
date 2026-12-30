@@ -295,6 +295,7 @@ class ClusterPass {
     void draw(List& list, UINT64 offset) const {
         list.ExecuteIndirect(indexed.Get(), 1, args.Get(), offset, nullptr, 0);
     }
+    [[nodiscard]] UINT64 argumentBytes() const { return args->GetDesc().Width; }
     [[nodiscard]] D3D12_INDEX_BUFFER_VIEW indexView() const {
         return {indices->GetGPUVirtualAddress(), UINT(indices->GetDesc().Width), DXGI_FORMAT_R32_UINT};
     }
@@ -411,17 +412,17 @@ class ClusterPass {
     }
     void record(List& list, const Flight& now, unsigned turn, bool second, const auto& walker) const {
         const auto& from = now.turns[turn];
-        walker.record(turn, from.steps, from.plan.tries, second, args->GetDesc().Width,
+        walker.record(turn, from.steps, from.plan.tries, second, argumentBytes(),
                       {next, retry, later, step, records, plan, groups, bins, write, draws},
                       [&](const Pipeline& program) { run(list, program); },
-                      [&](const Pipeline& program, clusters::Argument at) {
-            if (at == clusters::INDEX_ARGS)
+                      [&](const Pipeline& program, const auto& call) {
+            if (call.indices)
                 transition(list, *drawn.Get(), WRITTEN, READABLE);
             transition(list, *args.Get(), WRITTEN, CALLING);
             list.SetPipelineState(program.Get());
-            list.ExecuteIndirect(dispatch.Get(), 1, args.Get(), 4ull * at, nullptr, 0);
+            list.ExecuteIndirect(dispatch.Get(), 1, args.Get(), call.arguments.offset, nullptr, 0);
             transition(list, *args.Get(), CALLING, WRITTEN);
-            if (at == clusters::INDEX_ARGS)
+            if (call.indices)
                 wrote(list, {counters.Get()});
             else
                 wrote(list, {counters.Get(), items.Get(), drawn.Get()});

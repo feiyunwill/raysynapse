@@ -418,10 +418,10 @@ class ClusterPass {
         walker.record(turn, from.steps, from.plan.tries, second, args.size(),
                       {next, retries, hidden, step, records, plan, groups, bins, write, draws},
                       [&](const auto& program) { run(pass, program, turn); },
-                      [&](const auto& program, gpu::clusters::Argument at) {
+                      [&](const auto& program, const auto& call) {
             pass.SetPipeline(program);
-            pass.SetBindGroup(0, at == gpu::clusters::INDEX_ARGS ? eye.write[turn] : eye.walk[turn]);
-            pass.DispatchWorkgroupsIndirect(args, 4ull * at);
+            pass.SetBindGroup(0, call.indices ? eye.write[turn] : eye.walk[turn]);
+            pass.DispatchWorkgroupsIndirect(args, call.arguments.offset);
         });
     }
     Device gpu;

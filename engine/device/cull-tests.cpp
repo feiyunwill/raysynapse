@@ -1,4 +1,5 @@
 #include "cull.hpp"
+#include "passes/cull.hpp"
 #include "../render/renderer.hpp"
 #include <cstdio>
 #include <exception>
@@ -301,6 +302,52 @@ void planning() {
                               "Reject a bad ID");
 }
 
+void scheduling() {
+    using gpu::passes::Cull;
+    std::vector<render::Draw> draws(3, {0, 0, 6, 3, {-.5f, -.5f, 0}, {.5f, .5f, 1}});
+    const auto uploaded = draws;
+    const std::array<unsigned, 3> ids{0, 1, 2};
+    unsigned warnings = 0;
+    Cull selection;
+    const auto prepare = [&](std::span<const unsigned> opaque, bool available = true) {
+        return selection.prepare(draws, uploaded, opaque, UINT32_MAX, 3, false, available, [&] { ++warnings; });
+    };
+    require(!prepare(ids, false) && !warnings, "Missing first-instance support uses host culling");
+    const std::vector<render::Instance> instances(3);
+    const glm::mat4 vp(1);
+    require(std::ranges::equal(selection.survivors(vp, instances, ids), ids), "Host selection order");
+    const auto initial = selection.revision;
+    const std::array<unsigned, 4> duplicates{2, 1, 2, 1};
+    require(!prepare(duplicates) && !prepare(duplicates) && warnings == 1, "Over-capacity fallback warns once");
+    require(prepare(ids) && selection.revision == initial, "Unchanged bounds survive the fallback");
+    const auto room = Cull::Buffers::packed(400, 352, 72);
+    const auto dx = selection.dispatch(vp, cull::ROOT_ID, 3, room);
+    require(dx.groups == 1 && dx.params.info == glm::uvec4(3, 6, 1, 3) && dx.boundsBytes == 96 &&
+                dx.commandBytes == 48 && dx.argumentBytes == 72, "Root ID indirect writes");
+    auto split = Cull::Buffers{256, 96, 48, 60};
+    const auto plain = [&] { return selection.dispatch(vp, cull::FIRST_INSTANCE_ID, 3, split); };
+    for (auto* capacity : {&split.params, &split.bounds, &split.commands, &split.arguments}) {
+        --*capacity;
+        throws<std::invalid_argument>([&] { (void)plain(); }, "A short buffer must fail before upload");
+        ++*capacity;
+    }
+    throws<std::invalid_argument>([&] { (void)Cull::Buffers::packed(400, 252, 72); }, "Overlapping upload");
+    throws<std::invalid_argument>([&] { (void)selection.dispatch(vp, cull::ROOT_ID, 3, split); }, "Wrong stride");
+    throws<std::invalid_argument>([&] { (void)selection.dispatch(vp, cull::ROOT_ID, 2, room); }, "Short instances");
+    draws[1].maximum.x = 2;
+    draws[1].firstIndex = 99;
+    require(prepare(ids) && selection.revision != initial && selection.table[1].maximum.x == 2 &&
+                selection.plan.commands[1].firstIndex == 6, "Retry refreshes bounds but retains uploaded indices");
+    const auto retry = plain();
+    require(retry.groups == 1 && retry.argumentBytes == 60 && retry.params.info == glm::uvec4(3, 5, 2, 3),
+            "First-instance indirect writes");
+    require(!prepare(ids, false) && selection.plan.commands.empty() && selection.plan.runs.empty(),
+            "Unavailable culler discarded stale indirect commands");
+    require(prepare({}) && !plain().groups && !plain().argumentBytes, "Empty selection has no dispatch");
+    draws.pop_back();
+    throws<std::invalid_argument>([&] { prepare({}); }, "Changed topology invalidates the plan");
+}
+
 void kernel() {
     const render::Perspective eye{{0, 0, 0}, {0, 0, -1}, 1.f, 4.f / 3, .1f, 20.f};
     const auto vp = lens(eye);
@@ -408,6 +455,7 @@ int main() {
         table();
         visibleEquivalence();
         planning();
+        scheduling();
         kernel();
         packets();
     } catch (const std::exception& e) {

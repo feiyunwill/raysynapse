@@ -2,7 +2,7 @@
 #pragma once
 
 #include "graphics.hpp"
-#include "../cull.hpp"
+#include "../passes/cull.hpp"
 
 namespace engine::gpu::vk {
 // The same conservative bounds, draw runs and firstInstance layout as WebGPU.
@@ -19,8 +19,8 @@ class CullPass {
     void encode(VkCommandBuffer) const;
     [[nodiscard]] bool indirect() const { return active; }
     [[nodiscard]] const Buffer& argumentBuffer() const noexcept { return arguments; }
-    [[nodiscard]] size_t commandCount() const noexcept { return plan.commands.size(); }
-    [[nodiscard]] const cull::Plan& selected() const noexcept { return plan; }
+    [[nodiscard]] size_t commandCount() const noexcept { return selection.plan.commands.size(); }
+    [[nodiscard]] const cull::Plan& selected() const noexcept { return selection.plan; }
 
   private:
     const render::Scene* scene;
@@ -32,9 +32,10 @@ class CullPass {
     Program program;
     Pool pool;
     VkDescriptorSet set{};
-    cull::Plan plan;
-    std::vector<cull::Bounds> table;
-    std::vector<unsigned> survivors;
-    bool active = false, dirty = true, warned = false;
+    passes::Cull selection;
+    std::uint64_t revision = 0;
+    VkDeviceSize written = 0;
+    std::uint32_t groups = 0;
+    bool active = false;
 };
 } // namespace engine::gpu::vk

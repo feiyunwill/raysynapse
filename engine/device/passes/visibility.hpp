@@ -95,13 +95,14 @@ struct Recovery {
 };
 
 // Generated command count is known only after the material runs are recorded.
-// These four device buffers must still denote the same storage at that point.
+// The same buffers and disjoint upload slices must survive through close().
 struct Binding {
-    std::uint64_t object{}, bytes{};
+    std::uint64_t object{}, bytes{}, offset{};
     bool operator==(const Binding&) const = default;
 };
 struct Bindings {
-    Binding bits, prefixes, objects, arguments;
+    Binding bits, prefixes, objects, arguments, frame, boxes, dispatch, commands, listed;
+    Binding prediction{}; // Optional upload slice when the host cannot write bits directly.
     bool operator==(const Bindings&) const = default;
 };
 
@@ -129,21 +130,35 @@ class Occlusion {
             throw std::invalid_argument("Invalid occlusion recording");
         tested = unsigned(plan.boxes.size());
         words = plan.words();
-        const std::array used{buffers.bits, buffers.prefixes, buffers.objects, buffers.arguments};
-        const std::array<std::uint64_t, 4> required{
-            4ull * (hidden::PARTS * words + hidden::COUNTS), 16ull * words,
-            4ull * plan.places(), sizeof(gpu::visibility::Indexed) * plan.calls()};
-        for (unsigned i = 0; i < used.size(); ++i) {
-            if (!used[i].object || !rhi::ByteRange{0, required[i]}.fits(used[i].bytes))
+        static_assert(hidden::Storage::stride == sizeof(gpu::visibility::Indexed));
+        const hidden::Storage need(tested, words);
+        struct Slice {
+            Binding at;
+            std::uint64_t bytes;
+        };
+        const Slice used[] = {
+            {buffers.bits, need.bits}, {buffers.prefixes, need.prefixes}, {buffers.objects, need.objects},
+            {buffers.arguments, need.arguments}, {buffers.frame, sizeof(hidden::Constants)}, {buffers.boxes, need.boxes},
+            {buffers.dispatch, need.dispatch}, {buffers.commands, need.commands}, {buffers.listed, need.objects},
+            {buffers.prediction, buffers.prediction == Binding{} ? 0 : need.bits}};
+        for (unsigned i = 0; i < std::size(used); ++i) {
+            const auto& [at, bytes] = used[i];
+            if (!bytes)
+                continue;
+            if (!at.object || at.offset % 4 || !rhi::ByteRange{at.offset, bytes}.fits(at.bytes))
                 throw std::invalid_argument("Missing or short occlusion storage");
-            for (unsigned j = 0; j < i; ++j)
-                if (used[i].object == used[j].object)
+            for (unsigned j = 0; j < i; ++j) {
+                const auto& [other, size] = used[j];
+                if (at.object == other.object &&
+                    (at.bytes != other.bytes || (at.offset < other.offset + size && other.offset < at.offset + bytes)))
                     throw std::invalid_argument("Aliased occlusion storage");
+            }
         }
         if (!backing.session.accepts(backing.session.domain()))
             throw std::logic_error("Inactive occlusion device");
         if (backing.version == UINT64_MAX)
             throw std::overflow_error("Occlusion versions exhausted");
+        plan.expect(shown, guess);
         if (backing.object != buffers.arguments.object) {
             const auto domain = backing.session.domain();
             backing.arguments = {{domain, 1, backing.session.issue(domain)}};
@@ -154,7 +169,6 @@ class Occlusion {
         version = ++backing.version;
         input = &plan;
         bound = buffers;
-        plan.expect(shown, guess);
         phase = Phase::prepared;
         return {vp, screen, {tested, words, 0, 0}, mips};
     }

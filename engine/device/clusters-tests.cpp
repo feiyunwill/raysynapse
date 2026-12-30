@@ -671,6 +671,24 @@ void lists() {
            "without an object test only clusters repeat");
     expect(split(Current::Rounds::none, true) && selected.empty() && ordinary.size() == 2,
            "object recovery does not repeat finished clusters");
+    try {
+        now.enter(f.lists, 0, 1, Current::Rounds::first);
+        expect(false, "a smaller scene cannot reuse another turn's bins");
+    } catch (const std::invalid_argument&) {
+        expect(now.rounds == Current::Rounds::none && now.bin(1) == 1, "failed entry preserved the current turn");
+    }
+    auto& bins = f.lists.parts[PICTURE].bins;
+    const auto tail = bins.back();
+    bins.pop_back();
+    try {
+        now.enter(f.lists, 0, 8, Current::Rounds::both);
+        expect(false, "truncated bin storage cannot be viewed");
+    } catch (const std::invalid_argument&) {
+        expect(now.bin(1) == 1, "truncated bin storage preserved the current turn");
+    }
+    bins.push_back(tail);
+    now.enter(f.lists, 0, 8, Current::Rounds::both);
+    expect(now.bin(0) == 0 && now.bin(1) == 1, "entry can retry without stale bins");
     now.leave();
     expect(!now.any() && now.bin(0) == NONE, "and forgets it");
 

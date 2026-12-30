@@ -31,6 +31,7 @@ const owners = new Map([
   ['engine/device/passes/field.cpp', 'Persistent fields'],
   ['engine/device/passes/forward.hpp', 'Forward views'],
   ['engine/device/passes/forward-draw.hpp', 'Forward views'],
+  ['engine/device/passes/cull.hpp', 'Forward views'],
   ['engine/device/passes/mixed.hpp', 'Camera depth and composition'],
   ['engine/device/passes/stream.hpp', 'Geometry streaming'],
   ['engine/device/passes/stream.cpp', 'Geometry streaming'],

@@ -65,21 +65,17 @@ CullPass::CullPass(Context& context, const std::filesystem::path& shaderDirector
 std::span<const unsigned> CullPass::prepare(const render::FramePacket<>& packet, unsigned firstSkinDraw,
                                           bool instanceRuns) {
     active = false;
-    if (scene->draws.size() != capacity || packet.instances.size() != capacity)
+    groups = 0;
+    if (packet.instances.size() != capacity)
         throw std::invalid_argument("Rebuild the Vulkan device after scene topology changes");
-    if (cull::refresh(scene->draws, firstSkinDraw, table))
-        dirty = true;
-    // Bounds follow animation, while index ranges stay tied to the uploaded geometry.
-    if (!program.value || !plan.build(draws, packet.opaque, instanceRuns, capacity)) {
-        if (program.value && !warned) {
-            render::writeLog(render::LogLevel::warning, "Vulkan",
-                             "Culling on the CPU because the packet exceeds indirect command capacity");
-            warned = true;
-        }
-        cull::filter(packet.view.viewProjection, packet.instances, table, packet.opaque, survivors);
-        return survivors;
-    }
-    if (plan.commands.empty())
+    const auto warn = [] {
+        render::writeLog(render::LogLevel::warning, "Vulkan",
+                         "Culling on the CPU because the packet exceeds indirect command capacity");
+    };
+    if (!selection.prepare(scene->draws, draws, packet.opaque, firstSkinDraw, capacity, instanceRuns,
+                           program.value != VK_NULL_HANDLE, warn))
+        return selection.survivors(packet.view.viewProjection, packet.instances, packet.opaque);
+    if (!commandCount())
         return {};
     // A command may cover several IDs. The batch validates the full selection
     // and records indirect draws from the plan's material runs.
@@ -88,21 +84,26 @@ std::span<const unsigned> CullPass::prepare(const render::FramePacket<>& packet,
 }
 
 void CullPass::upload(const glm::mat4& viewProjection) {
-    const auto prepared = cull::params(viewProjection, plan.commands.size(), cull::FIRST_INSTANCE_ID, capacity);
-    params.write(&prepared, sizeof(prepared));
-    if (dirty) {
-        bounds.write(table.data(), table.size() * sizeof(cull::Bounds));
-        dirty = false;
+    const auto work = selection.dispatch(viewProjection, cull::FIRST_INSTANCE_ID, capacity,
+                                         {params.size, bounds.size, commands.size, arguments.size});
+    params.write(&work.params, sizeof(work.params));
+    if (revision != selection.revision) {
+        bounds.write(selection.table.data(), work.boundsBytes);
+        revision = selection.revision;
     }
-    commands.write(plan.commands.data(), plan.commands.size() * sizeof(cull::Command));
+    commands.write(selection.plan.commands.data(), work.commandBytes);
+    groups = work.groups;
+    written = work.argumentBytes;
 }
 
 void CullPass::encode(VkCommandBuffer cmd) const {
     if (!active)
         return;
+    if (!groups)
+        throw std::logic_error("Missing Vulkan culling upload");
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, program);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
-    vkCmdDispatch(cmd, cull::groups(plan.commands.size()), 1, 1);
+    vkCmdDispatch(cmd, groups, 1, 1);
     const VkBufferMemoryBarrier ready{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
                                       nullptr,
                                       VK_ACCESS_SHADER_WRITE_BIT,
@@ -111,7 +112,7 @@ void CullPass::encode(VkCommandBuffer cmd) const {
                                       VK_QUEUE_FAMILY_IGNORED,
                                       arguments.buffer,
                                       0,
-                                      plan.commands.size() * sizeof(cull::Indexed)};
+                                      written};
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 0,
                          nullptr, 1, &ready, 0, nullptr);
 }

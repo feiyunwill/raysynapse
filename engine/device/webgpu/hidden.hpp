@@ -154,7 +154,9 @@ class HiddenPass {
     template<class Work> typename Work::Storage occlusionStorage() const {
         const auto id = [](const wgpu::Buffer& buffer) { return reinterpret_cast<uintptr_t>(buffer.Get()); };
         return {{id(bits), bits.size()}, {id(starts), starts.size()},
-                {id(objects), objects.size()}, {id(args), args.size()}};
+                {id(objects), objects.size()}, {id(args), args.size()}, {id(frame), frame.size()},
+                {id(boxes), boxes.size()}, {id(groups), groups.size()}, {id(commands), commands.size()},
+                {id(expected), expected.size()}};
     }
     struct Eye {
         wgpu::Buffer pyramid;
@@ -175,13 +177,14 @@ class HiddenPass {
         const auto wish = [](AskedBuffer& at, std::uint64_t bytes, BufferUsage more) {
             return Wish{at, bytes, BufferUsage::Storage | more, (bytes + bytes / 2 + 3) & ~std::uint64_t(3)};
         };
-        const auto calls = hidden::Plan::calls(tested), places = hidden::Plan::places(tested);
+        const hidden::Storage need(tested, words);
         const auto fit = fits(gpu, "Occlusion culling",
-            {{frame, sizeof(hidden::Constants), BufferUsage::Uniform | BufferUsage::CopyDst}, {groups, 12, BufferUsage::Indirect | BufferUsage::CopyDst},
-             wish(boxes, tested * sizeof(hidden::Box), BufferUsage::CopyDst), wish(commands, std::uint64_t(calls) * sizeof(hidden::Command), BufferUsage::CopyDst),
-             wish(bits, 4ull * (hidden::PARTS * words + hidden::COUNTS), BufferUsage::CopyDst | BufferUsage::CopySrc), wish(starts, 8ull * 2 * words, BufferUsage::None),
-             wish(expected, 4ull * places, BufferUsage::CopyDst | BufferUsage::Vertex), wish(objects, 4ull * places, BufferUsage::Vertex),
-             wish(args, 20ull * calls, BufferUsage::Indirect)});
+            {{frame, sizeof(hidden::Constants), BufferUsage::Uniform | BufferUsage::CopyDst},
+             {groups, need.dispatch, BufferUsage::Indirect | BufferUsage::CopyDst},
+             wish(boxes, need.boxes, BufferUsage::CopyDst), wish(commands, need.commands, BufferUsage::CopyDst),
+             wish(bits, need.bits, BufferUsage::CopyDst | BufferUsage::CopySrc), wish(starts, need.prefixes, BufferUsage::None),
+             wish(expected, need.objects, BufferUsage::CopyDst | BufferUsage::Vertex), wish(objects, need.objects, BufferUsage::Vertex),
+             wish(args, need.arguments, BufferUsage::Indirect)});
         bool longer = false;
         if (fit == Fit::yes)
             for (auto* const buffer : all())

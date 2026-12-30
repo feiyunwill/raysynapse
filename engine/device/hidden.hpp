@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace engine::gpu::hidden {
@@ -89,6 +90,8 @@ class Plan {
         now = NONE;
     }
     void add(unsigned id, const render::Bounds& bounds, unsigned triangles) {
+        if (id >= states.size())
+            throw std::invalid_argument("Occlusion object outside the scene");
         boxes.push_back({bounds.center, id, bounds.half, triangles});
         states[id] = TESTED;
     }
@@ -97,12 +100,16 @@ class Plan {
     void expect(std::span<const unsigned> shown, std::vector<unsigned>& bits) {
         bits.assign(PARTS * words() + COUNTS, 0);
         bits[PARTS * words() + BOXES] = unsigned(boxes.size());
-        for (const auto& box : boxes)
+        // A failed recording can retry the same plan with a newer prediction.
+        expected = 0;
+        for (const auto& box : boxes) {
+            states.at(box.id) = TESTED;
             if (box.id / 32 < shown.size() && shown[box.id / 32] >> box.id % 32 & 1) {
                 states[box.id] = EXPECTED;
                 bits[box.id / 32] |= 1u << box.id % 32;
                 ++expected;
             }
+        }
     }
     [[nodiscard]] bool active() const { return !boxes.empty(); }
     // Whether the second round has anything to look for.
@@ -121,6 +128,8 @@ class Plan {
     [[nodiscard]] Call ask(unsigned first, unsigned copies, unsigned firstIndex, unsigned indexCount) {
         if (now == NONE)
             return {Way::direct};
+        if (!copies || first >= states.size() || copies > states.size() - first)
+            throw std::invalid_argument("Occlusion instance run outside the scene");
         unsigned seen = 0;
         for (unsigned id = first; id < first + copies; ++id) {
             if (states[id] == UNTESTED) // The first round draws all of them.
@@ -158,4 +167,31 @@ class Plan {
     unsigned used = 0, expected = 0;
     Round now = NONE;
 };
+
+// Bytes required by the hidden-object kernels. The two vertex streams hold
+// the same maximum number of object IDs. Only the GPU-written one is compacted.
+struct Storage {
+    static constexpr std::uint64_t dispatch = 3 * sizeof(unsigned), stride = 5 * sizeof(unsigned);
+    std::uint64_t boxes, bits, prefixes, objects, commands, arguments;
+    Storage(std::size_t tested, unsigned words)
+        : boxes(tested * sizeof(Box)), bits(4ull * (PARTS * words + COUNTS)), prefixes(16ull * words),
+          objects(4ull * Plan::places(tested)), commands(sizeof(Command) * Plan::calls(tested)),
+          arguments(stride * Plan::calls(tested)) {}
+};
+
+// Direct and predicted draws both use an indexed call. Only the choice
+// of vertex stream and its first instance differ. Counted draws use the
+// compacted list and an indirect command written by hiddenDraws.
+template<class Indexed, class Counted>
+void encode(Plan* plan, unsigned id, unsigned first, unsigned count, unsigned copies, Indexed indexed,
+            Counted indirect) {
+    const auto call = plan ? plan->ask(id, copies, first, count) : Plan::Call{Plan::Way::direct};
+    using enum Plan::Way;
+    if (call.way == direct)
+        indexed(direct, id, copies);
+    else if (call.way == listed)
+        indexed(listed, call.region, call.copies);
+    else if (call.way == counted)
+        indirect(call.command, 4ull * call.region, 4ull * call.copies);
+}
 } // namespace engine::gpu::hidden

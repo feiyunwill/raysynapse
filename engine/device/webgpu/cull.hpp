@@ -1,7 +1,7 @@
 #pragma once
 
 #include "own.hpp"
-#include "../cull.hpp"
+#include "../passes/cull.hpp"
 #include "scene-pass.hpp"
 #include "timing.hpp"
 #include <cstdio>
@@ -55,6 +55,7 @@ class CullPass {
                         "Cull commands");
         args = allocate(BufferUsage::Storage | BufferUsage::Indirect, draws * sizeof(gpu::cull::Indexed),
                         "Culled draw arguments");
+        room = {params.GetSize(), bounds.GetSize(), list.GetSize(), args.GetSize()};
         const wgpu::ShaderModule module = load();
         const ComputePipelineDescriptor desc{.label = "Cull",
                                              .compute = {.module = module, .entryPoint = "cullMain"}};
@@ -73,7 +74,7 @@ class CullPass {
     [[nodiscard]] bool enabled() const { return source != nullptr; }
     [[nodiscard]] bool onGpu() const { return static_cast<bool>(pipeline); }
     [[nodiscard]] const wgpu::Buffer& argumentBuffer() const { return args; }
-    [[nodiscard]] size_t commandCount() const { return plan.commands.size(); }
+    [[nodiscard]] size_t commandCount() const { return selection.plan.commands.size(); }
 
     // Host only. Call before acquiring the canvas. Returns false when this frame
     // must use survivors() and direct draws instead.
@@ -81,26 +82,15 @@ class CullPass {
                  uint32_t firstSkinned) {
         if (!enabled())
             throw std::logic_error("Enable Config::gpuCulling for gpuDriven frames");
-        if (source->draws.size() != draws.size() || draws.size() != capacity)
-            throw std::invalid_argument("Rebuild the device after scene topology changes");
-        if (gpu::cull::refresh(source->draws, firstSkinned, table))
-            dirty = true;
-        if (!onGpu())
-            return false;
-        if (plan.build(draws, ids, instanceRuns, capacity))
-            return true;
-        if (!warned) {
+        return selection.prepare(source->draws, draws, ids, firstSkinned, capacity, instanceRuns, onGpu(), [] {
             std::fprintf(stderr, "GPU culling capacity exceeded. Culling this frame on the host.\n");
-            warned = true;
-        }
-        return false;
+        });
     }
 
     std::span<const unsigned> survivors(const glm::mat4& viewProjection,
                                         std::span<const render::Instance> instances,
                                         std::span<const unsigned> ids) {
-        gpu::cull::filter(viewProjection, instances, table, ids, kept);
-        return kept;
+        return selection.survivors(viewProjection, instances, ids);
     }
 
     // Queue writes precede this submission and follow every earlier one.
@@ -108,35 +98,33 @@ class CullPass {
                 const glm::mat4& viewProjection, size_t instanceCount) {
         if (!onGpu())
             throw std::logic_error("GPU culling unavailable");
-        if (dirty) {
-            queue.WriteBuffer(bounds, 0, table.data(), table.size() * sizeof(gpu::cull::Bounds));
-            dirty = false;
+        const auto work = selection.dispatch(viewProjection, gpu::cull::FIRST_INSTANCE_ID, instanceCount, room);
+        if (revision != selection.revision) {
+            queue.WriteBuffer(bounds, 0, selection.table.data(), work.boundsBytes);
+            revision = selection.revision;
         }
-        const auto count = plan.commands.size();
-        if (!count)
+        if (!work.groups)
             return;
-        const auto p = gpu::cull::params(viewProjection, count, gpu::cull::FIRST_INSTANCE_ID, instanceCount);
-        queue.WriteBuffer(params, 0, &p, sizeof(p));
-        queue.WriteBuffer(list, 0, plan.commands.data(), count * sizeof(gpu::cull::Command));
+        queue.WriteBuffer(params, 0, &work.params, sizeof(work.params));
+        queue.WriteBuffer(list, 0, selection.plan.commands.data(), work.commandBytes);
         const wgpu::ComputePassDescriptor label{.label = "Cull"};
         auto pass = beginPass(encoder, label);
         pass.SetPipeline(pipeline);
         pass.SetBindGroup(0, resources);
-        pass.DispatchWorkgroups(gpu::cull::groups(count), 1, 1);
+        pass.DispatchWorkgroups(work.groups, 1, 1);
         pass.End();
     }
 
-    [[nodiscard]] const gpu::cull::Plan& selected() const noexcept { return plan; }
+    [[nodiscard]] const gpu::cull::Plan& selected() const noexcept { return selection.plan; }
 
   private:
     wgpu::ComputePipeline pipeline;
     wgpu::Buffer params, bounds, list, args;
     wgpu::BindGroup resources;
     const render::Scene* source = nullptr;
-    std::vector<gpu::cull::Bounds> table;
-    std::vector<unsigned> kept;
-    gpu::cull::Plan plan;
+    gpu::passes::Cull selection;
+    gpu::passes::Cull::Buffers room{};
+    std::uint64_t revision = 0;
     size_t capacity = 0;
-    bool dirty = true, warned = false;
 };
 } // namespace engine::webgpu

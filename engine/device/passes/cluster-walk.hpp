@@ -9,6 +9,11 @@ namespace engine::gpu::passes::selection {
 
 using Round = clusters::Current::Rounds;
 
+struct Dispatch {
+    rhi::ByteRange arguments;
+    bool indices;
+};
+
 // The argument buffer holds four compute prefixes and two sets of draws.
 // Every control kernel writes data consumed by the following indirect step.
 // Callbacks provide native binding, encoder scopes and publication barriers.
@@ -34,22 +39,26 @@ struct Walk {
         if (!rhi::ByteRange{0, 4ull * Room::arguments()}.fits(capacity))
             throw std::invalid_argument("Cluster arguments exceed their buffer");
 
+        const auto run = [&](const Program& program, Argument at) {
+            static_assert(INDEX_ARGS + 3 <= DRAW_ARGS);
+            indirect(program, Dispatch{{4ull * at, 12}, at == INDEX_ARGS});
+        };
         for (unsigned attempt = 0; attempt <= tries; ++attempt) {
             if (attempt || second)
                 control(attempt ? programs.retry : programs.next);
             if (second) {
-                indirect(programs.later, LATER_ARGS);
-                indirect(programs.records, RECORD_ARGS);
+                run(programs.later, LATER_ARGS);
+                run(programs.records, RECORD_ARGS);
             }
             for (unsigned level = second ? 1u : 0u; level < steps; ++level) {
                 control(programs.step);
-                indirect(programs.records, RECORD_ARGS);
+                run(programs.records, RECORD_ARGS);
             }
             control(programs.plan);
-            indirect(programs.groups, GROUP_ARGS);
+            run(programs.groups, GROUP_ARGS);
         }
         control(programs.bins);
-        indirect(programs.indices, INDEX_ARGS);
+        run(programs.indices, INDEX_ARGS);
         control(programs.draws);
     }
 };
@@ -57,19 +66,23 @@ struct Walk {
 // A single-round shadow turn can have more bins than the camera. The
 // recovery prefix belongs to the camera alone.
 template<class Draw>
-void draw(unsigned bin, unsigned cameraBins, Round rounds, Draw emit) {
+void draw(unsigned bin, unsigned cameraBins, Round rounds, std::uint64_t capacity, Draw emit) {
     if (rounds == Round::none)
         return;
-    if (bin >= clusters::MOST_BINS || cameraBins > clusters::MOST_BINS ||
+    if ((rounds != Round::first && rounds != Round::second && rounds != Round::both) ||
+        bin >= clusters::MOST_BINS || cameraBins > clusters::MOST_BINS ||
         (rounds != Round::first && bin >= cameraBins))
         throw std::invalid_argument("Invalid cluster draw bin");
     constexpr auto stride = sizeof(gpu::visibility::Indexed);
     static_assert(stride == 20);
-    const auto offset = 4ull * clusters::DRAW_ARGS + stride * bin;
+    const rhi::ByteRange first{4ull * clusters::DRAW_ARGS + stride * bin, stride};
+    const rhi::ByteRange second{first.offset + stride * cameraBins, stride};
+    if (!(rounds == Round::first ? first : second).fits(capacity))
+        throw std::invalid_argument("Cluster draw exceeds its buffer");
     if (rounds != Round::second)
-        emit(offset);
+        emit(first.offset);
     if (rounds != Round::first)
-        emit(offset + stride * cameraBins);
+        emit(second.offset);
 }
 
 // Ordinary runs use the hidden-object test's own second round when active.
