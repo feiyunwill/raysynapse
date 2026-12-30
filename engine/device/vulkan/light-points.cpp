@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "light-points.hpp"
+#include "../passes/lighting.hpp"
 
 namespace engine::gpu::vk {
 namespace {
@@ -53,41 +54,27 @@ uint64_t LightPointPass::prepare(const Effects& effects, const detail::Constants
     selected = {};
     required = 0;
     activeSlot = flight;
-    if (effects.lightPoints != LightPoints::automatic || effects.jointFiltering ||
-        effects.finish.debug == Finish::layers)
-        return 0;
     const auto [width, height] = viewport;
     const bool field = probes && bounce.rounds;
     const auto occlusion = detail::supportedOcclusion(effects.ambientOcclusion, field);
-    const bool traced = occlusion.quality == OcclusionQuality::traced;
-    const bool wantsShade = shade && occlusion.enabled && (!traced || detail::pointsCarryRays(width, height));
-    // A cutout missing from prepass depth would receive its background's
-    // occlusion. Keep the fallback stable as such a surface comes and goes.
-    if (wantsShade && missingDepth)
-        partialDepth[target] = true;
-    const bool complete = wantsShade && !partialDepth[target];
-    if (!field && !complete)
-        return 0;
-
-    // pointOcclusion packs both block counts and the first word into two
-    // floats. Reject layouts that could round to the wrong buffer address.
-    const auto blocks = detail::pointLayout(width, height);
-    const uint64_t bytes =
-        uint64_t(blocks.across) * blocks.down * detail::pointLayers * detail::pointWords * 4;
-    const uint64_t packed = blocks.across + uint64_t(8192) * blocks.down;
-    if (!bytes || firstByte % 4 || firstByte > fullPrefixBytes || fullPrefixBytes > limit ||
-        bytes > limit - fullPrefixBytes || blocks.across >= 8192 ||
-        double(float(firstByte / 4)) != double(firstByte / 4) || double(float(packed)) != double(packed))
+    const auto points = passes::lighting::points(
+        effects, {width, height}, occlusion, true, field, bool(shade), {firstByte, fullPrefixBytes, limit}, [&] {
+            // A cutout missing from prepass depth would receive its background's
+            // occlusion. Keep the fallback stable as such a surface comes and goes.
+            partialDepth[target] |= missingDepth;
+            return !partialDepth[target];
+        });
+    if (!points.bytes)
         return 0;
     const auto constants = detail::pointFrame(frame.vp, glm::vec3(frame.eyeTime), width, height, reverse,
                                               field ? bounce.grid / 4 : 0, firstByte / 4, occlusion,
                                               unsigned(frame.direction.w));
     uniforms[flight].write(&constants, sizeof(constants));
-    groups = {(blocks.across + 7) / 8, (blocks.down + 7) / 8};
-    selected = {.probes = field, .occlusion = complete};
-    horizon = complete && !traced;
-    required = firstByte + bytes;
-    return bytes;
+    groups = {points.groups.x, points.groups.y};
+    selected = points.selected;
+    horizon = points.draws().horizon;
+    required = firstByte + points.bytes;
+    return points.bytes;
 }
 
 void LightPointPass::bind(const Image& depth, const Buffer& lights) {
@@ -101,9 +88,9 @@ void LightPointPass::encode(VkCommandBuffer cmd) const {
     if (!required)
         return;
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &sets[activeSlot], 0, nullptr);
-    const auto run = [&](VkPipeline program, uint32_t layers) {
+    const auto run = [&](VkPipeline program, glm::uvec2 grid, uint32_t layers, bool) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, program);
-        vkCmdDispatch(cmd, groups.width, groups.height, layers);
+        vkCmdDispatch(cmd, grid.x, grid.y, layers);
         // The next kernel reads and updates the same points. The completed
         // buffer also feeds traced occlusion and the camera fragment shader.
         VkMemoryBarrier memory{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -113,12 +100,7 @@ void LightPointPass::encode(VkCommandBuffer cmd) const {
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
                              1, &memory, 0, nullptr, 0, nullptr);
     };
-    run(place, 1);
-    if (selected.probes)
-        run(probes, detail::pointLayers);
-    if (horizon) {
-        run(shade, detail::pointLayers);
-        run(smooth, detail::pointLayers);
-    }
+    const passes::lighting::PointDraws draws{{groups.width, groups.height}, selected.probes, horizon};
+    draws.record(place, probes, shade, smooth, run);
 }
 } // namespace engine::gpu::vk

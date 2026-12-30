@@ -59,9 +59,10 @@ class LightPointPass {
     [[nodiscard]] bool ready(unsigned samples) const { return bool(kinds[samples > 1].place); }
 
     // After the view's depth pass, before its colour pass. Terms that are off cost nothing.
+    template<class Draws>
     void encode(const wgpu::Queue& queue, const wgpu::CommandEncoder& encoder, unsigned slot, unsigned samples,
                 const wgpu::TextureView& depth, const wgpu::Buffer& light, const gpu::detail::PointFrame& frame,
-                gpu::LightPointState terms) {
+                const Draws& draws) {
         queue.WriteBuffer(constants, slot * 256, &frame, sizeof(frame));
         const auto& kind = kinds[samples > 1];
         auto& cached = groups.at(slot);
@@ -78,17 +79,11 @@ class LightPointPass {
         auto pass = beginPass(encoder, label);
         pass.SetBindGroup(0, cached.group);
         // Dispatches in one pass see each other's storage writes. The second layer has its own groups.
-        const auto run = [&](const wgpu::ComputePipeline& program, unsigned layers) {
+        const auto run = [&](const wgpu::ComputePipeline& program, glm::uvec2 grid, unsigned layers, bool) {
             pass.SetPipeline(program);
-            pass.DispatchWorkgroups((frame.layout.y + 7) / 8, (frame.layout.z + 7) / 8, layers);
+            pass.DispatchWorkgroups(grid.x, grid.y, layers);
         };
-        run(kind.place, 1);
-        if (terms.probes)
-            run(kind.probes, gpu::detail::pointLayers);
-        if (terms.occlusion) {
-            run(kind.shade, gpu::detail::pointLayers);
-            run(kind.smooth, gpu::detail::pointLayers);
-        }
+        draws.record(kind.place, kind.probes, kind.shade, kind.smooth, run);
         pass.End();
     }
 

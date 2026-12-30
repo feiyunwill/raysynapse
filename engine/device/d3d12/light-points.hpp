@@ -51,8 +51,9 @@ class LightPointPass {
     // After the view's depth draws, with the depth in DEPTH_WRITE and the light buffer readable by
     // pixel shaders. Leaves both as it found them. The caller binds its descriptor heap again.
     // Terms that are off cost nothing.
+    template<class Draws>
     void record(Context& context, List& list, UINT slot, UINT flight, UINT samples, ID3D12Resource& depth,
-                ID3D12Resource& light, const detail::PointFrame& frame, LightPointState terms) {
+                ID3D12Resource& light, const detail::PointFrame& frame, const Draws& draws) {
         const UINT at = slot * FRAME_COUNT + flight;
         D3D12_SHADER_RESOURCE_VIEW_DESC z{};
         z.Format = DXGI_FORMAT_R32_FLOAT;
@@ -76,7 +77,7 @@ class LightPointPass {
         list.SetComputeRootUnorderedAccessView(2, light.GetGPUVirtualAddress());
         const auto& kind = kinds[samples > 1];
         // Each step reads what the one before wrote. The second layer has its own groups.
-        const auto run = [&](const Pipeline& program, UINT layers, bool after = true) {
+        const auto run = [&](const Pipeline& program, glm::uvec2 groups, UINT layers, bool after) {
             if (after) {
                 D3D12_RESOURCE_BARRIER barrier{};
                 barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
@@ -84,15 +85,9 @@ class LightPointPass {
                 list.ResourceBarrier(1, &barrier);
             }
             list.SetPipelineState(program.Get());
-            list.Dispatch((frame.layout.y + 7) / 8, (frame.layout.z + 7) / 8, layers);
+            list.Dispatch(groups.x, groups.y, layers);
         };
-        run(kind.place, 1, false);
-        if (terms.probes)
-            run(kind.probes, detail::pointLayers);
-        if (terms.occlusion) {
-            run(kind.shade, detail::pointLayers);
-            run(kind.smooth, detail::pointLayers);
-        }
+        draws.record(kind.place, kind.probes, kind.shade, kind.smooth, run);
         transition(list, light, write, pixel);
         transition(list, depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     }

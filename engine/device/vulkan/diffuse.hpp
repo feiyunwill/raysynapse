@@ -7,7 +7,7 @@ namespace engine::gpu::vk {
 // A frame packet places the grid header after the local lights on the CPU.
 // On the GPU it follows persistent probe and triangle fields instead.
 struct DiffuseWork {
-    unsigned offset{}, cells{}, rounds{}, grid{}, scratch{}, destination{};
+    unsigned offset{}, cells{}, rounds{}, grid{}, scratch{}, destination{}, trees{};
     uint64_t fullPrefix{};
     bool wide{}, reuse{}, lampMoved{};
     std::span<const uint32_t> triangles;
@@ -18,7 +18,7 @@ struct DiffuseWork {
     DiffuseWork(const Packet& frame, uint64_t capacity)
         : offset(frame.diffuseOffset), cells(frame.diffuseCells), rounds(frame.diffuseField),
           grid(frame.diffuseBegin()), scratch(frame.pointsBegin()), destination(frame.diffuseDestination),
-          fullPrefix(capacity), wide(frame.diffuseWide), reuse(frame.diffuseReuse),
+          trees(frame.diffuseBegin() - frame.reservation.trees), fullPrefix(capacity), wide(frame.diffuseWide), reuse(frame.diffuseReuse),
           lampMoved(frame.lampMoved), triangles(frame.diffuseUpload), distantWord(frame.distantWord),
           scaleWord(frame.distantWord + frame.distantScale),
           flagsWord(frame.diffuseOffset + frame.bounceFlags), cloudMask(frame.bounceClouds) {}
@@ -52,10 +52,9 @@ class DiffusePass {
     }
 
   private:
-    enum Kernel { seed, step, back, smooth, wide, field, snapshot, count };
     SetLayout bindings;
     Layout layout;
-    std::array<Program, count> kernels;
+    std::array<Program, 7> kernels;
     std::array<Buffer, Context::maxFlights> uploads;
     Buffer clearSky;
     const Buffer* shares{};

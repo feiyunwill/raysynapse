@@ -34,6 +34,8 @@ On Windows `Config::preferLowPower` asks DXGI to try power-saving adapters first
 <a id="try-experimental-vulkan"></a>
 Use the public pipeline settings for [contact shadows](../../docs/contact-shadows.md). Each [camera](passes/mixed.hpp) describes the depth prepass, lighting work and destination together. Keep the two history images distinct and provide a separate depth image for each active view. The SDK no longer installs `contact-shadows.hpp` from the D3D12 and WebGPU directories or Vulkan's `occlusion.hpp`. The common contact shadow and ambient occlusion headers remain available. Rebuild consumers against a fresh installation.
 
+For [indirect light](../../docs/indirect-light.md), the [lighting plan](passes/lighting.hpp) checks the whole reserved light prefix, including probe and triangle data. A light layout that cannot be represented exactly by the shader falls back to per-pixel evaluation. The [shadow page plan](passes/pages.hpp) keeps moving casters after cached copies.
+
 ## Try Vulkan
 
 Set `ENGINE_VULKAN` before adding the engine in a **separate native build directory** to select Vulkan for `engine::device`. The older `ENGINE_EXPERIMENTAL_VULKAN` option still works. A regular Windows build still defaults to D3D12, and browser builds use WebGPU and reject Vulkan. For an [installed Vulkan SDK](../../examples/installed/README.md#vulkan-on-linux-or-windows), point CMake at that SDK prefix and call `find_package(RaySynapse CONFIG REQUIRED COMPONENTS device)`. Setting `ENGINE_VULKAN=ON` in the consumer is optional and enforces a Vulkan SDK match. The [capture studio](#studio-captures-on-vulkan) supports native Windows and offscreen Linux builds.

@@ -6,6 +6,10 @@
 
 30 December 2026. Rendering P1.4–P1.6 and P2.3. The [camera pass](../engine/device/passes/mixed.hpp) checks depth, colour and history identity before recording contact shadows and opaque work. It chooses the contact dispatches, depth operations and whether the picture feeds another camera or the window. Run `ctest -R engine-mixed-schedule-tests` in the build tree. CPU checks include reversed depth, two views, multisampling, overlapping inputs, missing outputs and retry. Next compare the receiver and contact views, including a refused presentation, on each adapter.
 
+## Order shadow pages and diffuse work
+
+30 December 2026. Rendering P4.1 and P3.5. The [page plan](../engine/device/passes/pages.hpp) orders static casters, cached copies and moving casters within each cluster selection. The [lighting plan](../engine/device/passes/lighting.hpp) checks the light list and tree upload ranges, controls probe reuse and picks light points or per-pixel evaluation. Build `engine-lighting-schedule-tests` and run `ctest -R engine-lighting-schedule-tests`. Next verify retained shadows and moving casters, cuts and probe fallback on each device.
+
 ## Preserve smoke and fog across a skipped picture
 
 30 December 2026. Rendering P2.2, P4.4 and volumetric fog. A lost volume slot used to keep its job but clear its grid. The next view could then reject that grid. A light list can change between cameras. Skip fire lights that no longer have a lamp in the current view and retry them when it returns. Keep the restart inputs in the plan, including after a reduced allocation. A throw before submission invalidates the WebGPU shelter and sky caches so the next view rebuilds them. Advance gas and fog history only when the corresponding commands are submitted, even when a WebGPU prefix produces no picture. Run `ctest -R "engine-(volume|weather).*tests"` and `node --test tools/field-retry.test.mjs`. Exercise a throwing last pass, long shader wait and a second view on hardware before sign-off.

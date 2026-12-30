@@ -3,6 +3,7 @@
 #include "clusters.hpp"
 #include "material.hpp"
 #include "page-order.hpp"
+#include "../passes/pages.hpp"
 #include "../../render/encode.hpp"
 #include <exception>
 #include <semaphore>
@@ -167,7 +168,7 @@ struct Pages::State {
     std::vector<Layer> layers;
     std::array<VkDescriptorSet, flights> sets{};
     unsigned activeSlot = 0;
-    std::span<const render::shadows::Update> changes;
+    passes::pages::Batch batch;
     std::vector<detail::PageFrame> transforms;
 
     State(Context& ctx, const Config& config, const Quality& quality, const Geometry& geometry)
@@ -275,30 +276,21 @@ void Pages::rebind(const Buffer& instances, unsigned flight) noexcept {
 void Pages::prepare(std::span<const uint32_t> words, std::span<const render::shadows::Update> changes,
                     unsigned flight) {
     auto& p = *state;
-    if (words.empty() || words.front() != p.active.extent.width || changes.size() > p.layers.size())
-        throw std::invalid_argument("Shadow page schedule does not fit the Vulkan pool");
-    for (const auto& page : changes)
-        if (page.slot >= p.layers.size() || (page.still != render::shadows::Still::none && !p.still.image))
-            throw std::invalid_argument("Unexpected shadow page layer or static-caster copy");
+    const passes::pages::Batch batch(words, changes, p.active.extent.width, p.layers.size(), bool(p.still.image));
     p.activeSlot = flight;
     p.tables[flight].write(words.data(), words.size_bytes());
     p.transforms.resize(changes.size());
-    p.changes = changes;
+    p.batch = batch;
 }
 bool Pages::changed() const {
-    return !state->changes.empty();
+    return !state->batch.empty();
 }
 Pages::Recording::Recording(Context& ctx, Pages* pages, const detail::Constants& frame,
                             const Geometry& geometry, bool lobes) {
     if (!pages || geometry.runs || geometry.source.preserveOpaqueOrder)
         return;
     auto& p = *pages->state;
-    if (p.serial || !p.groupCasters || p.changes.empty())
-        return;
-    size_t count = 0;
-    for (const auto& page : p.changes)
-        count += (page.clears() ? page.draws.size() : 0) + page.movers.size();
-    if (count < 512)
+    if (p.serial || !p.groupCasters || p.batch.draws() < 512)
         return;
     // beginSlot has already retired this slot on the queue. If optional
     // recording resources are unavailable, keep encoding on the caller.
@@ -346,26 +338,24 @@ void Pages::Recording::finish() {
 void Pages::encode(VkCommandBuffer cmd, const detail::Constants& frame, const Geometry& geometry, bool lobes,
                    ClusterPass* picks) {
     auto& p = *state;
-    if (p.changes.empty())
+    if (p.batch.empty())
         return;
     const auto size = p.active.extent;
-    for (size_t i = 0; i < p.changes.size(); ++i) {
-        p.transforms[i].matrix = p.changes[i].matrix;
-        p.transforms[i].motion = {frame.temporal.z, frame.eyeTime.w, 0, 0};
-    }
+    p.batch.constants<detail::PageFrame>(frame.temporal.z, frame.eyeTime.w, [&](size_t i, unsigned, const detail::PageFrame& value) {
+        p.transforms[i] = value;
+    });
     p.matrices[p.activeSlot].write(p.transforms.data(), p.transforms.size() * sizeof(detail::PageFrame));
     const VkViewport viewport{0, float(size.height), float(size.width), -float(size.height), 0, 1};
     const VkRect2D rect{{}, size};
     const VkClearValue zero{};
     const auto& materials = geometry.current();
-    for (const auto& page : p.changes) {
+    p.batch.layers([&](size_t changeIndex, const auto& page, const auto& batch) {
         const auto slot = page.slot;
-        const auto changeIndex = size_t(&page - p.changes.data());
         if (picks)
             picks->shadow(cmd, changeIndex);
         VkImageLayout layout = read;
-        const uint32_t offset = uint32_t((&page - p.changes.data()) * sizeof(detail::PageFrame));
-        const auto draw = [&](std::span<const unsigned> ids, bool clear) {
+        const uint32_t offset = uint32_t(changeIndex * sizeof(detail::PageFrame));
+        const auto draw = [&](size_t, const auto&, std::span<const unsigned> ids, bool clear) {
             change(cmd, p.active, slot, 1, layout, depth);
             layout = depth;
             VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -399,27 +389,23 @@ void Pages::encode(VkCommandBuffer cmd, const detail::Constants& frame, const Ge
                 });
             vkCmdEndRenderPass(cmd);
         };
-        if (page.clears())
-            draw(page.draws, true);
-        // Keep the static depth clean. Restore it before drawing movers again,
-        // including the update where the last moving caster leaves this page.
-        if (page.still != render::shadows::Still::none) {
-            const auto target = page.saves() ? src : dst;
-            change(cmd, p.active, slot, 1, layout, target);
-            layout = target;
-            const auto other = page.saves() ? dst : src;
-            change(cmd, p.still, slot, 1, read, other);
-            const VkImageSubresourceLayers layer{aspect, 0, slot, 1};
-            const VkImageCopy copy{layer, {}, layer, {}, {size.width, size.height, 1}};
-            const auto from = page.saves() ? p.active.image : p.still.image;
-            const auto to = page.saves() ? p.still.image : p.active.image;
-            vkCmdCopyImage(cmd, from, src, to, dst, 1, &copy);
-            change(cmd, p.still, slot, 1, other, read);
-        }
-        if (!page.movers.empty())
-            draw(page.movers, false);
+        batch.record(draw, [&](const auto& transfers) {
+            transfers.copies([&](unsigned, bool save) {
+                const auto target = save ? src : dst;
+                change(cmd, p.active, slot, 1, layout, target);
+                layout = target;
+                const auto other = save ? dst : src;
+                change(cmd, p.still, slot, 1, read, other);
+                const VkImageSubresourceLayers layer{aspect, 0, slot, 1};
+                const VkImageCopy copy{layer, {}, layer, {}, {size.width, size.height, 1}};
+                const auto from = save ? p.active.image : p.still.image;
+                const auto to = save ? p.still.image : p.active.image;
+                vkCmdCopyImage(cmd, from, src, to, dst, 1, &copy);
+                change(cmd, p.still, slot, 1, other, read);
+            });
+        });
         if (layout != read)
             change(cmd, p.active, slot, 1, layout, read);
-    }
+    });
 }
 } // namespace engine::gpu::vk

@@ -1,6 +1,8 @@
 #include "../transport.hpp"
 #include "../camera-names.hpp"
 #include "../passes/stream.hpp"
+#include "../passes/pages.hpp"
+#include "../passes/lighting.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
 #include <cstring>
@@ -1718,7 +1720,7 @@ struct Pipeline::Impl {
     }
     // Between the page array, ready to draw, and the layers that hold what stands still.
     std::vector<D3D12_RESOURCE_BARRIER> pageBarriers;
-    void copyPages(ID3D12GraphicsCommandList& list, std::span<const render::shadows::Update> updates) {
+    void copyPages(ID3D12GraphicsCommandList& list, const passes::pages::Batch& updates) {
         constexpr auto DRAWN = D3D12_RESOURCE_STATE_DEPTH_WRITE, FROM = D3D12_RESOURCE_STATE_COPY_SOURCE,
                        INTO = D3D12_RESOURCE_STATE_COPY_DEST;
         const auto turn = [&](bool back) {
@@ -1728,30 +1730,28 @@ struct Pipeline::Impl {
                 barrier.Transition = {resource, layer, back ? after : before, back ? before : after};
                 pageBarriers.push_back(barrier);
             };
-            for (const auto& update : updates)
-                if (update.still != render::shadows::Still::none) {
-                    add(shadowDepth.Get(), update.slot, DRAWN, update.saves() ? FROM : INTO);
-                    if (update.saves())
-                        add(shadowStill.Get(), update.slot, FROM, INTO);
-                }
+            updates.copies([&](unsigned layer, bool save) {
+                add(shadowDepth.Get(), layer, DRAWN, save ? FROM : INTO);
+                if (save)
+                    add(shadowStill.Get(), layer, FROM, INTO);
+            });
             if (!pageBarriers.empty())
                 list.ResourceBarrier(UINT(pageBarriers.size()), pageBarriers.data());
             return !pageBarriers.empty();
         };
         if (!turn(false))
             return;
-        for (const auto& update : updates)
-            if (update.still != render::shadows::Still::none) {
-                const auto layer = [&](const d3d12::Resource& pages) {
-                    D3D12_TEXTURE_COPY_LOCATION at{};
-                    at.pResource = pages.Get();
-                    at.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-                    at.SubresourceIndex = update.slot;
-                    return at;
-                };
-                const auto from = layer(update.saves() ? shadowDepth : shadowStill), to = layer(update.saves() ? shadowStill : shadowDepth);
-                list.CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-            }
+        updates.copies([&](unsigned slot, bool save) {
+            const auto layer = [&](const d3d12::Resource& pages) {
+                D3D12_TEXTURE_COPY_LOCATION at{};
+                at.pResource = pages.Get();
+                at.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                at.SubresourceIndex = slot;
+                return at;
+            };
+            const auto from = layer(save ? shadowDepth : shadowStill), to = layer(save ? shadowStill : shadowDepth);
+            list.CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        });
         turn(true);
     }
     d3d12::Resource pageUpload() {
@@ -2855,6 +2855,11 @@ struct Pipeline::Impl {
         requireUsable();
         const auto plan = field ? field->prepare(context, packet.field) : FieldPass::Plan{};
         auto* const offscreen = selectTarget(packet);
+        passes::pages::Batch pageWork;
+        if (shadowDepth) {
+            const auto pool = shadowDepth->GetDesc();
+            pageWork = {packet.shadowWords, packet.changes, pool.Height, pool.DepthOrArraySize, bool(shadowStill)};
+        }
         auto* const flight = offscreen ? &offscreen->flights[offscreen->cursor] : nullptr;
         auto& slot = flight ? flight->slot : slots[cursor];
         const UINT viewWidth = offscreen ? offscreen->shape.width : width;
@@ -3015,8 +3020,9 @@ struct Pipeline::Impl {
                                             rows.size_bytes(), skinning.count || packet.bend.count);
         slot.stageVertices(context, skin, streams.skin);
         auto& lightStage = flight ? flight->lights : localUpload[cursor];
-        const auto lightBytes = packet.lightWords.size_bytes();
-        const auto uploadBytes = lightBytes + packet.diffuseUpload.size_bytes();
+        const passes::lighting::Upload lightUpload(packet);
+        const passes::lighting::Bounce bounceWork(packet.diffuseCells, packet.diffuseField, packet.diffuseWide);
+        const auto uploadBytes = lightUpload.bytes();
         if (localData && (!lightStage || lightStage->GetDesc().Width < uploadBytes)) {
             context.wait(slot.serial);
             lightStage = context.buffer(std::bit_ceil(uploadBytes), D3D12_RESOURCE_STATE_GENERIC_READ,
@@ -3036,19 +3042,15 @@ struct Pipeline::Impl {
         const auto occlude = detail::supportedOcclusion(effects.ambientOcclusion, packet.diffuseField != 0);
         const UINT samples = raster->profile.sceneSamples;
         // Smooth light at a few points of the picture instead of at every pixel. It needs the depth first.
-        LightPointState atPoints;
-        if (effects.lightPoints == LightPoints::automatic && lightPoints.created() && !rays && states.paged &&
-            !effects.jointFiltering && effects.finish.debug != Finish::layers) {
-            atPoints.probes = packet.diffuseField != 0;
-            atPoints.occlusion = occlude.enabled && occlusion.ready() &&
-                                 (occlude.quality != OcclusionQuality::traced ||
-                                  detail::pointsCarryRays(packet.temporal.width, packet.temporal.height)) &&
-                                 depthHolds(states, packet.opaque, route, offscreen != nullptr);
-        }
-        const bool points = atPoints.probes || atPoints.occlusion;
         const auto pointsBegin = probeLight ? packet.pointsBegin() : lightPrefix;
+        const auto pointWork = passes::lighting::points(
+            effects, {packet.temporal.width, packet.temporal.height}, occlude, lightPoints.created() && !rays && states.paged,
+            packet.diffuseField != 0, occlusion.ready(), {pointsBegin, pointsBegin, UINT64_MAX},
+            [&] { return depthHolds(states, packet.opaque, route, offscreen != nullptr); });
+        const auto atPoints = pointWork.selected;
+        const bool points = pointWork.bytes != 0;
         // The shade of the view lies behind its light points.
-        const auto contactBegin = pointsBegin + (points ? detail::pointLayout(packet.temporal.width, packet.temporal.height).bytes() : 0);
+        const auto contactBegin = pointsBegin + pointWork.bytes;
         const auto touching = contacts.created() && !rays && states.paged ? detail::contactShown(effects, frame, packet.shadowWords)
                                                                            : detail::ContactLights{};
         const auto traced = rayShadows.created() && !rays && states.paged ? detail::raysShown(effects, frame, packet.shadowWords)
@@ -3106,8 +3108,7 @@ struct Pipeline::Impl {
             if (contact && !contacts.ready(samples))
                 contacts.add(context, samples);
             const auto viewEnd = contactBegin + (contact ? detail::contactBytes(packet.temporal.width, packet.temporal.height, touching.lamps) : 0);
-            const auto scratch = packet.diffuseField ? detail::probeSnapshotBytes(packet.diffuseCells) : 0;
-            reserveLight(std::max(viewEnd, pointsBegin + scratch));
+            reserveLight(std::max(viewEnd, pointsBegin + bounceWork.scratch()));
         }
         if (contact)
             contactPlan = detail::contactView(frame, effects, touching, packet.lightWords, packet.shadowWords, packet.temporal.width,
@@ -3115,8 +3116,8 @@ struct Pipeline::Impl {
         lastContact = contact;
         lastContactLamps = contactPlan.count - unsigned(contactPlan.sun);
         // Traced points keep a history. Only a fresh field can run before the camera pass.
-        const bool raysAtPoints = atPoints.occlusion && occlude.quality == OcclusionQuality::traced;
-        const bool shadeAtPoints = atPoints.occlusion && !raysAtPoints;
+        const bool raysAtPoints = pointWork.traced;
+        const bool shadeAtPoints = pointWork.draws().horizon;
         if (shadeAtPoints) {
             // Nothing from the frames before, so their fields can go.
             if (occlusion.bytes(outputSlot)) {
@@ -3250,38 +3251,34 @@ struct Pipeline::Impl {
         }
         if (localData) {
             auto& stage = lightStage;
-            const auto bytes = lightBytes;
             const Mapping mapped(*stage.Get());
-            std::memcpy(mapped.data(), packet.lightWords.data(), bytes);
-            if (opened && packet.distantWord)
-                std::memcpy(mapped.data() + 4 * (packet.distantWord + packet.distantScale), &frame.reserved[0].w, sizeof(float));
-            if (packet.diffuseOffset && opened && openSky.shadow()) {
-                const std::uint32_t flags = packet.lightWords[packet.diffuseOffset + packet.bounceFlags] | packet.bounceClouds;
-                std::memcpy(mapped.data() + 4 * (packet.diffuseOffset + packet.bounceFlags), &flags, sizeof(flags));
-            }
             // Each list has a separate ExecuteCommandLists. This buffer decays
             // to COMMON between executions. The first copy promotes it to COPY_DEST.
-            const auto prefix = packet.diffuseOffset ? sizeof(uint32_t) * packet.diffuseOffset : bytes;
-            list.CopyBufferRegion(localData.Get(), 0, stage.Get(), 0, prefix);
-            if (bytes > prefix)
-                list.CopyBufferRegion(localData.Get(), packet.diffuseBegin(), stage.Get(), prefix, bytes - prefix);
-            if (opened && packet.distantWord) // Before any pass reads the probes.
-                list.CopyBufferRegion(localData.Get(), packet.diffuseBegin() + 4ull * (packet.distantWord - packet.diffuseOffset),
-                                      &openSky.shares(), 0, 64);
-            if (!packet.diffuseUpload.empty()) {
-                const auto size = packet.diffuseUpload.size_bytes();
-                std::memcpy(static_cast<std::byte*>(mapped.data()) + bytes, packet.diffuseUpload.data(), size);
-                list.CopyBufferRegion(localData.Get(), packet.diffuseDestination, stage.Get(), bytes, size);
-            }
+            lightUpload.record(pointsBegin, [&](auto words, size_t cursor, rhi::ByteRange output) {
+                std::memcpy(static_cast<std::byte*>(mapped.data()) + cursor, words.data(), words.size_bytes());
+                if (packet.diffuseOffset && output.offset == packet.diffuseBegin() && opened) {
+                    if (packet.distantWord) {
+                        const auto scale = packet.distantWord + packet.distantScale;
+                        std::memcpy(mapped.data() + 4ull * scale, &frame.reserved[0].w, sizeof(float));
+                    }
+                    if (openSky.shadow()) {
+                        const auto word = packet.diffuseOffset + packet.bounceFlags;
+                        const std::uint32_t flags = packet.lightWords[word] | packet.bounceClouds;
+                        std::memcpy(mapped.data() + 4ull * word, &flags, sizeof(flags));
+                    }
+                }
+                list.CopyBufferRegion(localData.Get(), output.offset, stage.Get(), cursor, output.size);
+                if (opened && packet.distantWord && output.offset == packet.diffuseBegin())
+                    list.CopyBufferRegion(localData.Get(), lightUpload.gridAddress(packet.distantWord, 16), &openSky.shares(), 0, 64);
+            });
             if (shadowDepth) {
                 auto& upload = *pageStage.Get();
                 const Mapping data(upload);
                 std::memcpy(data.data(), packet.shadowWords.data(), packet.shadowWords.size_bytes());
                 auto* transforms = static_cast<std::byte*>(data.data()) + render::shadows::MAX_BYTES;
-                for (const auto& change : packet.changes) {
-                    const detail::PageFrame constant{change.matrix, {frame.temporal.z, frame.eyeTime.w, 0, 0}};
-                    std::memcpy(transforms + change.slot * sizeof(constant), &constant, sizeof(constant));
-                }
+                pageWork.constants<detail::PageFrame>(frame.temporal.z, frame.eyeTime.w, [&](size_t, unsigned layer, const detail::PageFrame& constant) {
+                    std::memcpy(transforms + layer * sizeof(constant), &constant, sizeof(constant));
+                });
                 list.CopyBufferRegion(localData.Get(), render::lights::MAX_BYTES, &upload, 0,
                                       packet.shadowWords.size_bytes());
             }
@@ -3382,8 +3379,8 @@ struct Pipeline::Impl {
         if (technique != DiffuseTechnique::off) {
             const TimedPass pass(list, "Bounce light");
             const auto& masks = technique == DiffuseTechnique::hardwareProbes ? packet.probeMasks : packet.masks;
-            snapshotBytes = diffuse.encode(list, *localData.Get(), base, cloudsOnBounce, packet.diffuseCells, packet.diffuseWide,
-                                           technique, packet.diffuseReuse, masks, packet.instances, deformed, packet.diffuseField, geometry);
+            snapshotBytes = diffuse.encode(list, *localData.Get(), base, cloudsOnBounce, bounceWork,
+                                           technique, packet.diffuseReuse, masks, packet.instances, deformed, geometry);
         }
         ID3D12DescriptorHeap* heaps[] = {active.get()};
         list.SetDescriptorHeaps(1, heaps);
@@ -3559,7 +3556,7 @@ struct Pipeline::Impl {
             clearDrawFlags();
         };
         if (shadowDepth) {
-            if (!packet.changes.empty()) {
+            if (!pageWork.empty()) {
                 const auto matrices = pageStage->GetGPUVirtualAddress() + render::shadows::MAX_BYTES;
                 // Pages outlive this view. Cut masks with the original maps so a
                 // monitor feed bound for one target never reaches the shared pool.
@@ -3585,9 +3582,10 @@ struct Pipeline::Impl {
                 const auto side = packet.shadowWords.front();
                 viewport(list, side, side);
                 transition(list, *shadowDepth.Get(), READ, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-                const auto render = [&](const render::shadows::Update& update, std::span<const unsigned> casting, bool clear) {
+                const auto render = [&](size_t change, const render::shadows::Update& update,
+                                        std::span<const unsigned> casting, bool clear) {
                     const TimedPass pass(list, "Shadow page");
-                    view(clusters::Lists::page(std::size_t(&update - packet.changes.data()), !clear), clusters::Current::Rounds::first);
+                    view(clusters::Lists::page(change, !clear), clusters::Current::Rounds::first);
                     const auto layer = dsv.cpu(2 + update.slot);
                     list.OMSetRenderTargets(0, nullptr, FALSE, &layer);
                     if (clear)
@@ -3611,25 +3609,12 @@ struct Pipeline::Impl {
                                  update.ranges);
                     });
                 };
-                const auto drawPages = [&](std::span<const render::shadows::Update> some) {
-                    for (const auto& update : some)
-                        if (update.clears())
-                            render(update, update.draws, true);
-                    copyPages(list, some);
-                    for (const auto& update : some)
-                        if (!update.movers.empty())
-                            render(update, update.movers, false);
-                };
-                if (!picking)
-                    drawPages(packet.changes);
-                else
-                    for (unsigned turn = clusters::SHADOWS; turn < packet.picked.turns(); ++turn) {
-                        if (packet.picked.parts[turn].active()) {
-                            const TimedPass pass(list, "Pick clusters for shadows");
-                            picks.pick(list, outputSlot, flightIndex, turn, instances, clusterWalk);
-                        }
-                        drawPages(packet.picked.changed(turn));
-                    }
+                pageWork.turns(picking ? &packet.picked : nullptr, [&](unsigned turn) {
+                    const TimedPass pass(list, "Pick clusters for shadows");
+                    picks.pick(list, outputSlot, flightIndex, turn, instances, clusterWalk);
+                }, [&](const auto& pages) {
+                    pages.record(render, [&](const auto& batch) { copyPages(list, batch); });
+                });
                 transition(list, *shadowDepth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, READ);
                 list.SetGraphicsRootConstantBufferView(FRAME, base);
                 if (offscreen)
@@ -4000,7 +3985,7 @@ struct Pipeline::Impl {
                 constants.view.temporal.z = 1;
 #endif
             lightPoints.record(context, list, outputSlot, flightIndex, samples, depth, *localData.Get(), constants,
-                               {.probes = atPoints.probes, .occlusion = shadeAtPoints});
+                               pointWork.draws());
         }
         const auto drawOcclusion = [&] {
             auto lens = detail::occlusionFrame(frame.vp, glm::vec3(frame.eyeTime), glm::vec2(frame.jitter.z, frame.jitter.w),
@@ -4040,8 +4025,7 @@ struct Pipeline::Impl {
             restore(reflecting);
         pointsDrawn = atPoints.probes;
         lastPoints = atPoints;
-        const auto pointBytes = points ? detail::pointLayout(packet.temporal.width, packet.temporal.height).bytes() : 0;
-        lastDiffuseTail = std::max(pointBytes, snapshotBytes);
+        lastDiffuseTail = std::max(pointWork.bytes, snapshotBytes);
         auto* const opaqueStats = stats ? &stats->opaque : nullptr;
         auto* const transparentStats = stats ? &stats->transparent : nullptr;
         TimedPass solids(list, "Opaque");

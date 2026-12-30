@@ -188,9 +188,10 @@ class DiffusePass {
 
     // `clouds`: what they leave of the sun, or zeros, for programs with a prefix. Else 0.
     // Return the temporary bytes used by this solve. A reused field needs none.
-    uint64_t encode(List& list, ID3D12Resource& data, GpuAddress frame, GpuAddress clouds, unsigned cells, bool coarse,
-                DiffuseTechnique technique, bool reuse, std::span<const std::uint8_t> masks,
-                std::span<const render::Instance> instances, bool deformed, unsigned probes, const Geometry& geometry) {
+    template<class Bounce>
+    uint64_t encode(List& list, ID3D12Resource& data, GpuAddress frame, GpuAddress clouds, const Bounce& work,
+                    DiffuseTechnique technique, bool reuse, std::span<const std::uint8_t> masks,
+                    std::span<const render::Instance> instances, bool deformed, const Geometry& geometry) {
         const bool query = usesHierarchy(technique);
         if (query) {
             auto& h = *hierarchy;
@@ -218,45 +219,19 @@ class DiffusePass {
             list.SetComputeRootShaderResourceView(4, geometry.vbv.BufferLocation);
             list.SetComputeRootShaderResourceView(5, hierarchy->rays.indexAddress(geometry));
         }
-        if (probes) {
-            D3D12_RESOURCE_BARRIER settled{};
-            settled.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-            settled.UAV.pResource = &data;
-            for (unsigned pass = 0; pass < probes; ++pass) {
-                if (pass)
-                    list.ResourceBarrier(1, &settled);
-                list.SetPipelineState(direct ? snapshotTrace.Get() : snapshot.Get());
-                list.Dispatch(cells, 1, 1);
-                list.ResourceBarrier(1, &settled);
-                list.SetPipelineState(query ? fieldTrace.Get() : field.Get());
-                list.Dispatch(cells, 1, 1);
-            }
-            transition(list, data, write, read);
-            return detail::probeSnapshotBytes(cells);
-        }
-        const auto dispatch = [&](const Pipeline& program) {
-            list.SetPipelineState(program.Get());
-            list.Dispatch((cells + 63) / 64, 1, 1);
-        };
-        if (coarse && !query) {
-            list.SetPipelineState(wide.Get());
-            list.Dispatch(cells, 1, 1);
-        } else {
-            dispatch(query ? trace : seed);
-        }
+        const std::array kernels{query ? trace.Get() : seed.Get(), step.Get(), back.Get(), filter.Get(), wide.Get(),
+                                 query ? fieldTrace.Get() : field.Get(), direct ? snapshotTrace.Get() : snapshot.Get()};
         D3D12_RESOURCE_BARRIER barrier{};
         barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
         barrier.UAV.pResource = &data;
-        for (unsigned pair = 0; pair < 2; ++pair) {
-            list.ResourceBarrier(1, &barrier);
-            dispatch(step);
-            list.ResourceBarrier(1, &barrier);
-            dispatch(back);
-        }
-        list.ResourceBarrier(1, &barrier);
-        dispatch(filter);
+        const auto bytes = work.traced(query).record(kernels, false, [&](auto* program, unsigned groups, bool after) {
+            if (after)
+                list.ResourceBarrier(1, &barrier);
+            list.SetPipelineState(program);
+            list.Dispatch(groups, 1, 1);
+        });
         transition(list, data, write, read);
-        return 0;
+        return bytes;
     }
 
     // A list with encode() never ran.

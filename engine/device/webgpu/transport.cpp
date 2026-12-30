@@ -2,6 +2,8 @@
 #include "../passes/weather.hpp"
 #include "../passes/field.hpp"
 #include "../passes/stream.hpp"
+#include "../passes/pages.hpp"
+#include "../passes/lighting.hpp"
 #include "../lobe-packing.hpp"
 #include <map>
 #include <set>
@@ -49,6 +51,7 @@ using namespace engine::webgpu;
 namespace fp = passes::field;
 namespace st = passes::stream;
 namespace mx = passes::mixed;
+namespace li = passes::lighting;
 
 struct Pipeline::Impl final : MapScene {
     using MapScene::cameraPending;
@@ -63,18 +66,15 @@ struct Pipeline::Impl final : MapScene {
         wgpu::ComputePipeline program;
         wgpu::BindGroup bindings;
     };
-    std::array<DiffuseKernel, 7> diffuseKernels;
+    std::array<DiffuseKernel, li::count> diffuseKernels;
     // What clouds leave of the sun, for the hits of rays. Null where the staged programs do not know clouds.
     wgpu::Buffer noClouds, cloudsOnBounce;
     void prepareDiffusePrograms() {
         for (unsigned index = 0; index < diffuseKernels.size(); ++index) {
             auto& kernel = diffuseKernels[index];
-            constexpr const char* names[]{"diffuse-seed", "diffuse-step", "diffuse-return",
-                                          "diffuse-filter", "diffuse-wide", "diffuse-field", "diffuse-snapshot"};
-            const auto module = shader(shaderDirectory, names[index]);
-            const wgpu::ComputePipelineDescriptor desc{
-                .compute = {.module = module, .entryPoint = index == 6 ? "snapshotField" : index == 5 ? "captureField" : index == 3 ? "filterDiffuse" :
-                           index == 1 || index == 2 ? "propagateDiffuse" : "captureDiffuse"}};
+            const auto& program = li::programs[index];
+            const auto module = shader(shaderDirectory, program.name);
+            const wgpu::ComputePipelineDescriptor desc{.compute = {.module = module, .entryPoint = program.entry}};
             kernel.program = gpu.CreateComputePipeline(&desc);
         }
         if (names(shaderDirectory, "diffuse-field", "@binding(2)")) // The map of cloud shadow. The npm package shortens its name.
@@ -85,7 +85,7 @@ struct Pipeline::Impl final : MapScene {
         for (unsigned index = 0; index < diffuseKernels.size(); ++index) {
             auto& kernel = diffuseKernels[index];
             const auto layout = kernel.program.GetBindGroupLayout(0);
-            const bool lit = cloudsOnBounce && (index == 0 || index == 4 || index == 5); // These let rays hit something.
+            const bool lit = cloudsOnBounce && li::programs[index].clouds; // These let rays hit something.
             kernel.bindings = lit ? group(layout, {bind(0, frame), bind(1, localData), bind(2, cloudsOnBounce)})
                                   : group(layout, {bind(0, frame), bind(1, localData)});
         }
@@ -245,28 +245,14 @@ struct Pipeline::Impl final : MapScene {
         }
         return prepared && !partialDepth;
     }
-    void solveDiffuse(const wgpu::CommandEncoder& encoder, unsigned cells, bool wide, unsigned field) {
-        const auto dispatch = [&](unsigned index) {
-            auto& kernel = diffuseKernels[index];
+    uint64_t solveDiffuse(const wgpu::CommandEncoder& encoder, const li::Bounce& work, bool reuse) {
+        return work.record(diffuseKernels, reuse, [&](const DiffuseKernel& kernel, unsigned groups, bool) {
             auto pass = beginPass(encoder, wgpu::ComputePassDescriptor{.label = "Bounce light"});
             pass.SetPipeline(kernel.program);
             pass.SetBindGroup(0, kernel.bindings);
-            pass.DispatchWorkgroups(index >= 4 ? cells : (cells + 63) / 64);
+            pass.DispatchWorkgroups(groups);
             pass.End();
-        };
-        if (field) {
-            while (field--) {
-                dispatch(6);
-                dispatch(5);
-            }
-            return;
-        }
-        dispatch(wide ? 4 : 0);
-        for (unsigned pair = 0; pair < 2; ++pair) {
-            dispatch(1);
-            dispatch(2);
-        }
-        dispatch(3);
+        });
     }
     std::vector<wgpu::TextureView> pageLayers;
     std::vector<wgpu::BindGroup> pageGroups;
@@ -1548,10 +1534,12 @@ fn gone(p: vec3<f32>) -> f32 {
         overlay = std::move(next);
     }
 
+    unsigned pageSide = 0;
     Image pageDepth, pageStill; // pageStill holds the depth of what stands still, with Quality::movingShadows.
     void allocatePages(unsigned count, unsigned side, bool keepStill) {
         const auto usage = keepStill ? ATTACH | wgpu::TextureUsage::CopySrc | wgpu::TextureUsage::CopyDst : ATTACH;
         pageDepth = image({side, side, count}, DEPTH, usage, "Shadow pages");
+        pageSide = side;
         if (keepStill)
             pageStill = image({side, side, count}, DEPTH, usage, "Shadow pages that stand still");
         pageLayers.clear();
@@ -1646,21 +1634,20 @@ fn gone(p: vec3<f32>) -> f32 {
         });
     }
 
-    void updatePages(const wgpu::CommandEncoder& encoder, const Packet& packet, float packed, float time, int lobes, unsigned view) {
+    void updatePages(const wgpu::CommandEncoder& encoder, const Packet& packet, const passes::pages::Batch& pages,
+                     float packed, float time, int lobes, unsigned view) {
         queue.WriteBuffer(pageTable, 0, packet.shadowWords.data(), packet.shadowWords.size_bytes());
-        if (packet.changes.empty())
+        if (pages.empty())
             return;
         // Submit all page constants together. Only the changed slices are cleared.
-        unsigned index = 0;
-        for (const auto& page : packet.changes) {
-            transforms[index].matrix = page.matrix;
-            transforms[index++].motion = {packed, time, 0, 0};
-        }
-        queue.WriteBuffer(pageMatrices, 0, transforms.data(), index * sizeof(detail::PageFrame));
-        const auto extent = packet.shadowWords.front();
+        pages.constants<detail::PageFrame>(packed, time, [&](size_t i, unsigned, const detail::PageFrame& frameData) {
+            transforms[i] = frameData;
+        });
+        queue.WriteBuffer(pageMatrices, 0, transforms.data(), packet.changes.size() * sizeof(detail::PageFrame));
+        const auto extent = pageSide;
         const bool picking = packet.store && packet.picked.active();
-        const auto render = [&](const render::shadows::Update& page, std::span<const unsigned> casting, bool clear) {
-            const auto change = size_t(&page - packet.changes.data());
+        const auto render = [&](size_t change, const render::shadows::Update& page,
+                                std::span<const unsigned> casting, bool clear) {
             if (picking)
                 collected.now.enter(packet.picked, clusters::Lists::page(change, !clear), scene.draws.size(), clusters::Current::Rounds::first);
             const wgpu::RenderPassDepthStencilAttachment z{.view = pageLayers.at(page.slot),
@@ -1675,32 +1662,18 @@ fn gone(p: vec3<f32>) -> f32 {
             drawDepth(pass, packet, casting, lobes, page.ranges);
             pass.End();
         };
-        const auto draw = [&](std::span<const render::shadows::Update> some) {
-            for (const auto& page : some)
-                if (page.clears())
-                    render(page, page.draws, true);
-            // Every page copies before the first one draws again, so the GPU changes between the two only once.
-            for (const auto& page : some)
-                if (page.still != render::shadows::Still::none) {
-                    const auto layer = [&](const Image& pages) {
-                        return wgpu::TexelCopyTextureInfo{.texture = pages.texture, .origin = {0, 0, page.slot}};
-                    };
-                    const auto from = layer(page.saves() ? pageDepth : pageStill), to = layer(page.saves() ? pageStill : pageDepth);
-                    const wgpu::Extent3D size{extent, extent, 1};
-                    encoder.CopyTextureToTexture(&from, &to, &size);
-                }
-            for (const auto& page : some)
-                if (!page.movers.empty())
-                    render(page, page.movers, false);
+        const auto copy = [&](const auto& batch) {
+            batch.copies([&](unsigned slot, bool save) {
+                const auto layer = [&](const Image& image) {
+                    return wgpu::TexelCopyTextureInfo{.texture = image.texture, .origin = {0, 0, slot}};
+                };
+                const auto from = layer(save ? pageDepth : pageStill), to = layer(save ? pageStill : pageDepth);
+                const wgpu::Extent3D size{extent, extent, 1};
+                encoder.CopyTextureToTexture(&from, &to, &size);
+            });
         };
-        if (!picking)
-            draw(packet.changes);
-        else
-            for (unsigned turn = clusters::SHADOWS; turn < packet.picked.turns(); ++turn) {
-                if (packet.picked.parts[turn].active())
-                    picks.pick(encoder, view, turn, clusterWalk);
-                draw(packet.picked.changed(turn));
-            }
+        pages.turns(picking ? &packet.picked : nullptr, [&](unsigned turn) { picks.pick(encoder, view, turn, clusterWalk); },
+                    [&](const auto& batch) { batch.record(render, copy); });
         collected.now.leave();
     }
 
@@ -2887,6 +2860,9 @@ fn gone(p: vec3<f32>) -> f32 {
                                    : fp::Plan{};
         const bool useCustom = effects.resolve.enabled;
         auto* const target = select(packet);
+        passes::pages::Batch pageWork;
+        if (pageTable)
+            pageWork = {packet.shadowWords, packet.changes, pageSide, pageLayers.size(), bool(pageStill.texture)};
         auto& images = target ? target->scene : camera.window;
         if (!target)
             checkDisplay();
@@ -2954,39 +2930,31 @@ fn gone(p: vec3<f32>) -> f32 {
         // Smooth light at a few points of the picture instead of at every pixel. It needs the depth first.
         const auto occlude = detail::supportedOcclusion(effects.ambientOcclusion, packet.diffuseField != 0);
         const auto pointsBegin = auxiliaryProbes ? packet.pointsBegin() : render::lights::MAX_BYTES;
+        const li::Upload lightUpload(packet);
+        const li::Bounce bounceWork(packet.diffuseCells, packet.diffuseField, packet.diffuseWide, limits.maxComputeWorkgroupsPerDimension);
         // Decide quality at full capacity so later mesh edits cannot disable light points or shadows.
-        const auto fitsLight = [&](uint64_t tail) {
-            const auto full = auxiliaryProbes ? diffuseEnd(diffuseDraws) : render::lights::MAX_BYTES;
-            return full + tail <= std::min(limits.maxStorageBufferBindingSize, limits.maxBufferSize);
-        };
-        LightPointState atPoints;
-        if (effects.lightPoints == LightPoints::automatic && lightPoints.ready(camera.samples) && camera.depth &&
-            !effects.jointFiltering && effects.finish.debug != Finish::layers) {
-            atPoints.probes = packet.diffuseField != 0;
-            atPoints.occlusion = occlude.enabled && occlusion.ready() &&
-                                 (occlude.quality != OcclusionQuality::traced ||
-                                  detail::pointsCarryRays(packet.temporal.width, packet.temporal.height)) &&
-                                 depthHolds(packet.opaque, packet.instances, route, target != nullptr);
-            if ((atPoints.probes || atPoints.occlusion) &&
-                !fitsLight(detail::pointLayout(packet.temporal.width, packet.temporal.height).bytes()))
-                atPoints = {};
-        }
-        const bool points = atPoints.probes || atPoints.occlusion;
+        const li::Room room{pointsBegin, auxiliaryProbes ? diffuseEnd(diffuseDraws) : render::lights::MAX_BYTES,
+                            std::min(limits.maxStorageBufferBindingSize, limits.maxBufferSize)};
+        const auto pointWork = li::points(
+            effects, {packet.temporal.width, packet.temporal.height}, occlude, lightPoints.ready(camera.samples) && camera.depth,
+            packet.diffuseField != 0, occlusion.ready(), room,
+            [&] { return depthHolds(packet.opaque, packet.instances, route, target != nullptr); });
+        const auto atPoints = pointWork.selected;
+        const bool points = pointWork.bytes != 0;
         // The shade of the view lies behind its light points.
-        const auto contactBegin = pointsBegin + (points ? detail::pointLayout(packet.temporal.width, packet.temporal.height).bytes() : 0);
+        const auto contactBegin = pointsBegin + pointWork.bytes;
         auto touching = contacts.ready(camera.samples) && camera.depth ? detail::contactShown(effects, uniforms, packet.shadowWords)
                                                                      : detail::ContactLights{};
         const auto contactEnd = [&](bool lamps) {
             return contactBegin + detail::contactBytes(packet.temporal.width, packet.temporal.height, lamps);
         };
         // Where the buffer cannot hold those of lamps, the sun keeps its own.
-        touching.lamps = touching.lamps && fitsLight(contactEnd(true) - pointsBegin);
-        touching.sun = touching.sun && (touching.lamps || fitsLight(contactEnd(false) - pointsBegin));
+        touching.lamps = touching.lamps && room.fits(contactEnd(true) - pointsBegin);
+        touching.sun = touching.sun && (touching.lamps || room.fits(contactEnd(false) - pointsBegin));
         const bool contact = touching.any();
         if (points || contact || packet.diffuseOffset) {
             const auto viewEnd = contact ? contactEnd(touching.lamps) : contactBegin;
-            const auto scratch = packet.diffuseField ? detail::probeSnapshotBytes(packet.diffuseCells) : 0;
-            reserveLight(std::max(viewEnd, pointsBegin + scratch));
+            reserveLight(std::max(viewEnd, pointsBegin + bounceWork.scratch()));
         }
         Submission submission(*this);
         const bool opened = openSky && effects.openSky.enabled();
@@ -3015,14 +2983,9 @@ fn gone(p: vec3<f32>) -> f32 {
                 uniforms.reserved[3].w = packet.temporal.splitCoverage ? -1.f : -2.f;
             if (atmosphere.view)
                 detail::configureAtmosphere(uniforms, effects);
-            const auto prefix = packet.diffuseOffset ? packet.diffuseOffset : packet.lightWords.size();
-            queue.WriteBuffer(localData, 0, packet.lightWords.data(), prefix * 4);
-            if (packet.diffuseOffset) {
-                const auto grid = packet.lightWords.subspan(prefix);
-                queue.WriteBuffer(localData, packet.diffuseBegin(), grid.data(), grid.size_bytes());
-                if (!packet.diffuseUpload.empty())
-                    queue.WriteBuffer(localData, packet.diffuseDestination, packet.diffuseUpload.data(), packet.diffuseUpload.size_bytes());
-            }
+            lightUpload.record(pointsBegin, [&](auto words, size_t, rhi::ByteRange output) {
+                queue.WriteBuffer(localData, output.offset, words.data(), words.size_bytes());
+            });
         }
         if (packet.bend.count)
             (void)skin.bindPose();
@@ -3064,8 +3027,8 @@ fn gone(p: vec3<f32>) -> f32 {
         }
         const bool accumulate = packet.view.sampling == render::Sampling::temporal;
         // Traced points keep a history. Only a fresh field can run before the camera pass.
-        const bool raysAtPoints = atPoints.occlusion && occlude.quality == OcclusionQuality::traced;
-        const bool shadeAtPoints = atPoints.occlusion && !raysAtPoints;
+        const bool raysAtPoints = pointWork.traced;
+        const bool shadeAtPoints = pointWork.draws().horizon;
         if (shadeAtPoints) {
             // Nothing from the frames before, so their fields can go.
             if (occlusion.bytes(outputSlot))
@@ -3151,17 +3114,19 @@ fn gone(p: vec3<f32>) -> f32 {
             if (fsr && !upPart->prepareClouds(openSky->cloudInputs()))
                 return sendUnseen();
             if (packet.distantWord) { // Before any pass reads the probes.
-                const auto at = packet.diffuseBegin() + 4ull * (packet.distantWord - packet.diffuseOffset);
+                const auto at = lightUpload.gridAddress(packet.distantWord, 16);
                 const float scale = uniforms.reserved[0].w;
-                queue.WriteBuffer(localData, at + 4 * packet.distantScale, &scale, sizeof(scale));
+                queue.WriteBuffer(localData, lightUpload.gridAddress(packet.distantWord + packet.distantScale), &scale, sizeof(scale));
                 encoder.CopyBufferToBuffer(openSky->shares(), 0, localData, at, 64);
             }
         }
         const auto shade = opened ? openSky->shadow() : wgpu::Buffer{}; // Of clouds on everything.
         if (noClouds) {
             if (shade && packet.diffuseOffset) {
-                const std::uint32_t flags = packet.lightWords[packet.diffuseOffset + packet.bounceFlags] | packet.bounceClouds;
-                queue.WriteBuffer(localData, packet.diffuseBegin() + 4ull * packet.bounceFlags, &flags, sizeof(flags));
+                const auto word = packet.diffuseOffset + packet.bounceFlags;
+                const auto at = lightUpload.gridAddress(word);
+                const std::uint32_t flags = packet.lightWords[word] | packet.bounceClouds;
+                queue.WriteBuffer(localData, at, &flags, sizeof(flags));
             }
             // The map goes away some time after the clouds.
             if (const auto& now = shade ? shade : noClouds; cloudsOnBounce.Get() != now.Get()) {
@@ -3249,12 +3214,7 @@ fn gone(p: vec3<f32>) -> f32 {
             const auto postFrame = detail::customResolve(uniforms, effects.resolve, exposed.ambient);
             queue.WriteBuffer(extension.uniforms, 0, &postFrame, sizeof(postFrame));
         }
-        uint64_t snapshotBytes = 0;
-        if (packet.diffuseOffset && !packet.diffuseReuse) {
-            solveDiffuse(encoder, packet.diffuseCells, packet.diffuseWide, packet.diffuseField);
-            if (packet.diffuseField)
-                snapshotBytes = detail::probeSnapshotBytes(packet.diffuseCells);
-        }
+        const auto snapshotBytes = solveDiffuse(encoder, bounceWork, !packet.diffuseOffset || packet.diffuseReuse);
         // An unchanged still pose records nothing. The views of one window frame share the pose the
         // first of them wrote. A window that starts again poses once more, because it shows no motion
         // then. A render target that starts again beside a window must not take the motion from it.
@@ -3265,7 +3225,7 @@ fn gone(p: vec3<f32>) -> f32 {
         } else if (packet.bend.count)
             bends.encode(queue, encoder, vertices, 0, skin.offset(), packet.bend);
         if (pageTable)
-            updatePages(encoder, packet, uniforms.temporal.z, uniforms.eyeTime.w, effects.disableLobes ? -1 : lobeProgram, outputSlot);
+            updatePages(encoder, packet, pageWork, uniforms.temporal.z, uniforms.eyeTime.w, effects.disableLobes ? -1 : lobeProgram, outputSlot);
         // Cached shadow pages above always use the original materials. A target
         // with a material does too and never samples its own attachment.
         const FeedScope feeds(materials, display.monitor, target && target->shape.material == UINT32_MAX);
@@ -3658,8 +3618,7 @@ fn gone(p: vec3<f32>) -> f32 {
                 draw(cmds, packet.transparent, *alternate, nullptr, stats ? &stats->transparent : nullptr);
         };
         lastPoints = atPoints;
-        const auto pointBytes = points ? detail::pointLayout(packet.temporal.width, packet.temporal.height).bytes() : 0;
-        lastDiffuseTail = std::max(pointBytes, snapshotBytes);
+        lastDiffuseTail = std::max(pointWork.bytes, snapshotBytes);
         // Occlusion and contact shadows need the depth of every surface, also of one that cannot shade after
         // it yet.
         if (mixed.drawDepth(depthDrawn))
@@ -3671,7 +3630,7 @@ fn gone(p: vec3<f32>) -> f32 {
                                detail::pointFrame(uniforms.vp, glm::vec3(uniforms.eyeTime), packet.temporal.width,
                                                   packet.temporal.height, reverse, atPoints.probes ? packet.diffuseBegin() / 4 : 0,
                                                   unsigned(pointsBegin / 4), occlude, packet.shadeOffset),
-                               {.probes = atPoints.probes, .occlusion = shadeAtPoints});
+                               pointWork.draws());
         const auto drawOcclusion = [&] {
             auto lens = detail::occlusionFrame(uniforms.vp, glm::vec3(uniforms.eyeTime),
                                                glm::vec2(uniforms.jitter.z, uniforms.jitter.w), packet.temporal.width,
