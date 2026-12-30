@@ -75,7 +75,7 @@ Use the [exception register](tools/architecture-exceptions.json). Register a nec
 | ARC-01, ARC-08 | [Architecture](tools/architecture.test.mjs) and [boundary](tools/boundary.test.mjs) checks, including invalid dependencies and exceptions | Inspect compiler includes and linked targets. Install and move the [SDK](packaging/test.cmake), then build a fresh consumer. |
 | ARC-02, ARC-03 | Compare [focus](engine/device/focus-tests.cpp) and ordering controls with the declared uses. | Compare actual traces and outputs. A source scan cannot establish effective bindings, ordering or alias safety. |
 | ARC-04, ARC-05 | Inspect the [borrowed draw contract](engine/device/last-pass.hpp) and [host example](docs/own-panels.md). | Inject failure before and after submission, replace resources in flight and check the next draw on each device. |
-| ARC-06, ARC-07 | Check [compilation](engine/device/compile.cmake) and [staging](engine/device/stage.cmake) together. | Inspect emitted programs, replay the [qualification controls](docs/qualification.md) and retain failed cases. |
+| ARC-06, ARC-07 | Check [compilation](engine/device/compile.cmake), [staging](engine/device/stage.cmake) and [emitted bindings](tools/focus-bindings.test.mjs) together. | Inspect emitted programs, replay the [qualification controls](docs/qualification.md) and retain failed cases. |
 
 To extend a native adapter, start from an operation callers can describe without API types. Specify its required limits, state on entry and exit, failure outcome and completion proof. Implement and test each lowering with the same small input. If the operation instead needs a borrowed API object, constrain it to an explicit interop callback and test restoration on failure too.
 

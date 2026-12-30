@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+# Exercise the renderer's compiler profiles without a device SDK or a C++ build.
+cmake_minimum_required(VERSION 3.28)
+project(FocusBindings NONE)
+get_filename_component(device "${CMAKE_CURRENT_LIST_DIR}/../../../engine/device" ABSOLUTE)
+include("${device}/compile.cmake")
+foreach(RaySynapse_DEVICE_BACKEND IN ITEMS D3D12 Vulkan WebGPU)
+    if(RaySynapse_DEVICE_BACKEND STREQUAL "WebGPU")
+        set(EMSCRIPTEN TRUE)
+    else()
+        set(EMSCRIPTEN FALSE)
+    endif()
+    foreach(entry IN ITEMS Half Level)
+        string(TOLOWER "${entry}" name)
+        string(TOUPPER "${entry}" flag)
+        engine_shader(${entry} "${CMAKE_BINARY_DIR}/shaders" focus-${name}
+            "${device}/shaders/focus.slang" focus${entry} compute -DCOMPUTE=1 -D${flag}=1)
+    endforeach()
+    add_custom_target(${RaySynapse_DEVICE_BACKEND} DEPENDS "${Half}" "${Level}")
+endforeach()

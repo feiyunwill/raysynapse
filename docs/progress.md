@@ -2,6 +2,18 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Check the original pass sequence and shader outputs
+
+30 December 2026. Rendering P2.3, P3.4 and P3.5. The control is the engine at `861fb1ea`. These are reference observations for [layered focus](../engine/device/focus.hpp), fields and the graphics boundary. They do not qualify a replacement.
+
+Run `node --test tools/focus-bindings.test.mjs` with CMake 3.28 or newer, Ninja and Slang on PATH. The test compiles the half-resolution and reduction kernels through the regular shader helper. It checks registers in DXIL on Windows and set and binding numbers in SPIR-V and WGSL. The wrong reduction kernel compiled successfully but failed the half-resolution shares check on each target. In a separate source mutation check, moving the shares output from u1 to u2 or from binding 7 to 9 also failed. All six restored binaries matched the reference. This tests slots. It cannot certify which resource was bound at runtime.
+
+On a Windows RTX 4090, driver 616.92, the 45 [paired profiles](../tests/vulkan-run.mjs) produced 1,017 D3D12 and Vulkan image pairs. The largest channel difference was two codes out of 255. This run included the three native ray profiles. The separate [field check](../examples/fields/check.mjs) passed 106 D3D12 and Chromium WebGPU image pairs.
+
+A separate instrumented build observed commands at the native call sites. We ran [the focus chart](../examples/kit-check/check.mjs) with `--focus` on each instrumented player. Both recorded 965 views, with 645 layered, 5 compact and 315 disabled. Each layered view issued seven compute dispatches and a composite. Compact and disabled views did no layered work. All 79 images on each player matched its uninstrumented control byte for byte. The two players differed by up to ten codes in the green channel of two pixels in `soft-scale67-10`. This remains part of the baseline.
+
+On Vulkan the output, field and graph probes retained all 57 original files, including five floating-point captures. Rejected field operations included duplicate tags, a fourth pending copy and unordered graph writes. No observed draw, dispatch or submission intervened before the next request. The instrumented builds are unsuitable for timings. Compare logical operations per view, since capture and setup also submit work.
+
 ## Build native consumers without scripting tools
 
 30 December 2026. Adoption P0.1–P0.3 and P1.1–P1.3. See [the Windows check](../packaging/README.md#check-the-windows-native-consumers) and [the installed example](../examples/installed/README.md). Use a separate Release build for each API. The C++ consumer takes either a copy of the engine or a moved installation. The starter and browser build have separate tool requirements.
