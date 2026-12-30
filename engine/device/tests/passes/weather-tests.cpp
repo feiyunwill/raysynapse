@@ -232,6 +232,21 @@ void precipitation() {
     engine::render::Weather rain{.precipitation = 10};
     engine::render::Perspective camera{.eye = {0, 2, 0}, .forward = {0, 0, -1}, .fovY = 1, .aspect = 16.f / 9, .nearClip = .1f, .farClip = 500};
     const auto plan = detail::dropPlan(rain, engine::render::weather::derive(rain), {}, camera, nullptr, 0, {1920, 1080});
+    const auto numbers = engine::render::weather::derive(rain);
+    const auto accepted = weather::Exposure({}, rain, numbers, {}, camera, {1920, 1080}, true, true).next;
+    rain.seconds += 1. / 60;
+    camera.eye.x += .25f;
+    const auto attempt = [&](const detail::WeatherEye& last, bool cut = false) {
+        return weather::Exposure(last, rain, numbers, {}, camera, {1920, 1080}, cut, true);
+    };
+    auto refused = attempt(accepted);
+    refused.next.lastLean = glm::vec2(1, .5f);
+    const auto retry = attempt(accepted);
+    check(retry.drops.frame.pastEye.w > 0 && retry.drops.frame.pastEye == refused.drops.frame.pastEye &&
+              retry.drops.frame.clock == refused.drops.frame.clock && !retry.next.lastLean,
+          "refused weather changed camera motion, simulation time or shelter direction");
+    check(attempt(retry.next).drops.frame.pastEye.w == 0 && attempt(accepted, true).drops.frame.pastEye.w == 0,
+          "held or cut rain used old shutter motion");
     const auto run = [](unsigned count, unsigned drops) {
         count = weather::checkedDrops(count, drops);
         unsigned trace = 0;

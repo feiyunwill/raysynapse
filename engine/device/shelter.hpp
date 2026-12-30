@@ -7,6 +7,7 @@
 #include "weather.hpp"
 #include <bit>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -133,6 +134,7 @@ struct WeatherEye {
     double seconds = 0;
     bool known = false;
     VeilTrack veil{};
+    std::optional<glm::vec2> lastLean; // Last accepted direction of rain or snow in this view.
 };
 // What a view draws of the weather.
 struct WeatherWork {

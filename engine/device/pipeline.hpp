@@ -1455,6 +1455,8 @@ class Pipeline final {
     struct EnvironmentReport {
         OpenSkyState sky;
         WeatherState weather;
+        detail::WeatherTrack track;
+        detail::WeatherEye eye;
     };
     OpenSkyState activeSky;
     WeatherState activeWeather;
@@ -1463,9 +1465,8 @@ class Pipeline final {
     detail::WeatherTrack weatherTrack;
     detail::ShelterPlan shelterPlan;
     std::vector<detail::WeatherEye> weatherEyes; // The camera of the window and then of each target.
-    std::vector<glm::vec2> shelterLeans;         // The way of what last fell in it.
     void prepareWeather(Packet& packet, const Effects& effects, unsigned target, glm::uvec2 size, bool cut,
-                        WeatherState& report);
+                        EnvironmentReport& report);
     float skyEye = 0;       // Height of the camera that the sun and moon of the open sky are seen from.
     bool skyWindow = false; // It is that of the window.
     detail::SkyTiers skyTiers;
@@ -1686,14 +1687,15 @@ class Pipeline final {
             input.cut |= !bend->compatible(lastBend);
         }
         checkProfile(input, given, effects);
+        EnvironmentReport report;
         if (weatherReserved) {
-            weatherTrack.advance(effects.weather);
+            report.track = weatherTrack;
+            report.track.advance(effects.weather);
             if (effects.openSky.enabled())
                 detail::weatherHaze(effects.openSky, effects.weather);
         }
         const auto tier = effects.openSky.tier;
         effects.openSky.tier = skyTiers.choose(target == UINT32_MAX ? 0 : target + 1, tier, bool(batch));
-        EnvironmentReport report;
         const Lighting lighting = skyLighting(given, effects, input.camera.eye, target, tier, report.sky);
         checkShaders(active.source());
         // The window keeps the store of bounce light. A view beside it reads the window's probes. A grid
@@ -1981,7 +1983,7 @@ class Pipeline final {
                 active.output().plainSpots = reconstructedList && shadowOptions.lights.empty() && !automaticPages;
             }
             if (weatherReserved)
-                prepareWeather(active.output(), effects, target, {w, h}, hostCut, report.weather);
+                prepareWeather(active.output(), effects, target, {w, h}, hostCut, report);
             if (shadowSet) {
                 const bool tiled = prepareShadows(active.output(), lighting, effects, input.camera, target);
                 if (!detail::needsSunMap(output.shadowWords, effects, output.diffuseOffset))

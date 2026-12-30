@@ -50,6 +50,8 @@
 
 ## Schedule mist and rain
 
+31 December 2026. Rendering P4.4. Retrying a rejected camera at the same tick used to remove shutter motion from rain. The [weather plan](../engine/device/passes/weather.hpp) now prepares camera history for publication with the picture. The shelter direction and wind drift follow the same rule. Run `ctest -R engine-weather-schedule-tests` to compare a refused move and retry with a held frame and a camera cut.
+
 30 December 2026. Rendering P2.2 and volumetric fog. The [fog plan](../engine/device/passes/fog.hpp) decides when to reuse a grid or restart after a cut. The [weather plan](../engine/device/passes/weather.hpp) prepares the camera's lighting and fog, checks the air table and cloud shadow ranges, and separates shelter changes from moving and painting drops. Run `ctest -R engine-weather-schedule-tests` in the build directory to check history selection, upload ranges and layer order. On an RTX 4090, D3D12 and Chromium previously left a flame unchanged under two densities of weather fog with the local grid disabled. With the shared air selection the median linear transmission measured 0.677 and 0.141. Clearing the weather restored the original frame at one and four samples. Check recovery after a skipped or rejected submission on hardware before qualifying either effect.
 
 ## Share scattering and pressure work

@@ -1,5 +1,6 @@
 #include "transport.hpp"
 #include "passes/submission.hpp"
+#include "passes/weather.hpp"
 #include "../render/sun-tiles.hpp"
 #include "raster-options.hpp"
 #include "terrain-layers.hpp"
@@ -57,7 +58,8 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     // accept a prefix and still have no new camera picture to publish.
     const bool window = packet.target == UINT32_MAX;
     auto& history = window ? direct : views.at(packet.target)->history;
-    auto result = encodeView(packet, light, effects, window ? 0u : packet.target + 1, stats);
+    const auto slot = window ? 0u : packet.target + 1;
+    auto result = encodeView(packet, light, effects, slot, stats);
     if (!result.picture) {
         if (packet.upscalePrepared)
             result.pending.report(history.upscale->state);
@@ -80,6 +82,10 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     picture.sky.publish(report.sky, cloudsShown);
     activeSky = std::move(report.sky);
     activeWeather = std::move(report.weather);
+    if (weatherReserved) {
+        weatherTrack = report.track;
+        weatherEyes[slot] = report.eye;
+    }
     return true;
 }
 
@@ -1335,7 +1341,8 @@ bool Pipeline::prepareShadows(Packet& packet, const Lighting& light, const Effec
 }
 
 void Pipeline::prepareWeather(Packet& packet, const Effects& effects, unsigned target, glm::uvec2 size, bool cut,
-                              WeatherState& report) {
+                              EnvironmentReport& pending) {
+    auto& report = pending.weather;
     auto& work = packet.weather;
     const auto& weather = effects.weather;
     const auto slot = target == UINT32_MAX ? 0u : 1 + target;
@@ -1344,22 +1351,18 @@ void Pipeline::prepareWeather(Packet& packet, const Effects& effects, unsigned t
     looks.rain *= effects.weatherLook.veil;
     const bool shown = effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
     weatherEyes.resize(std::max<std::size_t>(weatherEyes.size(), slot + 1));
-    auto& eye = weatherEyes[slot];
-    const double step = eye.known && !cut ? weather.seconds - eye.seconds : 0;
-    const bool goesOn = step > 0 && step < .5, held = eye.known && !cut && step == 0; // Neither goes on after a jump in time.
+    const passes::weather::Exposure exposure(weatherEyes[slot], weather, looks, effects.weatherLook,
+                                              packet.camera, size, cut, shown);
+    pending.eye = exposure.next;
     work = {};
-    if (shown)
-        work.drops = detail::dropPlan(weather, looks, effects.weatherLook, packet.camera, goesOn || held ? &eye.camera : nullptr,
-                                       goesOn ? step : 0, size, &eye.veil);
-    eye = {packet.camera, weather.seconds, true, work.drops.veil};
+    work.drops = exposure.drops;
     work.ground = shown && effects.groundWater.any();
     auto lean = detail::fallLean(weather, numbers);
     if (work.drops.count || work.ground) {
         // What has fallen stays where it fell when the wind turns later.
-        if (weather.precipitation <= 0 && slot < shelterLeans.size())
-            lean = shelterLeans[slot];
-        shelterLeans.resize(std::max<std::size_t>(shelterLeans.size(), slot + 1));
-        shelterLeans[slot] = lean;
+        if (weather.precipitation <= 0 && pending.eye.lastLean)
+            lean = *pending.eye.lastLean;
+        pending.eye.lastLean = lean;
         work.shelter = &shelterPlan.update(slot, *shadowScene, packet.instances, packet.casters, drawRevision, packet.camera.eye, lean);
     }
     work.header = detail::groundHeader(effects.groundWater, weather, numbers, lean);

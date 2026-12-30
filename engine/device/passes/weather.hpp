@@ -6,6 +6,25 @@
 
 namespace engine::gpu::passes::weather {
 
+// The previous shutter belongs to the last picture, even after the queue
+// accepts a prefix. A rejected view can retry the same tick without turning
+// its motion into a stationary sample.
+struct Exposure {
+    detail::DropPlan drops;
+    detail::WeatherEye next;
+
+    Exposure(const detail::WeatherEye& previous, const render::Weather& weather, const render::WeatherNumbers& numbers,
+             const WeatherLook& look, const render::Perspective& camera, glm::uvec2 size, bool cut, bool shown) {
+        const double step = previous.known && !cut ? weather.seconds - previous.seconds : 0;
+        const bool moving = step > 0 && step < .5;
+        const bool held = previous.known && !cut && step == 0;
+        if (shown)
+            drops = detail::dropPlan(weather, numbers, look, camera, moving || held ? &previous.camera : nullptr,
+                                     moving ? step : 0, size, &previous.veil);
+        next = {camera, weather.seconds, true, drops.veil, previous.lastLean};
+    }
+};
+
 // These caches are updated while recording. A submitted prefix owns its
 // changes even when the surface is unavailable. On unwind, leave neither
 // cache pointing at work the device never received.
