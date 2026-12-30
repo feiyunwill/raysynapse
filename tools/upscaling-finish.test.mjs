@@ -121,18 +121,81 @@ test('optional display shaders compile with a linear-only exposure binding and b
   }
 });
 
+const cxx = process.env.CXX ?? 'clang++';
+function run(command, args) {
+  const result = spawnSync(command, args, { cwd: root, encoding: 'utf8', timeout: 25000, maxBuffer: 8 * 1024 * 1024 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, `${command}: ${result.stdout}${result.stderr}`);
+}
+
+test('compiled temporal masks keep signed depth and sky decisions at every tap with grid scheduling on and off', {
+  skip: !existsSync(compiler) ? 'Set SLANGC to the local compiler; nothing is downloaded' : false,
+  timeout: 90000,
+}, () => {
+  mkdirSync(folder, { recursive: true });
+  const code = readFileSync(join(root, 'engine/device/shaders/temporal.slang'), 'utf8');
+  const tile = code.slice(code.indexOf('float3 supersample(')).match(/#if !defined\(WEB\)[\s\S]*?(?=\s+DETAIL_LOOP for)/)?.[0];
+  assert.match(tile, /#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE/);
+  const mask = name => `uint ${name}(Reconstruction r,uint2 priorDetail[25]) {
+    float2 pixel=float2(1.),fine=float2(5.);
+    int2 base=int2(-1);
+    uint first=0u;
+    bool reusable=true;
+    ${tile}
+    return validMask;
+}`;
+  const probe = join(folder, 'mask-probe.slang');
+  writeFileSync(probe, `
+struct Reconstruction { float2 anchor,outline; float nearest; bool open; };
+bool before(float a,float b) { ${body(stock, 'before')} }
+float4 unpackDetail(uint2 v) { ${body(code, 'unpackDetail')} }
+uint detailIndex(int2 p,float2 size) { ${body(code, 'detailIndex')} }
+bool fits(Reconstruction r,float depth) { ${body(code, 'fits')} }
+${mask('fallback')}
+#define RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE 1
+${mask('scheduled')}
+RWStructuredBuffer<uint2> result;
+[numthreads(1,1,1)] void probe(uint3 id:SV_DispatchThreadID) {
+    Reconstruction r;
+    r.anchor=float2(2.);
+    r.outline=float2(id.y<2u ? 1. : 0.);
+    r.open=id.y==0u;
+    r.nearest=id.y==2u ? 1. : 0.;
+    float depths[10]={0.,-2.,.98,.99,1.,1.96,1.98,2.02,2.04,3.};
+    uint2 taps[25];
+    for(uint t=0;t<25;++t) taps[t]=uint2(0,f32tof16(t==id.x ? depths[id.z] : 2.)<<16u);
+    result[id.x+25*(id.y+4*id.z)]=uint2(fallback(r,taps),scheduled(r,taps));
+}`);
+  run(compiler, [probe, '-stage', 'compute', '-entry', 'probe', '-target', 'cpp', '-O2', '-o', join(folder, 'mask-probe.hpp')]);
+  const host = join(folder, 'mask-probe.cpp');
+  writeFileSync(host, `#include "mask-probe.hpp"
+#include <cstdio>
+int main() {
+    Vector<uint32_t,2> masks[1000]{};
+    GlobalParams_0 inputs{{masks,1000}};
+    ComputeVaryingInput groups{{0,0,0},{25,4,10}};
+    probe(&groups,nullptr,&inputs);
+    // Bits in order: open outline, closed outline, near-to-anchor interval, anchor alone.
+    constexpr unsigned accepts[]={1,3,0,7,7,7,15,15,3,3};
+    for(unsigned i=0;i<1000;++i) {
+        unsigned mode=i/25%4, sample=i/100, tap=i%25;
+        unsigned expected=0x1ffffffu ^ ((accepts[sample]>>mode & 1u) ? 0u : (1u<<tap));
+        if(masks[i].x!=expected || masks[i].y!=expected) {
+            std::fprintf(stderr,"sample %u mode %u tap %u expected %x off %x on %x\\n",sample,mode,tap,expected,masks[i].x,masks[i].y);
+            return 1;
+        }
+    }
+}`);
+  const binary = join(folder, `mask-probe${process.platform === 'win32' ? '.exe' : ''}`);
+  run(cxx, ['-std=c++17', '-O1', host, '-o', binary]);
+  run(binary, []);
+});
+
 test('compiled finish applies one adapted local bloom and preserves the meter', {
   skip: !existsSync(compiler) ? 'Set SLANGC to the local compiler; nothing is downloaded' : false,
   timeout: 90000,
 }, () => {
   mkdirSync(folder, { recursive: true });
-  const cxx = process.env.CXX ?? 'clang++';
-  const run = (command, args) => {
-    const result = spawnSync(command, args, { cwd: root, encoding: 'utf8', timeout: 25000, maxBuffer: 8 * 1024 * 1024 });
-    assert.ifError(result.error);
-    assert.equal(result.status, 0, `${command}: ${result.stdout}${result.stderr}`);
-    return result;
-  };
   const probe = join(folder, 'finish-probe.slang');
   writeFileSync(probe, `#include "${source.replaceAll('\\', '/')}"
 RWStructuredBuffer<float4> probeResult;

@@ -464,8 +464,8 @@ float3 supersample(Reconstruction r,float2 pixel) {
     int2 base=int2(floor(delta));
     float2 fraction=frac(delta);
     bool reusable=frame.temporal.x>0. && (r.anchor.x>0. || r.outline.x>0.);
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
-    // Fold child and tap indices before emitting SPIR-V. A driver hint alone
+#if defined(ENGINE_EXPERIMENTAL_VULKAN) || defined(RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE)
+    // Fold child and tap indices before code generation. A driver hint alone
     // can leave dynamically indexed private arrays in the fragment shader.
 #define DETAIL_LOOP [ForceUnroll]
 #else
@@ -485,8 +485,32 @@ float3 supersample(Reconstruction r,float2 pixel) {
             int2 p=clamp(int2(pixel)*2+base+int2(t%5,t/5)-1,0,int2(fine)-1);
             uint2 packed=priorDetail[first+detailIndex(p,fine)];
             tile[t]=packed;
+#ifndef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
             if(fits(r,unpackDetail(packed).w)) validMask|=1u<<t;
+#endif
         }
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+        // Every tap uses the same surface test. Select it once per parent.
+        [branch] if(r.outline.x>0.) {
+            [ForceUnroll] for(int t=0;t<25;++t) {
+                float depth=unpackDetail(tile[t]).w;
+                bool kept=select(depth!=0.,!before(abs(depth),r.outline.x),r.open);
+                validMask|=uint(kept)<<t;
+            }
+        } else [branch] if(r.nearest>0.) {
+            [ForceUnroll] for(int t=0;t<25;++t) {
+                float depth=unpackDetail(tile[t]).w;
+                bool kept=(depth>0.) & !before(depth,r.nearest) & !before(r.anchor.x,depth);
+                validMask|=uint(kept)<<t;
+            }
+        } else {
+            [ForceUnroll] for(int t=0;t<25;++t) {
+                float depth=unpackDetail(tile[t]).w;
+                bool kept=(depth>0.) & (abs(depth-r.anchor.x)<max(.005,.015*r.anchor.x));
+                validMask|=uint(kept)<<t;
+            }
+        }
+#endif
     }
 #endif
     DETAIL_LOOP for(int i=0;i<4;++i) {
