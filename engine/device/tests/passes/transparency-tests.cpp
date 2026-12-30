@@ -76,6 +76,10 @@ void routes() {
     std::array<engine::render::Instance, 7> instances{};
     for (auto& instance : instances)
         instance.world = glm::mat4(1);
+    for (auto& draw : s.scene.draws) {
+        draw.minimum = glm::vec3(-.05f);
+        draw.maximum = glm::vec3(.05f);
+    }
     const tx::Projection view{s.scene, instances, glm::mat4(1), {100, 100}};
     detail::VolumeFrame gas;
     for (const float d : {40.f, 20.f, 10.f, 4.f})
@@ -86,7 +90,7 @@ void routes() {
     require(order().jobs == 1, "A nearer pane pulled smoke in front of a far pane into its snapshot");
     instances[3].world[3].x = -.75f; // The far pane no longer covers the smoke.
     const auto prefix = order();
-    require(prefix.jobs == 2 && prefix.surfaces == 1, "A disjoint pane still blocked smoke or its background");
+    require(prefix.jobs == 3 && prefix.surfaces == 1, "A disjoint pane still blocked smoke or its background");
     std::vector<unsigned> calls;
     const auto draw = [&](auto run) { for (auto id : run) calls.push_back(id); };
     const auto smoke = [&](auto first, auto end) {
@@ -98,6 +102,18 @@ void routes() {
     prefix.finish(blend, gas, distance, draw, smoke);
     require(calls == std::vector<unsigned>{10, 0, 11, 99, 12, 1, 13},
             "Smoke and blended surfaces must each draw once in distance order across the split");
+    // A foreground blend over a distant left pane must stay out of the
+    // copy for the right plume. A blended reader on the left also stays late.
+    instances[0].world[3].x = -.75f;
+    const auto farther = [](unsigned id) { return id == 3 ? 50.f : id == 0 ? 30.f : 10.f; };
+    const auto isolate = [&] { return late.beforeCopy(s.work(ids, blend), gas, blend, view, s.seeing, s.route, farther); };
+    require(isolate().jobs == 3 && !isolate().surfaces, "An unrelated flame put a blend behind its window");
+    s.scene.materials[0].shader = 0;
+    require(isolate().jobs == 3 && !isolate().surfaces, "Unrelated water hid a flame behind glass");
+    gas.jobs.front().rect = {{5, 40}, {20, 60}};
+    require(isolate().jobs == 2, "A distant plume in front of its window hid a separate plume");
+    gas.jobs.front().rect = {{40, 40}, {60, 60}};
+    s.scene.materials[0].shader = -1;
     late.begin();
     require(late.skin.empty() && late.readers.empty() && late.glass.empty(), "A retry kept previous draw IDs");
     require(late.partition(ids, solids, s.scene, s.route, s.seeing, false, false, false).data() == ids,
@@ -105,7 +121,7 @@ void routes() {
     require(!late.beforeCopy({}, gas, blend, view, s.seeing, s.route, distance).jobs, "Smoke moved without readers");
     constexpr unsigned pane[]{2};
     const auto blended = late.beforeCopy(s.work({}, pane), gas, pane, view, s.seeing, s.route, distance);
-    require(blended.jobs == 2 && !blended.surfaces, "Blended glass must see smoke behind it, not at its own depth");
+    require(blended.jobs == 3 && !blended.surfaces, "Blended glass must see smoke behind it, not at its own depth");
     instances[2].world[3].x = .75f;
     require(!late.beforeCopy(s.work({}, pane), gas, pane, view, s.seeing, s.route, distance).jobs,
             "An unrelated blended pane moved a volume to the snapshot");

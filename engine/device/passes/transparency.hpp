@@ -15,7 +15,8 @@ using Draws = std::span<const unsigned>;
 // Only a single split is possible with one snapshot. Keep the two sorted
 // streams together, including ordinary surfaces farther than the last plume.
 struct Prefix {
-    std::size_t jobs = 0, surfaces = 0;
+    std::uint32_t jobs = 0; // Bit per visible job, independent of disjoint windows.
+    std::size_t surfaces = 0;
 
     template<class Distance, class Blend, class Smoke>
     void draw(Draws ids, const detail::VolumeFrame& frame, Distance distance, Blend blend, Smoke smoke) const {
@@ -25,7 +26,7 @@ struct Prefix {
 
     template<class Distance, class Blend, class Smoke>
     void finish(Draws ids, const detail::VolumeFrame& frame, Distance distance, Blend blend, Smoke smoke) const {
-        detail::interleave(ids.subspan(surfaces), frame, jobs, distance, blend, smoke);
+        detail::interleave(ids.subspan(surfaces), frame, 0, distance, blend, smoke, ~jobs);
     }
 };
 
@@ -38,7 +39,7 @@ struct Projection {
     glm::mat4 vp;
     glm::uvec2 size;
 
-    [[nodiscard]] bool overlaps(unsigned id, detail::VolumeRect box) const {
+    [[nodiscard]] detail::VolumeRect project(unsigned id) const {
         const auto& bounds = scene.draws.at(id);
         const auto clip = vp * instances[id].world;
         glm::vec2 low(size), high(0);
@@ -46,13 +47,22 @@ struct Projection {
             const auto corner = glm::mix(bounds.minimum, bounds.maximum, glm::bvec3(k & 1, k & 2, k & 4));
             const auto p = clip * glm::vec4(corner, 1);
             if (p.w <= 0)
-                return true; // A box crossing the eye can span the view.
+                return {{0, 0}, glm::ivec2(size)}; // A box crossing the eye can span the view.
             const auto pixel = glm::vec2(size) * (glm::vec2(.5f) + glm::vec2(.5f, -.5f) * glm::vec2(p) / p.w);
             low = glm::min(low, pixel);
             high = glm::max(high, pixel);
         }
-        return glm::all(glm::lessThan(low, glm::vec2(box.high))) &&
-               glm::all(glm::greaterThanEqual(high, glm::vec2(box.low)));
+        return {glm::ivec2(glm::floor(glm::clamp(low, glm::vec2(0), glm::vec2(size)))),
+                glm::ivec2(glm::ceil(glm::clamp(high, glm::vec2(0), glm::vec2(size))))};
+    }
+
+    [[nodiscard]] static bool overlap(detail::VolumeRect a, detail::VolumeRect b) {
+        return !a.empty() && !b.empty() && glm::all(glm::lessThan(a.low, b.high)) &&
+               glm::all(glm::lessThan(b.low, a.high));
+    }
+
+    [[nodiscard]] bool overlaps(unsigned id, detail::VolumeRect box) const {
+        return overlap(project(id), box);
     }
 };
 
@@ -106,9 +116,9 @@ struct Lists {
         return solids;
     }
 
-    // A copy cannot depend on a surface that samples that copy. Stop at
-    // the first intervening blended reader or overlapping opaque pane.
-    // Ties remain in the late stream and use the pane's refreshed depth.
+    // A copy cannot depend on its own readers. Leave such blends, and
+    // blends in front of opaque glass, in the late stream. A frozen blend
+    // or plume only constrains a nearer plume if their screen boxes touch.
     template<class Distance>
     [[nodiscard]] Prefix beforeCopy(mixed::Copies copies, const detail::VolumeFrame& frame, Draws blended,
                                     const Projection& view, std::span<const std::uint8_t> seeing,
@@ -121,16 +131,36 @@ struct Lists {
             return (copies.blendedDistance && detail::seesBehind(seeing, material.shader)) ||
                    (copies.blendedGlass && detail::transmissive(material, route));
         };
-        std::size_t at = 0;
+        if (frame.jobs.size() > maxVolumes)
+            throw std::invalid_argument("Too many smoke layers");
+        const auto panes = [&](auto match) {
+            return std::ranges::any_of(glass, match) || std::ranges::any_of(readers, match);
+        };
+        std::size_t at = 0, movable = 0;
         for (std::size_t i = 0; i < frame.jobs.size(); ++i) {
             const auto& job = frame.jobs[i];
             if (!job.visible)
                 continue;
             while (at < blended.size() && distance(blended[at]) > job.distance) {
-                if (samplesCopy(blended[at]))
-                    return prefix;
+                const auto id = blended[at];
+                if (at == movable && !samplesCopy(id)) {
+                    const auto box = view.project(id);
+                    const auto depth = distance(id);
+                    if (!panes([&](unsigned pane) { return distance(pane) >= depth && view.overlaps(pane, box); }))
+                        ++movable;
+                }
                 ++at;
             }
+            const auto touches = [&](unsigned id) { return view.overlaps(id, job.rect); };
+            if (std::ranges::any_of(blended.subspan(movable, at - movable), touches))
+                continue;
+            bool blockedBySmoke = false;
+            for (std::size_t j = 0; j < i; ++j)
+                if (frame.jobs[j].visible && !(prefix.jobs & (1u << j)) &&
+                    Projection::overlap(frame.jobs[j].rect, job.rect))
+                    blockedBySmoke = true;
+            if (blockedBySmoke)
+                continue;
             bool behind = false;
             const auto blocked = [&](unsigned id) {
                 if (!view.overlaps(id, job.rect))
@@ -140,8 +170,8 @@ struct Lists {
                 behind = true;
                 return false;
             };
-            if (std::ranges::any_of(glass, blocked) || std::ranges::any_of(readers, blocked))
-                break;
+            if (panes(blocked))
+                continue;
             if (!behind && (copies.blendedDistance || copies.blendedGlass)) {
                 for (auto id : blended.subspan(at))
                     if (samplesCopy(id) && distance(id) < job.distance && view.overlaps(id, job.rect)) {
@@ -149,8 +179,10 @@ struct Lists {
                         break;
                     }
             }
-            if (behind)
-                prefix = {i + 1, at};
+            if (behind) {
+                prefix.jobs |= 1u << i;
+                prefix.surfaces = movable;
+            }
         }
         return prefix;
     }

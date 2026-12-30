@@ -180,7 +180,9 @@ struct Composition {
             const auto& job = frame.jobs[j];
             if (!job.visible)
                 continue;
-            if (!layered && j >= begin)
+            // The first group can skip a farther plume in a disjoint
+            // screen region. It too must have depth when the scene resumes.
+            if (!layered)
                 all.push_back(job.rect);
             if (j < begin || j >= end)
                 continue;

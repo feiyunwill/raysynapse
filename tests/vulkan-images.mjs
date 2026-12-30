@@ -639,17 +639,27 @@ function mixedTransmission(get) {
   same(right, get('blended'), 224, 344, 48, 208);
   same(rightEmpty, get('blended-empty'), 224, 344, 48, 208);
 
+  // The left blend must stay in front of its pane when a fire on the right
+  // enters the copy. Neither the blend nor a distant blended reader on the
+  // left may keep that fire out of the near pane's transmission.
+  const overlay = get('left-overlay'), overlayFire = get('left-overlay-fire');
+  const rightOnly = get('right-only'), reader = get('left-reader');
+  same(overlay, overlayFire, 0, 192, 0, 256);
+  same(rightOnly, overlayFire, 192, 384, 0, 256);
+  same(rightOnly, reader, 192, 384, 0, 256);
+  checkPixel(overlay, 96, 128, [0, sdr(.65)], 'green blend in front of far glass');
+
   // Show that each control really changes the intended region. Probe the
   // green blend and the blue wall well away from the burners and pane edges.
   const base = get('blend-empty');
   checkPixel(base, 70, 60, [0, sdr(.65), sdr(.15 * .35), 255], 'ordinary blend over blue wall');
   checkPixel(rightEmpty, 70, 60, [0, 0, sdr(.15), 255], 'unobstructed wall');
   for (const [image, plain, x, channel] of [[mixed, blend, 320, 1], [left, rightEmpty, 70, 2],
-    [panes, left, 320, 2], [rightEmpty, left, 320, 2]]) {
+    [panes, left, 320, 2], [rightEmpty, left, 320, 2], [overlay, rightOnly, 70, 2], [reader, rightOnly, 70, 2]]) {
     const i = 4 * (60 * image.width + x) + channel;
     if (image.data[i] >= plain.data[i]) throw new Error(`${image.path} missing tinted pane at (${x},60)`);
   }
-  for (const [image, x] of [[blend, 128], [left, 128], [right, 256], [mixed, 256]]) {
+  for (const [image, x] of [[blend, 128], [left, 128], [right, 256], [mixed, 256], [rightOnly, 256]]) {
     let lit = 0;
     for (let y = 100; y < 160; ++y)
       for (let column = x - 24; column < x + 24; ++column) {

@@ -305,11 +305,15 @@ struct VolumeFrame {
 // `distance` gives the one of a surface, `surfaces` takes a run of `ids` and `volumes` the first and the last job.
 template <class Distance, class Surfaces, class Volumes>
 void interleave(std::span<const unsigned> ids, const VolumeFrame& frame, std::size_t first, Distance&& distance,
-                Surfaces&& surfaces, Volumes&& volumes, std::size_t limit = std::dynamic_extent) {
-    const auto jobs = std::span(frame.jobs).first(std::min(limit, frame.jobs.size()));
+                Surfaces&& surfaces, Volumes&& volumes, std::uint32_t selected = UINT32_MAX) {
+    const auto& jobs = frame.jobs;
+    static_assert(maxVolumes <= 32);
+    if (jobs.size() > maxVolumes)
+        throw std::invalid_argument("Too many smoke layers");
+    const auto included = [&](std::size_t j) { return (selected & (1u << j)) && jobs[j].visible; };
     std::size_t at = 0;
     for (std::size_t j = first; j < jobs.size();) {
-        if (!jobs[j].visible) {
+        if (!included(j)) {
             ++j;
             continue;
         }
@@ -319,7 +323,10 @@ void interleave(std::span<const unsigned> ids, const VolumeFrame& frame, std::si
         if (next > at)
             surfaces(ids.subspan(at, next - at));
         at = next;
-        while (end < jobs.size() && (at == ids.size() || !jobs[end].visible || jobs[end].distance >= distance(ids[at])))
+        // Invisible jobs are harmless gaps. A visible job assigned to
+        // the other side of the copy must never be drawn in this range.
+        while (end < jobs.size() && (!jobs[end].visible ||
+               (included(end) && (at == ids.size() || jobs[end].distance >= distance(ids[at])))))
             ++end;
         volumes(j, end);
         j = end;

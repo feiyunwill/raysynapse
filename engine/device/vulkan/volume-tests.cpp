@@ -288,6 +288,30 @@ void mixedTransmission(const gpu::Config& config, const fs::path& output, unsign
     draw("panes", &left);
     scene.nodes[2].visible = false;
     draw("left-again", &left);
+
+    // The right burner needs the near pane's snapshot. A green blend on
+    // the left sits in front of the far pane and must keep drawing after it.
+    auto right = wide;
+    right.lower.x = .2f;
+    right.sources = std::span(burners).last(1);
+    auto& overlay = scene.nodes[1];
+    overlay.local = glm::mat4(1);
+    overlay.local[0][0] = .4f;
+    overlay.local[1][1] = .5f;
+    overlay.local[3] = {-.8f, 0, .6f, 1};
+    overlay.visible = true;
+    scene.nodes[2].visible = true;
+    draw("left-overlay", nullptr);
+    draw("left-overlay-fire", &right);
+
+    // Put the blended reader where the far pane was. Its draw must stay
+    // late without preventing the unrelated right burner from entering the copy.
+    overlay.visible = false;
+    scene.nodes[3].visible = false;
+    draw("right-only", &right);
+    scene.nodes[4].local = scene.nodes[3].local;
+    scene.nodes[4].visible = true;
+    draw("left-reader", &right);
     std::printf("Mixed transmission %ux on %s\n", samples, pipeline.adapter().c_str());
 }
 
