@@ -183,6 +183,9 @@ void steps() {
     plan.recorded();
     // A failed frame leaves nothing to trust.
     plan.lost();
+    const auto retry = draw(plan, near).jobs.at(0);
+    expect(retry.cells.x > 0 && retry.steps.size() == 1 && retry.steps.front().control.w == 1 && retry.renew && retry.voxels,
+           "loss can draw the retained volume before the next tick");
     const auto [again, fresh] = frame(1. / 60);
     expect(again[0].control.w == 1 && fresh.renew, "a lost frame starts again");
 }
@@ -210,9 +213,9 @@ void places() {
     std::swap(list[0], list[1]);
     plan.set(list, 1. / 60, 0);
     f = draw(plan, near);
-    plan.recorded();
     expect(f.jobs.size() == 2 && f.jobs[0].slot == slots[2] && f.jobs[1].slot == slots[0] && !f.jobs[0].renew && f.jobs[0].steps[0].control.w == 0,
            "a volume keeps its gas while the list changes");
+    plan.recorded(); // The job's borrowed step span expires here.
     plan.set({}, 1. / 60, 0);
     expect(plan.empty() && draw(plan, near).jobs.empty(), "an empty list draws nothing");
 }
@@ -315,9 +318,22 @@ void fallback() {
     expect(plan.state(1, 0).technique == VolumeTechnique::off && !plan.state(1, 0).reason.empty(), "off says why");
     plan.reserve(1, 1u << 19, false);
     const std::array one{Volume{}};
-    plan.set(one, 0, 0);
+    {
+        const std::array sources{VolumeSource{}};
+        std::array<VolumeMover, 2> movers{};
+        movers[0].a = movers[0].b = glm::vec3(500);
+        movers[1].velocity.x = 2;
+        const std::array borrowed{Volume{.sources = sources, .movers = movers}};
+        plan.set(borrowed, 0, 0);
+    }
     expect(plan.state(1, 0).technique == VolumeTechnique::full && plan.state(1, 0).cells == glm::uvec3(64, 128, 64), "the full version");
     plan.shrink("No memory");
+    const auto retry = draw(plan, view({0, 1, 3}, {0, .8f, 0})).jobs.at(0);
+    expect(retry.renew && retry.voxels && retry.cells == glm::uvec3(32, 64, 32) && retry.steps.size() == 1 && retry.steps.front().control.w == 1,
+           "reduced gas can restart without another setVolumes");
+    expect(!retry.steps.empty() && retry.steps.front().counts.x == 1 && retry.steps.front().counts.z == 1 &&
+               retry.steps.front().mover[2].x == 2,
+           "recovery owns the original source and the selected mover");
     plan.set(one, 0, 0);
     const auto less = plan.state(2, 0);
     expect(less.technique == VolumeTechnique::reduced && less.reason == "No memory" && less.cells == glm::uvec3(32, 64, 32), "a full card gets the reduced one");

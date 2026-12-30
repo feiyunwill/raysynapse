@@ -101,18 +101,17 @@ class FogPass {
 
     // The disabled draw records no compute work.
     // Invalidate only this view, keeping in-flight allocations alive.
-    void disable(UINT slot) { views.at(slot).memory.valid = false; }
+    void disable(UINT slot, passes::fog::Pending& pending) { pending.disable(views.at(slot)); }
 
     // Before the scene pass, with the view's descriptor heap bound.
     void record(Context& context, List& list, UINT slot, const Fog& fog, const render::Perspective& camera, glm::uvec2 size,
-                const Inputs& in) {
+                const Inputs& in, passes::fog::Pending& pending) {
         auto& view = views.at(slot);
         auto plan = passes::fog::prepare(fog, camera,
             {view.memory, view.grid, view.frames, view.parity, bool(view.scatter[0]), view.stored},
             {size, tile, slices, in.gain, in.cut, in.ambient, in.parts});
         const auto grid = plan.grid;
         const auto bytes = plan.bytes;
-        view.cut = plan.cut;
         if (plan.release) {
             context.drain(); // A submitted frame may still read the old froxels.
             view.scatter = {};
@@ -211,11 +210,7 @@ class FogPass {
         passes::fog::encode(grid, keeping, sample, reproject, column);
         for (auto* texture : in.textures)
             transition(list, *texture, pixel | compute, pixel);
-        if (keeping)
-            view.parity = plan.previous;
-        view.stored = keeping;
-        view.memory = {true, size, plan.basis, fog, in.gain};
-        view.frames = plan.frames + 1;
+        pending.encoded(view, plan, size, fog, in.gain);
     }
 
     // After the opaque draws, with the mesh root signature and the volume bound.
@@ -238,13 +233,9 @@ class FogPass {
     [[nodiscard]] UINT64 volumeBytes() const { return raw ? raw->GetDesc().Width : 0; }
 
   private:
-    struct View {
+    struct View : passes::fog::State {
         std::array<Resource, 2> scatter;
         glm::uvec3 grid{0}; // Of the history buffers.
-        detail::FogMemory memory;
-        std::uint64_t frames = 0;
-        unsigned parity = 0, cut = 0;
-        bool stored = false; // The last frame wrote its result to the history buffers.
     };
     ComPtr<ID3D12RootSignature> root;
     Pipeline inject, temporal, integrate, sky;

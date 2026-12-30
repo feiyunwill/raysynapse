@@ -58,6 +58,38 @@ inline unsigned latest(const detail::VolumeJob& job, unsigned initial) {
     return initial ^ (unsigned(job.steps.size()) & 1u);
 }
 
+// One command list. The persistent slots and the plan outlive recording.
+// Abandoning a list drops these references without consuming any steps.
+class Pending {
+  public:
+    Pending() = default;
+    Pending(const Pending&) = delete;
+    Pending& operator=(const Pending&) = delete;
+
+    template <class Index>
+    void encoded(detail::VolumePlan& input, const detail::VolumeFrame& frame, Index index) {
+        plan = &input;
+        count = 0;
+        for (const auto& job : frame.jobs)
+            if (job.steps.size() % 2)
+                flips.at(count++) = &index(job.slot);
+    }
+
+    void submitted() noexcept {
+        if (!plan)
+            return;
+        for (unsigned i = 0; i < count; ++i)
+            *flips[i] ^= 1;
+        plan->recorded();
+        plan = nullptr;
+    }
+
+  private:
+    detail::VolumePlan* plan = nullptr;
+    std::array<unsigned*, maxVolumes> flips;
+    unsigned count = 0;
+};
+
 // A batch writes disjoint regions. Finish all its regions before the next
 // batch, except for lamp updates which may share a destination. The backend
 // owns synchronization and publishes the new gas index on its own timeline.

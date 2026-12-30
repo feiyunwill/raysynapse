@@ -2448,16 +2448,29 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     // queue submission, also joining on any earlier exception via RAII.
     upload.finish();
     const auto priorSerial = p.context.submittedSerial();
+    const auto submittedMedia = [&](std::uint64_t serial) {
+        if (camera.medium)
+            camera.medium->submitted();
+        if (p.volumes) {
+            p.volumes->submitted(serial);
+            if (volumes.plan && !p.volumes->frame().jobs.empty())
+                volumes.plan->recorded();
+        }
+    };
     try {
         p.timing.submit(delivery.presents() ? display().image : VK_NULL_HANDLE, extent);
     } catch (...) {
         // A present error can follow an accepted submit. Its state and
         // readback slots still belong to that submission.
-        if (custom && p.context.submittedSerial() != priorSerial)
-            extension->submitted();
+        if (p.context.submittedSerial() != priorSerial) {
+            submittedMedia(p.context.submittedSerial());
+            if (custom)
+                extension->submitted();
+        }
         throw;
     }
     const auto serial = p.context.submittedSerial();
+    submittedMedia(serial);
     if (custom)
         extension->submitted();
 #ifdef ENGINE_STUDIO_BENCHMARK
@@ -2498,10 +2511,6 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         camera.field.submitted(viewport);
     if (camera.reflection)
         camera.reflection->submitted();
-    if (camera.medium)
-        camera.medium->submitted();
-    if (p.volumes)
-        p.volumes->submitted(serial);
     if (outline.active())
         p.outlineSerial = serial;
     if (geometry.deformation && geometry.deformation->active())

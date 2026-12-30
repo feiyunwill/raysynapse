@@ -3121,9 +3121,16 @@ fn gone(p: vec3<f32>) -> f32 {
         auto encoder = gpu.CreateCommandEncoder();
         // A view that has to wait shows nothing new, but what it renewed for later frames is noted as done:
         // the light of the sky, its clouds, the shelter from rain. So the graphics card gets that all the same.
+        passes::volume::Pending gasWork;
+        passes::fog::Pending fogWork;
+        const auto submittedScene = [&] {
+            gasWork.submitted();
+            fogWork.submitted();
+        };
         const auto sendUnseen = [&] {
             const auto begun = encoder.Finish();
             queue.Submit(1, &begun);
+            submittedScene();
             return false;
         };
         if (fsr) upPart->beginMasks(encoder);
@@ -3182,7 +3189,7 @@ fn gone(p: vec3<f32>) -> f32 {
             }
             if (opened)
                 gas.clouds = openSky->shadow();
-            volumes.step(queue, encoder, smoke, gas);
+            volumes.step(queue, encoder, smoke, *packet.volumes, gas, gasWork);
             if (opened)
                 volumes.around(encoder, smoke, openSky->shares(), webgpu::OpenSkyPart::EVERYWHERE);
         }
@@ -3343,7 +3350,7 @@ fn gone(p: vec3<f32>) -> f32 {
                 in.weather = weather.medium.air;
                 in.weather.more.w = effects.fog.distance;
             }
-            fog.encode(queue, encoder, outputSlot, fogged ? effects.fog : Fog{}, packet.camera, viewSize, in);
+            fog.encode(queue, encoder, outputSlot, fogged ? effects.fog : Fog{}, packet.camera, viewSize, in, fogWork);
         }
         if (clear)
             openSky->farAir(queue, encoder, air.buffer(), airs);
@@ -4074,7 +4081,10 @@ fn gone(p: vec3<f32>) -> f32 {
             hiding.close(queue, packet.hidden, hiddenWork);
         showing = {}; // The shadow pages of the next frame draw every object.
         timed.seal(encoder);
-        const auto send = [&] { ScenePass::submit(encoder); };
+        const auto send = [&] {
+            ScenePass::submit(encoder);
+            submittedScene();
+        };
         if (fieldPlan.clearStates || !fieldPlan.steps.empty() || snapshot)
             field.submission.observe(gpu, send);
         else

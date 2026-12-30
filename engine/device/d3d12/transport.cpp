@@ -2752,7 +2752,7 @@ struct Pipeline::Impl {
     // Light and integrate the view's fog. Before the scene pass, with its heap bound.
     void fogVolume(d3d12::List& list, const Packet& packet, const Effects& effects, const Lighting& exposed,
                    const detail::Constants& frame, const d3d12::Descriptors& active, D3D12_GPU_VIRTUAL_ADDRESS base, UINT slot,
-                   glm::uvec2 size, d3d12::TargetView* offscreen, std::uint32_t parts) {
+                   glm::uvec2 size, d3d12::TargetView* offscreen, std::uint32_t parts, passes::fog::Pending& pending) {
         using namespace d3d12;
         FogPass::Inputs in;
         in.frame = base;
@@ -2782,7 +2782,7 @@ struct Pipeline::Impl {
             in.weather = weather.medium.air;
             in.weather.more.w = effects.fog.distance;
         }
-        fog.record(context, list, slot, effects.fog, packet.camera, size, in);
+        fog.record(context, list, slot, effects.fog, packet.camera, size, in, pending);
     }
 
     // A frame until the graphics card has it. One that ends before, for example because there is no memory for something
@@ -2805,7 +2805,7 @@ struct Pipeline::Impl {
     };
     // What a pass notes while it records, and nobody else takes back. The states of images begin and end each list the
     // same, and buffers fall back to COMMON. Painted pictures, skin, clusters, histories of the picture and the field
-    // wait for the submission. Pipeline::run starts the view, its shadow pages, the gas and the bounce light again.
+    // wait for the submission. Gas and fog belong to the scene list, even if a separate display list fails.
     void giveUp(const Unsent& frame) noexcept {
         if (frame.vendorSubmitted && frame.upscale) {
             try { frame.upscale->reset(); } catch (...) {}
@@ -2825,8 +2825,6 @@ struct Pipeline::Impl {
             mapping.abandon();
             track.views[frame.view] = frame.exposure;
         }
-        if (fog.ready())
-            fog.disable(frame.view);
         if (occlusion.ready())
             occlusion.forget(frame.view);
         if (overlay)
@@ -3294,6 +3292,12 @@ struct Pipeline::Impl {
         const bool fogged = fog.ready() && (effects.fog.enabled() || misty) && effects.measurement != Measurement::illuminance &&
                             effects.finish.debug != Finish::layers;
         VolumePass::Inputs gas;
+        passes::volume::Pending gasWork;
+        passes::fog::Pending fogWork;
+        const auto submittedScene = [&] {
+            gasWork.submitted();
+            fogWork.submitted();
+        };
         smoke.jobs.clear();
         if (packet.volumes && !packet.volumes->empty()) {
             // The gas moves on in any case. It draws unless the view shows something else than light.
@@ -3323,7 +3327,7 @@ struct Pipeline::Impl {
             gas.flight = flightIndex;
             {
                 const TimedPass pass(list, "Fire and smoke");
-                volumes.step(context, list, smoke, *packet.volumes, gas);
+                volumes.step(context, list, smoke, *packet.volumes, gas, gasWork);
                 if (opened)
                     volumes.around(context, list, smoke, gas, openSky.shares(), OpenSkyPass::EVERYWHERE);
             }
@@ -3675,7 +3679,7 @@ struct Pipeline::Impl {
             list.SetGraphicsRootDescriptorTable(SUN, active.gpu(raster->srv + NORMALS));
         }
         if (fog.ready() && !fogged)
-            fog.disable(outputSlot);
+            fog.disable(outputSlot, fogWork);
         const bool clear = opened && effects.measurement != Measurement::illuminance && effects.finish.debug != Finish::layers;
         const auto lightning = opened ? openSky.lightning() : glm::vec3(0);
         bool reflectReady = false; // The reflections of this view are there to read.
@@ -3746,7 +3750,7 @@ struct Pipeline::Impl {
             air.open(list);
             if (fogged) {
                 const TimedPass pass(list, "Fog");
-                fogVolume(list, packet, effects, exposed, frame, active, base, outputSlot, size, offscreen, airs.bits);
+                fogVolume(list, packet, effects, exposed, frame, active, base, outputSlot, size, offscreen, airs.bits, fogWork);
             }
             if (clear)
                 openSky.farAir(context, list, air.buffer(), airs, &slot);
@@ -4374,6 +4378,8 @@ struct Pipeline::Impl {
             try {
                 accepted = upPart->evaluateVendor(list, *slot.allocator.Get(), input, resolveBase, flightIndex, &progress, transfer);
             } catch (...) {
+                if (progress.sceneSubmitted)
+                    submittedScene();
                 if (context.latest() != beforeSerial) slot.serial = context.latest();
                 if (progress.sceneClosed) unsent.list = nullptr;
                 if (progress.vendorSubmitted) unsent.vendorSubmitted = true;
@@ -4384,6 +4390,8 @@ struct Pipeline::Impl {
                 throw;
             }
             if (context.latest() != beforeSerial) slot.serial = context.latest(); // Covers all accepted lists before display recording.
+            if (progress.sceneSubmitted)
+                submittedScene();
             if (!accepted) {
                 const auto failure = upPart->status();
                 const unsigned failedProvider = packet.upscale.active == UpscaleActive::dlss ? 0u : 1u;
@@ -4620,6 +4628,7 @@ struct Pipeline::Impl {
                 slot.serial = context.submit(*transfer);
             }
             slot.serial = context.submit(list);
+            submittedScene();
             if (foregroundDrawn) upscale->foreground->lastUse = slot.serial;
             if (unsent.upscaleTicket.value) {
                 upPart->submitted(unsent.upscaleTicket, slot.serial);

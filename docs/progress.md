@@ -6,6 +6,10 @@
 
 30 December 2026. Rendering P1.4–P1.6 and P2.3. The [camera pass](../engine/device/passes/mixed.hpp) checks depth, colour and history identity before recording contact shadows and opaque work. It chooses the contact dispatches, depth operations and whether the picture feeds another camera or the window. Run `ctest -R engine-mixed-schedule-tests` in the build tree. CPU checks include reversed depth, two views, multisampling, overlapping inputs, missing outputs and retry. Next compare the receiver and contact views, including a refused presentation, on each adapter.
 
+## Preserve smoke and fog across a skipped picture
+
+30 December 2026. Rendering P2.2, P4.4 and volumetric fog. A lost volume slot used to keep its job but clear its grid. The next view could then reject that grid. Keep the restart inputs in the plan, including after a reduced allocation. Advance gas and fog history only when the corresponding commands are submitted, even when a WebGPU prefix produces no picture. Run `ctest -R "engine-(volume|weather).*tests"` and `node --test tools/field-retry.test.mjs`. Exercise a throwing last pass, long shader wait and a second view on hardware before sign-off.
+
 ## Schedule mist and rain
 
 30 December 2026. Rendering P2.2 and volumetric fog. The [fog plan](../engine/device/passes/fog.hpp) decides when to reuse a grid or restart after a cut. The [weather plan](../engine/device/passes/weather.hpp) separates shelter changes from moving and painting drops. Run `ctest -R engine-weather-schedule-tests` in the build directory to check history selection, upload ranges and layer order. Check recovery after a skipped or rejected submission on hardware before qualifying either effect.

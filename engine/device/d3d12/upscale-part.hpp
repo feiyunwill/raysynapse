@@ -51,7 +51,7 @@ class UpscalePart {
     virtual const upscale::vendor::Selection* vendorSelection() const noexcept { return nullptr; }
     virtual bool vendorActive() const noexcept { return false; }
     struct VendorProgress {
-        bool transferSubmitted = false, sceneClosed = false, vendorSubmitted = false;
+        bool transferSubmitted = false, sceneClosed = false, vendorSubmitted = false, sceneSubmitted = false;
     };
     // Once evaluation succeeds, submit scene input, then the isolated provider list. Reset the
     // original list (never its allocator) for the caller's display commands.

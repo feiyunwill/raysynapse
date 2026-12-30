@@ -127,11 +127,11 @@ class FogPass {
     }
     // Before the scene pass.
     void encode(const wgpu::Queue& queue, const wgpu::CommandEncoder& encoder, unsigned slot, const gpu::Fog& fog,
-                const render::Perspective& camera, glm::uvec2 size, const Inputs& in) {
+                const render::Perspective& camera, glm::uvec2 size, const Inputs& in, gpu::passes::fog::Pending& pending) {
         using namespace wgpu;
         auto& view = views.at(slot);
         if (!fog.enabled() && in.weather.more.w <= 0) {
-            view.memory.valid = false;
+            pending.disable(view);
             return;
         }
         auto plan = gpu::passes::fog::prepare(fog, camera,
@@ -139,7 +139,6 @@ class FogPass {
             {size, tile, slices, in.gain, in.cut, in.ambient, in.parts});
         const auto grid = plan.grid;
         const auto bytes = plan.bytes;
-        view.cut = plan.cut;
         if (plan.release) {
             for (auto& buffer : view.scatter)
                 buffer.Destroy();
@@ -211,11 +210,7 @@ class FogPass {
         };
         gpu::passes::fog::encode(grid, keeping, sample, reproject, column);
         pass.End();
-        if (keeping)
-            view.parity = plan.previous;
-        view.stored = keeping;
-        view.memory = {true, size, plan.basis, fog, in.gain};
-        view.frames = plan.frames + 1;
+        pending.encoded(view, plan, size, fog, in.gain);
     }
 
     // After the opaque draws, with the scene's bind group 0 set.
@@ -241,13 +236,9 @@ class FogPass {
     [[nodiscard]] std::uint64_t volumeBytes() const { return raw ? raw.GetSize() : 0; }
 
   private:
-    struct View {
+    struct View : gpu::passes::fog::State {
         std::array<wgpu::Buffer, 2> scatter;
         glm::uvec3 grid{0}; // Of the history buffers.
-        gpu::detail::FogMemory memory;
-        std::uint64_t frames = 0;
-        unsigned parity = 0, cut = 0;
-        bool stored = false; // The last frame wrote its result to the history buffers.
     };
     Device gpu;
     wgpu::BindGroupLayout injectLayout, temporalLayout, integrateLayout;

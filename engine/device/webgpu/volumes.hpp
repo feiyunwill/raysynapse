@@ -177,7 +177,8 @@ class VolumePass {
         wgpu::Sampler pageCompare;
     };
     // The steps of the gas and the lamps that follow it. Before anything reads the lights.
-    void step(const wgpu::Queue& queue, const wgpu::CommandEncoder& encoder, const engine::gpu::detail::VolumeFrame& frame, const Inputs& in) {
+    void step(const wgpu::Queue& queue, const wgpu::CommandEncoder& encoder, const engine::gpu::detail::VolumeFrame& frame,
+              gpu::detail::VolumePlan& plan, const Inputs& in, gpu::passes::volume::Pending& pending) {
         upload(queue, frame);
         if (schedule.simulation().empty())
             return;
@@ -227,10 +228,7 @@ class VolumePass {
                 break;
             }
         }
-        for (const auto& job : frame.jobs) {
-            auto& current = slots[job.slot].now;
-            current = gpu::passes::volume::latest(job, current);
-        }
+        pending.encoded(plan, frame, [&](unsigned slot) -> unsigned& { return slots[slot].now; });
         pass.End();
     }
 
@@ -251,7 +249,7 @@ class VolumePass {
             auto& s = slots[job.slot];
             std::vector<wgpu::BindGroupEntry> entries{{.binding = 0, .buffer = in.frame}, {.binding = 3, .textureView = in.sunMap},
                                                       {.binding = 5, .buffer = in.lights}, view(13),
-                                                      {.binding = 14, .textureView = s.gas[s.now].view}, {.binding = 15, .sampler = linear},
+                                                      {.binding = 14, .textureView = s.gas[gpu::passes::volume::latest(job, s.now)].view}, {.binding = 15, .sampler = linear},
                                                       {.binding = 16, .buffer = s.flames}, {.binding = 17, .textureView = s.light[0].view},
                                                       {.binding = 18, .textureView = s.light[1].view},
                                                       {.binding = 19, .buffer = in.clouds ? in.clouds : noFog}};
@@ -328,7 +326,7 @@ class VolumePass {
                 const auto offset = offsetOf(j);
                 pass.SetBindGroup(0, group(marchLayout, {{.binding = 0, .buffer = in.frame}, {.binding = 12, .buffer = scene.fog ? scene.fog : noFog},
                                                          view(13), {.binding = 14, .textureView = images[0].view}, {.binding = 15, .sampler = linear},
-                                                         {.binding = 16, .textureView = s.gas[s.now].view}, {.binding = 17, .textureView = s.velocity[0].view},
+                                                         {.binding = 16, .textureView = s.gas[gpu::passes::volume::latest(job, s.now)].view}, {.binding = 17, .textureView = s.velocity[0].view},
                                                          {.binding = 18, .textureView = s.light[0].view}, {.binding = 19, .textureView = s.light[1].view}}),
                                   1, &offset);
                 fill(pass, job.rect.over(across));

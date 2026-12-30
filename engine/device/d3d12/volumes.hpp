@@ -218,7 +218,8 @@ class VolumePass {
     };
 
     // The steps of the gas and the lamps that follow it. After the lights are uploaded and before anything reads them.
-    void step(Context& context, List& list, const detail::VolumeFrame& frame, const detail::VolumePlan& plan, const Inputs& in) {
+    void step(Context& context, List& list, const detail::VolumeFrame& frame, detail::VolumePlan& plan,
+              const Inputs& in, passes::volume::Pending& pending) {
         upload(context, frame, in.owner);
         ID3D12DescriptorHeap* heaps[] = {heap.get()};
         list.SetDescriptorHeaps(1, heaps);
@@ -316,10 +317,7 @@ class VolumePass {
             }
             }
         }
-        for (const auto& job : frame.jobs) {
-            auto& current = slots[job.slot].now;
-            current = passes::volume::latest(job, current);
-        }
+        pending.encoded(plan, frame, [&](unsigned slot) -> unsigned& { return slots[slot].now; });
     }
 
     // Takes the light from everywhere from 12 bytes of a buffer, a copy source. After step() and before shine().
@@ -380,7 +378,7 @@ class VolumePass {
         list.SetComputeRootShaderResourceView(7, (in.clouds ? in.clouds : noFog.Get())->GetGPUVirtualAddress());
         lit([&](std::size_t j, const auto& job, Slot& s) {
             list.SetComputeRootConstantBufferView(1, addresses[j].view);
-            list.SetComputeRootDescriptorTable(5, heap.gpu(job.slot * PER_SLOT + LIT + 3 * s.now));
+            list.SetComputeRootDescriptorTable(5, heap.gpu(job.slot * PER_SLOT + LIT + 3 * passes::volume::latest(job, s.now)));
             list.SetComputeRootShaderResourceView(6, s.flames->GetGPUVirtualAddress());
             const auto n = schedule.lighting().groups(job);
             list.Dispatch(n.x, n.y, n.z);
@@ -486,7 +484,7 @@ class VolumePass {
             if (!job.visible)
                 continue;
             list.SetGraphicsRootConstantBufferView(1, addresses[j].view);
-            list.SetGraphicsRootDescriptorTable(4, heap.gpu(job.slot * PER_SLOT + DRAWN + 4 * slots[job.slot].now));
+            list.SetGraphicsRootDescriptorTable(4, heap.gpu(job.slot * PER_SLOT + DRAWN + 4 * passes::volume::latest(job, slots[job.slot].now)));
             fill(job.rect.over(across));
         }
         barrier(images[1].Get(), target, pixel);

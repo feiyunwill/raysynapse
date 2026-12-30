@@ -346,9 +346,9 @@ class VolumePlan {
         technique = technique == VolumeTechnique::full ? VolumeTechnique::reduced : VolumeTechnique::off;
         reason = why;
         limit = reducedCells(limit);
-        lost();
         if (technique == VolumeTechnique::off)
             order.clear();
+        lost();
     }
     [[nodiscard]] VolumeState state(unsigned layerScale, std::uint64_t bytes) const {
         VolumeState out{.technique = technique, .reason = reason, .volumes = unsigned(order.size()), .drawn = seen, .slowed = slow,
@@ -446,7 +446,7 @@ class VolumePlan {
         std::ranges::stable_sort(out.jobs, [&](const auto& a, const auto& b) { return a.distance > b.distance; });
     }
     // The passes of a frame reached the graphics card.
-    void recorded() {
+    void recorded() noexcept {
         for (auto& s : slots) {
             if (!s.steps.empty()) {
                 s.renew = s.voxels = false;
@@ -455,10 +455,21 @@ class VolumePlan {
             s.steps.clear();
         }
     }
-    // They did not, so nothing in the textures can be trusted.
+    // The device discarded its cells. A view can retry the same list before
+    // the next setVolumes, including at the reduced allocation limit.
     void lost() {
-        for (auto& s : slots)
-            s.count = {};
+        taken = slow = seen = 0;
+        for (auto index : order) {
+            auto& s = slots[index];
+            auto v = s.recipe;
+            v.sources = std::span(s.sources).first(s.sourceCount);
+            v.movers = std::span(s.movers).first(s.moverCount);
+            v.solids = s.solids;
+            v.pattern.texels = s.texels;
+            v.lamps = std::span(s.lamps).first(s.lampCount);
+            s.fresh = s.renew = s.voxels = true;
+            advance(s, v, 0, true);
+        }
     }
 
   private:
@@ -473,20 +484,21 @@ class VolumePlan {
         float foot = 0;                  // Height of the lowest fire above the box.
         float pixels = -1;               // Largest side on screen since the last call. Below 0: not drawn yet.
         std::vector<VolumeStep> steps;
+        // Keep only the selected inputs, never the caller's borrowed spans.
+        Volume recipe;
+        std::array<VolumeSource, maxVolumeSources> sources;
+        std::array<VolumeMover, maxVolumeMovers> movers;
+        unsigned sourceCount = 0, moverCount = 0;
         std::vector<VolumeSolid> solids;
         float patternLength = 0;
         std::vector<std::uint8_t> texels;
         glm::uvec2 patternSize{0};
         std::array<unsigned, maxVolumeLamps> lamps{};
         unsigned lampCount = 0;
-        float lampScale = 1;
-        FlameLook flame;
-        SmokeLook smoke;
-        VolumeSparks sparks;
     };
     static std::uint64_t key(const Volume& v, std::size_t place) { return v.id ? v.id : ~std::uint64_t(place); }
 
-    void advance(Slot& s, const Volume& v, double seconds) {
+    void advance(Slot& s, const Volume& v, double seconds, bool restoring = false) {
         if (!s.steps.empty()) { // The last call was never drawn. Its steps are still to do.
             s.fresh = s.fresh || s.steps.front().control.w > 0;
             s.owed += double(s.steps.size());
@@ -521,12 +533,18 @@ class VolumePlan {
         s.count = cells.count;
         s.spacing = cells.spacing;
         s.scale = cells.scale;
-        s.flame = v.flame;
-        s.smoke = v.smoke;
-        s.sparks = v.sparks;
         s.lampCount = unsigned(v.lamps.size());
-        std::ranges::copy(v.lamps, s.lamps.begin());
-        s.lampScale = v.lampScale;
+        if (!restoring) {
+            std::ranges::copy(v.lamps, s.lamps.begin());
+            s.recipe = v;
+            s.recipe.sources = {};
+            s.recipe.solids = {};
+            s.recipe.movers = {};
+            s.recipe.pattern.texels = {};
+            s.recipe.lamps = {};
+            s.sourceCount = unsigned(v.sources.size());
+            std::ranges::copy(v.sources, s.sources.begin());
+        }
 
         // A fire that is small on screen or out of sight takes fewer steps.
         float share = 1;
@@ -570,10 +588,14 @@ class VolumePlan {
             const auto room = glm::vec3(m.radius + 2 * s.spacing) + glm::abs(m.velocity) * float(1 / rate);
             if (glm::any(glm::lessThan(glm::max(m.a, m.b) + room, origin)) || glm::any(glm::greaterThan(glm::min(m.a, m.b) - room, top)))
                 continue;
+            if (!restoring)
+                s.movers[movers] = m;
             base.mover[3 * movers] = {place(m.a), m.radius / s.scale};
             base.mover[3 * movers + 1] = {place(m.b), 0};
             base.mover[3 * movers++ + 2] = {m.velocity / root, 0};
         }
+        if (!restoring)
+            s.moverCount = movers;
         base.counts = {unsigned(v.sources.size()), unsigned(v.solids.size()), movers, unsigned(steps)};
         for (std::size_t i = 0; i < v.sources.size(); ++i) {
             const auto& e = v.sources[i];
@@ -687,6 +709,7 @@ class VolumePlan {
 
     template <class Lamp>
     void fill(VolumeView& v, const Slot& s, const Scene& scene, const Rays& rays, std::span<const Lamp> lamps, glm::vec3 low) {
+        const auto& look = s.recipe;
         const float h = s.spacing / s.scale;
         const float ahead = float(std::clamp(s.owed, 0., 1.)) * s.step;
         v.grid = glm::vec4(glm::vec3(s.count), h);
@@ -701,18 +724,18 @@ class VolumePlan {
         v.right = glm::vec4(rays.right * across, float(scene.layerScale));
         // Air bends light by 0.00022 of the change of heat along the way. In pixels, for the height of the picture.
         const float focal = scene.orthographic ? 0.f : .5f * float(scene.size.y) / float(glm::length(rays.up));
-        v.up = glm::vec4(rays.up * across, scene.haze ? .00022f * s.flame.haze * focal : 0.f);
+        v.up = glm::vec4(rays.up * across, scene.haze ? .00022f * look.flame.haze * focal : 0.f);
         v.depth = rays.depth;
         const auto layer = (scene.size + scene.layerScale - 1u) / scene.layerScale;
         v.screen = {float(scene.size.x), float(scene.size.y), float(layer.x), float(layer.y)};
         v.options = {scene.fog ? 1.f : 0.f, float(scene.samples), 0, 0};
-        v.edge = glm::vec4(s.flame.edge, s.flame.brightness);
-        v.body = glm::vec4(s.flame.body, s.flame.baseStrength);
-        v.core = glm::vec4(s.flame.core, 10.5f * s.smoke.density);
-        v.foot = glm::vec4(s.flame.base, 0);
-        v.smoke = glm::vec4(s.smoke.albedo, s.smoke.forward);
-        v.follow = {float(s.lampCount), s.lampScale, s.smoke.firelight, 0};
-        v.sparks = {float(s.sparks.count), s.sparks.brightness, .012f / std::sqrt(s.scale), 0}; // About a shutter of 1/80 s.
+        v.edge = glm::vec4(look.flame.edge, look.flame.brightness);
+        v.body = glm::vec4(look.flame.body, look.flame.baseStrength);
+        v.core = glm::vec4(look.flame.core, 10.5f * look.smoke.density);
+        v.foot = glm::vec4(look.flame.base, 0);
+        v.smoke = glm::vec4(look.smoke.albedo, look.smoke.forward);
+        v.follow = {float(s.lampCount), look.lampScale, look.smoke.firelight, 0};
+        v.sparks = {float(look.sparks.count), look.sparks.brightness, .012f / std::sqrt(s.scale), 0}; // About a shutter of 1/80 s.
         const auto end = std::span(s.lamps).first(s.lampCount);
         for (unsigned i = 0; i < s.lampCount; ++i) {
             v.own[int(i)] = s.lamps[i];

@@ -15,7 +15,7 @@ const calls = [...record.matchAll(/\b(field\.copies\.available|field\.schedule\.
   .map(match => match[1]);
 
 test('WebGPU camera and surface retries submit a prefix without changing the persistent field', () => {
-  assert.ok(/const auto sendUnseen\s*=[^{}]+{[^{}]*queue\.Submit\([^;]+;\s*return false;/.test(record),
+  assert.ok(/const auto sendUnseen\s*=[^{}]+{[^{}]*queue\.Submit\([^;]+;\s*submittedScene\(\);\s*return false;/.test(record),
     'The wait path must submit the earlier command prefix and report no picture');
   assert.ok(/if \(cameraPending\(\)[^;]+return sendUnseen\(\);/.test(record),
     'Missing late camera retry boundary');
@@ -26,6 +26,20 @@ test('WebGPU camera and surface retries submit a prefix without changing the per
   assert.deepEqual(calls.slice(0, last + 1).filter(call => call !== 'sendUnseen').sort(),
     ['field.copies.available', 'field.schedule.prepare'],
     'An unseen prefix may admit a request but cannot clear, update, copy or publish it');
+});
+
+test('WebGPU publishes only encoded gas and fog on the accepted prefix or full submission', () => {
+  const scene = [...record.matchAll(/\b(gasWork\.submitted|fogWork\.submitted|queue\.Submit|submittedScene|sendUnseen|volumes\.step|fog\.encode|lastPass->draw|ScenePass::submit)\s*\(/g)]
+    .map(match => match[1]);
+  assert.deepEqual(scene.slice(0, 4), ['gasWork.submitted', 'fogWork.submitted', 'queue.Submit', 'submittedScene']);
+  const gas = scene.indexOf('volumes.step');
+  const fog = scene.indexOf('fog.encode');
+  assert.ok(scene.indexOf('sendUnseen') < gas && gas < fog && fog < scene.lastIndexOf('sendUnseen'),
+    'Exercise a wait both before simulation and after the medium is encoded');
+  assert.deepEqual(scene.slice(scene.lastIndexOf('sendUnseen') + 1), ['lastPass->draw', 'ScenePass::submit', 'submittedScene']);
+  assert.equal(scene.filter(step => step === 'submittedScene').length, 2);
+  assert.match(record, /volumes\.step\([^;]+,\s*gasWork\);/);
+  assert.match(record, /fog\.encode\([^;]+,\s*fogWork\);/);
 });
 
 test('WebGPU commits the field and the reserved snapshot exactly once after full submission', () => {

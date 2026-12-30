@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "../../passes/volume.hpp"
+#include "../../../render/lights.hpp"
+#include <glm/gtc/matrix_transform.hpp>
 
 #include <cstdio>
 
@@ -91,6 +93,60 @@ void composition(const VolumeFrame& frame) {
     throw std::runtime_error("invalid run accepted");
 }
 
+// A late canvas timeout submits simulation, but returns false for the picture.
+// Retry the same list with no setVolumes between the attempts.
+void retry() {
+    VolumePlan plan;
+    plan.reserve(1, 1u << 19, false);
+    std::array<engine::gpu::Volume, 1> list{};
+    list[0].steady = true;
+    VolumePlan::Scene view;
+    view.eye = {0, 1, 3};
+    view.size = {1280, 720};
+    view.vp = glm::perspective(.7f, 16.f / 9, .1f, 100.f) * glm::lookAt(view.eye, glm::vec3(0, .8f, 0), glm::vec3(0, 1, 0));
+    Schedule schedule;
+    unsigned gas = 0;
+    enum class Result { shown, earlyWait, timeout, abandoned };
+    const auto draw = [&](Result result, unsigned expected, bool reset = false) {
+        Pending pending;
+        if (result == Result::earlyWait) {
+            pending.submitted();
+            return false;
+        }
+        VolumeFrame frame;
+        plan.frame(frame, view, std::span<const engine::render::lights::Light>{});
+        schedule.prepare(frame, 1);
+        const auto& job = frame.jobs.at(0);
+        check(job.visible && job.steps.size() == expected, "warm frame or retry has unexpected steps");
+        if (expected)
+            check((job.steps.front().control.w != 0) == reset, "unexpected volume restart");
+        pending.encoded(plan, frame, [&](unsigned slot) -> unsigned& {
+            check(!slot, "wrong gas slot");
+            return gas;
+        });
+        if (result == Result::abandoned)
+            return false;
+        pending.submitted();
+        pending.submitted(); // The display list can follow an accepted scene.
+        return result == Result::shown;
+    };
+    plan.set(list, 0, 0);
+    check(draw(Result::shown, 1, true) && gas == 1, "cold gas");
+    plan.set(list, 1. / 60, 0);
+    check(!draw(Result::earlyWait, 0) && gas == 1, "wait before simulation");
+    check(!draw(Result::timeout, 1) && gas == 0, "accepted prefix advances once");
+    check(draw(Result::shown, 0) && gas == 0, "retry reuses the accepted prefix");
+    plan.set(list, 1. / 60, 0);
+    check(!draw(Result::abandoned, 1) && gas == 0, "throw before submission");
+    check(draw(Result::shown, 1) && gas == 1, "retry abandoned steps");
+    plan.set(list, 2. / 60, 0);
+    check(!draw(Result::timeout, 2) && gas == 1 && draw(Result::shown, 0), "even steps");
+    plan.shrink("allocation refused");
+    check(draw(Result::shown, 1, true), "reduced same-list restart");
+    plan.set(list, 1. / 60, 0);
+    check(draw(Result::shown, 1), "next tick resumes");
+}
+
 void refusal(const VolumeFrame& original, std::span<const VolumeStep> steps) {
     Schedule schedule;
     const auto reject = [&](auto change) {
@@ -119,6 +175,7 @@ int main() {
         std::array<VolumeStep, 5> constants{};
         const auto frame = scene(constants);
         simulation(frame);
+        retry();
         composition(frame);
         refusal(frame, constants);
         std::puts("volume schedule: ok");

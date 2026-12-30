@@ -79,6 +79,55 @@ void history() {
     reject([&] { fog::prepare(medium, camera, prior, inputs); });
 }
 
+void abandonedFog() {
+    engine::render::Perspective camera{.eye = {0, 2, 0}, .forward = {0, 0, -1}, .fovY = 1, .aspect = 16.f / 9, .nearClip = .1f, .farClip = 500};
+    const engine::gpu::Fog medium{.extinction = .025f};
+    const fog::Inputs inputs{{1280, 720}, 8, 24, 1, false, {}, 0};
+    struct View {
+        fog::State state;
+        glm::uvec3 grid{};
+        bool paired = false;
+    } control, retry;
+    const auto draw = [&](View& view, bool fail) {
+        auto& state = view.state;
+        fog::Pending pending;
+        auto plan = fog::prepare(medium, camera, {state.memory, view.grid, state.frames, state.parity, view.paired, state.stored}, inputs);
+        if (plan.reserve) {
+            view.grid = plan.grid;
+            view.paired = true;
+        }
+        pending.encoded(state, plan, inputs.size, medium, inputs.gain);
+        if (fail)
+            throw std::runtime_error("throwing LastPass");
+        pending.submitted();
+        return plan;
+    };
+    draw(control, false);
+    draw(retry, false);
+    for (unsigned frame = 1; frame < 5; ++frame) {
+        const auto expected = draw(control, false);
+        try {
+            draw(retry, true);
+            throw std::logic_error("LastPass was not reached");
+        } catch (const std::runtime_error&) {
+        }
+        check(retry.paired && retry.state.frames == frame && retry.state.stored == (frame > 1),
+              "failed LastPass published an unwritten fog pair");
+        const auto actual = draw(retry, false);
+        check(expected.history == actual.history && expected.write == actual.write && expected.previous == actual.previous &&
+              expected.frames == actual.frames && actual.history == (frame > 1), "retry differs from a no-attempt control");
+    }
+    {
+        fog::Pending abandoned;
+        abandoned.disable(retry.state);
+    }
+    check(retry.state.memory.valid, "abandoned disable");
+    fog::Pending off;
+    off.disable(retry.state);
+    off.submitted();
+    check(!retry.state.memory.valid, "submitted disable");
+}
+
 void shelter() {
     using weather::Roof;
     const auto& steps = weather::shelter;
@@ -137,6 +186,7 @@ void precipitation() {
 int main() {
     try {
         history();
+        abandonedFog();
         shelter();
         precipitation();
         std::puts("weather schedule: ok");

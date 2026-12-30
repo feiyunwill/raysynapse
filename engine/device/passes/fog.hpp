@@ -59,6 +59,45 @@ inline Plan prepare(const Fog& fog, const render::Perspective& camera, History p
     return out;
 }
 
+struct State {
+    detail::FogMemory memory;
+    std::uint64_t frames = 0;
+    unsigned parity = 0, cut = 0;
+    bool stored = false;
+};
+
+// A reserved history pair may survive an abandoned frame. It has no new
+// contents until the list reaches the queue, even on a view with no picture.
+class Pending {
+  public:
+    Pending() = default;
+    Pending(const Pending&) = delete;
+    Pending& operator=(const Pending&) = delete;
+
+    void encoded(State& state, const Plan& plan, glm::uvec2 size, const Fog& medium, float gain) {
+        target = &state;
+        next.memory = {true, size, plan.basis, medium, gain};
+        next.frames = plan.frames + 1;
+        next.cut = plan.cut;
+        next.stored = plan.keeping;
+        next.parity = plan.keeping ? plan.previous : plan.write;
+    }
+    void disable(State& state) {
+        target = &state;
+        next = state;
+        next.memory.valid = false;
+    }
+    void submitted() noexcept {
+        if (target)
+            *target = next;
+        target = nullptr;
+    }
+
+  private:
+    State* target = nullptr;
+    State next;
+};
+
 // Injection and history touch every cell. Integration walks one column per
 // invocation after all the neighbourhood reads have finished.
 template <class Inject, class Temporal, class Integrate>

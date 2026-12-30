@@ -597,6 +597,7 @@ class Part final : public UpscalePart {
             if (progress) progress->sceneClosed = true;
             (void)context.submit(scene);
             submittedScene = true;
+            if (progress) progress->sceneSubmitted = true;
             flight.serial = context.submit(*flight.list.Get());
         } catch (...) {
             if (!submittedScene) {

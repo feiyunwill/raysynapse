@@ -2004,7 +2004,6 @@ class Pipeline final {
                     upscaling::completed(*up, packet.upscale, next, packet.view.reset, packet.upscalePhaseCount);
                 }
                 output.picked.bodies.drew();
-                volumePlan.recorded();
                 activeTemporal = packet.temporal;
                 activeTemporal.recovering = packet.view.recovering;
                 activeTemporal.solidFallback = solidWidths;
@@ -2075,7 +2074,6 @@ class Pipeline final {
                 }
             } else {
                 if (up) upscaling::abandoned(*up);
-                volumePlan.lost();
                 if (output.missedProbeStart())
                     fieldUpdate = 0; // As below.
                 history.finer = history.steady = history.accumulated = false;
@@ -2092,7 +2090,6 @@ class Pipeline final {
             lastBypass = field.inputs.empty();
         } catch (...) {
             if (up) upscaling::abandoned(*up);
-            volumePlan.lost();
             active.output().field = {};
             lastDiffuse.clear();
             if (active.output().missedProbeStart())
