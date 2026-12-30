@@ -2,6 +2,7 @@
 #include "../../passes/rays.hpp"
 #include "../../transport.hpp"
 #include <iostream>
+#include <string_view>
 
 namespace {
 using namespace engine::gpu;
@@ -13,10 +14,11 @@ void require(bool ok, const char* message) {
 }
 
 template<class Error, class F>
-void refuse(F fn) {
+void refuse(F fn, std::string_view expected = {}) {
     try {
         fn();
-    } catch (const Error&) {
+    } catch (const Error& e) {
+        require(expected.empty() || e.what() == expected, "Ray work refused for the wrong reason");
         return;
     }
     throw std::runtime_error("Invalid ray work accepted");
@@ -29,12 +31,15 @@ void transport() {
         require(rays::select(Tracing::automatic, supported) == (supported ? queries : raster), "Automatic route");
         require(rays::select(Tracing::required, supported) == (supported ? queries : refused), "Required route");
     }
-    refuse<std::runtime_error>([] { (void)rays::transport(Tracing::required, "Missing query programs"); });
-    require(!rays::transport(Tracing::automatic, "Missing query programs") &&
-                rays::transport(Tracing::required, nullptr), "Program recovery");
+    for (const char* reason : {"Missing query programs", "Adapter lacks inline queries"}) {
+        require(!rays::transport(Tracing::automatic, reason), "Automatic route ignored missing queries");
+        refuse<std::runtime_error>([&] { (void)rays::transport(Tracing::required, reason); }, reason);
+        require(!rays::transport(Tracing::automatic, reason) && rays::transport(Tracing::required, nullptr),
+                "Required refusal prevented fallback or recovery");
+    }
 
     Quality q{.tracing = Tracing::required, .photometric = true};
-    refuse<std::invalid_argument>([&] { rays::browser(q.tracing); });
+    refuse<std::invalid_argument>([&] { rays::browser(q.tracing); }, "Inline ray queries are unavailable on WebGPU");
     require(!q.shadowPages, "Rejected request changed the camera");
     q.tracing = Tracing::automatic;
     rays::browser(q.tracing);
@@ -140,6 +145,9 @@ void builds() {
 void shadows() {
     const auto off = rays::shadows(false, "not reserved", false, 0);
     require(!off.drawn && off.reason.empty() && !rays::contact(false, off), "Off result");
+    const auto unavailable = rays::shadows(true, "Adapter lacks inline queries", true, 3);
+    require(!unavailable.drawn && !unavailable.lamps && unavailable.reason == "Adapter lacks inline queries" &&
+                rays::contact(true, unavailable), "Missing queries must leave contact shadows active");
     const auto pending = rays::shadows(true, rays::building, true, 0);
     require(!pending.drawn && pending.reason == rays::building && rays::contact(true, pending), "Pending tree fallback");
     const auto hidden = rays::shadows(true, {}, false, 0);
