@@ -290,6 +290,22 @@ class Recording {
     Recording& operator=(const Recording&) = delete;
     Recording(Sequence&, const Camera&&, Binding) = delete;
 
+    // Depth can run before sampling or at the start of the opaque pass.
+    // A material draw must use the live camera for this attempt.
+    template<class Emit>
+    void geometry(Inputs current, bool color, Emit&& emit) {
+        const auto expected = color || phase == Phase::scene ? Phase::scene : Phase::initial;
+        check(expected);
+        if (solids)
+            throw std::logic_error("Opaque materials already recorded");
+        if (current != camera.images)
+            throw std::invalid_argument("Geometry uses stale camera attachments");
+        phase = Phase::interrupted;
+        emit();
+        solids = color;
+        phase = expected;
+    }
+
     // Stored depth -> sampled depth. The clear produces the entire range,
     // including the case with no marches. An interrupted writer is unusable.
     template<class Encode>
@@ -347,6 +363,7 @@ class Recording {
     const Binding bound;
     std::uint64_t version;
     Phase phase = Phase::initial;
+    bool solids = false;
 
     void check(Phase expected) const {
         if (version != owner.latest || phase != expected)

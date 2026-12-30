@@ -30,7 +30,7 @@
 #include "../passes/visibility.hpp"
 #include "../fog.hpp"
 #include "../passes/stream.hpp"
-#include "../passes/transparency.hpp"
+#include "../passes/material.hpp"
 #include "../passes/temporal.hpp"
 #include "../passes/upscale-bridge.hpp"
 #include "../passes/output.hpp"
@@ -49,6 +49,7 @@
 namespace engine::gpu::vk {
 namespace mx = passes::mixed;
 namespace tx = passes::transparency;
+namespace mr = passes::material;
 namespace po = passes::output;
 namespace {
 constexpr VkImageUsageFlags sampledTarget = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -1696,6 +1697,14 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
          .upscale = fsr, .spatial = upscale && !fsr, .linear = linear},
         cameraInputs(), contactBytes ? &p.contacts->selected() : nullptr, lights->size);
     mx::Recording cameraWork(p.cameraOrder, mixed, contactBinding());
+    const auto meshBinding = [&] {
+        return mr::Binding{cameraInputs(), {std::bit_cast<std::uint64_t>(geometry.vertices.buffer),
+                                          std::bit_cast<std::uint64_t>(geometry.indices.buffer),
+                                          std::bit_cast<std::uint64_t>(activeInstances.buffer)}};
+    };
+    // MaterialPass selects host and lobe programs inside the indexed
+    // batch. The retained lists above already contain every late draw.
+    const mr::Surfaces materialPass(cameraWork, meshBinding().mesh, source, 0, route, p.seeing);
     const auto& picture = view ? camera.color : display();
     const auto destination = imageId(picture);
     const auto planned = mixed.output(destination); // Known at preflight, before recording the scene.
@@ -2036,16 +2045,13 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         beginDepth(cmd, load ? p.depthLoadPass : p.depthPass, camera.prepass, viewport, p.reversed, load);
         // Thin draws and per-sample cutouts write depth in the full camera pass.
         // They still cast shadows. A fragment without a matching ray depth uses maps.
-        auto* solid = &p.depth.value();
+        const auto select = [&](auto ids, mr::Program, auto emit) {
+            const auto* holes = p.holes ? (fsr ? &p.scaled->holes : &*p.holes) : nullptr;
+            emit(ids, &p.depth.value(), holes);
+        };
         DrawBindings depthBound;
-        detail::drawOpaque(
-            opaque, cutOut, p.holes ? (fsr ? &p.scaled->holes : &p.holes.value()) : nullptr,
-            std::optional<State::Sides*>{},
-            [&](auto ids, const State::Sides* pair) {
-                if (pair)
-                    draw(ids, p.sceneLayout, *pair, nullptr, {}, &depthBound);
-            },
-            nullptr, &solid);
+        materialPass.depth(meshBinding(), opaque, cutOut, nullptr, [](auto) { return true; }, select,
+                           [&](auto ids, const auto& pair) { draw(ids, p.sceneLayout, pair, nullptr, {}, &depthBound); });
         vkCmdEndRenderPass(cmd);
     };
     const bool early = mixed.prepass;
@@ -2124,17 +2130,19 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         // draws. Keep the same depth comparison and preserve all partial paths.
         const bool prepassed = opaqueDepth.solid == graph::Access::depthRead;
         DrawBindings opaqueBound;
-        detail::drawOpaque(
-            opaque, cutOut,
-            inspect         ? p.layers.value()
-            : fsr           ? (points.probes ? p.scaled->pointSolids.value() : p.scaled->solids)
-            : points.probes ? p.pointSolids.value()
-                            : p.solids,
-            inspect ? p.maskedLayers : p.cutouts,
-            [&](auto ids, const State::Sides& pair) {
-                draw(ids, p.sceneLayout, pair, stats ? &stats->opaque : nullptr, {}, &opaqueBound, prepassed);
-            },
-            effects.jointFiltering && !inspect ? &p.integrated.value() : nullptr);
+        materialPass.opaque(meshBinding(), opaque, p.late, copy, blur, [&](auto run, mr::Program) {
+            detail::drawOpaque(
+                run, cutOut,
+                inspect         ? p.layers.value()
+                : fsr           ? (points.probes ? p.scaled->pointSolids.value() : p.scaled->solids)
+                : points.probes ? p.pointSolids.value()
+                                : p.solids,
+                inspect ? p.maskedLayers : p.cutouts,
+                [&](auto ids, const State::Sides& pair) {
+                    draw(ids, p.sceneLayout, pair, stats ? &stats->opaque : nullptr, {}, &opaqueBound, prepassed);
+                },
+                effects.jointFiltering && !inspect ? &p.integrated.value() : nullptr);
+        });
     }
     if (test) {
         testing = false;

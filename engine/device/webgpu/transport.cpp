@@ -6,7 +6,7 @@
 #include "../passes/deform.hpp"
 #include "../passes/pages.hpp"
 #include "../passes/lighting.hpp"
-#include "../passes/transparency.hpp"
+#include "../passes/material.hpp"
 #include "../passes/temporal.hpp"
 #include "../passes/upscale-bridge.hpp"
 #include "../passes/output.hpp"
@@ -60,6 +60,7 @@ namespace st = passes::stream;
 namespace mx = passes::mixed;
 namespace li = passes::lighting;
 namespace tx = passes::transparency;
+namespace mr = passes::material;
 namespace po = passes::output;
 
 struct Pipeline::Impl final : MapScene {
@@ -3427,40 +3428,27 @@ fn gone(p: vec3<f32>) -> f32 {
             if (packet.temporal.scale != TemporalScale::off || fsr || spatial)
                 cmds.SetViewport(0, 0, float(packet.temporal.width), float(packet.temporal.height), 0, 1);
         };
-        // The depth of every surface that has a program for it alone. A host surface that may cut holes has
-        // none and draws once. The depth in front still hides it. Without `everyHost` only those that can shade
-        // after it draw.
-        // With `marks` nothing draws, and what would is marked there.
-        const auto depthDraws = [&](auto& cmds, std::span<const unsigned> list, bool everyHost, std::vector<std::uint8_t>* marks = nullptr) {
-            detail::splitShaders(list, scene, custom, route, [&](auto run, int shader) {
-                const bool lobed = route.lobed(shader);
-                const auto* const host = route.host(shader) >= 0 ? &camera.surfaces[size_t(route.host(shader))] : nullptr;
-                const Sides *cut = camera.holes && !cutouts && !host ? &*camera.holes : nullptr,
-                            *first = host ? &*host->depth : &*camera.depth;
-                const auto emit = [&](std::span<const unsigned> part) {
-                    if (host && !(everyHost ? hostDepth(part, shader) : hostFirst(part, shader) != nullptr))
-                        return;
-                    detail::drawOpaque(part, cutOut, cut, std::optional<const Sides*>{},
-                                       [&](auto ids, const Sides* states) {
-                                           if (states && !marks)
-                                               draw(cmds, ids, *states);
-                                           else if (states)
-                                               for (const auto id : ids)
-                                                   (*marks)[id] = 1;
-                                       },
-                                       nullptr, &first);
-                };
-                if (lobed)
-                    detail::splitGlass(run, scene, [&](auto part, bool glass) {
-                        if (!glass)
-                            return emit(part);
-                        if (marks) // It writes no depth in the reflection pass either.
-                            for (const auto id : part)
-                                (*marks)[id] = 1;
-                    });
-                else
-                    emit(run);
-            });
+        const auto meshBinding = [&] {
+            const auto buffer = [](const wgpu::Buffer& b) { return reinterpret_cast<std::uintptr_t>(b.Get()); };
+            return mr::Binding{cameraInputs(), {buffer(vertices), buffer(indices), buffer(instances)}};
+        };
+        const mr::Surfaces materialPass(cameraWork, meshBinding().mesh, scene, hosts.size(), route, seeing);
+        // A host surface only writes depth once both programs are ready,
+        // unless a depth-only consumer requested every available host.
+        const auto depthDraws = [&](auto& cmds, std::span<const unsigned> list, bool everyHost,
+                                    std::vector<std::uint8_t>* marks = nullptr) {
+            const auto select = [&](auto part, mr::Program program, auto emit) {
+                if (program.host >= 0) {
+                    const auto& host = camera.surfaces[size_t(program.host)];
+                    if (host.depth && (everyHost ? hostDepth(part, program.shader) : hostFirst(part, program.shader) != nullptr))
+                        emit(part, &*host.depth, nullptr);
+                } else {
+                    const auto* cut = camera.holes && !cutouts ? &*camera.holes : nullptr;
+                    emit(part, &*camera.depth, cut);
+                }
+            };
+            materialPass.depth(meshBinding(), list, cutOut, marks, [](auto) { return true; }, select,
+                               [&](auto ids, const auto& pipeline) { draw(cmds, ids, pipeline); });
         };
         auto& reflection = images.reflect;
         wgpu::BindGroup shading = sun.shading;
@@ -3576,8 +3564,7 @@ fn gone(p: vec3<f32>) -> f32 {
                     pass("Mirrored view", sun.mirror, reflection.radiance.view, reflection.motion.view,
                          reflection.depth.view, mirror, {0, 0, 0, 0});
                 // The camera pass starts with the same depth, unless a blended surface or a thin one adds to it.
-                const bool same = canDepth && packet.captureFront() && packet.panes.empty() &&
-                                  opaqueDraws.size() == packet.opaque.size() && !detail::anySeeing(packet.opaque, scene, seeing);
+                const bool same = canDepth && packet.captureFront() && materialPass.covers(packet.opaque, opaqueDraws, packet.panes);
                 pass("Reflection surfaces", sun.surface, images.hdr.view, images.motion.view, images.depth.view,
                      [&](auto& cmds) { front(cmds, 0, rounds); }, {0, 0, 0, 0}, same, rounds);
                 // Light points stand for surfaces that have a depth program alone.
@@ -3692,14 +3679,12 @@ fn gone(p: vec3<f32>) -> f32 {
                  viewport(cmds);
                  if (depthFirst && opaqueDepth.load == graph::Load::clear)
                      depthDraws(cmds, opaqueDraws, false);
-                 detail::splitShaders(opaqueDraws, scene, custom, route, [&](auto run, int shader) {
-                     if (late.holdReader(run, shader, scene, route, seeing))
-                         return;
+                 const auto opaqueRun = [&](auto run, mr::Program program) {
+                     const auto shader = program.shader;
                      if (shader >= 0) {
                          const auto index = size_t(shader);
                          auto& host = camera.surfaces[index];
-                         const bool lobed = route.lobed(shader), own = route.host(shader) >= 0;
-                         auto* const skin = blurs && !own ? &late.skin : nullptr;
+                         const bool lobed = program.lobed, own = program.host >= 0;
                          if (lobed && !inspect) {
                              const auto emit = [&](std::span<const unsigned> ids, bool glass) {
                                  const auto* const after = !depthFirst || glass ? nullptr
@@ -3712,8 +3697,7 @@ fn gone(p: vec3<f32>) -> f32 {
                                  detail::drawOpaque(ids, cutOut, solid, std::optional<const Sides*>(cut),
                                                     [&](auto some, const Sides* states) { draw(cmds, some, *states, nullptr, opaqueStats, true); });
                              };
-                             detail::holdLobes(run, scene, needColour ? &late.glass : nullptr, skin,
-                                               [&](auto ids) { detail::splitGlass(ids, scene, emit); });
+                             detail::splitGlass(run, scene, emit);
                              return;
                          }
                          // Where the pair above draws or is on its way, a version of this one would compile in vain.
@@ -3723,8 +3707,7 @@ fn gone(p: vec3<f32>) -> f32 {
                                                       : host.opaque;
                          const auto* const after = hostFirst(run, shader);
                          if (lobed && split)
-                             detail::holdLobes(run, scene, needColour ? &late.glass : nullptr, skin,
-                                               [&](auto ids) { draw(cmds, ids, chosen, nullptr, opaqueStats, true); });
+                             draw(cmds, run, chosen, nullptr, opaqueStats, true);
                          else if (after) {
                              bindPictures(cmds, shader);
                              detail::drawOpaque(
@@ -3743,7 +3726,8 @@ fn gone(p: vec3<f32>) -> f32 {
                          [&](auto ids, const Sides& states) { draw(cmds, ids, states, nullptr, opaqueStats); },
                          effects.jointFiltering ? &integrated.value() : nullptr,
                          front);
-                 });
+                 };
+                 materialPass.opaque(meshBinding(), opaqueDraws, late, needColour, blurs, opaqueRun);
                  if (!thin.remainders.empty())
                      draw(cmds, thin.remainders, solid(thin.remainders), nullptr, opaqueStats, false, thin.background, &splitIndices);
                  if (!thin.features.empty() && packet.temporal.scale == TemporalScale::off && !fsr) {

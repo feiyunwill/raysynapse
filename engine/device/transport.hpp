@@ -283,33 +283,6 @@ unsigned appendLobes(std::vector<std::uint32_t>& words, const render::Scene& sce
                                 "lights::Options::tileSize");
     return words.size() > begin ? begin : 0;
 }
-// Split an ordered pass where the program changes. Instanced runs share a material, so a split never divides one.
-// Emit receives the program of LobeRoute.
-template <class Emit>
-void splitShaders(std::span<const unsigned> ids, const render::Scene& scene, bool custom, const LobeRoute& route, Emit&& emit) {
-    if (ids.empty())
-        return;
-    if (!custom) {
-        emit(ids, -1);
-        return;
-    }
-    const auto shader = [&](unsigned id) { return route.program(scene.materials[scene.draws.at(id).material]); };
-    size_t first = 0;
-    int active = shader(ids.front());
-    for (size_t i = 1; i < ids.size(); ++i) {
-        const int next = shader(ids[i]);
-        if (next != active) {
-            emit(ids.subspan(first, i - first), active);
-            first = i;
-            active = next;
-        }
-    }
-    emit(ids.subspan(first), active);
-}
-template <class Emit>
-void splitShaders(std::span<const unsigned> ids, const render::Scene& scene, bool custom, Emit&& emit) {
-    splitShaders(ids, scene, custom, -1, std::forward<Emit>(emit));
-}
 // Split the blended draws where a filtered emitter (filterEmissiveSphere) starts or ends. Its light is
 // integrated over the pixel in every frame, so it must not enter the history of the surface behind it.
 template <class Instance, class Emit>
@@ -364,18 +337,6 @@ template<class Fits>
     return anyScattering(opaque, scene, route) || anyScattering(blended, scene, route)
                ? ScatterMode::edge
                : ScatterMode::none;
-}
-// Within a lobe run, tell glass from the rest, in order. What stands behind glass shows through it, so
-// glass never writes its depth first.
-template <class Emit>
-void splitGlass(std::span<const unsigned> ids, const render::Scene& scene, Emit&& emit) {
-    const auto glass = [&](unsigned id) { return scene.materials[scene.draws.at(id).material].lobes.transmission > 0; };
-    for (size_t first = 0, i = 0; first < ids.size(); first = i) {
-        const bool clear = glass(ids[first]);
-        while (i < ids.size() && glass(ids[i]) == clear)
-            ++i;
-        emit(ids.subspan(first, i - first), clear);
-    }
 }
 // What the reflection pass draws of the opaque surfaces. `ahead` marks those with a program for depth
 // alone. Of these the ones that reflect nothing are `depth`, and the ones that can reflect are `behind`:
@@ -843,34 +804,13 @@ class Holes {
     }
 };
 
-// Choose from the resolved instances each frame. Preserve sorted draw IDs and
-// split before the backend can batch consecutive draws by material alone.
+// Keep implicit conversion from a frame's instance list to its cutoff test.
 template <class States, class Emit>
 void drawOpaque(std::span<const unsigned> ids, const Holes& masked,
                 const States& ordinary, const std::optional<States>& cutouts, Emit&& emit,
                 const std::type_identity_t<States>* integrated = nullptr,
                 const std::type_identity_t<States>* uncut = nullptr) {
-    if (ids.empty())
-        return;
-    if (!cutouts && !integrated && !uncut) {
-        emit(ids, ordinary);
-        return;
-    }
-    // Alpha testing always retains its own pipeline, including legacy pixel-frequency masks.
-    // uncut holds the states for draws without a cutoff, where the backend has its own for them.
-    const auto& solid = integrated ? *integrated : uncut ? *uncut : ordinary;
-    const auto& coverage = cutouts ? *cutouts : ordinary;
-    size_t first = 0;
-    bool active = masked(ids.front());
-    for (size_t i = 1; i < ids.size(); ++i) {
-        const bool next = masked(ids[i]);
-        if (next != active) {
-            emit(ids.subspan(first, i - first), active ? coverage : solid);
-            first = i;
-            active = next;
-        }
-    }
-    emit(ids.subspan(first), active ? coverage : solid);
+    splitCoverage(ids, masked, ordinary, cutouts, std::forward<Emit>(emit), integrated, uncut);
 }
 
 // One offset-aligned uniform per resident depth layer in the current submission.

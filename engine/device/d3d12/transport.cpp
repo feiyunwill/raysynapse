@@ -4,7 +4,7 @@
 #include "../passes/deform.hpp"
 #include "../passes/pages.hpp"
 #include "../passes/lighting.hpp"
-#include "../passes/transparency.hpp"
+#include "../passes/material.hpp"
 #include "../passes/temporal.hpp"
 #include "../passes/upscale-bridge.hpp"
 #include "../passes/output.hpp"
@@ -58,6 +58,7 @@
 namespace engine::gpu {
 namespace mx = passes::mixed;
 namespace tx = passes::transparency;
+namespace mr = passes::material;
 namespace po = passes::output;
 namespace d3d12 {
 namespace {
@@ -3478,51 +3479,32 @@ struct Pipeline::Impl {
             drawWith(active, ids, pipelines, counts);
         };
         const bool custom = !states.hosts.empty();
-        // sampleCutouts gives stock cut-outs their own program, which tests depth after it runs.
+        const auto meshBinding = [&] {
+            return mr::Binding{cameraInputs(), {geometry.vbv.BufferLocation, geometry.ibv.BufferLocation, instances}};
+        };
+        const mr::Surfaces materialPass(cameraWork, meshBinding().mesh, scene, states.hosts.size(), route, seeing);
+        // sampleCutouts tests stock cutouts only when shading them.
         const bool cutsFirst = states.cutDepth && !states.masked;
-        // Depth of the draws that need it before their colour. A mirrored view cuts what stands behind
-        // its plane, so there every draw goes first.
-        // With `marks` nothing draws, and what would is marked there.
         const auto depthFirst = [&](std::span<const unsigned> visible, bool solids, bool mirror = false,
                                     std::vector<std::uint8_t>* marks = nullptr) {
-            const auto mark = [&](std::span<const unsigned> ids) {
-                for (const auto id : ids)
-                    (*marks)[id] = 1;
+            const auto allowed = [&](mr::Program program) {
+                return program.host < 0 ? bool(states.paged) : bool(states.hosts[size_t(program.host)].cutDepth);
             };
-            detail::splitShaders(visible, scene, custom, route, [&](auto run, int shader) {
+            const auto select = [&](auto ids, mr::Program program, auto emit) {
                 using Choice = const TransportStates::Sides*;
-                const auto emit = [&](std::span<const unsigned> part, Choice whole, Choice cut) {
-                    detail::drawOpaque(part, detail::Holes(packet.instances, frame), whole, std::optional<Choice>(cut), [&](auto ids, Choice chosen) {
-                        if (chosen && marks)
-                            mark(ids);
-                        else if (chosen)
-                            draw(ids, *chosen);
-                    });
-                };
-                const auto stock = [&](std::span<const unsigned> ids) {
+                // The mirror's clipping plane applies even to whole surfaces.
+                if (program.host < 0) {
                     const Choice whole = effects.jointFiltering ? nullptr : mirror ? &*states.cutDepth :
                                          solids ? &*states.solidDepth : nullptr;
-                    emit(ids, whole, cutsFirst ? &*states.cutDepth : nullptr);
-                };
-                const auto* const host = route.host(shader) >= 0 ? &states.hosts[size_t(route.host(shader))] : nullptr;
-                if (host ? !host->cutDepth : !states.paged)
-                    return;
-                const auto write = [&](std::span<const unsigned> ids) {
-                    if (!host)
-                        return stock(ids);
-                    layered(list, active, ids, shader, [&](auto part) {
-                        emit(part, mirror ? &*host->cutDepth : solids ? &*host->solidDepth : nullptr, &*host->cutDepth);
-                    });
-                };
-                if (!route.lobed(shader))
-                    return write(run);
-                detail::splitGlass(run, scene, [&](auto ids, bool glass) {
-                    if (!glass)
-                        write(ids);
-                    else if (marks) // It writes no depth in the reflection pass either.
-                        mark(ids);
+                    return emit(ids, whole, cutsFirst ? &*states.cutDepth : nullptr);
+                }
+                const auto& host = states.hosts[size_t(program.host)];
+                layered(list, active, ids, program.shader, [&](auto part) {
+                    emit(part, mirror ? &*host.cutDepth : solids ? &*host.solidDepth : nullptr, &*host.cutDepth);
                 });
-            });
+            };
+            materialPass.depth(meshBinding(), visible, detail::Holes(packet.instances, frame), marks, allowed,
+                               select, [&](auto ids, const auto& pipeline) { draw(ids, pipeline); });
         };
         bool pointsDrawn = false; // The probe light of this view is at its light points.
         // The colour of a host surface, behind that depth where it went first.
@@ -3883,9 +3865,8 @@ struct Pipeline::Impl {
                 capture(packet.panes);
                 // The camera pass starts with the same depth, unless a blended surface or a thin one adds to
                 // it. Light points stand for surfaces that have a depth program alone.
-                depthDrawn = states.paged && !inspect && !effects.jointFiltering && packet.panes.empty() &&
-                             opaqueDraws.size() == packet.opaque.size() && (!points || receivers.whole.empty()) &&
-                             !detail::anySeeing(packet.opaque, scene, seeing);
+                depthDrawn = states.paged && !inspect && !effects.jointFiltering &&
+                             (!points || receivers.whole.empty()) && materialPass.covers(packet.opaque, opaqueDraws, packet.panes);
             }
             finish(HDR);
             surfaces.end();
@@ -4007,21 +3988,13 @@ struct Pipeline::Impl {
         auto* const opaqueStats = stats ? &stats->opaque : nullptr;
         auto* const transparentStats = stats ? &stats->transparent : nullptr;
         TimedPass solids(list, "Opaque");
-        detail::splitShaders(opaqueDraws, scene, custom, route, [&](auto run, int shader) {
-            if (late.holdReader(run, shader, scene, route, seeing))
-                return;
+        const auto opaqueRun = [&](auto run, mr::Program program) {
+            const auto shader = program.shader;
             if (shader >= 0) {
                 const auto& host = states.hosts[size_t(shader)];
                 const auto& chosen = host.colour(reflecting, inspect, false);
-                const bool lobed = route.lobed(shader);
-                auto* const skin = blurs && route.host(shader) < 0 ? &late.skin : nullptr;
-                if (lobed && !inspect)
-                    detail::holdLobes(run, scene, needColour ? &late.glass : nullptr, skin, [&](auto ids) {
-                        hostDraws(ids, shader, chosen, host.behindDepth(reflecting), whole, opaqueStats);
-                    });
-                else if (lobed && (needColour || blurs))
-                    detail::holdLobes(run, scene, needColour ? &late.glass : nullptr, skin,
-                                      [&](auto ids) { draw(ids, chosen, opaqueStats); });
+                if (inspect && program.lobed && (needColour || blurs))
+                    draw(run, chosen, opaqueStats);
                 else if (inspect)
                     layered(list, active, run, shader, [&](auto part) { draw(part, chosen, opaqueStats); });
                 else
@@ -4051,7 +4024,8 @@ struct Pipeline::Impl {
                                },
                                effects.jointFiltering ? &states.integrated.value() : nullptr,
                                whole && stock ? &stock->shaded : nullptr);
-        });
+        };
+        materialPass.opaque(meshBinding(), opaqueDraws, late, needColour, blurs, opaqueRun);
         // Thin and blended surfaces wrote no depth first, so no points stand for them.
         clearDrawFlags();
         const auto splitDraw = [&](const auto& ids, const auto& pipelines, const auto& ranges) {

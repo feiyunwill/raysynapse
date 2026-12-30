@@ -3,7 +3,10 @@
 #include "../render/scene.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <span>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace engine::gpu::detail {
@@ -61,5 +64,74 @@ void holdLobes(std::span<const unsigned> ids, const render::Scene& scene, std::v
     }
     if (first < ids.size())
         emit(ids.subspan(first));
+}
+
+// Split an ordered pass where the program changes. Instanced runs share a material, so a split never divides one.
+// Emit receives the program of LobeRoute.
+template <class Emit>
+void splitShaders(std::span<const unsigned> ids, const render::Scene& scene, bool custom, const LobeRoute& route, Emit&& emit) {
+    if (ids.empty())
+        return;
+    if (!custom) {
+        emit(ids, -1);
+        return;
+    }
+    const auto shader = [&](unsigned id) { return route.program(scene.materials.at(scene.draws.at(id).material)); };
+    size_t first = 0;
+    int active = shader(ids.front());
+    for (size_t i = 1; i < ids.size(); ++i) {
+        const int next = shader(ids[i]);
+        if (next != active) {
+            emit(ids.subspan(first, i - first), active);
+            first = i;
+            active = next;
+        }
+    }
+    emit(ids.subspan(first), active);
+}
+template <class Emit>
+void splitShaders(std::span<const unsigned> ids, const render::Scene& scene, bool custom, Emit&& emit) {
+    splitShaders(ids, scene, custom, -1, std::forward<Emit>(emit));
+}
+// Within a lobe run, tell glass from the rest, in order. What stands behind glass shows through it, so
+// glass never writes its depth first.
+template <class Emit>
+void splitGlass(std::span<const unsigned> ids, const render::Scene& scene, Emit&& emit) {
+    const auto glass = [&](unsigned id) { return scene.materials.at(scene.draws.at(id).material).lobes.transmission > 0; };
+    for (size_t first = 0, i = 0; first < ids.size(); first = i) {
+        const bool clear = glass(ids[first]);
+        while (i < ids.size() && glass(ids[i]) == clear)
+            ++i;
+        emit(ids.subspan(first, i - first), clear);
+    }
+}
+// Choose from the resolved instances each frame. Preserve sorted draw IDs and
+// split before the backend can batch consecutive draws by material alone.
+template <class States, class Emit>
+void splitCoverage(std::span<const unsigned> ids, const auto& masked,
+                   const States& ordinary, const std::optional<States>& cutouts, Emit&& emit,
+                   const std::type_identity_t<States>* integrated = nullptr,
+                   const std::type_identity_t<States>* uncut = nullptr) {
+    if (ids.empty())
+        return;
+    if (!cutouts && !integrated && !uncut) {
+        emit(ids, ordinary);
+        return;
+    }
+    // Alpha testing always retains its own pipeline, including legacy pixel-frequency masks.
+    // uncut holds the states for draws without a cutoff, where the backend has its own for them.
+    const auto& solid = integrated ? *integrated : uncut ? *uncut : ordinary;
+    const auto& coverage = cutouts ? *cutouts : ordinary;
+    size_t first = 0;
+    bool active = masked(ids.front());
+    for (size_t i = 1; i < ids.size(); ++i) {
+        const bool next = masked(ids[i]);
+        if (next != active) {
+            emit(ids.subspan(first, i - first), active ? coverage : solid);
+            first = i;
+            active = next;
+        }
+    }
+    emit(ids.subspan(first), active ? coverage : solid);
 }
 } // namespace engine::gpu::detail
