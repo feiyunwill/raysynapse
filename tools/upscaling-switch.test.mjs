@@ -120,12 +120,18 @@ test('browser starts FSR, bridge and scene camera preparation while off without 
 test('spatial output after live FSR uses the scene, even after both stock histories were released', () => {
   const transport = clean(read('engine/device/webgpu/transport.cpp'));
   const validate = source => {
-    const feedback = source.match(/const auto feedback\s*=\s*([^;]+);/)?.[1];
-    assert.match(feedback, /fsr\s*\?\s*upPart->resultView\(\)\s*:\s*spatial\s*\?\s*images\.hdr\.view\s*:\s*images\.history\[images\.write\]\.view/);
-    assert.match(source, /po::Composition composition\([^;]*feedback\.Get\(\)/);
+    const feedback = source.match(/const auto \[feedback, feedbackTexture\]\s*=\s*([^;]+);/)?.[1];
+    assert.match(feedback, /fsr\s*\?\s*std::pair\{upPart->resultView\(\), upPart->resultTexture\(\)\}/);
+    assert.match(feedback, /:\s*spatial\s*\?\s*std::pair\{images\.hdr\.view, images\.hdr\.texture\}/);
+    assert.match(feedback, /:\s*std::pair\{images\.history\[images\.write\]\.view, images\.history\[images\.write\]\.texture\}/);
+    assert.match(source, /po::Composition composition\([^;]*imageId\(feedbackTexture\)/);
+    assert.match(source, /focus\.encode\([^;]*\{feedback, feedbackTexture\}/);
   };
   validate(transport);
-  assert.throws(() => validate(transport.replace(/spatial\s*\?\s*images\.hdr\.view\s*:/, '')), assert.AssertionError);
+  for (const token of ['images.hdr.view', 'images.hdr.texture', 'imageId(feedbackTexture)', '{feedback, feedbackTexture}']) {
+    const broken = transport.replaceAll(token, 'images.history[images.write].texture');
+    assert.throws(() => validate(broken), assert.AssertionError);
+  }
 });
 
 test('reopened WebGPU glass and blend passes restore the same reduced viewport as opaque draws', () => {

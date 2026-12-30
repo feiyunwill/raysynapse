@@ -53,6 +53,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 #include <atomic>
 
 namespace engine::gpu {
@@ -3841,9 +3842,10 @@ struct Pipeline::Impl final : MapScene {
             drawOcclusion();
         // FSR can retire both stock histories. A subsequent spatial draw
         // samples the current HDR scene without restoring either one.
-        const auto feedback = fsr ? upPart->resultView()
-                              : spatial ? images.hdr.view
-                                        : images.history[images.write].view;
+        const auto [feedback, feedbackTexture] =
+            fsr       ? std::pair{upPart->resultView(), upPart->resultTexture()}
+            : spatial ? std::pair{images.hdr.view, images.hdr.texture}
+                      : std::pair{images.history[images.write].view, images.history[images.write].texture};
         if (cameraPending() || (spatial && !upPart->status().spatialReady))
             return sendUnseen();
         wgpu::TextureView output;
@@ -3864,7 +3866,7 @@ struct Pipeline::Impl final : MapScene {
         const auto delivery = cameraWork.output(resolved, outputImage);
         const po::Composition composition(
             {outputImage, {viewWidth, viewHeight}, std::uint32_t(finishing.hdr ? HDR : OUTPUT), finishing.hdr},
-            delivery.presents(), fsr ? resolved.reconstructed : spatial ? resolved.color : resolved.history[1],
+            delivery.presents(), imageId(feedbackTexture),
             linearTarget ? imageId(mapping.image(outputSlot, linearTarget)) : 0,
             {thinOverlay, raining, defocused, delivery.linear, kept});
         std::shared_ptr<passes::FrameImports> imports;
@@ -3946,7 +3948,7 @@ struct Pipeline::Impl final : MapScene {
                                 detail::focusFrame(viewWidth, viewHeight, effects.finish.focusDistance, effects.finish.defocus,
                                                    effects.finish.maxBlurPixels),
                                 {linearTarget, mapping.image(outputSlot, linearTarget)},
-                                {feedback, fsr ? upPart->resultTexture() : images.history[images.write].texture},
+                                {feedback, feedbackTexture},
                                 previous, imports->lens);
         };
         composition.record(drawForeground, drawDrops, drawFocus, [&] {
