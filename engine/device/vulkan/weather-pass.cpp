@@ -3,6 +3,7 @@
 #include "weather-drops.hpp"
 #include "geometry.hpp"
 #include "material.hpp"
+#include "../passes/weather.hpp"
 #include "../../render/encode.hpp"
 
 namespace engine::gpu::vk {
@@ -90,7 +91,8 @@ struct WeatherPass::State {
         unsigned slot{}, generation{};
     } held{}, next{};
     detail::WeatherWork work;
-    bool changed{}, copy{}, retile{}, lobes{}, shadeChanged{};
+    passes::weather::Uploads uploads;
+    bool changed{}, lobes{}, shadeChanged{};
     detail::ShadeHeld flash;
 
     State(Context& ctx, const Config& config, const Quality& quality, const Geometry& geometry,
@@ -202,15 +204,26 @@ struct WeatherPass::State {
                 vkCmdDrawIndexed(cmd, count, copies, first, 0, id);
             });
         vkCmdEndRenderPass(cmd);
-        // Squares and masks read the previous dispatch in the same buffer.
         constexpr auto use = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
         publish(cmd, transferStage, VK_ACCESS_TRANSFER_WRITE_BIT, computeStage, use);
-        dispatch(cmd, computeLayout, pack, packSet, across / 32, across / 8);
-        publish(cmd, computeStage, VK_ACCESS_SHADER_WRITE_BIT, computeStage, use);
-        dispatch(cmd, computeLayout, squares, packSet, across / detail::shelterSquare / 16,
-                 across / detail::shelterSquare / 8);
-        publish(cmd, computeStage, VK_ACCESS_SHADER_WRITE_BIT, computeStage, use);
-        dispatch(cmd, computeLayout, mask, packSet, across / 64, across / 8);
+        using passes::weather::Roof;
+        for (const auto& step : passes::weather::shelter) {
+            VkPipeline pipeline{};
+            switch (step.pass) {
+            case Roof::pack:
+                pipeline = pack;
+                break;
+            case Roof::squares:
+                pipeline = squares;
+                break;
+            case Roof::mask:
+                pipeline = mask;
+                break;
+            }
+            if (step.pass != Roof::pack)
+                publish(cmd, computeStage, VK_ACCESS_SHADER_WRITE_BIT, computeStage, use);
+            dispatch(cmd, computeLayout, pipeline, packSet, step.groups.x, step.groups.y, step.groups.z);
+        }
     }
 
     void shadow(VkCommandBuffer cmd) const {
@@ -220,7 +233,7 @@ struct WeatherPass::State {
         vkCmdUpdateBuffer(cmd, map.buffer, detail::shadeAt, sizeof(flash.header), flash.header.data());
         publish(cmd, transferStage | computeStage, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
                 computeStage, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-        dispatch(cmd, computeLayout, shade, packSet, detail::shadeAcross / 64, 1);
+        dispatch(cmd, computeLayout, shade, packSet, passes::weather::shadeGroups, 1);
     }
 };
 
@@ -281,9 +294,6 @@ void WeatherPass::prepare(unsigned slot, const detail::WeatherWork& weather, con
     // view occupied the shared volume or a section of the table moved.
     p.next = {table, slot, work.shelter ? work.shelter->generation : 0};
     p.changed = work.shelter && (!view.map.buffer || view.generation != p.next.generation);
-    p.copy = work.shelter && (p.changed || p.held.table != table || p.held.slot != slot ||
-                              p.held.generation != p.next.generation);
-    p.retile = work.ground && p.held.table != table;
     if (p.changed)
         p.prepareShelter(view, frame, instances);
     p.shadeChanged = false;
@@ -294,6 +304,9 @@ void WeatherPass::prepare(unsigned slot, const detail::WeatherWork& weather, con
         if (p.shadeChanged && !p.changed)
             bindBuffer(p.context.device, p.packSet, 21, storage, view.map);
     }
+    const bool moved = p.held.table != table;
+    const bool replace = p.changed || moved || p.held.slot != slot || p.held.generation != p.next.generation;
+    p.uploads = passes::weather::uploads(table, moved, replace, p.shadeChanged);
 }
 
 void WeatherPass::encode(VkCommandBuffer cmd, const Geometry& geometry) const {
@@ -307,25 +320,24 @@ void WeatherPass::encode(VkCommandBuffer cmd, const Geometry& geometry) const {
                 transferStage, VK_ACCESS_TRANSFER_READ_BIT);
     p.air.begin(cmd);
     const auto air = p.air.buffer.buffer;
-    if (p.copy || p.shadeChanged) {
-        const auto start = p.copy ? VkDeviceSize(0) : detail::shadeAt;
-        const VkBufferCopy region{start, p.air.at(detail::AirPart::shelter) + start,
-                                  detail::shelterBytes - start};
+    const auto& copy = p.uploads.heights;
+    if (copy.bytes) {
+        const VkBufferCopy region{copy.source, copy.target, copy.bytes};
         vkCmdCopyBuffer(cmd, p.views[p.next.slot].map.buffer, air, 1, &region);
     }
-    if (p.work.ground) {
-        const auto offset = p.air.at(detail::AirPart::ground);
+    if (p.uploads.ground) {
+        const auto offset = p.uploads.ground;
         const auto& words = p.work.header;
         vkCmdUpdateBuffer(cmd, air, offset, sizeof(words), words.data());
-        if (p.retile) {
+        if (p.uploads.tile) {
             const auto& tile = detail::groundTile();
             constexpr auto bytes = detail::groundBytes - sizeof(words);
             static_assert(bytes <= 65536);
             vkCmdUpdateBuffer(cmd, air, offset + sizeof(words), bytes, tile.data());
         }
     }
-    if (p.work.misty) {
-        const auto offset = p.air.at(detail::AirPart::weather);
+    if (p.uploads.medium) {
+        const auto offset = p.uploads.medium;
         const auto* shares = p.air.sky.shares;
         const auto begin = shares ? 12u : 0u;
         if (shares) {

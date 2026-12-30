@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "weather-drops.hpp"
 #include "pages.hpp"
+#include "../passes/weather.hpp"
 
 namespace engine::gpu::vk {
 namespace {
@@ -104,11 +105,10 @@ void WeatherDrops::replacePages(const Pages& pages) {
 
 void WeatherDrops::prepare(Context& ctx, const detail::DropPlan& plan, const Buffer& lights,
                            const Buffer& air, const Image& history) {
-    count = plan.count;
+    count = 0;
+    count = passes::weather::checkedDrops(plan.count, plan.drops);
     if (!count)
         return;
-    if (count > detail::dropCapacity || count % 64)
-        throw std::invalid_argument("Invalid Vulkan weather drop count");
     const auto d = ctx.device;
     if (!shine.image) {
         constexpr auto use = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
@@ -153,21 +153,30 @@ void WeatherDrops::encode(VkCommandBuffer cmd, VkFramebuffer frame, const Buffer
                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     // Sample resolved colour and distance. Draw over the linear picture,
     // leaving the opaque temporal history free of streaks and splashes.
-    dispatch(cmd, behind.layout, behind.pipeline, behind.set, detail::behindAcross, detail::behindDown);
-    publish(cmd, stage);
-    dispatch(cmd, drops.layout, drops.pipeline, drops.set, count / 64, 1);
-    shells(cmd, shine.image, true);
-    dispatch(cmd, distant.layout, distant.pipeline, distant.set, (cells.width + 7) / 8,
-             (cells.height + 7) / 8, detail::veilShells);
-    shells(cmd, shine.image, false);
+    const auto sampleBehind = [&](glm::uvec3 n) {
+        dispatch(cmd, behind.layout, behind.pipeline, behind.set, n.x, n.y, n.z);
+        publish(cmd, stage);
+    };
+    const auto nearDrops = [&](glm::uvec3 n) {
+        dispatch(cmd, drops.layout, drops.pipeline, drops.set, n.x, n.y, n.z);
+    };
+    const auto light = [&](glm::uvec3 n) {
+        shells(cmd, shine.image, true);
+        dispatch(cmd, distant.layout, distant.pipeline, distant.set, n.x, n.y, n.z);
+        shells(cmd, shine.image, false);
+    };
+    passes::weather::move(count, sampleBehind, nearDrops, light);
     publish(cmd, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT);
     beginPass(cmd, overlay, frame, extent, {}, false, -1);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, veil);
-    vkCmdDraw(cmd, 3, 1, 0, 0);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, paint);
-    vkCmdBindIndexBuffer(cmd, corners.buffer, 0, VK_INDEX_TYPE_UINT16);
-    vkCmdDrawIndexed(cmd, 6, count, 0, 0, 0);
+    passes::weather::overlay(count, [&] {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, veil);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+    }, [&](unsigned instances) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, paint);
+        vkCmdBindIndexBuffer(cmd, corners.buffer, 0, VK_INDEX_TYPE_UINT16);
+        vkCmdDrawIndexed(cmd, 6, instances, 0, 0, 0);
+    });
     vkCmdEndRenderPass(cmd);
 }
 

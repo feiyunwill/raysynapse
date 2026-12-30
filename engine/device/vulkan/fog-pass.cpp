@@ -2,6 +2,7 @@
 #include "fog-pass.hpp"
 #include "pages.hpp"
 #include "weather-pass.hpp"
+#include "../passes/fog.hpp"
 
 namespace engine::gpu::vk {
 namespace {
@@ -116,10 +117,11 @@ bool FogPass::Camera::prepare(FogPass& pass, Context& ctx, const render::Perspec
         return false;
     }
     const glm::uvec2 size{extent.width, extent.height};
-    const auto shape = detail::fogGrid(size.x, size.y, pass.tile, pass.slices);
-    const auto bytes = detail::fogVolumeBytes(shape);
-    const auto basis = detail::fogBasis(camera);
-    const bool reset = detail::fogCut(memory, cut, size, basis, fog, gain) != 0;
+    auto plan = passes::fog::prepare(fog, camera,
+        {memory, grid, frames, write, scatter[0].buffer != VK_NULL_HANDLE, stored},
+        {size, pass.tile, pass.slices, gain, cut, light.ambient + pass.distant * effects.environmentScale,
+         weather ? weather->bits() : 0});
+    const auto bytes = plan.bytes;
     const auto reserve = [&](VkDeviceSize length) {
         return Buffer(ctx, length, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Buffer::Placement::local);
     };
@@ -130,33 +132,27 @@ bool FogPass::Camera::prepare(FogPass& pass, Context& ctx, const render::Perspec
         pass.raw = reserve(bytes);
     if (!weather && pass.integrated.size < volumeBytes)
         pass.integrated = reserve(volumeBytes);
-    if (grid != shape) {
+    if (plan.release) {
         scatter = {};
         stored = false;
-        grid = shape;
     }
-    // As on the other backends, a view cut on every frame needs no history.
-    // Allocate the pair on the first frame that may retain it.
-    if (!reset && !scatter[0].buffer)
+    grid = plan.grid;
+    if (plan.reserve)
         scatter = {reserve(bytes), reserve(bytes)};
-    const bool history = !reset && stored;
-    pending = {true, size, basis, fog, gain};
-    pendingFrames = reset ? 0 : frames;
-    auto values =
-        detail::fogFrame(fog, shape, pass.tile, size, camera, history ? &memory.basis : nullptr,
-                         light.ambient + pass.distant * effects.environmentScale,
-                         history ? gain / memory.gain : 1.f, pendingFrames, weather ? weather->bits() : 0);
+    pending = {true, size, plan.basis, fog, gain};
+    pendingFrames = plan.frames;
+    auto& values = plan.constants;
     if (weather)
         values.weather = weather->medium();
     pass.constants[flight].write(&values, sizeof(values));
     bindBuffer(d, pass.inject.sets[flight], 5, storage, lights);
     bindBuffer(d, pass.inject.sets[flight], 15, storage, pass.raw);
     if (scatter[0].buffer) {
-        bindBuffer(d, pass.temporal.sets[flight], 14, storage, scatter[1 - write]);
+        bindBuffer(d, pass.temporal.sets[flight], 14, storage, scatter[plan.previous]);
         bindBuffer(d, pass.temporal.sets[flight], 16, storage, pass.raw);
-        bindBuffer(d, pass.temporal.sets[flight], 17, storage, scatter[write]);
+        bindBuffer(d, pass.temporal.sets[flight], 17, storage, scatter[plan.write]);
     }
-    bindBuffer(d, pass.integrate.sets[flight], 18, storage, scatter[0].buffer ? scatter[write] : pass.raw);
+    bindBuffer(d, pass.integrate.sets[flight], 18, storage, plan.keeping ? scatter[plan.write] : pass.raw);
     const auto& volume = weather ? weather->volume() : pass.integrated;
     // The weather injection variant also reads the air header at 19.
     bindBuffer(d, pass.inject.sets[flight], 19, storage, volume);
@@ -166,9 +162,8 @@ bool FogPass::Camera::prepare(FogPass& pass, Context& ctx, const render::Perspec
 }
 
 void FogPass::Camera::encode(const FogPass& pass, VkCommandBuffer cmd) const {
-    const auto run = [&](const Kernel& kernel, unsigned slices) {
-        dispatch(cmd, kernel.layout, kernel.program, kernel.sets[activeSlot], (grid.x + 7) / 8,
-                 (grid.y + 7) / 8, slices);
+    const auto run = [&](const Kernel& kernel, glm::uvec3 n) {
+        dispatch(cmd, kernel.layout, kernel.program, kernel.sets[activeSlot], n.x, n.y, n.z);
     };
     // Order shared raw/integrated storage writes after any prior flight's shader reads.
     VkMemoryBarrier prior{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -179,13 +174,10 @@ void FogPass::Camera::encode(const FogPass& pass, VkCommandBuffer cmd) const {
     if (shares)
         AirVolume::ambient(cmd, *shares, pass.constants[activeSlot],
                            {AirVolume::fog, offsetof(detail::FogFrame, ambient), 12}, stage);
-    run(pass.inject, grid.z);
-    publish(cmd);
-    if (scatter[0].buffer) {
-        run(pass.temporal, grid.z);
-        publish(cmd);
-    }
-    run(pass.integrate, 1);
+    passes::fog::encode(grid, scatter[0].buffer != VK_NULL_HANDLE,
+                        [&](glm::uvec3 n) { run(pass.inject, n); publish(cmd); },
+                        [&](glm::uvec3 n) { run(pass.temporal, n); publish(cmd); },
+                        [&](glm::uvec3 n) { run(pass.integrate, n); });
     publish(cmd, stage | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 }
 

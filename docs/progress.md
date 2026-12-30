@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Schedule mist and rain
+
+30 December 2026. Rendering P2.2 and volumetric fog. The [fog plan](../engine/device/passes/fog.hpp) decides when to reuse a grid or restart after a cut. The [weather plan](../engine/device/passes/weather.hpp) separates shelter changes from moving and painting drops. Run `ctest -R engine-weather-schedule-tests` in the build directory to check history selection, upload ranges and layer order. Check recovery after a skipped or rejected submission on hardware before qualifying either effect.
+
 ## Share scattering and pressure work
 
 30 December 2026. Rendering P2.2 and P4.4. The three adapters use a [sky schedule](../engine/device/passes/sky.hpp) for scattering and atlas updates and a [volume schedule](../engine/device/passes/volume.hpp) for simulation and transparent groups. The D3D12 adapter orders successive lamp writes that can hit the same light. CPU tests cover scattering turns, tile bounds, persistent slots and pressure order. Check camera cuts, overlapping volumes, dropped pictures and live lighting on each device before drawing conclusions about visual quality.

@@ -2,7 +2,7 @@
 
 19 December 2026 · [Build and limits](build.md) · [Test protocol](qualification.md) · [Implementation log](progress.md) · [Earlier engineering review](engineering/phase-review.md)
 
-The current [rendering architecture](../ARCHITECTURE.md) covers [forward view recording](progress.md#record-a-forward-view-once), [particle dispatch](progress.md#share-particle-and-visibility-dispatch-order), [scene edits](progress.md#prepare-live-scene-edits-before-replacing-buffers), [visibility](progress.md#order-depth-reductions-and-hidden-draws), [cluster selection](progress.md#retain-cluster-recovery-after-a-visibility-change), [sky and volume work](progress.md#share-scattering-and-pressure-work), resource lifetimes and [field retry checks](progress.md#retry-a-field-update-without-advancing-twice). Recheck hardware, performance and packaging together before advancing the production requirements.
+The current [rendering architecture](../ARCHITECTURE.md) covers [forward view recording](progress.md#record-a-forward-view-once), [particle dispatch](progress.md#share-particle-and-visibility-dispatch-order), [scene edits](progress.md#prepare-live-scene-edits-before-replacing-buffers), [visibility](progress.md#order-depth-reductions-and-hidden-draws), [cluster selection](progress.md#retain-cluster-recovery-after-a-visibility-change), [sky and volume work](progress.md#share-scattering-and-pressure-work), [fog and rain](progress.md#schedule-mist-and-rain), resource lifetimes and [field retry checks](progress.md#retry-a-field-update-without-advancing-twice). Recheck hardware, performance and packaging together before advancing the production requirements.
 
 ## What the renderer should make easy
 

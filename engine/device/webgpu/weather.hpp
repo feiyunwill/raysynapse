@@ -6,7 +6,7 @@
 #include "parts.hpp"
 #include "scene-pass.hpp"
 #include "../shelter.hpp"
-#include "../weather.hpp"
+#include "../passes/weather.hpp"
 #include "timing.hpp"
 #include <array>
 #include <utility>
@@ -131,13 +131,22 @@ class WeatherPass final : public WeatherPart {
         const auto header = detail::shelterHeader(plan.place);
         queue.WriteBuffer(view.heights, 0, header.data(), sizeof(header));
         auto pack = beginPass(encoder, ComputePassDescriptor{.label = "Shelter"});
-        pack.SetPipeline(runs.pack);
+        using gpu::passes::weather::Roof;
         pack.SetBindGroup(0, programs.group(kinds.pack, {{.binding = 3, .textureView = depth}, place(21, view.heights)}));
-        pack.DispatchWorkgroups(detail::shelterAcross / 32, detail::shelterAcross / 8, 1);
-        pack.SetPipeline(runs.squares);
-        pack.DispatchWorkgroups(detail::shelterAcross / detail::shelterSquare / 16, detail::shelterAcross / detail::shelterSquare / 8, 1);
-        pack.SetPipeline(runs.mask);
-        pack.DispatchWorkgroups(detail::shelterAcross / 64, detail::shelterAcross / 8, 1);
+        for (const auto& step : gpu::passes::weather::shelter) {
+            switch (step.pass) {
+            case Roof::pack:
+                pack.SetPipeline(runs.pack);
+                break;
+            case Roof::squares:
+                pack.SetPipeline(runs.squares);
+                break;
+            case Roof::mask:
+                pack.SetPipeline(runs.mask);
+                break;
+            }
+            pack.DispatchWorkgroups(step.groups.x, step.groups.y, step.groups.z);
+        }
         pack.End();
         view.generation = plan.generation;
         ++changes;
@@ -154,39 +163,36 @@ class WeatherPass final : public WeatherPart {
         auto pass = beginPass(encoder, wgpu::ComputePassDescriptor{.label = "Shade of lightning"});
         pass.SetPipeline(runs.shade);
         pass.SetBindGroup(0, programs.group(kinds.pack, {{.binding = 3, .textureView = depth}, place(21, heights)}));
-        pass.DispatchWorkgroups(gpu::detail::shadeAcross / 64);
+        pass.DispatchWorkgroups(gpu::passes::weather::shadeGroups);
         pass.End();
         shaded = true;
     }
     // Into the air of the view, where every program of the camera reads them.
     void share(const wgpu::Queue& queue, const wgpu::CommandEncoder& encoder, unsigned slot, const AirVolume& volume, const gpu::detail::AirTable& table,
                const gpu::detail::WeatherWork& work, const wgpu::Buffer& around, std::uint64_t aroundAt) override {
-        using gpu::detail::AirPart;
+        const Held next{volume.moves(), slot, views.at(slot).generation};
+        const auto writes = gpu::passes::weather::uploads(table, tiled != volume.moves(), held != next, shaded);
+        const auto groundAt = writes.ground, mediumAt = writes.medium;
         const auto& air = volume.buffer();
-        const auto shelterAt = table.at[unsigned(AirPart::shelter)], groundAt = table.at[unsigned(AirPart::ground)], mediumAt = table.at[unsigned(AirPart::weather)];
         if (groundAt) {
-            queue.WriteBuffer(air, 8ull * groundAt, work.header.data(), sizeof(work.header));
-            if (tiled != volume.moves()) {
+            queue.WriteBuffer(air, groundAt, work.header.data(), sizeof(work.header));
+            if (writes.tile) {
                 const auto& tile = gpu::detail::groundTile();
-                queue.WriteBuffer(air, 8ull * groundAt + sizeof(work.header), tile.data(), 4 * tile.size());
+                queue.WriteBuffer(air, groundAt + sizeof(work.header), tile.data(), 4 * tile.size());
                 tiled = volume.moves();
             }
         }
         if (mediumAt) {
-            queue.WriteBuffer(air, 8ull * mediumAt, &work.medium, sizeof(work.medium));
+            queue.WriteBuffer(air, mediumAt, &work.medium, sizeof(work.medium));
             if (around) // The light from everywhere, which the open sky knows on the graphics card alone.
-                encoder.CopyBufferToBuffer(around, aroundAt, air, 8ull * mediumAt, 12);
+                encoder.CopyBufferToBuffer(around, aroundAt, air, mediumAt, 12);
         }
-        // The heights stay in the buffer from frame to frame, unless another view or a new buffer took their place.
-        const Held now{volume.moves(), slot, views.at(slot).generation};
-        const bool late = std::exchange(shaded, false);
-        if (!shelterAt)
-            return;
-        if (held != now)
-            encoder.CopyBufferToBuffer(views[slot].heights, 0, air, 8ull * shelterAt, gpu::detail::shelterBytes);
-        else if (late)
-            encoder.CopyBufferToBuffer(views[slot].heights, gpu::detail::shadeAt, air, 8ull * shelterAt + gpu::detail::shadeAt, gpu::detail::shadeBytes);
-        held = now;
+        const auto& copy = writes.heights;
+        if (copy.bytes) {
+            encoder.CopyBufferToBuffer(views[slot].heights, copy.source, air, copy.target, copy.bytes);
+            held = next;
+        }
+        shaded = false;
     }
 
     // Over the finished light of a view. `scene` is its picture with the distance of every pixel in w.
@@ -194,6 +200,9 @@ class WeatherPass final : public WeatherPart {
                const wgpu::TextureView& scene, const wgpu::TextureView& target) override {
         using namespace wgpu;
         namespace detail = gpu::detail;
+        const auto count = gpu::passes::weather::checkedDrops(plan.count, plan.drops);
+        if (!count)
+            return;
         if (!falling) {
             falling = make(BufferUsage::Storage, detail::dropBytes * detail::dropCapacity, "Drops");
             behind = make(BufferUsage::Storage, 16ull * detail::behindAcross * detail::behindDown, "Light behind drops");
@@ -213,35 +222,45 @@ class WeatherPass final : public WeatherPart {
             encoder.CopyBufferToBuffer(in.around, 0, frame, offsetof(detail::DropFrame, around), 64);
         const BindGroupEntry seen{.binding = 23, .textureView = scene}, normals{.binding = 3, .textureView = in.normals};
         auto work = beginPass(encoder, ComputePassDescriptor{.label = "Drops"});
-        work.SetPipeline(runs.behind);
-        work.SetBindGroup(0, programs.group(kinds.behind, {place(20, frame), place(21, behind), seen}));
-        work.DispatchWorkgroups(detail::behindAcross, detail::behindDown, 1);
-        work.SetPipeline(runs.drops);
-        work.SetBindGroup(0, paged ? programs.group(kinds.drops, {place(0, in.frame), normals, place(5, in.lights), place(7, in.pageTable),
-                                                                 {.binding = 8, .textureView = in.pageAtlas}, {.binding = 9, .sampler = in.pageCompare},
-                                                                 place(12, in.air), place(20, frame), place(21, falling), place(22, behind)})
-                                   : programs.group(kinds.drops, {place(0, in.frame), normals, place(5, in.lights), place(12, in.air), place(20, frame),
-                                                                  place(21, falling), place(22, behind)}));
-        work.DispatchWorkgroups(plan.count / 64, 1, 1);
+        const auto sampleBehind = [&](glm::uvec3 n) {
+            work.SetPipeline(runs.behind);
+            work.SetBindGroup(0, programs.group(kinds.behind, {place(20, frame), place(21, behind), seen}));
+            work.DispatchWorkgroups(n.x, n.y, n.z);
+        };
+        const auto nearDrops = [&](glm::uvec3 n) {
+            work.SetPipeline(runs.drops);
+            work.SetBindGroup(0, paged ? programs.group(kinds.drops, {place(0, in.frame), normals, place(5, in.lights), place(7, in.pageTable),
+                                                                     {.binding = 8, .textureView = in.pageAtlas}, {.binding = 9, .sampler = in.pageCompare},
+                                                                     place(12, in.air), place(20, frame), place(21, falling), place(22, behind)})
+                                       : programs.group(kinds.drops, {place(0, in.frame), normals, place(5, in.lights), place(12, in.air), place(20, frame),
+                                                                      place(21, falling), place(22, behind)}));
+            work.DispatchWorkgroups(n.x, n.y, n.z);
+        };
         const BindGroupEntry glows{.binding = 24, .textureView = shine};
-        work.SetPipeline(runs.veil);
-        work.SetBindGroup(0, paged ? programs.group(kinds.veil, {place(0, in.frame), normals, place(5, in.lights), place(7, in.pageTable),
-                                                                {.binding = 8, .textureView = in.pageAtlas}, {.binding = 9, .sampler = in.pageCompare},
-                                                                place(12, in.air), place(20, frame), place(22, behind), glows})
-                                   : programs.group(kinds.veil, {place(0, in.frame), normals, place(5, in.lights), place(12, in.air), place(20, frame),
-                                                                 place(22, behind), glows}));
-        work.DispatchWorkgroups((detail::veilAcross + 7) / 8, (detail::veilDown + 7) / 8, detail::veilShells);
+        const auto distant = [&](glm::uvec3 n) {
+            work.SetPipeline(runs.veil);
+            work.SetBindGroup(0, paged ? programs.group(kinds.veil, {place(0, in.frame), normals, place(5, in.lights), place(7, in.pageTable),
+                                                                    {.binding = 8, .textureView = in.pageAtlas}, {.binding = 9, .sampler = in.pageCompare},
+                                                                    place(12, in.air), place(20, frame), place(22, behind), glows})
+                                       : programs.group(kinds.veil, {place(0, in.frame), normals, place(5, in.lights), place(12, in.air), place(20, frame),
+                                                                     place(22, behind), glows}));
+            work.DispatchWorkgroups(n.x, n.y, n.z);
+        };
+        gpu::passes::weather::move(count, sampleBehind, nearDrops, distant);
         work.End();
         const std::array entries{place(20, frame), place(21, falling), seen, glows, BindGroupEntry{.binding = 25, .sampler = smooth}};
         const BindGroupDescriptor inputs{.layout = shown, .entryCount = entries.size(), .entries = entries.data()};
         const auto color = attachment(target, true);
         const RenderPassDescriptor desc{.label = "Drops", .colorAttachmentCount = 1, .colorAttachments = &color};
         auto pass = beginPass(encoder, desc);
-        pass.SetPipeline(veil);
-        pass.SetBindGroup(0, gpu.CreateBindGroup(&inputs));
-        pass.Draw(3);
-        pass.SetPipeline(paint);
-        pass.Draw(4, plan.count);
+        gpu::passes::weather::overlay(count, [&] {
+            pass.SetPipeline(veil);
+            pass.SetBindGroup(0, gpu.CreateBindGroup(&inputs));
+            pass.Draw(3);
+        }, [&](unsigned instances) {
+            pass.SetPipeline(paint);
+            pass.Draw(4, instances);
+        });
         pass.End();
     }
     // After the sky, with the scene's bind group 0 set.

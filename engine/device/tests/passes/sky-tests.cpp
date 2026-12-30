@@ -15,8 +15,8 @@ void check(bool valid, const char* message) {
 void sequence() {
     engine::render::OpenSky sky;
     sky.tier = engine::render::SkyTier::medium;
-    engine::render::Perspective camera;
-    camera.eye = {0, 2, 0};
+    engine::render::Perspective camera{.eye = {0, 2, 0}, .forward = {0, 0, -1}, .fovY = 1,
+                                       .aspect = 16.f / 9, .nearClip = .1f, .farClip = 500};
     SkyWork work;
     work.track = SkyTrack(2);
     work.clouds = CloudWork(2);

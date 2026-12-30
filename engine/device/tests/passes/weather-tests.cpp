@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: MIT
+#include "../../passes/fog.hpp"
+#include "../../passes/weather.hpp"
+
+#include <cstdio>
+
+namespace {
+namespace fog = engine::gpu::passes::fog;
+namespace weather = engine::gpu::passes::weather;
+namespace detail = engine::gpu::detail;
+
+void check(bool valid, const char* message) {
+    if (!valid)
+        throw std::runtime_error(message);
+}
+
+template <class Probe>
+void reject(Probe probe) {
+    try {
+        probe();
+    } catch (const std::invalid_argument&) {
+        return;
+    }
+    throw std::runtime_error("invalid atmospheric work was accepted");
+}
+
+void history() {
+    engine::render::Perspective camera{.eye = {0, 2, 0}, .forward = {0, 0, -1}, .fovY = 1, .aspect = 129.f / 95, .nearClip = .1f, .farClip = 500};
+    engine::gpu::Fog medium{.extinction = .025f};
+    fog::Inputs inputs{{129, 95}, 8, 24, 1, false, {}, 0};
+    detail::FogMemory memory;
+    fog::History prior{memory, {}, 0, 0, false, false};
+    const auto first = fog::prepare(medium, camera, prior, inputs);
+    check(first.cut == detail::fogHost && !first.keeping && !first.history && first.frames == 0, "fresh view");
+    check(first.grid == glm::uvec3(17, 12, 24) && first.bytes == 17 * 12 * 24 * 8, "partial tile grid");
+    const auto record = [](const fog::Plan& plan) {
+        unsigned order = 0;
+        fog::encode(plan.grid, plan.keeping,
+                    [&](glm::uvec3 n) {
+                        check(n == glm::uvec3(3, 2, 24), "injection extent");
+                        order = order * 10 + 1;
+                    },
+                    [&](glm::uvec3 n) {
+                        check(n == glm::uvec3(3, 2, 24), "temporal extent");
+                        order = order * 10 + 2;
+                    },
+                    [&](glm::uvec3 n) {
+                        check(n == glm::uvec3(3, 2, 1), "one thread per column");
+                        order = order * 10 + 3;
+                    });
+        return order;
+    };
+    check(record(first) == 13, "no temporal dispatch on fresh scratch");
+    memory = {true, inputs.size, first.basis, medium, inputs.gain};
+    prior.frames = 1;
+    const auto steady = fog::prepare(medium, camera, prior, inputs);
+    check(steady.reserve && steady.keeping && !steady.history && record(steady) == 123, "promote scratch without sampling old data");
+    prior.grid = first.grid;
+    prior.frames = 2;
+    prior.paired = prior.stored = true;
+    prior.write = steady.previous;
+    const auto warm = fog::prepare(medium, camera, prior, inputs);
+    check(warm.history && warm.write == 1 && warm.previous == 0 && !warm.reserve, "reuse the pair");
+    camera.eye.x += 8;
+    const auto jumped = fog::prepare(medium, camera, prior, inputs);
+    check(jumped.keeping && !jumped.history && jumped.cut == detail::fogJump && jumped.frames == 0, "jump resets temporal samples");
+    camera.eye.x -= 8;
+    const auto retry = fog::prepare(medium, camera, prior, inputs);
+    check(retry.history && retry.write == warm.write && retry.frames == warm.frames, "skipped view leaves prior untouched");
+    inputs.size.y *= 2;
+    const auto resized = fog::prepare(medium, camera, prior, inputs);
+    check(resized.release && !resized.keeping && !resized.history && resized.cut == detail::fogSize, "resize returns to scratch");
+    prior.write = 2;
+    reject([&] { fog::prepare(medium, camera, prior, inputs); });
+    prior.write = 0;
+    inputs.size.x = UINT32_MAX;
+    reject([&] { fog::prepare(medium, camera, prior, inputs); });
+    inputs.tile = 0;
+    reject([&] { fog::prepare(medium, camera, prior, inputs); });
+}
+
+void shelter() {
+    using weather::Roof;
+    const auto& steps = weather::shelter;
+    check(steps.size() == 3 && steps[0].pass == Roof::pack && steps[0].groups == glm::uvec3(24, 96, 1), "packed shelter");
+    check(steps[1].pass == Roof::squares && steps[1].groups == glm::uvec3(6, 12, 1), "coarse shelter");
+    check(steps[2].pass == Roof::mask && steps[2].groups == glm::uvec3(12, 96, 1) && weather::shadeGroups == 3, "mask and flash");
+    auto table = detail::airTable(0, {0, 0, detail::shelterBytes, detail::groundBytes, sizeof(detail::WeatherMediumFrame)});
+    const auto fresh = weather::uploads(table, true, true, true);
+    check(!fresh.heights.source && fresh.heights.target == detail::fogSampleOffset && fresh.heights.bytes == detail::shelterBytes && fresh.tile,
+          "new air volume needs the full map");
+    check(fresh.ground == fresh.heights.target + detail::shelterBytes && fresh.medium == fresh.ground + detail::groundBytes, "air offsets in bytes");
+    const auto flash = weather::uploads(table, false, false, true);
+    check(flash.heights.source == detail::shadeAt && flash.heights.target == fresh.heights.target + detail::shadeAt &&
+          flash.heights.bytes == detail::shadeBytes && !flash.tile, "flash-only update");
+    const auto other = weather::uploads(table, false, true, false);
+    check(other.heights.bytes == detail::shelterBytes && !other.tile, "view switch");
+    check(!weather::uploads(table, false, false, false).heights.bytes && !weather::uploads({}, true, true, true).heights.bytes, "no change or dry view");
+    --table.bytes;
+    reject([&] { weather::uploads(table, true, true, false); });
+    ++table.bytes;
+    --table.at[unsigned(detail::AirPart::ground)];
+    reject([&] { weather::uploads(table, false, true, false); });
+}
+
+void precipitation() {
+    engine::render::Weather rain{.precipitation = 10};
+    engine::render::Perspective camera{.eye = {0, 2, 0}, .forward = {0, 0, -1}, .fovY = 1, .aspect = 16.f / 9, .nearClip = .1f, .farClip = 500};
+    const auto plan = detail::dropPlan(rain, engine::render::weather::derive(rain), {}, camera, nullptr, 0, {1920, 1080});
+    const auto run = [](unsigned count, unsigned drops) {
+        count = weather::checkedDrops(count, drops);
+        unsigned trace = 0;
+        weather::move(count, [&](glm::uvec3 n) {
+            check(n == glm::uvec3(detail::behindAcross, detail::behindDown, 1), "background illumination");
+            trace = trace * 10 + 1;
+        }, [&](glm::uvec3 n) {
+            check(n == glm::uvec3(count / 64, 1, 1), "padded drop groups");
+            trace = trace * 10 + 2;
+        }, [&](glm::uvec3 n) {
+            check(n == glm::uvec3(8, 5, detail::veilShells), "distant shell groups");
+            trace = trace * 10 + 3;
+        });
+        weather::overlay(count, [&] { trace = trace * 10 + 4; }, [&](unsigned instances) {
+            check(instances == count, "draw padded groups");
+            trace = trace * 10 + 5;
+        });
+        return trace;
+    };
+    check(run(0, 0) == 0 && run(plan.count, plan.drops) == 12345 && run(detail::dropCapacity, 1) == 12345, "dry, rain and maximum");
+    reject([&] { run(63, 63); });
+    reject([&] { run(64, 65); });
+    reject([&] { run(detail::dropCapacity + 64, 0); });
+}
+
+} // namespace
+
+int main() {
+    try {
+        history();
+        shelter();
+        precipitation();
+        std::puts("weather schedule: ok");
+        return 0;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "%s\n", e.what());
+        return 1;
+    }
+}

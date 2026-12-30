@@ -3,7 +3,7 @@
 // See shaders/weather-rain.slang, detail::DropFrame and docs/rain-and-snow.md.
 
 #include "../shelter.hpp"
-#include "../weather.hpp"
+#include "../passes/weather.hpp"
 #include "air.hpp"
 #include "pipeline.hpp"
 #include "timing.hpp"
@@ -164,17 +164,26 @@ class WeatherPass {
         list.SetComputeRootSignature(roots[0].Get());
         list.SetComputeRootDescriptorTable(ABOVE_MAP, now.heap.gpu(ABOVE));
         list.SetComputeRootUnorderedAccessView(OUTPUT, heights.GetGPUVirtualAddress());
-        // The two write apart from each other and read the depth alone.
-        list.SetPipelineState(runs.pack.Get());
-        list.Dispatch(detail::shelterAcross / 32, detail::shelterAcross / 8, 1);
-        list.SetPipelineState(runs.squares.Get());
-        list.Dispatch(detail::shelterAcross / detail::shelterSquare / 16, detail::shelterAcross / detail::shelterSquare / 8, 1);
-        D3D12_RESOURCE_BARRIER squared{};
-        squared.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        squared.UAV.pResource = &heights;
-        list.ResourceBarrier(1, &squared); // The mask reads the squares.
-        list.SetPipelineState(runs.mask.Get());
-        list.Dispatch(detail::shelterAcross / 64, detail::shelterAcross / 8, 1);
+        using passes::weather::Roof;
+        for (const auto& step : passes::weather::shelter) {
+            switch (step.pass) {
+            case Roof::pack:
+                list.SetPipelineState(runs.pack.Get());
+                break;
+            case Roof::squares:
+                list.SetPipelineState(runs.squares.Get());
+                break;
+            case Roof::mask: {
+                D3D12_RESOURCE_BARRIER squared{};
+                squared.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                squared.UAV.pResource = &heights;
+                list.ResourceBarrier(1, &squared);
+                list.SetPipelineState(runs.mask.Get());
+                break;
+            }
+            }
+            list.Dispatch(step.groups.x, step.groups.y, step.groups.z);
+        }
         // Buffers are back in the common state when the list ends, and go from there to any read by themselves.
         transition(list, heights, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, SHARED);
         view.generation = plan.generation;
@@ -199,7 +208,7 @@ class WeatherPass {
         list.SetComputeRootSignature(roots[0].Get());
         list.SetComputeRootUnorderedAccessView(OUTPUT, heights.GetGPUVirtualAddress());
         list.SetPipelineState(runs.shade.Get());
-        list.Dispatch(detail::shadeAcross / 64, 1, 1);
+        list.Dispatch(passes::weather::shadeGroups, 1, 1);
         transition(list, heights, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, SHARED);
         shaded = true;
     }
@@ -208,15 +217,15 @@ class WeatherPass {
     // light from everywhere, which an open sky knows on the graphics card alone, or null.
     void share(Context& context, List& list, UINT slot, const AirVolume& volume, const detail::AirTable& table, const detail::WeatherWork& now,
                ID3D12Resource* around, UINT64 aroundAt, const void* owner) {
-        using detail::AirPart;
+        const Held next{volume.moves(), slot, views.at(slot).generation};
+        const auto writes = passes::weather::uploads(table, tiled != volume.moves(), held != next, shaded);
+        const auto groundAt = writes.ground, mediumAt = writes.medium;
         auto& air = volume.buffer();
         auto& mine = turn(context, owner);
-        const UINT64 shelterAt = 8ull * table.at[unsigned(AirPart::shelter)], groundAt = 8ull * table.at[unsigned(AirPart::ground)],
-                     mediumAt = 8ull * table.at[unsigned(AirPart::weather)];
         if (groundAt) {
             mine.put(GROUND, now.header.data(), sizeof(now.header));
             list.CopyBufferRegion(&air, groundAt, mine.upload.Get(), GROUND, sizeof(now.header));
-            if (tiled != volume.moves()) {
+            if (writes.tile) {
                 list.CopyBufferRegion(&air, groundAt + sizeof(now.header), tile.Get(), 0, 4 * detail::groundTile().size());
                 tiled = volume.moves();
             }
@@ -228,16 +237,12 @@ class WeatherPass {
                 list.CopyBufferRegion(&air, mediumAt, around, aroundAt, skip);
             list.CopyBufferRegion(&air, mediumAt + skip, mine.upload.Get(), MEDIUM + skip, sizeof(now.medium) - skip);
         }
-        // The heights stay in the buffer from frame to frame, unless another view or a new buffer took their place.
-        const Held next{volume.moves(), slot, views.at(slot).generation};
-        const bool late = std::exchange(shaded, false);
-        if (!shelterAt)
-            return;
-        if (held != next)
-            list.CopyBufferRegion(&air, shelterAt, views[slot].heights.Get(), 0, detail::shelterBytes);
-        else if (late)
-            list.CopyBufferRegion(&air, shelterAt + detail::shadeAt, views[slot].heights.Get(), detail::shadeAt, detail::shadeBytes);
-        held = next;
+        const auto& copy = writes.heights;
+        if (copy.bytes) {
+            list.CopyBufferRegion(&air, copy.target, views[slot].heights.Get(), copy.source, copy.bytes);
+            held = next;
+        }
+        shaded = false;
     }
 
     struct Lights {
@@ -250,6 +255,9 @@ class WeatherPass {
     // pixel in w, readable by pixel shaders. `target` is open for drawing. Sets its own descriptor heap.
     void drops(Context& context, List& list, const detail::DropPlan& plan, const Lights& in, ID3D12Resource& scene, D3D12_CPU_DESCRIPTOR_HANDLE target,
                const void* owner) {
+        const auto count = passes::weather::checkedDrops(plan.count, plan.drops);
+        if (!count)
+            return;
         constexpr auto PIXEL = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, COMPUTE = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         constexpr auto WRITES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS, COMMON = D3D12_RESOURCE_STATE_COMMON;
         auto& gpu = *context.gpu.Get();
@@ -324,19 +332,26 @@ class WeatherPass {
             transition(list, *behind.Get(), COMMON, WRITES);
             transition(list, *falling.Get(), COMMON, WRITES);
             transition(list, *shine.Get(), PIXEL, WRITES);
-            list.SetComputeRootUnorderedAccessView(OUTPUT, behind->GetGPUVirtualAddress());
-            list.SetPipelineState(runs.behind.Get());
-            list.Dispatch(detail::behindAcross, detail::behindDown, 1);
-            transition(list, *behind.Get(), WRITES, COMPUTE);
-            list.SetComputeRootShaderResourceView(BEHIND, behind->GetGPUVirtualAddress());
-            list.SetComputeRootUnorderedAccessView(OUTPUT, falling->GetGPUVirtualAddress());
-            list.SetPipelineState(runs.drops.Get());
-            list.Dispatch(plan.count / 64, 1, 1);
-            bind(true);
-            list.SetComputeRootShaderResourceView(BEHIND, behind->GetGPUVirtualAddress());
-            list.SetComputeRootDescriptorTable(OUTPUT, now.heap.gpu(SHINE_OUT));
-            list.SetPipelineState(runs.veil.Get());
-            list.Dispatch((detail::veilAcross + 7) / 8, (detail::veilDown + 7) / 8, detail::veilShells);
+            const auto sampleBehind = [&](glm::uvec3 n) {
+                list.SetComputeRootUnorderedAccessView(OUTPUT, behind->GetGPUVirtualAddress());
+                list.SetPipelineState(runs.behind.Get());
+                list.Dispatch(n.x, n.y, n.z);
+                transition(list, *behind.Get(), WRITES, COMPUTE);
+            };
+            const auto nearDrops = [&](glm::uvec3 n) {
+                list.SetComputeRootShaderResourceView(BEHIND, behind->GetGPUVirtualAddress());
+                list.SetComputeRootUnorderedAccessView(OUTPUT, falling->GetGPUVirtualAddress());
+                list.SetPipelineState(runs.drops.Get());
+                list.Dispatch(n.x, n.y, n.z);
+            };
+            const auto distant = [&](glm::uvec3 n) {
+                bind(true);
+                list.SetComputeRootShaderResourceView(BEHIND, behind->GetGPUVirtualAddress());
+                list.SetComputeRootDescriptorTable(OUTPUT, now.heap.gpu(SHINE_OUT));
+                list.SetPipelineState(runs.veil.Get());
+                list.Dispatch(n.x, n.y, n.z);
+            };
+            passes::weather::move(count, sampleBehind, nearDrops, distant);
             transition(list, *falling.Get(), WRITES, COMPUTE);
             transition(list, *shine.Get(), WRITES, PIXEL);
         }
@@ -349,13 +364,16 @@ class WeatherPass {
         list.SetGraphicsRootConstantBufferView(0, frame);
         list.SetGraphicsRootShaderResourceView(1, falling->GetGPUVirtualAddress());
         list.SetGraphicsRootDescriptorTable(2, now.heap.gpu(SCENE));
-        list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        list.SetPipelineState(veil.Get());
-        list.DrawInstanced(3, 1, 0, 0);
-        list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-        list.SetPipelineState(paint.Get());
-        list.DrawInstanced(4, plan.count, 0, 0);
-        list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        passes::weather::overlay(count, [&] {
+            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            list.SetPipelineState(veil.Get());
+            list.DrawInstanced(3, 1, 0, 0);
+        }, [&](unsigned instances) {
+            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            list.SetPipelineState(paint.Get());
+            list.DrawInstanced(4, instances, 0, 0);
+            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        });
     }
 
     // After the sky, with the mesh root signature and the air bound.

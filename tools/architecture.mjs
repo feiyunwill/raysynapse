@@ -35,6 +35,8 @@ const owners = new Map([
   ['engine/device/passes/cluster-walk.hpp', 'Cluster selection'],
   ['engine/device/passes/sky.hpp', 'Sky and atmosphere'],
   ['engine/device/passes/volume.hpp', 'Volume simulation'],
+  ['engine/device/passes/fog.hpp', 'Fog'],
+  ['engine/device/passes/weather.hpp', 'Weather'],
 ]);
 const device = 'engine/device/';
 const tests = /(?:^|\/)tests\/|(?:^|[./_-])tests?\.\w+$/;

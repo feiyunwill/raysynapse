@@ -6,7 +6,7 @@
 // exists only with Quality::fogTile. See docs/fog.md.
 
 #include "scene-pass.hpp"
-#include "../fog.hpp"
+#include "../passes/fog.hpp"
 #include "../hud.hpp"
 #include "timing.hpp"
 #include <array>
@@ -134,13 +134,13 @@ class FogPass {
             view.memory.valid = false;
             return;
         }
-        const auto grid = gpu::detail::fogGrid(size.x, size.y, tile, slices);
-        const auto bytes = gpu::detail::fogVolumeBytes(grid);
-        const auto basis = gpu::detail::fogBasis(camera);
-        view.cut = gpu::detail::fogCut(view.memory, in.cut, size, basis, fog, in.gain);
-        if (view.cut)
-            view.frames = 0; // The frame after a cut draws what a new view would.
-        if (view.grid != grid && view.scatter[0]) {
+        auto plan = gpu::passes::fog::prepare(fog, camera,
+            {view.memory, view.grid, view.frames, view.parity, bool(view.scatter[0]), view.stored},
+            {size, tile, slices, in.gain, in.cut, in.ambient, in.parts});
+        const auto grid = plan.grid;
+        const auto bytes = plan.bytes;
+        view.cut = plan.cut;
+        if (plan.release) {
             for (auto& buffer : view.scatter)
                 buffer.Destroy();
             view.scatter = {};
@@ -148,7 +148,7 @@ class FogPass {
         }
         // History is made on the first frame that can keep it for the next: a view drawn once,
         // or cut every frame, never holds it.
-        if (!view.cut && !view.scatter[0]) {
+        if (plan.reserve) {
             for (auto& buffer : view.scatter) {
                 const BufferDescriptor desc{.label = "Fog froxels", .usage = BufferUsage::Storage, .size = bytes};
                 buffer = gpu.CreateBuffer(&desc);
@@ -156,16 +156,14 @@ class FogPass {
             view.grid = grid;
             view.stored = false;
         }
-        const bool keeping = bool(view.scatter[0]);
+        const bool keeping = plan.keeping;
         if (!raw || raw.GetSize() < bytes) {
             if (raw)
                 raw.Destroy();
             const BufferDescriptor desc{.label = "Fog samples", .usage = BufferUsage::Storage, .size = bytes};
             raw = gpu.CreateBuffer(&desc);
         }
-        const bool history = !view.cut && view.stored;
-        auto frame = gpu::detail::fogFrame(fog, grid, tile, size, camera, history ? &view.memory.basis : nullptr,
-                                                 in.ambient, history ? in.gain / view.memory.gain : 1.f, view.frames, in.parts);
+        auto& frame = plan.constants;
         frame.weather = in.weather;
         // Every view writes the same constants and volume buffers. That is safe because the
         // Pipeline submits each view before it encodes the next, so a view's passes have read
@@ -186,33 +184,38 @@ class FogPass {
         const BindGroupDescriptor injectGroup{.layout = injectLayout, .entryCount = entries.size(),
                                               .entries = entries.data()};
         auto pass = beginPass(encoder, wgpu::ComputePassDescriptor{.label = "Fog"});
-        pass.SetPipeline(inject);
-        pass.SetBindGroup(0, gpu.CreateBindGroup(&injectGroup));
-        pass.DispatchWorkgroups((grid.x + 7) / 8, (grid.y + 7) / 8, grid.z);
-        Buffer litBuffer = raw; // Without history buffers the samples go straight to the integration.
-        if (keeping) {
-            const auto& current = view.scatter[view.parity];
-            const auto& previous = view.scatter[1 - view.parity];
-            const std::array temporalEntries{entry(13, constants), entry(14, previous), entry(16, raw),
-                                             entry(17, current)};
+        Buffer litBuffer = raw;
+        const auto sample = [&](glm::uvec3 n) {
+            pass.SetPipeline(inject);
+            pass.SetBindGroup(0, gpu.CreateBindGroup(&injectGroup));
+            pass.DispatchWorkgroups(n.x, n.y, n.z);
+        };
+        const auto reproject = [&](glm::uvec3 n) {
+            const auto& current = view.scatter[plan.write];
+            const auto& previous = view.scatter[plan.previous];
+            const std::array temporalEntries{entry(13, constants), entry(14, previous), entry(16, raw), entry(17, current)};
             const BindGroupDescriptor temporalGroup{.layout = temporalLayout, .entryCount = temporalEntries.size(),
                                                     .entries = temporalEntries.data()};
             pass.SetPipeline(temporal);
             pass.SetBindGroup(0, gpu.CreateBindGroup(&temporalGroup));
-            pass.DispatchWorkgroups((grid.x + 7) / 8, (grid.y + 7) / 8, grid.z);
+            pass.DispatchWorkgroups(n.x, n.y, n.z);
             litBuffer = current;
-            view.parity = 1 - view.parity;
-        }
-        const std::array integrateEntries{entry(13, constants), entry(18, litBuffer), entry(19, in.volume)};
-        const BindGroupDescriptor integrateGroup{.layout = integrateLayout, .entryCount = integrateEntries.size(),
-                                                 .entries = integrateEntries.data()};
-        pass.SetPipeline(integrate);
-        pass.SetBindGroup(0, gpu.CreateBindGroup(&integrateGroup));
-        pass.DispatchWorkgroups((grid.x + 7) / 8, (grid.y + 7) / 8, 1);
+        };
+        const auto column = [&](glm::uvec3 n) {
+            const std::array integrateEntries{entry(13, constants), entry(18, litBuffer), entry(19, in.volume)};
+            const BindGroupDescriptor integrateGroup{.layout = integrateLayout, .entryCount = integrateEntries.size(),
+                                                     .entries = integrateEntries.data()};
+            pass.SetPipeline(integrate);
+            pass.SetBindGroup(0, gpu.CreateBindGroup(&integrateGroup));
+            pass.DispatchWorkgroups(n.x, n.y, n.z);
+        };
+        gpu::passes::fog::encode(grid, keeping, sample, reproject, column);
         pass.End();
+        if (keeping)
+            view.parity = plan.previous;
         view.stored = keeping;
-        view.memory = {true, size, basis, fog, in.gain};
-        ++view.frames;
+        view.memory = {true, size, plan.basis, fog, in.gain};
+        view.frames = plan.frames + 1;
     }
 
     // After the opaque draws, with the scene's bind group 0 set.

@@ -4,7 +4,7 @@
 // frame's raw samples occupy the froxel range of AirVolume until integration needs it. A view
 // without history goes straight to integration, so it needs separate scratch. See docs/fog.md.
 
-#include "../fog.hpp"
+#include "../passes/fog.hpp"
 #include "../hud.hpp"
 #include "pipeline.hpp"
 #include <array>
@@ -107,13 +107,13 @@ class FogPass {
     void record(Context& context, List& list, UINT slot, const Fog& fog, const render::Perspective& camera, glm::uvec2 size,
                 const Inputs& in) {
         auto& view = views.at(slot);
-        const auto grid = detail::fogGrid(size.x, size.y, tile, slices);
-        const auto bytes = detail::fogVolumeBytes(grid);
-        const auto basis = detail::fogBasis(camera);
-        view.cut = detail::fogCut(view.memory, in.cut, size, basis, fog, in.gain);
-        if (view.cut)
-            view.frames = 0; // The frame after a cut draws what a new view would.
-        if (view.grid != grid && view.scatter[0]) {
+        auto plan = passes::fog::prepare(fog, camera,
+            {view.memory, view.grid, view.frames, view.parity, bool(view.scatter[0]), view.stored},
+            {size, tile, slices, in.gain, in.cut, in.ambient, in.parts});
+        const auto grid = plan.grid;
+        const auto bytes = plan.bytes;
+        view.cut = plan.cut;
+        if (plan.release) {
             context.drain(); // A submitted frame may still read the old froxels.
             view.scatter = {};
             view.stored = false;
@@ -125,22 +125,20 @@ class FogPass {
         };
         // A view drawn once or cut every frame never holds history. On its first steady frame
         // promote matching scratch into the pair. Both buffers are published together on success.
-        if (!view.cut && !view.scatter[0]) {
+        if (plan.reserve) {
             auto first = froxels();
             auto second = raw && raw->GetDesc().Width == bytes ? std::move(raw) : froxels();
             view.scatter = {std::move(first), std::move(second)};
             view.grid = grid;
             view.stored = false;
         }
-        const bool keeping = view.scatter[0] != nullptr;
+        const bool keeping = plan.keeping;
         if (!keeping && (!raw || raw->GetDesc().Width < bytes)) {
             if (raw)
                 context.drain();
             raw = froxels();
         }
-        const bool history = !view.cut && view.stored;
-        auto constants = detail::fogFrame(fog, grid, tile, size, camera, history ? &view.memory.basis : nullptr,
-                                                in.ambient, history ? in.gain / view.memory.gain : 1.f, view.frames, in.parts);
+        auto& constants = plan.constants;
         constants.weather = in.weather;
         auto& upload = uploads[in.owner];
         if (!upload)
@@ -163,8 +161,8 @@ class FogPass {
         constexpr auto compute = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         constexpr auto pixel = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         constexpr auto uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-        ID3D12Resource* current = keeping ? view.scatter[view.parity].Get() : nullptr;
-        ID3D12Resource* previous = keeping ? view.scatter[1 - view.parity].Get() : nullptr;
+        ID3D12Resource* current = keeping ? view.scatter[plan.write].Get() : nullptr;
+        ID3D12Resource* previous = keeping ? view.scatter[plan.previous].Get() : nullptr;
         for (auto* texture : in.textures)
             transition(list, *texture, pixel, pixel | compute);
         const auto volume = in.volume->GetGPUVirtualAddress();
@@ -188,31 +186,36 @@ class FogPass {
         // cloud table after that range. No invocation reads a neighbour until the next pass.
         list.SetComputeRootUnorderedAccessView(7, sampleAddress);
         list.SetComputeRootUnorderedAccessView(11, volume);
-        list.SetPipelineState(inject.Get());
-        list.Dispatch((grid.x + 7) / 8, (grid.y + 7) / 8, grid.z);
-        transition(list, *samples, uav, compute);
         ID3D12Resource* lit = samples;
-        if (keeping) { // Without history buffers the samples go straight to the integration.
+        const auto sample = [&](glm::uvec3 n) {
+            list.SetPipelineState(inject.Get());
+            list.Dispatch(n.x, n.y, n.z);
+            transition(list, *samples, uav, compute);
+        };
+        const auto reproject = [&](glm::uvec3 n) {
             list.SetComputeRootShaderResourceView(6, previous->GetGPUVirtualAddress());
             list.SetComputeRootShaderResourceView(8, sampleAddress);
             list.SetComputeRootUnorderedAccessView(9, current->GetGPUVirtualAddress());
             list.SetPipelineState(temporal.Get());
-            list.Dispatch((grid.x + 7) / 8, (grid.y + 7) / 8, grid.z);
+            list.Dispatch(n.x, n.y, n.z);
             transition(list, *current, uav, compute);
             // All temporal reads, including the neighbourhood clamp, precede integration.
             transition(list, *in.volume, compute, uav);
             lit = current;
-        }
-        list.SetComputeRootShaderResourceView(10, lit->GetGPUVirtualAddress());
-        list.SetPipelineState(integrate.Get());
-        list.Dispatch((grid.x + 7) / 8, (grid.y + 7) / 8, 1);
+        };
+        const auto column = [&](glm::uvec3 n) {
+            list.SetComputeRootShaderResourceView(10, lit->GetGPUVirtualAddress());
+            list.SetPipelineState(integrate.Get());
+            list.Dispatch(n.x, n.y, n.z);
+        };
+        passes::fog::encode(grid, keeping, sample, reproject, column);
         for (auto* texture : in.textures)
             transition(list, *texture, pixel | compute, pixel);
         if (keeping)
-            view.parity = 1 - view.parity;
+            view.parity = plan.previous;
         view.stored = keeping;
-        view.memory = {true, size, basis, fog, in.gain};
-        ++view.frames;
+        view.memory = {true, size, plan.basis, fog, in.gain};
+        view.frames = plan.frames + 1;
     }
 
     // After the opaque draws, with the mesh root signature and the volume bound.
