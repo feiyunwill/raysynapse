@@ -5,6 +5,7 @@
 #include <map>
 #include <set>
 #include "hidden.hpp"
+#include "../passes/visibility.hpp"
 #include "map-scene.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
@@ -94,6 +95,7 @@ struct Pipeline::Impl final : MapScene {
     // The depth that both of them test against, and Quality::occlusionCulling.
     webgpu::DepthPyramid farthest;
     webgpu::HiddenPass hiding;
+    passes::visibility::Writer visibilityWriter;
     std::string cullingReason;
     std::array<bool, 2> depthSamples{}; // One sample and four.
     bool auxiliaryProbes = false, auxiliaryOcclusion = false, auxiliaryContacts = false;
@@ -3174,6 +3176,7 @@ fn gone(p: vec3<f32>) -> f32 {
         }
         const glm::uvec2 pixels{packet.temporal.width, packet.temporal.height};
         const bool picking = packet.store && packet.picked.active();
+        passes::visibility::Occlusion hiddenWork;
         bool culling = packet.hidden.active();
         if (culling && !covers(outputSlot, pixels, packet.hidden.boxes.size(), packet.hidden.words())) {
             packet.hidden.begin(scene.draws.size()); // Every object draws.
@@ -3193,17 +3196,14 @@ fn gone(p: vec3<f32>) -> f32 {
         if (hiding.ready())
             hiding.collect();
         if (culling) {
-            hiding.begin(queue, outputSlot, packet.hidden, uniforms.vp, pixels, reverse, seen, farthest.texels(outputSlot));
+            hiding.begin(queue, outputSlot, packet.hidden, uniforms.vp, pixels, reverse, seen,
+                         farthest.texels(outputSlot), hiddenWork, visibilityWriter);
             showing = {&packet.hidden, hiding.listed(), hiding.counted(), hiding.arguments()};
         }
         collected.bins = picking ? unsigned(packet.picked.parts[clusters::PICTURE].bins.size()) : 0;
         if (picking) {
             auto& all = *clusterFrame;
-            all.views[clusters::Lists::CAMERA] = {uniforms.vp, glm::vec2(pixels)};
-            for (std::size_t i = 0; i < packet.changes.size(); ++i)
-                for (const bool movers : {false, true})
-                    if (const auto view = clusters::Lists::page(i, movers); view < clusters::VIEWS)
-                        all.views[view] = {packet.changes[i].matrix, glm::vec2(float(packet.shadowWords.front()))};
+            passes::visibility::views(all.views, uniforms.vp, pixels, packet.changes, [&] { return packet.shadowWords.front(); });
             const auto plain = packet.picked.plain(packet.ranges.empty() ? scene.draws : packet.ranges, packet.opaque);
             if (picks.begin(queue, outputSlot, *packet.store, packet.picked, plain, all, pixels, camera.samples, reverse, seen, farthest.texels(outputSlot), looks, instances))
                 bindCollected(picks.drawnClusters(), picks.words(), picks.triangles(), picks.arguments());
@@ -3211,13 +3211,12 @@ fn gone(p: vec3<f32>) -> f32 {
             picks.feed(queue, *packet.feed);
         }
         // Clusters may stand behind something. A view without such ones, or without any, has one round of them.
-        const bool again = picking && picks.again();
+        const passes::visibility::Recovery recovery{picking && picks.again(), culling};
         // What the next draws of the camera take from the clusters.
         const auto view = [&](clusters::Current::Rounds rounds) {
-            using enum clusters::Current::Rounds;
             if (picking)
-                collected.now.enter(packet.picked, clusters::Lists::CAMERA, scene.draws.size(), again ? rounds : rounds == second ? none : first);
-            packet.hidden.enter(rounds == first ? hidden::FIRST : rounds == second ? hidden::SECOND : hidden::BOTH);
+                collected.now.enter(packet.picked, clusters::Lists::CAMERA, scene.draws.size(), recovery.picked(rounds));
+            packet.hidden.enter(recovery.hiddenRound(clusters::Lists::CAMERA, rounds));
         };
         if (field.program.enabled()) {
             field.schedule.check(fieldPlan, field.bindings());
@@ -3375,7 +3374,7 @@ fn gone(p: vec3<f32>) -> f32 {
         const bool canDepth = camera.depth && !inspect && !effects.jointFiltering;
         // A tile-based GPU always gains. Elsewhere a view full of triangles draws once.
         const std::span<const render::Draw> triangleDraws = packet.ranges.empty() ? scene.draws : packet.ranges;
-        bool depthFirst = canDepth && (tiled || points || contact || again || culling ||
+        bool depthFirst = canDepth && (tiled || points || contact || recovery.active() ||
                                        (measured && detail::depthPays(opaqueDraws, triangleDraws, packet.temporal.width,
                                                                       packet.temporal.height, 2)));
         // Only the surfaces in front have points. All others look for probes themselves.
@@ -3461,24 +3460,24 @@ fn gone(p: vec3<f32>) -> f32 {
             depthDraws(cmds, opaqueDraws, everyHost);
             cmds.End();
         };
-        const bool rounds = again || culling;
+        const bool rounds = recovery.active();
         bool depthDrawn = rounds; // Its depth is there already, from the clusters or the reflection pass.
         if (picking)
             picks.pick(encoder, outputSlot, clusters::PICTURE);
-        if (rounds) {
-            // What stood in front a frame ago goes first. Behind its depth the graphics card looks again
-            // for what it held back, so nothing that shows is missing.
+        recovery.record(packet.hidden.looks(), [&] {
             view(clusters::Current::Rounds::first);
             depthPass(true, true);
-            farthest.cover(encoder, outputSlot, images.depth.view, camera.samples);
-            if (again)
-                picks.pickAgain(encoder, outputSlot);
-            if (culling)
-                hiding.look(encoder);
+        }, [&] {
+            farthest.cover(encoder, outputSlot, images.depth.view, passes::visibility::Depth(camera.samples));
+        }, [&] {
+            picks.pickAgain(encoder, outputSlot);
+        }, [&] {
+            hiding.look(encoder, hiddenWork);
+        }, [&](bool missing) {
             view(clusters::Current::Rounds::second);
-            if (again || packet.hidden.looks())
+            if (missing)
                 depthPass(false, true);
-        }
+        });
         view(clusters::Current::Rounds::both);
         if (reflections) {
             const auto capture = [&](auto& cmds, std::span<const unsigned> ids) {
@@ -4056,7 +4055,7 @@ fn gone(p: vec3<f32>) -> f32 {
             pass.End();
         }
         if (culling)
-            hiding.close(queue, packet.hidden);
+            hiding.close(queue, packet.hidden, hiddenWork);
         showing = {}; // The shadow pages of the next frame draw every object.
         timed.seal(encoder);
         const auto send = [&] { ScenePass::submit(encoder); };

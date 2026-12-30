@@ -92,13 +92,13 @@ class HiddenPass {
         }
     }
     // Upload the boxes of this frame and what the first round draws, after collect().
-    void begin(const wgpu::Queue& queue, unsigned slot, gpu::hidden::Plan& plan, const glm::mat4& vp, glm::uvec2 pixels, bool reversed,
-               const gpu::pyramid::Seen& seen, const wgpu::Buffer& pyramid) {
-        namespace hidden = gpu::hidden;
+    template<class Work>
+    void begin(const wgpu::Queue& queue, unsigned slot, gpu::hidden::Plan& plan, const glm::mat4& vp, glm::uvec2 pixels,
+               bool reversed, const gpu::pyramid::Seen& seen, const wgpu::Buffer& pyramid, Work& work, auto& writer) {
         auto& eye = eyes.at(slot);
-        plan.expect(eye.shown, guess);
+        const auto constants = work.prepare(writer, occlusionStorage<Work>(), plan, eye.shown, guess, vp,
+                                            {glm::vec2(pixels), reversed ? 1.f : 0.f, 0}, seen.mips);
         now = {slot, plan.words()};
-        count = unsigned(plan.boxes.size());
         if (!counting) {
             counting = programs.group(counts, {bind(0, frame), bind(3, starts), bind(4, bits)});
             writing = programs.group(writes, {bind(0, frame), bind(3, starts), bind(5, commands), bind(6, objects), bind(7, args)});
@@ -107,32 +107,34 @@ class HiddenPass {
             eye.pyramid = pyramid;
             eye.test = programs.group(tests, {bind(0, frame), bind(1, boxes), bind(2, pyramid), bind(4, bits)});
         }
-        const hidden::Constants constants{vp, {glm::vec2(pixels), reversed ? 1.f : 0.f, 0}, {count, now.words, 0, 0}, seen.mips};
         queue.WriteBuffer(frame, 0, &constants, sizeof(constants));
-        queue.WriteBuffer(boxes, 0, plan.boxes.data(), plan.boxes.size() * sizeof(hidden::Box));
+        queue.WriteBuffer(boxes, 0, plan.boxes.data(), plan.boxes.size() * sizeof(gpu::hidden::Box));
         queue.WriteBuffer(bits, 0, guess.data(), 4 * guess.size());
     }
     // Between the two rounds, with the pyramid of what the first one drew.
-    void look(const wgpu::CommandEncoder& encoder) {
+    template<class Work> void look(const wgpu::CommandEncoder& encoder, Work& work) {
         const wgpu::ComputePassDescriptor label{.label = "Look for hidden objects"};
         auto pass = beginPass(encoder, label);
-        const auto run = [&](const wgpu::ComputePipeline& program, const wgpu::BindGroup& group, unsigned threads) {
-            pass.SetPipeline(program);
-            pass.SetBindGroup(0, group);
-            pass.DispatchWorkgroups((threads + 63) / 64);
-        };
-        run(test, eyes.at(now.slot).test, count);
-        run(start, counting, now.words);
-        pass.SetPipeline(draws);
-        pass.SetBindGroup(0, writing);
-        pass.DispatchWorkgroupsIndirect(groups, 0);
+        work.record(occlusionStorage<Work>(), [&](unsigned x) {
+            pass.SetPipeline(test);
+            pass.SetBindGroup(0, eyes.at(now.slot).test);
+            pass.DispatchWorkgroups(x);
+        }, [&](unsigned x) {
+            pass.SetPipeline(start);
+            pass.SetBindGroup(0, counting);
+            pass.DispatchWorkgroups(x);
+        }, [&] {
+            pass.SetPipeline(draws);
+            pass.SetBindGroup(0, writing);
+            pass.DispatchWorkgroupsIndirect(groups, 0);
+        });
         pass.End();
         if (const auto room = results.room())
             encoder.CopyBufferToBuffer(bits, 4ull * gpu::hidden::SHOWS * now.words, room, 0, 4ull * (now.words + gpu::hidden::COUNTS));
     }
     // After the last draw of the frame, before its submission. The queue writes all of it ahead of that.
-    void close(const wgpu::Queue& queue, const gpu::hidden::Plan& plan) const {
-        const std::array<std::uint32_t, 3> all{std::uint32_t(plan.commands.size()), 1, 1};
+    template<class Work> void close(const wgpu::Queue& queue, const gpu::hidden::Plan& plan, Work& work) const {
+        const auto all = work.close(occlusionStorage<Work>(), plan);
         queue.WriteBuffer(groups, 0, all.data(), sizeof(all));
         if (!plan.commands.empty())
             queue.WriteBuffer(commands, 0, plan.commands.data(), plan.commands.size() * sizeof(gpu::hidden::Command));
@@ -149,6 +151,11 @@ class HiddenPass {
     [[nodiscard]] const Counts& last(unsigned slot) const { return eyes.at(slot).last; }
 
   private:
+    template<class Work> typename Work::Storage occlusionStorage() const {
+        const auto id = [](const wgpu::Buffer& buffer) { return reinterpret_cast<uintptr_t>(buffer.Get()); };
+        return {{id(bits), bits.size()}, {id(starts), starts.size()},
+                {id(objects), objects.size()}, {id(args), args.size()}};
+    }
     struct Eye {
         wgpu::Buffer pyramid;
         wgpu::BindGroup test;
@@ -199,7 +206,6 @@ class HiddenPass {
     std::vector<Eye> eyes;
     std::vector<unsigned> guess; // Plan::expect.
     View now;
-    unsigned count = 0;
 };
 
 } // namespace engine::webgpu

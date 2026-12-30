@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Order depth reductions and hidden draws
+
+30 December 2026. Rendering P3.1–P3.2 and P4.5. The [visibility schedule](../engine/device/passes/visibility.hpp) checks level placement against the available storage and distinguishes predicted, recovery and full visibility work. Its [CPU controls](../engine/device/tests/passes/visibility-tests.cpp) cover one and four samples, stale argument versions, empty and full lists and mirrored cameras. Native adapters still own resource transitions. Moving occluders and shadow casters require hardware comparison.
+
 ## Prepare live scene edits before replacing buffers
 
 30 December 2026. Rendering P2.4–P2.5 and P3.3. All three native implementations now share [range normalization, prefix lengths and frame upload bounds](../engine/device/passes/stream.hpp). Run `ctest -R engine-stream-tests --output-on-failure` in a test build. Native and WebAssembly CPU controls covered 4,356 interval pairs, texture replacement and deformation uploads. In simulated WebGPU operations, 17 synchronous failures kept the previous buffers and spare pool available for retry. A Vulkan resource test preserved a deferred upload after the source changed and retried a failed second allocation. Check actual device retirement, memory placement and browser error delivery separately.

@@ -134,9 +134,9 @@ class DepthPyramid {
         return {eye.shape.mips, std::exchange(eye.before, vp), cut, std::exchange(eye.covered, false) && !cut};
     }
     // Look at the depth that this view has now.
-    void cover(const wgpu::CommandEncoder& encoder, unsigned slot, const wgpu::TextureView& depth, unsigned samples) {
+    void cover(const wgpu::CommandEncoder& encoder, unsigned slot, const wgpu::TextureView& depth, const auto& schedule) {
         auto& eye = eyes.at(slot);
-        const auto& look = first[samples > 1];
+        const auto& look = first[schedule.four];
         if (!eye.look || eye.depth.Get() != depth.Get()) {
             eye.depth = depth;
             eye.look = programs.group(look.kind, {bind(0, eye.constants), bind(1, eye.texels), bind(2, depth)});
@@ -149,18 +149,17 @@ class DepthPyramid {
         eye.covered = true;
         const wgpu::ComputePassDescriptor label{.label = "Depth pyramid"};
         auto pass = beginPass(encoder, label);
-        const auto fill = [&](unsigned level) {
-            pass.DispatchWorkgroups((eye.shape.mips[level].y + 7) / 8, (eye.shape.mips[level].z + 7) / 8);
-        };
-        pass.SetPipeline(look.program);
-        pass.SetBindGroup(0, eye.look);
-        fill(0);
-        pass.SetPipeline(reduce);
-        for (std::uint32_t level = 0; level + 1 < eye.shape.levels; ++level) {
-            const std::uint32_t at = 256 * level;
+        schedule.record(eye.shape, eye.texels.size(), [&](const auto& level, bool) {
+            pass.SetPipeline(look.program);
+            pass.SetBindGroup(0, eye.look);
+            pass.DispatchWorkgroups(level.x, level.y);
+        }, [&](const auto& level) {
+            if (level.index == 1)
+                pass.SetPipeline(reduce);
+            const std::uint32_t at = 256 * (level.index - 1);
             pass.SetBindGroup(0, eye.cover, 1, &at);
-            fill(level + 1);
-        }
+            pass.DispatchWorkgroups(level.x, level.y);
+        });
         pass.End();
     }
     [[nodiscard]] const wgpu::Buffer& texels(unsigned slot) const { return eyes.at(slot).texels; }

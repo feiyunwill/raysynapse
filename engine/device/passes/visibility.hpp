@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "../clusters.hpp"
+#include "../hidden.hpp"
+#include "../rhi/storage.hpp"
+#include "../visibility.hpp"
+
+namespace engine::gpu::passes::visibility {
+
+// Each level reads the preceding level and writes a disjoint range. Native
+// scopes publish those writes before the next dispatch, including the last.
+struct Depth {
+    struct Level {
+        unsigned index, x, y;
+        rhi::ByteRange output;
+    };
+    bool four;
+    explicit Depth(unsigned samples) : four(samples == 4) {
+        if (samples != 1 && samples != 4)
+            throw std::invalid_argument("Unsupported depth pyramid sample count");
+    }
+
+    template<class First, class Reduce>
+    void record(const pyramid::Pyramid& shape, std::uint64_t capacity, First first, Reduce reduce) const {
+        if (!shape.levels || shape.levels > pyramid::MIPS)
+            throw std::invalid_argument("Invalid depth pyramid level count");
+        constexpr auto largest = 1u << (pyramid::MIPS - 1);
+        std::uint64_t end = 0;
+        for (unsigned i = 0; i < shape.levels; ++i) {
+            const auto m = shape.mips[i];
+            const auto p = i ? shape.mips[i - 1] : m;
+            if (!m.y || !m.z || m.y > largest || m.z > largest || m.x != end ||
+                (i && ((p.y == 1 && p.z == 1) || m.y != (p.y + 1) / 2 || m.z != (p.z + 1) / 2)))
+                throw std::invalid_argument("Invalid depth pyramid layout");
+            end += m.y * m.z;
+        }
+        const auto top = shape.mips[shape.levels - 1];
+        if (top.y != 1 || top.z != 1 || end != shape.texels || end * 4 > capacity)
+            throw std::invalid_argument("Incomplete depth pyramid storage");
+        for (unsigned i = 0; i < shape.levels; ++i) {
+            const auto m = shape.mips[i];
+            const Level level{i, (m.y + 7) / 8, (m.z + 7) / 8, {4ull * m.x, 4ull * m.y * m.z}};
+            if (i)
+                reduce(level);
+            else
+                first(level, four);
+        }
+    }
+};
+
+// The camera and both shadow lists for each changed page use the same
+// selection matrix. A frame without page changes has no shadow table.
+template<class Changes, class Side>
+void views(std::array<gpu::clusters::View, gpu::clusters::VIEWS>& rows, const glm::mat4& camera,
+           glm::uvec2 pixels, const Changes& changes, Side side) {
+    using gpu::clusters::Lists;
+    rows[Lists::CAMERA] = {camera, glm::vec2(pixels)};
+    for (std::size_t i = 0; i < changes.size(); ++i)
+        for (const bool movers : {false, true})
+            if (const auto view = Lists::page(i, movers); view < rows.size())
+                rows[view] = {changes[i].matrix, glm::vec2(float(side()))};
+}
+
+// Recovery always uses this frame's depth. Some implementations attach
+// independent pyramids to the two kernels and can reuse the resulting depth
+// attachment only when a later pass can load it.
+struct Recovery {
+    bool clusters, objects, sharedDepth = true, reload = true;
+    [[nodiscard]] bool active() const { return clusters || objects; }
+
+    using Round = gpu::clusters::Current::Rounds;
+    [[nodiscard]] Round picked(Round request) const {
+        return clusters ? request : request == Round::second ? Round::none : Round::first;
+    }
+    [[nodiscard]] static hidden::Round hiddenRound(unsigned view, Round request) {
+        if (view != gpu::clusters::Lists::CAMERA || request == Round::none)
+            return hidden::NONE;
+        return request == Round::first ? hidden::FIRST : request == Round::second ? hidden::SECOND : hidden::BOTH;
+    }
+
+    template<class Predict, class Pyramid, class Pick, class Test, class Finish>
+    void record(bool missing, Predict predict, Pyramid pyramid, Pick pick, Test test, Finish finish) const {
+        if (!active())
+            return;
+        predict();
+        if (sharedDepth)
+            pyramid();
+        if (clusters)
+            pick();
+        if (objects)
+            test();
+        finish(reload && (clusters || (objects && missing)));
+    }
+};
+
+// Generated command count is known only after the material runs are recorded.
+// These four device buffers must still denote the same storage at that point.
+struct Binding {
+    std::uint64_t object{}, bytes{};
+    bool operator==(const Binding&) const = default;
+};
+struct Bindings {
+    Binding bits, prefixes, objects, arguments;
+    bool operator==(const Bindings&) const = default;
+};
+
+struct Writer {
+    rhi::Session session;
+    rhi::Buffer arguments{};
+    std::uint64_t object{}, version{};
+};
+
+class Occlusion {
+  public:
+    using Storage = Bindings;
+    Occlusion() = default;
+    Occlusion(const Occlusion&) = delete;
+    Occlusion& operator=(const Occlusion&) = delete;
+
+    // Plan::expect fills prediction bits. The plan and the native resources
+    // are borrowed until close. Queue lifetime remains with the flight owner.
+    [[nodiscard]] hidden::Constants prepare(Writer& backing, Bindings buffers, hidden::Plan& plan,
+                                            std::span<const unsigned> shown, std::vector<unsigned>& guess,
+                                            const glm::mat4& vp, glm::vec4 screen,
+                                            const std::array<glm::uvec4, pyramid::MIPS>& mips) {
+        if (phase != Phase::empty || !plan.active() || plan.boxes.size() > hidden::MOST ||
+            plan.words() > hidden::MOST / 32 + 1 || !plan.list.empty() || !plan.commands.empty())
+            throw std::invalid_argument("Invalid occlusion recording");
+        tested = unsigned(plan.boxes.size());
+        words = plan.words();
+        const std::array used{buffers.bits, buffers.prefixes, buffers.objects, buffers.arguments};
+        const std::array<std::uint64_t, 4> required{
+            4ull * (hidden::PARTS * words + hidden::COUNTS), 16ull * words,
+            4ull * plan.places(), sizeof(gpu::visibility::Indexed) * plan.calls()};
+        for (unsigned i = 0; i < used.size(); ++i) {
+            if (!used[i].object || !rhi::ByteRange{0, required[i]}.fits(used[i].bytes))
+                throw std::invalid_argument("Missing or short occlusion storage");
+            for (unsigned j = 0; j < i; ++j)
+                if (used[i].object == used[j].object)
+                    throw std::invalid_argument("Aliased occlusion storage");
+        }
+        if (!backing.session.accepts(backing.session.domain()))
+            throw std::logic_error("Inactive occlusion device");
+        if (backing.version == UINT64_MAX)
+            throw std::overflow_error("Occlusion versions exhausted");
+        if (backing.object != buffers.arguments.object) {
+            const auto domain = backing.session.domain();
+            backing.arguments = {{domain, 1, backing.session.issue(domain)}};
+            backing.object = buffers.arguments.object;
+        }
+        owner = &backing;
+        arguments = backing.arguments;
+        version = ++backing.version;
+        input = &plan;
+        bound = buffers;
+        plan.expect(shown, guess);
+        phase = Phase::prepared;
+        return {vp, screen, {tested, words, 0, 0}, mips};
+    }
+
+    template<class Test, class Starts, class Build>
+    void record(Bindings buffers, Test test, Starts starts, Build build) {
+        check(buffers, Phase::prepared);
+        phase = Phase::encoding;
+        test((tested + 63) / 64);
+        starts((words + 63) / 64);
+        build();
+        phase = Phase::written;
+    }
+
+    [[nodiscard]] std::array<unsigned, 3> close(Bindings buffers, const hidden::Plan& plan) {
+        check(buffers, Phase::written);
+        if (&plan != input || plan.boxes.size() != tested || plan.words() != words ||
+            plan.commands.size() > plan.calls() || plan.list.size() > plan.places())
+            throw std::logic_error("Invalid occlusion argument prefix");
+        phase = Phase::closed;
+        return {unsigned(plan.commands.size()), 1, 1};
+    }
+
+  private:
+    enum class Phase { empty, prepared, encoding, written, closed };
+    void check(Bindings buffers, Phase required) const {
+        if (phase != required || !owner->session.accepts(arguments.id.domain) ||
+            owner->version != version || owner->arguments != arguments || bound != buffers)
+            throw std::logic_error("Stale or unordered occlusion recording");
+    }
+    Writer* owner{};
+    const hidden::Plan* input{};
+    rhi::Buffer arguments{};
+    Bindings bound{};
+    std::uint64_t version{};
+    unsigned tested{}, words{};
+    Phase phase{};
+};
+
+} // namespace engine::gpu::passes::visibility

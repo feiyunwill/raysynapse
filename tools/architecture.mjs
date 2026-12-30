@@ -31,6 +31,7 @@ const owners = new Map([
   ['engine/device/passes/forward.hpp', 'Forward views'],
   ['engine/device/passes/stream.hpp', 'Geometry streaming'],
   ['engine/device/passes/stream.cpp', 'Geometry streaming'],
+  ['engine/device/passes/visibility.hpp', 'Visibility and occlusion'],
 ]);
 const device = 'engine/device/';
 const tests = /(?:^|\/)tests\/|(?:^|[./_-])tests?\.\w+$/;

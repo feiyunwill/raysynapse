@@ -94,11 +94,13 @@ class HiddenPass {
     }
     // Upload the boxes of this frame and what the first round draws, after reserve(). Every buffer starts the list
     // in COMMON.
-    void begin(UINT slot, hidden::Plan& plan, const glm::mat4& vp, glm::uvec2 pixels, bool reversed, const pyramid::Seen& seen, GpuAddress pyramid) {
+    template<class Work>
+    void begin(UINT slot, hidden::Plan& plan, const glm::mat4& vp, glm::uvec2 pixels, bool reversed,
+               const pyramid::Seen& seen, GpuAddress pyramid, Work& work, auto& writer) {
         farthest = pyramid;
-        plan.expect(eyes[slot].shown, guess);
-        count = UINT(plan.boxes.size()), words = plan.words();
-        const hidden::Constants constants{vp, {glm::vec2(pixels), reversed ? 1.f : 0.f, 0}, {count, words, 0, 0}, seen.mips};
+        words = plan.words();
+        const auto constants = work.prepare(writer, occlusionStorage<Work>(), plan, eyes[slot].shown, guess, vp,
+                                            {glm::vec2(pixels), reversed ? 1.f : 0.f, 0}, seen.mips);
         const UINT64 boxes = plan.boxes.size() * sizeof(hidden::Box);
         const Mapping mapped(*now->upload.Get());
         std::memcpy(mapped.data(), &constants, sizeof(constants));
@@ -107,7 +109,7 @@ class HiddenPass {
         states = {D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON};
     }
     // Between the two rounds, with the pyramid of what the first one drew.
-    void look(List& list) {
+    template<class Work> void look(List& list, Work& work) {
         const auto upload = now->upload->GetGPUVirtualAddress();
         constexpr auto output = D3D12_RESOURCE_STATE_UNORDERED_ACCESS, input = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         to(list, BITS, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -120,20 +122,22 @@ class HiddenPass {
         const std::array written{bits.Get(), starts.Get(), objects.Get(), args.Get()};
         for (UINT i = 0; i < written.size(); ++i)
             list.SetComputeRootUnorderedAccessView(WRITTEN + i, written[i]->GetGPUVirtualAddress());
-        const auto run = [&](const Pipeline& program, UINT threads) {
-            list.SetPipelineState(program.Get());
-            list.Dispatch((threads + 63) / 64, 1, 1);
-        };
-        to(list, BITS, output);
-        run(test, count);
-        to(list, BITS, input);
-        to(list, STARTS, output);
-        run(start, words);
-        to(list, STARTS, input);
-        to(list, OBJECTS, output);
-        to(list, ARGS, output);
-        list.SetPipelineState(draws.Get());
-        list.ExecuteIndirect(dispatch.Get(), 1, now->upload.Get(), GROUPS, nullptr, 0);
+        work.record(occlusionStorage<Work>(), [&](unsigned groups) {
+            to(list, BITS, output);
+            list.SetPipelineState(test.Get());
+            list.Dispatch(groups, 1, 1);
+        }, [&](unsigned groups) {
+            to(list, BITS, input);
+            to(list, STARTS, output);
+            list.SetPipelineState(start.Get());
+            list.Dispatch(groups, 1, 1);
+        }, [&] {
+            to(list, STARTS, input);
+            to(list, OBJECTS, output);
+            to(list, ARGS, output);
+            list.SetPipelineState(draws.Get());
+            list.ExecuteIndirect(dispatch.Get(), 1, now->upload.Get(), GROUPS, nullptr, 0);
+        });
         to(list, BITS, D3D12_RESOURCE_STATE_COPY_SOURCE);
         list.CopyBufferRegion(now->results.Get(), 0, bits.Get(), 4ull * hidden::SHOWS * words, 4ull * (words + hidden::COUNTS));
         now->words = words;
@@ -143,11 +147,11 @@ class HiddenPass {
         to(list, ARGS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
     }
     // After the last draw of the frame, before the list runs. The graphics card reads this memory only then.
-    void close(const hidden::Plan& plan) {
+    template<class Work> void close(const hidden::Plan& plan, Work& work) {
+        const auto groups = work.close(occlusionStorage<Work>(), plan);
         now->retired.insert(now->retired.end(), std::make_move_iterator(replaced.begin()), std::make_move_iterator(replaced.end()));
         replaced.clear();
         const Mapping mapped(*now->upload.Get());
-        const std::array<UINT, 3> groups{UINT(plan.commands.size()), 1, 1};
         std::memcpy(mapped.data() + GROUPS, groups.data(), sizeof(groups));
         std::memcpy(mapped.data() + now->commands, plan.commands.data(), plan.commands.size() * sizeof(hidden::Command));
         std::memcpy(mapped.data() + now->list, plan.list.data(), 4 * plan.list.size());
@@ -164,6 +168,12 @@ class HiddenPass {
     [[nodiscard]] const std::array<UINT, hidden::COUNTS>& last(UINT slot) const { return eyes[slot].last; }
 
   private:
+    template<class Work> typename Work::Storage occlusionStorage() const {
+        return {{reinterpret_cast<uintptr_t>(bits.Get()), bits->GetDesc().Width},
+                {reinterpret_cast<uintptr_t>(starts.Get()), starts->GetDesc().Width},
+                {reinterpret_cast<uintptr_t>(objects.Get()), objects->GetDesc().Width},
+                {reinterpret_cast<uintptr_t>(args.Get()), args->GetDesc().Width}};
+    }
     enum Root : UINT { FRAME, READ, WRITTEN = READ + 5 };
     enum Buffer : UINT { BITS, STARTS, OBJECTS, ARGS };
     static constexpr UINT64 GROUPS = 448, BOXES = 512; // In the upload buffer, behind the constants.
@@ -195,7 +205,7 @@ class HiddenPass {
     std::vector<UINT> guess; // Plan::expect.
     Flight* now = nullptr;
     GpuAddress farthest = 0;
-    UINT count = 0, words = 0;
+    UINT words = 0;
 };
 
 } // namespace engine::gpu::d3d12

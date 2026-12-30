@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "visibility.hpp"
+#include "../passes/visibility.hpp"
 #include "../transport.hpp"
 #include <algorithm>
 #include <bit>
+#include <optional>
 
 namespace engine::gpu::vk {
 namespace {
@@ -40,6 +42,9 @@ struct Visibility::State {
     static constexpr unsigned flights = Context::maxFlights;
     Context& context;
     Kernel first, reduce, test, starts, draws;
+    passes::visibility::Depth depth;
+    passes::visibility::Writer writer;
+    std::optional<passes::visibility::Occlusion> work;
     Buffer levels;
     Buffer farthest, prefixes, objects, args;
     Pool pool;
@@ -55,6 +60,13 @@ struct Visibility::State {
     };
     std::array<Flight, flights> slots;
     unsigned activeSlot = 0;
+    passes::visibility::Bindings bindings() const {
+        const auto& bits = slots[activeSlot].bits;
+        return {{reinterpret_cast<uintptr_t>(bits.buffer), bits.size},
+                {reinterpret_cast<uintptr_t>(prefixes.buffer), prefixes.size},
+                {reinterpret_cast<uintptr_t>(objects.buffer), objects.size},
+                {reinterpret_cast<uintptr_t>(args.buffer), args.size}};
+    }
     struct Eye {
         std::vector<unsigned> seen;
         std::array<unsigned, hidden::COUNTS> counts{};
@@ -62,9 +74,9 @@ struct Visibility::State {
     std::array<Eye, maxTargets + 1> eyes{};
     std::vector<unsigned> guess;
 
-    State(Context& ctx, const Config& cfg, VkSampleCountFlagBits samples) : context(ctx) {
+    State(Context& ctx, const Config& cfg, VkSampleCountFlagBits samples) : context(ctx), depth(unsigned(samples)) {
         const auto device = ctx.device;
-        first.create(ctx, cfg, samples == VK_SAMPLE_COUNT_4_BIT ? "depth-pyramid4" : "depth-pyramid",
+        first.create(ctx, cfg, depth.four ? "depth-pyramid4" : "depth-pyramid",
                      {{0, uniform, compute}, {1, storage, compute}, {2, texture, compute}});
         reduce.create(ctx, cfg, "depth-pyramid-reduce",
                       {{0, uniform, compute}, {1, storage, compute}, {3, uniform, compute}});
@@ -165,21 +177,22 @@ void Visibility::prepare(hidden::Plan& plan, unsigned view, const glm::mat4& vp,
     s.view = view;
     s.tested = unsigned(plan.boxes.size());
     s.words = plan.words();
-    plan.expect(p.eyes.at(view).seen, p.guess);
     s.size = pyramid::Pyramid({viewport.width, viewport.height});
     const glm::vec4 screen{float(viewport.width), float(viewport.height), reverse ? 1.f : 0.f, 0};
     const pyramid::Constants extent{screen, s.size.mips};
-    const hidden::Constants data{vp, screen, {s.tested, s.words, 0, 0}, s.size.mips};
-    s.frame.write(&data, sizeof(data));
-    s.extent.write(&extent, sizeof(extent));
     p.grow(p.farthest, 4ull * s.size.texels, input, true, false);
     p.grow(s.boxes, s.tested * sizeof(hidden::Box), input);
-    p.grow(s.bits, 4 * p.guess.size(), input);
+    p.grow(s.bits, 4ull * (hidden::PARTS * s.words + hidden::COUNTS), input);
     p.grow(p.prefixes, 16ull * s.words, input, true);
     p.grow(s.expected, 4ull * plan.places(), vertex);
     p.grow(s.commands, sizeof(hidden::Command) * plan.calls(), input);
     p.grow(p.objects, 4ull * plan.places(), input | vertex, true);
     p.grow(p.args, sizeof(VkDrawIndexedIndirectCommand) * plan.calls(), input | indirect, true);
+    auto& work = p.work.emplace();
+    const auto data = work.prepare(p.writer, p.bindings(), plan, p.eyes.at(view).seen, p.guess,
+                                   vp, screen, s.size.mips);
+    s.frame.write(&data, sizeof(data));
+    s.extent.write(&extent, sizeof(extent));
     s.boxes.write(plan.boxes.data(), s.tested * sizeof(hidden::Box));
     s.bits.write(p.guess.data(), 4 * p.guess.size());
     const auto d = p.context.device;
@@ -236,20 +249,24 @@ void Visibility::encode(VkCommandBuffer cmd) {
                                  VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
                              stage, 0, 1, &ready, 0, nullptr, 0, nullptr);
     }
-    for (unsigned i = 0; i < s.size.levels; ++i) {
-        const auto mip = s.size.mips[i];
-        const auto& kernel = i ? p.reduce : p.first;
-        dispatch(cmd, kernel.layout, kernel.program, s.mips[i], (mip.y + 7) / 8, (mip.z + 7) / 8);
+    const auto fill = [&](const auto& level, const Kernel& kernel) {
+        dispatch(cmd, kernel.layout, kernel.program, s.mips[level.index], level.x, level.y);
         barrier(cmd);
-    }
-    dispatch(cmd, p.test.layout, p.test.program, s.testSet, (s.tested + 63) / 64, 1);
-    barrier(cmd);
-    dispatch(cmd, p.starts.layout, p.starts.program, s.prefixSet, (s.words + 63) / 64, 1);
-    barrier(cmd);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.draws.program);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.draws.layout, 0, 1, &s.drawSet, 0,
-                            nullptr);
-    vkCmdDispatchIndirect(cmd, s.groups.buffer, 0);
+    };
+    p.depth.record(s.size, p.farthest.size, [&](const auto& level, bool) { fill(level, p.first); },
+                   [&](const auto& level) { fill(level, p.reduce); });
+    p.work.value().record(p.bindings(), [&](unsigned groups) {
+        dispatch(cmd, p.test.layout, p.test.program, s.testSet, groups, 1);
+        barrier(cmd);
+    }, [&](unsigned groups) {
+        dispatch(cmd, p.starts.layout, p.starts.program, s.prefixSet, groups, 1);
+        barrier(cmd);
+    }, [&] {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.draws.program);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.draws.layout, 0, 1, &s.drawSet, 0,
+                                nullptr);
+        vkCmdDispatchIndirect(cmd, s.groups.buffer, 0);
+    });
     barrier(cmd,
             VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT |
                 VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
@@ -262,8 +279,9 @@ void Visibility::close(const hidden::Plan& plan) {
     // All mapped writes finish before vkQueueSubmit. The draw list is known
     // only after material runs have been recorded, so dispatch it indirectly.
     auto& s = state->slots[state->activeSlot];
-    const VkDispatchIndirectCommand groups{unsigned(plan.commands.size()), 1, 1};
-    s.groups.write(&groups, sizeof(groups));
+    const auto groups = state->work.value().close(state->bindings(), plan);
+    static_assert(sizeof(groups) == sizeof(VkDispatchIndirectCommand));
+    s.groups.write(groups.data(), sizeof(groups));
     if (!plan.commands.empty())
         s.commands.write(plan.commands.data(), plan.commands.size() * sizeof(hidden::Command));
     if (!plan.list.empty())

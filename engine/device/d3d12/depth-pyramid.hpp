@@ -86,15 +86,15 @@ class DepthPyramid {
     void open(List& list, UINT slot) const { transition(list, *eyes[slot].texels.Get(), D3D12_RESOURCE_STATE_COMMON, READABLE); }
     // Look at the depth that this view has now. It is in DEPTH_WRITE and comes back in it. The caller binds its
     // descriptor heap again.
-    void cover(Context& context, List& list, UINT slot, UINT flight, ID3D12Resource& depth, UINT samples) {
+    void cover(Context& context, List& list, UINT slot, UINT flight, ID3D12Resource& depth, const auto& schedule) {
         auto& eye = eyes[slot];
         const UINT at = slot * FRAME_COUNT + flight;
         eye.covered = true;
         D3D12_SHADER_RESOURCE_VIEW_DESC z{};
         z.Format = DXGI_FORMAT_R32_FLOAT;
         z.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        z.ViewDimension = samples == 4 ? D3D12_SRV_DIMENSION_TEXTURE2DMS : D3D12_SRV_DIMENSION_TEXTURE2D;
-        if (samples != 4)
+        z.ViewDimension = schedule.four ? D3D12_SRV_DIMENSION_TEXTURE2DMS : D3D12_SRV_DIMENSION_TEXTURE2D;
+        if (!schedule.four)
             z.Texture2D.MipLevels = 1;
         context.gpu->CreateShaderResourceView(&depth, &z, heap.cpu(at));
         transition(list, depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, READABLE);
@@ -105,20 +105,22 @@ class DepthPyramid {
         list.SetComputeRootConstantBufferView(FRAME, eye.constants->GetGPUVirtualAddress());
         list.SetComputeRootUnorderedAccessView(TEXELS, eye.texels->GetGPUVirtualAddress());
         list.SetComputeRootDescriptorTable(IMAGE, heap.gpu(at));
-        list.SetPipelineState(first[samples == 4].Get());
-        const auto fill = [&](unsigned level) {
-            list.Dispatch((eye.shape.mips[level].y + 7) / 8, (eye.shape.mips[level].z + 7) / 8, 1);
+        const auto fill = [&](const auto& level) {
+            list.Dispatch(level.x, level.y, 1);
             D3D12_RESOURCE_BARRIER barrier{};
             barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
             barrier.UAV.pResource = eye.texels.Get();
             list.ResourceBarrier(1, &barrier);
         };
-        fill(0);
-        list.SetPipelineState(reduce.Get());
-        for (UINT level = 0; level + 1 < eye.shape.levels; ++level) {
-            list.SetComputeRoot32BitConstant(LEVEL, level, 0);
-            fill(level + 1);
-        }
+        schedule.record(eye.shape, eye.texels->GetDesc().Width, [&](const auto& level, bool four) {
+            list.SetPipelineState(first[four].Get());
+            fill(level);
+        }, [&](const auto& level) {
+            if (level.index == 1)
+                list.SetPipelineState(reduce.Get());
+            list.SetComputeRoot32BitConstant(LEVEL, level.index - 1, 0);
+            fill(level);
+        });
         transition(list, *eye.texels.Get(), WRITTEN, READABLE);
         transition(list, depth, READABLE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     }

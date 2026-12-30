@@ -30,6 +30,7 @@
 #include "clusters.hpp"
 #include "depth-pyramid.hpp"
 #include "hidden.hpp"
+#include "../passes/visibility.hpp"
 #include "contact-shadows.hpp"
 #include "ray-shadows.hpp"
 #include "light-points.hpp"
@@ -1109,6 +1110,7 @@ struct Pipeline::Impl {
     // The depth that both of them test against, and Quality::occlusionCulling.
     d3d12::DepthPyramid farthest;
     d3d12::HiddenPass hiding;
+    passes::visibility::Writer visibilityWriter;
     std::string cullingReason;
     // Neither asks for memory again in the frames after it found none, unless the scene changes.
     static constexpr unsigned PAUSE = 300;
@@ -3172,6 +3174,7 @@ struct Pipeline::Impl {
         const glm::uvec2 pixels{packet.temporal.width, packet.temporal.height};
         const bool picking = packet.store && packet.picked.active();
         auto* const feed = picking ? packet.store : packet.feed;
+        passes::visibility::Occlusion hiddenWork;
         bool culling = packet.hidden.active();
         pyramid::Seen seen;
         if (feed || hiding.ready())
@@ -3180,11 +3183,7 @@ struct Pipeline::Impl {
             hiding.collect(outputSlot, flightIndex);
         if (feed) {
             auto& looks = clusterFrame->views;
-            looks[clusters::Lists::CAMERA] = {frame.vp, glm::vec2(pixels)};
-            for (std::size_t i = 0; i < packet.changes.size(); ++i)
-                for (const bool movers : {false, true})
-                    if (const auto view = clusters::Lists::page(i, movers); view < clusters::VIEWS)
-                        looks[view] = {packet.changes[i].matrix, glm::vec2(float(packet.shadowWords.front()))};
+            passes::visibility::views(looks, frame.vp, pixels, packet.changes, [&] { return packet.shadowWords.front(); });
             pickPause = PAUSE; // Unless this returns.
             picks.prepare(context, outputSlot, flightIndex, *feed, packet.picked, looks, pixels, PAUSE);
             pickPause = 0;
@@ -3197,7 +3196,8 @@ struct Pipeline::Impl {
         if (picking || culling)
             seen = farthest.begin(outputSlot, reverse, frame.vp, packet.view.reset);
         if (culling)
-            hiding.begin(outputSlot, packet.hidden, frame.vp, pixels, reverse, seen, farthest.address(outputSlot));
+            hiding.begin(outputSlot, packet.hidden, frame.vp, pixels, reverse, seen, farthest.address(outputSlot),
+                         hiddenWork, visibilityWriter);
         const bool upscaleForeground = fsr && widths;
         bool foregroundDrawn = false;
         const auto foreground = [&] {
@@ -3391,13 +3391,12 @@ struct Pipeline::Impl {
         };
         bindClusters();
         // Clusters may stand behind something. A view without such ones, or without any, has one round of them.
-        const bool again = picking && picks.again(outputSlot, flightIndex);
+        const passes::visibility::Recovery recovery{picking && picks.again(outputSlot, flightIndex), culling};
         // What the next draws take from the clusters. Without a view the lists hold ordinary draws alone.
         const auto view = [&](unsigned index, clusters::Current::Rounds rounds = clusters::Current::Rounds::both) {
-            using enum clusters::Current::Rounds;
             if (picking)
-                standing.enter(packet.picked, index, scene.draws.size(), again ? rounds : rounds == second ? none : first);
-            packet.hidden.enter(index != clusters::Lists::CAMERA ? hidden::NONE : rounds == first ? hidden::FIRST : rounds == second ? hidden::SECOND : hidden::BOTH);
+                standing.enter(packet.picked, index, scene.draws.size(), recovery.picked(rounds));
+            packet.hidden.enter(recovery.hiddenRound(index, rounds));
         };
         // Draw every object, for a view without lists of its own.
         const auto leave = [&] {
@@ -3794,37 +3793,33 @@ struct Pipeline::Impl {
             const TimedPass pass(list, "Pick clusters");
             picks.pick(list, outputSlot, flightIndex, clusters::PICTURE, instances);
         }
-        if (again || culling) {
-            // What stood in front a frame ago goes first. Behind its depth the graphics card looks again
-            // for what it held back, so nothing that shows is missing.
+        recovery.record(packet.hidden.looks(), [&] {
             const auto z = offscreen ? offscreen->dsv.cpu(0) : dsv.cpu(raster->dsv);
             TimedPass nearest(list, "Depth");
             list.OMSetRenderTargets(0, nullptr, FALSE, &z);
             list.ClearDepthStencilView(z, D3D12_CLEAR_FLAG_DEPTH, reverse ? 0.f : 1.f, 0, 0, nullptr);
             view(clusters::Lists::CAMERA, clusters::Current::Rounds::first);
             depthFirst(opaqueDraws, true);
-            nearest.end();
-            {
-                const TimedPass pass(list, "Depth pyramid");
-                farthest.cover(context, list, outputSlot, flightIndex,
-                               offscreen ? *offscreen->images[TargetView::DEPTH].Get() : *raster->window.depth.Get(), samples);
-            }
-            if (again) {
-                const TimedPass pass(list, "Pick clusters again");
-                picks.pickAgain(list, outputSlot, flightIndex, instances);
-            }
-            if (culling) {
-                const TimedPass pass(list, "Look for hidden objects");
-                hiding.look(list);
-            }
+        }, [&] {
+            const TimedPass pass(list, "Depth pyramid");
+            farthest.cover(context, list, outputSlot, flightIndex,
+                           offscreen ? *offscreen->images[TargetView::DEPTH].Get() : *raster->window.depth.Get(),
+                           passes::visibility::Depth(samples));
+        }, [&] {
+            const TimedPass pass(list, "Pick clusters again");
+            picks.pickAgain(list, outputSlot, flightIndex, instances);
+        }, [&] {
+            const TimedPass pass(list, "Look for hidden objects");
+            hiding.look(list, hiddenWork);
+        }, [&](bool missing) {
             restore(false);
             view(clusters::Lists::CAMERA, clusters::Current::Rounds::second);
-            if (again || packet.hidden.looks()) {
+            if (missing) {
                 const TimedPass pass(list, "Depth");
                 depthFirst(opaqueDraws, true);
             }
             depthDrawn = true;
-        }
+        });
         view(clusters::Lists::CAMERA);
         if (reflecting) {
             const auto& source = reflect.source(outputSlot);
@@ -3948,7 +3943,7 @@ struct Pipeline::Impl {
         const auto* const stock = !states.paged ? nullptr : sunOnly && states.bare ? &*states.bare : &*states.paged;
         const auto& solid = inspect ? states.layers.value() : stock ? stock->opaque : states.opaque;
         const bool early = stock || std::ranges::any_of(states.hosts, [](const auto& host) { return host.cutDepth.has_value(); });
-        const bool whole = depthDrawn || points || contact || tracing || again || culling ||
+        const bool whole = depthDrawn || points || contact || tracing || recovery.active() ||
                            (early && !inspect && !effects.jointFiltering &&
                             detail::depthPays(opaqueDraws, triangleDraws, packet.temporal.width, packet.temporal.height));
         const bool cutFirst = stock && cutsFirst && !inspect;
@@ -4608,7 +4603,7 @@ struct Pipeline::Impl {
         timed.close(list);
         try {
             if (culling)
-                hiding.close(packet.hidden);
+                hiding.close(packet.hidden, hiddenWork);
             unsent.sent = true; // Whether the card gets it is no longer sure, so a failure from here on ends the pipeline.
             if (transfer) {
                 slot.serial = context.submit(*transfer);

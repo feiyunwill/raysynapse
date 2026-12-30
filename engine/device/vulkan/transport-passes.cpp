@@ -25,6 +25,7 @@
 #include "lobes.hpp"
 #include "scatter.hpp"
 #include "field.hpp"
+#include "../passes/visibility.hpp"
 #include "../fog.hpp"
 #include "../passes/stream.hpp"
 #include "../../materials/sky.hpp"
@@ -2057,32 +2058,33 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const bool reuseEarlyDepth = test && !picks && !p.trace && p.depthLoadPass.value != VK_NULL_HANDLE;
     const bool reuseOpaqueDepth = reuseEarlyDepth && !early && !inspect && !effects.jointFiltering &&
                                   p.afterDepth.value != VK_NULL_HANDLE;
-    if (test || (picks && picks->again())) {
-        // The previous view only predicts which objects to skip. Check the
-        // hidden ones against this frame's depth before drawing colour.
+    // Vulkan keeps separate depth buffers for the cluster walk and the
+    // object test. Each builds its own pyramid before consuming it.
+    const passes::visibility::Recovery recovery{picks && picks->again(), test != nullptr, false,
+                                                reuseEarlyDepth && (early || reuseOpaqueDepth)};
+    recovery.record(test && plan->looks(), [&] {
         p.timing.pass("Visibility depth");
         if (test) {
             testing = true;
             plan->enter(hidden::FIRST);
         }
         drawDepth(false);
-        if (picks && picks->again()) {
-            p.timing.pass("Recover clusters");
-            picks->recover(cmd, camera.scene.depth);
-        }
+    }, [] {}, [&] {
+        p.timing.pass("Recover clusters");
+        picks->recover(cmd, camera.scene.depth);
+    }, [&] {
+        p.timing.pass("Occlusion culling");
+        test->encode(cmd);
+    }, [&](bool missing) {
         if (test) {
-            p.timing.pass("Occlusion culling");
-            test->encode(cmd);
-            if (reuseEarlyDepth && (early || reuseOpaqueDepth)) {
-                if (plan->looks()) {
-                    plan->enter(hidden::SECOND);
-                    p.timing.pass("Depth");
-                    drawDepth(true);
-                }
+            if (missing) {
+                plan->enter(hidden::SECOND);
+                p.timing.pass("Depth");
+                drawDepth(true);
             }
             plan->enter(hidden::BOTH);
         }
-    }
+    });
     if (early) {
         if (!reuseEarlyDepth) {
             p.timing.pass("Depth");

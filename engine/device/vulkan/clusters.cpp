@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "clusters.hpp"
+#include "../passes/visibility.hpp"
 #include <algorithm>
 #include <bit>
 #include <stdexcept>
@@ -85,16 +86,15 @@ struct Depth {
         const pyramid::Constants info{screen, size.mips};
         extent.write(&info, sizeof(info));
         bindTexture(device, mips[0], 2, depth.view);
-        for (unsigned i = 0; i < size.levels; ++i) {
-            const auto mip = size.mips[i];
-            bindBuffer(device, mips[i], 1, storage, map);
-            dispatch(cmd, i ? rest : first,
-                     i              ? reduce
-                     : samples == 4 ? many
-                                    : one,
-                     mips[i], (mip.y + 7) / 8, (mip.z + 7) / 8);
+        const auto run = [&](const auto& level, VkPipelineLayout layout, VkPipeline program) {
+            const auto set = mips[level.index];
+            bindBuffer(device, set, 1, storage, map);
+            dispatch(cmd, layout, program, set, level.x, level.y);
             publish(cmd);
-        }
+        };
+        passes::visibility::Depth(samples).record(size, map.size, [&](const auto& level, bool four) {
+            run(level, first, four ? many : one);
+        }, [&](const auto& level) { run(level, rest, reduce); });
     }
 };
 
@@ -295,11 +295,7 @@ void ClusterPass::State::begin(const Geometry& geometry, const glm::mat4& vp, ui
     samples = count;
     current.leave();
     drawCount = geometry.draws.size();
-    all.views[Lists::CAMERA] = {vp, glm::vec2(pixels)};
-    for (size_t i = 0; i < lists->changes.size(); ++i)
-        for (const bool movers : {false, true})
-            if (const auto view = Lists::page(i, movers); view < VIEWS)
-                all.views[view] = {lists->changes[i].matrix, glm::vec2(lists->side)};
+    passes::visibility::views(all.views, vp, pixels, lists->changes, [&] { return lists->side; });
     all.mips = size.mips;
     all.before = eye.before;
     const auto d = context.device;
