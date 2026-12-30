@@ -63,16 +63,42 @@ function alignment(reference, image, { width, height }) {
   return best;
 }
 
-function difference(a, b) {
+// Use the final reference for membership even if a candidate moves a pixel
+// across a boundary. Integer weights keep exact grey values on the boundary.
+const luma = (d, i) => 2126 * d[i] + 7152 * d[i + 1] + 722 * d[i + 2];
+function classify(data) {
+  const groups = [8, 32, 128, 255].map(max => ({ max, pixels: 0 }));
+  const membership = new Uint8Array(data.length / 4);
+  for (let i = 0; i < membership.length; i++) {
+    const y = luma(data, i * 4);
+    let band = 0;
+    while (y > groups[band].max * 10000) band++;
+    groups[band].pixels++;
+    membership[i] = band;
+  }
+  return { groups, membership };
+}
+
+function difference(a, b, { groups, membership }, name) {
   const bins = new Uint32Array(256);
+  const absolute = groups.map(() => 0), bias = groups.map(() => 0);
   let total = 0, signed = 0;
   for (let i = 0; i < a.length; i += 4) {
+    const band = membership[i / 4];
+    bias[band] += luma(b, i) - luma(a, i);
     for (let c = i; c < i + 3; c++) {
       const delta = b[c] - a[c];
       signed += delta;
       total += Math.abs(delta);
+      absolute[band] += Math.abs(delta);
       bins[Math.abs(delta)]++;
     }
+  }
+  for (const [i, group] of groups.entries()) {
+    if (group.pixels) group[name] = {
+      meanAbsolute: absolute[i] / (3 * group.pixels),
+      lumaBias: bias[i] / (10000 * group.pixels),
+    };
   }
   const count = a.length / 4 * 3;
   let p95 = 0, left = Math.ceil(.95 * count);
@@ -104,6 +130,7 @@ export function compareReference(dir, peer, half, final, repeat) {
   };
   const reference = load('final', final);
   const match = edges(reference, width);
+  const bands = classify(reference.data);
   function measure(name, file) {
     const image = load(name, file);
     const offset = alignment(match, image, size);
@@ -113,7 +140,7 @@ export function compareReference(dir, peer, half, final, repeat) {
     if (offset.correlation < minimum || Math.max(Math.abs(offset.dx), Math.abs(offset.dy)) > 1) {
       result.issues.push(name + ' has weak or displaced edges. Check the camera and lighting');
     }
-    const error = difference(reference.data, image.data);
+    const error = difference(reference.data, image.data, bands, name);
     if ((name === 'half' || name === 'peer') && !error.meanAbsolute) {
       result.issues.push(name + ' is identical to final. Check the source captures');
     }
@@ -140,6 +167,11 @@ export function compareReference(dir, peer, half, final, repeat) {
     result.modes[name] = { diffuseLight, diffuseLimited, occlusionTraced, sceneWidth, sceneHeight, sampling };
     measure(name, join(dir, file));
   }
+  result.byReferenceLuma = bands.groups.filter(g => g.pixels);
+  for (const g of result.byReferenceLuma) {
+    // Signed contributions add to the full-frame gap, even in a tie.
+    g.contactGap = (g.contact.meanAbsolute - g.peer.meanAbsolute) * g.pixels / (width * height);
+  }
   return result;
 }
 
@@ -156,6 +188,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       else {
         console.log('Stationary display error in RGB8 codes against the final reference');
         console.table(report.rgb8);
+        console.table(report.byReferenceLuma.map(({ max, pixels, peer, contact, contactGap }) => ({
+          max, pixels, peer: peer.meanAbsolute, contact: contact.meanAbsolute, lumaBias: contact.lumaBias, contactGap,
+        })));
         console.table(report.offsets);
         console.table(report.modes);
       }

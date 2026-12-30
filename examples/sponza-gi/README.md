@@ -225,6 +225,12 @@ Read the signed mean, mean absolute error and nearest-rank P95 across individual
 
 Exit 1 means missing or malformed inputs. Exit 2 flags suspect comparisons. Recheck the camera if the strongest edge correlation within three pixels moves by more than one or falls below 0.65 for the peer or halfway image, 0.5 for lit captures or 0.25 for off. For this test use a half-to-final mean absolute change up to one code and P95 up to three. Increase samples if either fails. Exact final and repeat RGB must match. Verify provenance if the peer or half frame is identical to final. Even a passing check cannot establish identical light settings, convergence or physical accuracy. Colour curves, surface shading and reflections contribute to these numbers. Keep motion and GPU timing runs separate.
 
+#### Find the brightness range that contributes the most error
+
+The same command reports `byReferenceLuma`. Group pixels by **final reference** display luma (0.2126 R + 0.7152 G + 0.0722 B) with inclusive upper limits of 8, 32, 128 and 255. Empty groups are omitted. Each image keeps the same pixels in each group, even if a shadow becomes bright. Inspect `pixels`, `meanAbsolute` per RGB channel and `lumaBias` (positive means too bright). A small bias can hide opposing errors.
+
+Each `contactGap` is the contact mean absolute error minus the peer error in that group, weighted by its fraction of the image. Sum these contributions to recover the full-frame difference. A negative value favours contact. Contributions remain meaningful when the two total errors tie. Inspect the half-sample error before interpreting small differences. The groups describe displayed brightness. They cannot establish which pixels see the sky.
+
 ### Check the frame after a reset
 
 On Windows, use the same build and pack as [the native grid camera](#time-a-native-grid-camera). Add `--recovery-frames` to `--route --taa --contact` to keep the third frame after startup, sun off, sun on, cut and turn. This adds ticks 2, 163, 195, 227 and 260 in each mode. Omit the option for the original 34 snapshots. Keep these readbacks out of timing runs.

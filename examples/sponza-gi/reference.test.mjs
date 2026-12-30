@@ -42,6 +42,32 @@ test('Reports signed and absolute per-channel codes, nearest rank P95 and file d
   assert.deepEqual(report.rgb8.contact, { meanAbsolute: 3, p95: 9, signedMean: -3 });
   assert.equal(report.rgb8.peer.meanAbsolute, 2);
   assert.match(report.sha256.contact, /^[a-f0-9]{64}$/);
+  assert.equal(report.byReferenceLuma.some(b => b.max === 8), false);
+  assert.equal(report.byReferenceLuma.reduce((sum, b) => sum + b.pixels, 0), 64 * 48);
+  assert.ok(report.byReferenceLuma.every(b => b.contact.meanAbsolute === 3));
+  assert.ok(report.byReferenceLuma.every(b => b.contact.lumaBias === -1.9134));
+});
+
+test('Keeps the same reference bands when errors cross boundaries or cancel across the image', t => {
+  const { args, compare } = fixture(t);
+  for (const [file, codes] of [
+    [args[3], [8, 9, 32, 33, 128, 129]], [args[4], [8, 9, 32, 33, 128, 129]],
+    [args[1], [8, 9, 32, 33, 124, 125]],
+    [join(args[0], 'contact.png'), [12, 13, 32, 33, 128, 129]],
+  ]) {
+    const png = new PNG({ width: 64, height: 48 });
+    for (let i = 0; i < png.data.length; i += 4) {
+      const code = codes[i / 4 % codes.length];
+      png.data.set([code, code, code, 255], i);
+    }
+    writeFileSync(file, PNG.sync.write(png));
+  }
+  const { byReferenceLuma: bands, rgb8 } = compare();
+  assert.equal(rgb8.contact.meanAbsolute, rgb8.peer.meanAbsolute);
+  assert.deepEqual(bands.map(b => [b.max, b.pixels]), [[8, 512], [32, 1024], [128, 1024], [255, 512]]);
+  assert.deepEqual(bands.map(b => b.contact.lumaBias), [4, 2, 0, 0]);
+  assert.deepEqual(bands.map(b => b.peer.meanAbsolute), [0, 0, 2, 4]);
+  assert.deepEqual(bands.map(b => b.contactGap), [2 / 3, 2 / 3, -2 / 3, -2 / 3]);
 });
 
 test('Rejects an accumulating reference and a displaced peer without correcting the images', t => {

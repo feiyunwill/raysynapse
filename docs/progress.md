@@ -438,6 +438,16 @@ node tests/vulkan-run.mjs out/vk/device out/vk-proof/overlap-hidden --d3d12 out/
 
 **Decision.** Keep Vulkan experimental. Alternating the worker within one replay reduced camera command recording time, including the wait for the worker. The matched end-to-end comparison still missed the ten percent median limit. The performance gap varied with CPU animation time and long GPU waits. The temporal resolve draw dominated the slow output samples. Investigate temporal history traffic and GPU scheduling at that draw before changing shading or budgets.
 
+## Locate the remaining error by reference brightness
+
+30 December 2026 · P1.4 and P4.1 · Base `d52ed575` · [Stationary study](#compare-stationary-light-against-path-tracing) · [Reading the groups](../examples/sponza-gi/README.md#find-the-brightness-range-that-contributes-the-most-error)
+
+**Diagnostic only.** Reuse the four stationary captures below. With only sky lighting, pixels at path-traced display luma up to eight cover 350,662 of 518,400 pixels. They account for 1.330 of the 1.646 additional RGB8 error codes over Lumen, or 80.82% of the difference. Their share of RaySynapse’s own error is 50.50%. Using the halfway image to classify the same pixels gives 80.75% of the difference. With sun, the darkest group contributes 36.91% on return, 32.41% forward and 38.60% with the sun reversed. This measures displayed frames, including the colour curve.
+
+**Independent check.** At 256 upper arch sites, a separate opaque geometry test with 4,096 cosine-weighted rays per site estimated sky exposure. At the 103 sites with no escapes, the contact image was 3.55 luma codes too bright on average. Among the 108 sites with at least 12 escapes, the mean bias of −1.30 hid a mean absolute error of 10.77. At 56 of 62 sites with 12–52 escapes it was too bright by over four codes. All 46 sites with 208–305 escapes were too dark by over four. The material groups also differ. Treat these splits as observations. Next hold material and normals fixed while varying the opening and compare linear diffuse output.
+
+**Retest.** The five reference tests include a tied overall score with errors in opposite brightness ranges. The four CLI replays preserved every original score, hash and offset. The per-group contributions summed to the total gap within 1e-10. No new captures, GPU costs, pass thresholds or player defaults.
+
 ## Restore the ordinary grid camera shader
 
 30 December 2026 · P1.4 and P4.1 · [Recovery comparison](#check-for-delayed-jumps-after-a-reset) · [Earlier grid scheduling](#schedule-grid-shading-at-native-resolution)
