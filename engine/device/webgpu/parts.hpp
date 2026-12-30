@@ -29,6 +29,7 @@ struct OpenSkyPart {
     static constexpr std::uint64_t EVERYWHERE = 64, FOG = 80;
 
     virtual ~OpenSkyPart() = default;
+    virtual void abandon() noexcept = 0;
     virtual void create(const Device& device, const Load& load, const wgpu::BindGroupLayout& scene, std::initializer_list<unsigned> samples,
                         unsigned side, std::span<const std::uint16_t> local, bool backwards) = 0;
     [[nodiscard]] virtual const wgpu::TextureView& atlas() const = 0;
@@ -66,6 +67,7 @@ struct WeatherPart {
     using Draws = std::function<void(const wgpu::RenderPassEncoder&)>;
 
     virtual ~WeatherPart() = default;
+    virtual void abandon() noexcept = 0;
     virtual void create(const Device& device, const ComputePrograms::Load& load, bool pages, const wgpu::BindGroupLayout& scene, unsigned samples) = 0;
     [[nodiscard]] virtual std::uint64_t memory() const = 0;
     [[nodiscard]] virtual const wgpu::Buffer& constants() const = 0;

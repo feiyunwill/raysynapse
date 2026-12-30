@@ -181,12 +181,34 @@ void precipitation() {
     reject([&] { run(detail::dropCapacity + 64, 0); });
 }
 
+void abandonedAtmosphere() {
+    struct Cache {
+        unsigned invalidations = 0;
+        void abandon() noexcept { ++invalidations; }
+    } sky, shelter;
+    const auto record = [&](bool visible, bool fail, Cache* active) {
+        weather::Recording pending(active, &shelter);
+        if (fail)
+            throw std::invalid_argument("last pass refused");
+        pending.submitted();
+        return visible;
+    };
+    check(record(true, false, &sky), "warm atmosphere");
+    check(!record(false, false, &sky), "unseen prefix");
+    check(!sky.invalidations && !shelter.invalidations, "lost a submitted atmosphere");
+    reject([&] { record(true, true, &sky); });
+    check(record(true, false, &sky), "retry after abandoned sky and weather");
+    reject([&] { record(true, true, nullptr); });
+    check(sky.invalidations == 1 && shelter.invalidations == 2, "wrong weather cache invalidated");
+}
+
 } // namespace
 
 int main() {
     try {
         history();
         abandonedFog();
+        abandonedAtmosphere();
         shelter();
         precipitation();
         std::puts("weather schedule: ok");

@@ -29,9 +29,9 @@ test('WebGPU camera and surface retries submit a prefix without changing the per
 });
 
 test('WebGPU publishes only encoded gas and fog on the accepted prefix or full submission', () => {
-  const scene = [...record.matchAll(/\b(gasWork\.submitted|fogWork\.submitted|queue\.Submit|submittedScene|sendUnseen|volumes\.step|fog\.encode|lastPass->draw|ScenePass::submit)\s*\(/g)]
+  const scene = [...record.matchAll(/\b(gasWork\.submitted|fogWork\.submitted|weatherRecording\.submitted|queue\.Submit|submittedScene|sendUnseen|volumes\.step|fog\.encode|lastPass->draw|ScenePass::submit)\s*\(/g)]
     .map(match => match[1]);
-  assert.deepEqual(scene.slice(0, 4), ['gasWork.submitted', 'fogWork.submitted', 'queue.Submit', 'submittedScene']);
+  assert.deepEqual(scene.slice(0, 5), ['gasWork.submitted', 'fogWork.submitted', 'weatherRecording.submitted', 'queue.Submit', 'submittedScene']);
   const gas = scene.indexOf('volumes.step');
   const fog = scene.indexOf('fog.encode');
   assert.ok(scene.indexOf('sendUnseen') < gas && gas < fog && fog < scene.lastIndexOf('sendUnseen'),

@@ -268,6 +268,15 @@ class WeatherPass final : public WeatherPart {
         pass.SetPipeline(sky);
         pass.Draw(3, 1, reversed ? 3 : 0, 0);
     }
+    void abandon() noexcept override {
+        for (auto& view : views) {
+            view.generation = 0;
+            view.shade = {};
+        }
+        held = {};
+        tiled = 0;
+        shaded = false;
+    }
     void release(unsigned slot) override {
         auto& view = views.at(slot);
         if (view.heights) {

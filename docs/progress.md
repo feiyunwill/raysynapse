@@ -8,7 +8,7 @@
 
 ## Preserve smoke and fog across a skipped picture
 
-30 December 2026. Rendering P2.2, P4.4 and volumetric fog. A lost volume slot used to keep its job but clear its grid. The next view could then reject that grid. A light list can change between cameras. Skip fire lights that no longer have a lamp in the current view and retry them when it returns. Keep the restart inputs in the plan, including after a reduced allocation. Advance gas and fog history only when the corresponding commands are submitted, even when a WebGPU prefix produces no picture. Run `ctest -R "engine-(volume|weather).*tests"` and `node --test tools/field-retry.test.mjs`. Exercise a throwing last pass, long shader wait and a second view on hardware before sign-off.
+30 December 2026. Rendering P2.2, P4.4 and volumetric fog. A lost volume slot used to keep its job but clear its grid. The next view could then reject that grid. A light list can change between cameras. Skip fire lights that no longer have a lamp in the current view and retry them when it returns. Keep the restart inputs in the plan, including after a reduced allocation. A throw before submission invalidates the WebGPU shelter and sky caches so the next view rebuilds them. Advance gas and fog history only when the corresponding commands are submitted, even when a WebGPU prefix produces no picture. Run `ctest -R "engine-(volume|weather).*tests"` and `node --test tools/field-retry.test.mjs`. Exercise a throwing last pass, long shader wait and a second view on hardware before sign-off.
 
 ## Schedule mist and rain
 

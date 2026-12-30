@@ -4,6 +4,31 @@
 
 namespace engine::gpu::passes::weather {
 
+// These caches are updated while recording. A submitted prefix owns its
+// changes even when the surface is unavailable. On unwind, leave neither
+// cache pointing at work the device never received.
+template <class Sky, class Weather>
+class Recording {
+  public:
+    Recording(Sky* sky, Weather* rain) : sky_(sky), rain_(rain) {}
+    Recording(const Recording&) = delete;
+    Recording& operator=(const Recording&) = delete;
+    ~Recording() {
+        if (sky_)
+            sky_->abandon();
+        if (rain_)
+            rain_->abandon();
+    }
+    void submitted() noexcept {
+        sky_ = nullptr;
+        rain_ = nullptr;
+    }
+
+  private:
+    Sky* sky_;
+    Weather* rain_;
+};
+
 // The packed heights and coarse squares write disjoint intervals of one
 // buffer. The mask consumes the squares. Lightning updates only its tail.
 enum class Roof { pack, squares, mask };

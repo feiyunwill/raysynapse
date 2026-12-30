@@ -1,4 +1,5 @@
 #include "../transport.hpp"
+#include "../passes/weather.hpp"
 #include "../passes/field.hpp"
 #include "../passes/stream.hpp"
 #include "../lobe-packing.hpp"
@@ -2989,6 +2990,7 @@ fn gone(p: vec3<f32>) -> f32 {
         }
         Submission submission(*this);
         const bool opened = openSky && effects.openSky.enabled();
+        passes::weather::Recording weatherRecording(opened ? openSky.get() : nullptr, falling.get());
         if (localData) {
             detail::configurePhotometry(uniforms, effects, hasEnvironment || opened, packet.hasLocalLights(),
                                         packet.reconstructSpots, lobeProgram >= 0 && detail::anyHair(scene, detail::LobeRoute{lobeProgram, lobedHosts}));
@@ -3126,6 +3128,7 @@ fn gone(p: vec3<f32>) -> f32 {
         const auto submittedScene = [&] {
             gasWork.submitted();
             fogWork.submitted();
+            weatherRecording.submitted();
         };
         const auto sendUnseen = [&] {
             const auto begun = encoder.Finish();
