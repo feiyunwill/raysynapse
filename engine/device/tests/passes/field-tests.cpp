@@ -296,7 +296,7 @@ void compute(Policy mode) {
     fp::Lease flight;
     fp::Compute commands;
     const auto root = mode == Policy::retainAfterResolve;
-    const fp::Kernel kernel{10, 11, {12, 13}, pair, root ? 0u : 14u, 5};
+    const fp::Kernel kernel{10, 11, {12, 13}, pair, root ? 0u : 14u, 5, 16, {257 * 16, 257 * 16}};
     fp::Transfer pages{{14, 64 * 256}, {}, 0, 15};
     const auto empty = owner.prepare(program, {}, mode, pair);
     commands.prepare(owner, empty, pair, kernel, pages, flight);
@@ -322,6 +322,13 @@ void compute(Policy mode) {
     pages.snapshot = {};
     const auto work = owner.prepare(program, {values, 64}, mode, pair);
     auto stale = kernel;
+    for (unsigned i = 0; i < 3; ++i) {
+        auto resized = kernel;
+        --(i == 0 ? resized.inputCapacity : resized.stateCapacity[i - 1]);
+        reject("Field buffers are shorter than the declared program",
+               [&] { commands.prepare(owner, work, pair, resized, pages, flight); });
+        require(!flight.size(), "Short field storage retained a partial table");
+    }
     stale.bound.states[1] = 77;
     reject("Stale or aliased field resources", [&] { commands.prepare(owner, work, pair, stale, pages, flight); });
     stale = kernel;
@@ -364,7 +371,7 @@ void graphCompute(Policy mode) {
     const FieldNode nodes[]{{4, 65, add, after}, {4, 1, add}};
     const auto work = owner.prepare({1, 65, true}, {values, 1, true, nodes}, mode, arena);
     const bool root = mode == Policy::retainAfterResolve;
-    const fp::Kernel kernel{10, 11, {12, 0}, arena, root ? 0u : 14u, 2};
+    const fp::Kernel kernel{10, 11, {12, 0}, arena, root ? 0u : 14u, 2, 16, {65 * 16, 0}};
     const fp::Transfer pages{{14, 3 * 256}, {}, root ? 256u : 0u, 15};
     commands.prepare(owner, work, arena, kernel, pages, flight);
     unsigned calls = 0;

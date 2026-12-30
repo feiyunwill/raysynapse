@@ -52,11 +52,13 @@ test('native finish consumers read the sharp physical depth with balanced resour
 function foreground(text) {
     assert.match(text, /!thin.features.empty\(\) && packet.temporal.scale == TemporalScale::off && !fsr/);
     assert.match(text, /!thin.features.empty\(\) && \(packet.temporal.scale != TemporalScale::off \|\| fsr\)/);
-    assert.match(text, /foregroundFrame.finishBloom.w \+= 4.f/);
-    assert.match(text, /foregroundFrame.reserved\[2\].z = float\(viewWidth\)/);
-    assert.match(text, /foregroundFrame.reserved\[2\].w = float\(viewHeight\)/);
-    assert.match(text, /foregroundFrame.reserved\[3\].w = !thin.radialCoverage && !effects.continuousLighting \? -1.f : -2.f/);
-    assert.match(text, /foregroundFrame.spare\[0\].x = 0/);
+    assert.match(text, /Feedback::foreground\(frame, viewWidth, viewHeight,\s*!thin\.radialCoverage && !effects\.continuousLighting\)/);
+    const shared = readFileSync(new URL('../passes/temporal.hpp', import.meta.url), 'utf8');
+    assert.match(shared, /frame\.finishBloom\.w \+= 4\.f/);
+    assert.match(shared, /frame\.reserved\[2\]\.z = float\(width\)/);
+    assert.match(shared, /frame\.reserved\[2\]\.w = float\(height\)/);
+    assert.match(shared, /frame\.reserved\[3\]\.w = split \? -1\.f : -2\.f/);
+    assert.match(shared, /frame\.spare\[0\]\.x = 0/);
     assert.match(text, /upscaleForeground \? slot.begin\(context, std::array\{frame, post\(\), foreground\(\)\}, streams\.instances\)/);
     assert.match(text, /const auto instances = upscaleForeground \? base \+ 3 \* sizeof\(frame\) : resolveBase \+ sizeof\(frame\)/);
     assert.match(text, /SetGraphicsRootConstantBufferView\(FRAME, base \+ 2 \* sizeof\(frame\)\)/);
@@ -89,7 +91,7 @@ test('native foreground bindings prepare before recording and keep depth-depende
 });
 
 function borrowedInputs(text, drawing, focusPass) {
-    assert.match(drawing, /slot\.serial = context\.submit\(list\);\s*submittedScene\(\);\s*if \(foregroundDrawn\) upscale->foreground->lastUse = slot.serial;/);
+    assert.match(drawing, /flightImports\.submitting\(\);\s*slot\.serial = context\.submit\(list\);\s*flightImports\.submitted\(slot\.serial\);\s*submittedScene\(\);\s*if \(foregroundDrawn\) upscale->foreground->lastUse = slot.serial;/);
     assert.match(text, /view.foreground && !view.foreground->sharp && p.context.finished\(view.foreground->lastUse\)/);
     assert.ok(!/view.foreground[^;]+p.viewFence\(slot\)/.test(text), 'fallback submissions cannot advance the foreground retirement fence');
     assert.match(text, /view.foreground->color.Reset\(\); view.foreground->motion.Reset\(\); view.foreground->sharp.Reset\(\);/);
@@ -105,6 +107,7 @@ function borrowedInputs(text, drawing, focusPass) {
 
 test('native borrowed finish inputs release with the provider and retire descriptors at their own last use', () => {
     borrowedInputs(prepare, record, focus);
+    assert.throws(() => borrowedInputs(prepare, record.replace('flightImports.submitted(slot.serial);', ''), focus));
     assert.throws(() => borrowedInputs(prepare.replaceAll('view.foreground->lastUse', 'p.viewFence(slot)'), record, focus));
     assert.throws(() => borrowedInputs(prepare.replace('p.focus.releaseDepth(slot, view.part->result());', ''), record, focus));
     assert.throws(() => borrowedInputs(prepare, record.replaceAll('submittedScene();', ''), focus));

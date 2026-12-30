@@ -126,7 +126,8 @@ struct HostResolve::Simulation {
         update = computePipeline(ctx, layout, kernel);
         const auto id = [](auto handle) { return std::bit_cast<uint64_t>(handle); };
         shaderBindings = {id(update.value), id(layout.value), {id(sets[0]), id(sets[1])},
-                          current(), id(parameters.buffer), limits.maxComputeWorkGroupCount[0]};
+                          current(), id(parameters.buffer), limits.maxComputeWorkGroupCount[0],
+                          inputs.size, {states[0].size, states[1].size}};
     }
 
     [[nodiscard]] fp::Bindings current() const {

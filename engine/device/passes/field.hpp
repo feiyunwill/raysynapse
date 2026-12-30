@@ -71,6 +71,8 @@ struct Kernel {
     Bindings bound{};
     std::uint64_t parameters{}; // Zero for dynamically bound root descriptors.
     unsigned maximum{};
+    std::uint64_t inputCapacity{};
+    std::array<std::uint64_t, 2> stateCapacity{};
 };
 struct Memory {
     std::uint64_t object{}, bytes{};

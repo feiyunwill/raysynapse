@@ -580,7 +580,9 @@ struct Pipeline::Impl final : MapScene {
                                                   bind(3, field.states[1 - i])});
         const auto id = [](const auto& native) { return reinterpret_cast<std::uintptr_t>(native.Get()); };
         field.shaderBindings = {id(field.compute), id(schema), {id(field.updates[0]), id(field.updates[1])},
-                                field.bindings(), id(field.parameters), limits.maxComputeWorkgroupsPerDimension};
+                                field.bindings(), id(field.parameters), limits.maxComputeWorkgroupsPerDimension,
+                                field.inputs.GetSize(), {field.states[0].GetSize(),
+                                field.states[1] ? field.states[1].GetSize() : 0}};
         field.commands = std::make_unique<fp::Compute>();
     }
 

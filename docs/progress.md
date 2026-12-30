@@ -8,7 +8,7 @@
 
 ## Validate focus and field bindings before dispatch
 
-30 December 2026. Rendering P2.3 and P3.3–P3.5. The [RHI compute encoder](../engine/device/rhi/compute.cpp) checks the program, descriptor table, dispatch limits and resource identities used by the [focus](../engine/device/passes/focus.cpp) and [field](../engine/device/passes/field.cpp) schedules. Run `ctest -R "engine-(rhi-|focus-schedule|field-schedule)"` in a test build. Native and WebAssembly tests cover stale bindings, a refused late dispatch, a lost signal, callback failure and reuse after completion. Recheck hardware captures and queue retirement after integration.
+30 December 2026. Rendering P2.3 and P3.3–P3.5. The [RHI compute encoder](../engine/device/rhi/compute.cpp) checks the program, descriptor table, dispatch limits and resource identities used by the [focus](../engine/device/passes/focus.cpp) and [field](../engine/device/passes/field.cpp) schedules. Run `ctest -R "engine-(rhi-|focus-schedule|field-schedule)"` in a test build. Native and WebAssembly tests cover stale bindings, a refused late dispatch, a lost signal, callback failure and reuse after completion. The first integrated D3D12 and hardware WebGPU field run matched all 212 reference images and readback results. A Vulkan rejection before queue acceptance now releases the recording for retry. A presentation failure after acceptance retains it through the fence. Check both cases on hardware after integration.
 
 ## Declare camera depth and composition together
 

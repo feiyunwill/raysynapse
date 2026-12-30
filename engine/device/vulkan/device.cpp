@@ -174,17 +174,14 @@ struct Device::Impl {
     // The queue can accept work and then fail to present it. A minimized
     // swapchain can also skip presentation while producing a valid capture.
     template <class Accepted> bool submit(VkImage image, VkExtent2D size, Accepted accepted) {
-        const auto before = context.submittedSerial();
         const auto shown = context.presented;
-        try {
-            timing.submit(image, size);
-        } catch (...) {
-            if (context.submittedSerial() != before)
-                accepted(false);
-            throw;
-        }
-        const bool delivered = !image || offscreen || context.presented != shown;
-        accepted(delivered);
+        bool delivered = false;
+        timing.submitChecked(image, size,
+            [&](std::uint64_t, bool returned) {
+                delivered = returned && (!image || offscreen || context.presented != shown);
+                accepted(delivered);
+            },
+            [&] { flight.rejected(); });
         return delivered;
     }
     [[nodiscard]] fw::Commands commands() const {
@@ -198,7 +195,8 @@ struct Device::Impl {
         if (view.extent != rhi::Extent{size.width, size.height})
             throw std::logic_error("Vulkan forward target no longer matches the prepared view");
         context.wait();
-        fw::retire(flight, context.submittedSerial());
+        const auto lastUse = flight.ticket().serial;
+        fw::retire(flight, context.finished(lastUse) ? lastUse : 0);
         const auto arguments = [this] { return commands(); };
         view.cull(arguments, [&] {
             const auto ids = culling->prepare(packet, geometry.skin.firstDraw());

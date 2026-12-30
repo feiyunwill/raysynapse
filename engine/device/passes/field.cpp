@@ -377,6 +377,9 @@ void Compute::prepare(const Schedule& schedule, const Plan& plan, Bindings curre
         (copy.object && (copy.object == params.object || copy.object == transfer.zeros)) ||
         (params.object && params.object == transfer.zeros))
         throw std::invalid_argument("Stale or aliased field resources");
+    if (!inputBytes.fits(kernel.inputCapacity) || !stateBytes.fits(kernel.stateCapacity[0]) ||
+        (!program.graph && !stateBytes.fits(kernel.stateCapacity[1])))
+        throw std::invalid_argument("Field buffers are shorter than the declared program");
     const auto trailer = schedule.policy == Policy::implicitBeforeResolve ? sizeof(std::uint32_t) : 0;
     if (bool(copy.object) != plan.copySlot.has_value() ||
         (copy.object && (records(0, plan.copy.count).size + trailer > copy.bytes ||
@@ -423,10 +426,12 @@ void Compute::prepare(const Schedule& schedule, const Plan& plan, Bindings curre
                 const auto bytes = program.graph ? sizeof(step.dispatch) : sizeof(step.dispatch.words);
                 row[0] = {0, uniform, rhi::BufferBinding{parameters, {prefix + i * pitch, bytes}, params.bytes}};
             }
-            row[1] = {1, storageRead, rhi::BufferBinding{input, inputBytes, inputBytes.size}};
-            row[2] = {2, slots[2].access, rhi::BufferBinding{state(step.source), stateBytes, stateBytes.size}};
+            row[1] = {1, storageRead, rhi::BufferBinding{input, inputBytes, kernel.inputCapacity}};
+            row[2] = {2, slots[2].access, rhi::BufferBinding{state(step.source), stateBytes,
+                                                       kernel.stateCapacity[step.source]}};
             if (!program.graph)
-                row[3] = {3, storageWrite, rhi::BufferBinding{state(step.target), stateBytes, stateBytes.size}};
+                row[3] = {3, storageWrite, rhi::BufferBinding{state(step.target), stateBytes,
+                                                       kernel.stateCapacity[step.target]}};
             const auto table = adopt<rhi::BindingSet>(owner, step.source, kernel.tables[step.source]);
             encoder->dispatch(flight, shader, {table, layout, std::span(row).subspan(first, count)},
                               {step.groups}, inlineBytes);

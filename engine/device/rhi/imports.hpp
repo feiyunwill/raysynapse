@@ -61,6 +61,11 @@ class Lease final {
     // Prefix and full submissions both own every import in their list. A
     // missing or mismatched native ticket leaves the lease quarantined.
     bool submitted(Ticket accepted) noexcept { return submission.submitted(accepted); }
+    bool rejected() noexcept {
+        if (!submission.rejected()) return false;
+        used = 0;
+        return true;
+    }
     void quarantine() noexcept { submission.quarantine(); }
 
     [[nodiscard]] bool complete(Ticket completed) noexcept {

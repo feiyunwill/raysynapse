@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
-#include <limits>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -24,7 +24,7 @@ class FocusPass {
         for (unsigned slot = 0; slot < views.size(); ++slot)
             release(slot);
         gpu = device;
-        native.domain = {id(gpu), generation()};
+        native.domain = session.emplace().domain();
         wgpu::Limits limits;
         if (gpu.GetLimits(&limits) != wgpu::Status::Success)
             throw std::runtime_error("WebGPU focus limits unavailable");
@@ -168,11 +168,7 @@ class FocusPass {
     };
 
     static std::uint64_t id(const auto& object) { return reinterpret_cast<std::uintptr_t>(object.Get()); }
-    unsigned generation() {
-        if (serial == std::numeric_limits<unsigned>::max())
-            throw std::overflow_error("WebGPU focus generations exhausted");
-        return ++serial;
-    }
+    unsigned generation() { return session->issue(native.domain); }
     static wgpu::TextureFormat format(fx::Texture texture) {
         return fx::integer(texture) ? wgpu::TextureFormat::RGBA16Uint : HDR;
     }
@@ -303,7 +299,8 @@ class FocusPass {
 
     Device gpu;
     fx::Programs native;
-    unsigned serial = 0, maxSize = 0;
+    std::optional<gpu::rhi::Session> session;
+    unsigned maxSize = 0;
     std::array<Program, fx::programs.size()> programs;
     wgpu::RenderPipeline draw;
     wgpu::Sampler edges;

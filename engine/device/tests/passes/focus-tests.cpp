@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "../../passes/frame-imports.hpp"
 #include <iostream>
+#include <optional>
 #include <string_view>
 
 namespace {
@@ -139,7 +140,15 @@ void recording() {
     };
     refused(b);
     const Groups odd{{{20, 14}, {10, 7}, {5, 4}, {3, 2}, {2, 1}, {2, 1}, {20, 14}}};
+    std::optional<rhi::Session> owner;
+    b.domain = owner.emplace().domain();
     trace(schedule, b, odd);
+    auto foreign = b;
+    rhi::Session other;
+    foreign.domain = other.domain();
+    refused(foreign);
+    foreign.domain = owner.emplace().domain();
+    refused(foreign);
     auto invalid = [&](auto mutate) {
         auto bad = b;
         mutate(bad);
@@ -283,6 +292,10 @@ void retirement() {
         record(true, true);
     }
     require(slot.field.state() == idle && slot.lens.state() == idle, "Abandoned prepare retained imports");
+    record(true, true);
+    slot.submitting();
+    slot.rejected();
+    require(!slot.field.size() && !slot.lens.size(), "Rejected submit left imports pinned");
     for (unsigned flags = 1; flags <= 3; ++flags) {
         const auto serial = flags + 10u;
         {
@@ -290,6 +303,7 @@ void retirement() {
             record(flags & 1, flags & 2);
             slot.submitting();
             slot.submitted(serial);
+            slot.rejected(); // A presentation error cannot reject the accepted list.
         }
         try {
             slot.retire([&](auto ticket) { return ticket < serial; });
@@ -308,11 +322,14 @@ void retirement() {
     slot.submitting();
     slot.submitted(22);
     slot.finished(22, false);
+    slot.rejected();
     require(slot.lens.state() == uncertain && slot.lens.size() == 1, "Late error recycled resources");
     {
         passes::FrameImports::Recording attempt{slot};
         record(false, true);
         slot.field.submitting();
+        slot.field.quarantine();
+        slot.rejected();
     }
     require(slot.field.state() == uncertain && slot.field.size() == 1, "Missing signal recycled resources");
 }

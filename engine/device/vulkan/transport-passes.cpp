@@ -1519,6 +1519,9 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             geometry.upload(stream.instances);
     }
     auto& camera = view ? *p.feeds.cameras.at(view - 1) : *p.window;
+    auto& flightImports = camera.imports;
+    flightImports.retire([&](auto serial) { return p.context.finished(serial); });
+    passes::FrameImports::Recording recording{flightImports};
     const auto extent = camera.color.extent;
     auto* upscale = scale ? camera.upscale.get() : nullptr;
     if (scale && !upscale)
@@ -1742,9 +1745,6 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     auto* test = plan && plan->active() ? p.visibility.get() : nullptr;
     if (test)
         test->prepare(*plan, view, frame.vp, viewport, p.reversed, camera.scene.depth, flight);
-    auto& flightImports = camera.imports;
-    flightImports.retire([&](auto serial) { return serial <= camera.lastSerial; });
-    passes::FrameImports::Recording recording{flightImports};
     const bool custom =
         extension && extension->prepare(frame, light.ambient, effects.resolve, field, camera.scene.a.view,
                                         camera.scene.b.view, camera.history[1 - camera.write].view, flightImports.field);
@@ -2439,8 +2439,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     // Both command buffers read instances. Complete host writes before
     // queue submission, also joining on any earlier exception via RAII.
     upload.finish();
-    const auto priorSerial = p.context.submittedSerial();
-    const auto submittedMedia = [&](std::uint64_t serial) {
+    const auto accepted = [&](std::uint64_t serial, bool) {
         flightImports.submitted(serial);
         camera.lastSerial = serial;
         if (camera.medium)
@@ -2450,24 +2449,13 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             if (volumes.plan && !p.volumes->frame().jobs.empty())
                 volumes.plan->recorded();
         }
+        if (custom)
+            extension->submitted();
     };
-    try {
-        flightImports.submitting();
-        p.timing.submit(delivery.presents() ? display().image : VK_NULL_HANDLE, extent);
-    } catch (...) {
-        // A present error can follow an accepted submit. Its state and
-        // readback slots still belong to that submission.
-        if (p.context.submittedSerial() != priorSerial) {
-            submittedMedia(p.context.submittedSerial());
-            if (custom)
-                extension->submitted();
-        }
-        throw;
-    }
+    flightImports.submitting();
+    p.timing.submitChecked(delivery.presents() ? display().image : VK_NULL_HANDLE, extent, accepted,
+                           [&] { flightImports.rejected(); });
     const auto serial = p.context.submittedSerial();
-    submittedMedia(serial);
-    if (custom)
-        extension->submitted();
 #ifdef ENGINE_STUDIO_BENCHMARK
     if (p.studio)
         p.studio->submitted();

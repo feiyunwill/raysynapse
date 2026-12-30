@@ -61,6 +61,14 @@ class SubmissionState final {
         return true;
     }
 
+    // Only the queue adapter can prove that no submit took place. Once
+    // acceptance, loss or a missing signal was reported, this cannot release it.
+    bool rejected() noexcept {
+        if (!awaiting) return false;
+        clear();
+        return true;
+    }
+
     void quarantine() noexcept {
         awaiting = false;
         if (phase == QueueState::submitted) phase = QueueState::uncertain;

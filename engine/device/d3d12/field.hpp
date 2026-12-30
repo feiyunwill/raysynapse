@@ -108,7 +108,9 @@ class FieldPass {
         // selects the immutable state pair used to populate the root.
         const fp::Kernel shader{id(kernel), id(root),
                                 {state[0]->GetGPUVirtualAddress(), program.graph ? 0 : state[1]->GetGPUVirtualAddress()},
-                                bindings(), 0, D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION};
+                                bindings(), 0, D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION,
+                                inputs->GetDesc().Width,
+                                {state[0]->GetDesc().Width, program.graph ? 0 : state[1]->GetDesc().Width}};
         const fp::Transfer pages{memory(transfer.upload),
                                  plan.destination ? memory(plan.destination->buffer) : fp::Memory{},
                                  program.graph ? graphOffset : 0, id(zeros)};

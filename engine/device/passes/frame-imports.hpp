@@ -29,6 +29,10 @@ struct FrameImports {
         });
     }
 
+    void rejected() noexcept {
+        each([](auto& lease) { lease.rejected(); });
+    }
+
     void submitted(std::uint64_t serial) noexcept {
         each([&](auto& lease) {
             if (lease.state() != rhi::QueueState::idle)

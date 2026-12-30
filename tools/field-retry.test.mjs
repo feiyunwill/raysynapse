@@ -14,6 +14,19 @@ const record = source.slice(start, end);
 const calls = [...record.matchAll(/\b(field\.copies\.available|field\.schedule\.(?:prepare|submitted)|encodeField|snapshot->(?:encode|submitted)|ScenePass::submit|sendUnseen)\s*\(/g)]
   .map(match => match[1]);
 
+test('Vulkan checks the camera fence before changing any focus descriptor', () => {
+  const vk = readFileSync(new URL('../engine/device/vulkan/transport-passes.cpp', import.meta.url), 'utf8');
+  function check(text) {
+    const start = text.indexOf('void TransportPasses::render(');
+    const prepare = text.indexOf('p.mapping->prepare(', start);
+    assert.ok(start > 0 && prepare > start);
+    assert.match(text.slice(start, prepare),
+      /flightImports\.retire\(\[&\]\(auto serial\) \{ return p\.context\.finished\(serial\); \}\)/);
+  }
+  check(vk);
+  assert.throws(() => check(vk.replace('return p.context.finished(serial);', 'return serial <= camera.lastSerial;')));
+});
+
 test('WebGPU camera and surface retries submit a prefix without changing the persistent field', () => {
   assert.ok(/const auto sendUnseen\s*=[^{}]+{\s*const auto prefix = [^{}]+{[^{}]*queue\.Submit\([^;]+;\s*};\s*if \(media\)\s*historySubmission\.observe\(gpu, prefix\);\s*else\s*prefix\(\);\s*submittedScene\(\);\s*return false;/.test(record),
     'The wait path must submit the earlier command prefix and report no picture');
