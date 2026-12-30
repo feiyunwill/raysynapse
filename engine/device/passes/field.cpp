@@ -39,6 +39,50 @@ std::vector<detail::FieldDispatch> detail::fieldSchedule(FieldProgram program, c
 } // namespace engine::gpu
 
 namespace engine::gpu::passes::field {
+// Record exact values, never borrowed host pointers. Input payloads and copy
+// tags change independently of the shape, and are validated on every request.
+struct Compiled {
+    struct Key {
+        unsigned inputs, states, steps, first, count;
+        bool graph, valid, upload, reset;
+        Policy policy;
+        Bindings bindings;
+        std::optional<unsigned> copySlot;
+        bool operator==(const Key&) const = default;
+    };
+    struct Node {
+        unsigned kernel, lanes;
+        std::vector<FieldRange> bindings;
+        std::vector<unsigned> after;
+
+        explicit Node(const FieldNode& node)
+            : kernel(node.kernel), lanes(node.lanes), bindings(node.bindings.begin(), node.bindings.end()),
+              after(node.after.begin(), node.after.end()) {}
+
+        bool matches(const FieldNode& node) const {
+            return kernel == node.kernel && lanes == node.lanes && std::ranges::equal(after, node.after) &&
+                   std::ranges::equal(bindings, node.bindings, [](FieldRange a, FieldRange b) {
+                       return a.first == b.first && a.count == b.count && a.access == b.access;
+                   });
+        }
+    };
+    Key key;
+    std::vector<Node> nodes;
+    std::vector<Step> steps;
+    graph::Plan plan;
+    unsigned result{};
+
+    bool matches(const Key& next, std::span<const FieldNode> passes) const {
+        return key == next && std::ranges::equal(nodes, passes, &Node::matches);
+    }
+};
+
+const graph::Plan& Plan::compiled() const {
+    if (!recording)
+        throw std::logic_error("Unprepared field recording");
+    return recording->plan;
+}
+
 namespace {
 using namespace graph;
 
@@ -48,7 +92,7 @@ constexpr State sample{Stage::fragment, Access::storageRead, Layout::general};
 constexpr State read{Stage::compute, Access::storageRead, Layout::general};
 constexpr State write{Stage::compute, Access::storageWrite, Layout::general};
 constexpr State atomic{Stage::compute, Access::atomic, Layout::general};
-constexpr Index state0 = 0, inputs = 2;
+constexpr Index state0 = 0, inputs = 2, staging = 3;
 
 enum Operation : Index { initialize = 1, update, snapshot, resolve };
 
@@ -63,13 +107,17 @@ struct Arena {
     std::map<unsigned, Index> versions{{0, 0}};
     Index next = 0;
 
-    void assign(Pass& pass, FieldRange range, State state, Index previous = none) {
+    void publish(FieldRange range) {
         const auto end = range.first + range.count;
         const auto tail = std::prev(versions.upper_bound(end))->second;
         versions.erase(versions.lower_bound(range.first), versions.lower_bound(end));
         versions.emplace(end, tail);
         versions.emplace(range.first, ++next);
-        pass.uses.push_back({{state0, next}, records(range.first, range.count), state, previous});
+    }
+
+    void assign(Pass& pass, FieldRange range, State state) {
+        publish(range);
+        pass.uses.push_back({{state0, next}, records(range.first, range.count), state});
     }
 
     void use(Pass& pass, FieldRange range, State state) {
@@ -79,11 +127,15 @@ struct Arena {
             const auto prior = std::prev(upper)->second;
             const auto stop = upper == versions.end() ? end : std::min(end, upper->first);
             if (state == atomic)
-                assign(pass, {first, stop - first}, state, prior);
+                pass.uses.push_back({{state0, next + 1}, records(first, stop - first), state, prior});
             else
                 pass.uses.push_back({{state0, prior}, records(first, stop - first), state});
             first = stop;
         }
+        // The entire atomic binding now has one producer. Retire internal
+        // boundaries only after all previous values have been declared.
+        if (state == atomic)
+            publish(range);
     }
 };
 
@@ -153,13 +205,26 @@ struct Recording {
         }
     }
 
-    void consume(const Plan& plan, bool copy) {
+    void consume(const Plan& plan, bool copy, Policy policy) {
         const auto index = Index(batch.passes.size());
         auto& pass = copy ? append(snapshot, Effect::readback) : append(resolve, Effect::publish);
         if (index)
             pass.after.push_back(index - 1);
-        if (!copy && plan.upload)
+        if (copy) {
+            // The owner reserves a distinct slot until native readback completion.
+            // Import just the written prefix. The implicit backend also clears
+            // the 32-bit completion word immediately after the payload.
+            const rhi::Identity id{domain, staging + *plan.copySlot, 1};
+            auto bytes = records(0, plan.copy.count);
+            if (policy == Policy::implicitBeforeResolve)
+                bytes.size += sizeof(std::uint32_t);
+            const auto target = Index(batch.resources.size());
+            batch.resources.push_back({Kind::buffer, id, id, bytes, bytes.size, allow(Access::copyTarget), {},
+                                       Boundary{0, false, upload, upload, {}}});
+            pass.uses.push_back({{target, 1}, bytes, upload});
+        } else {
             pass.uses.push_back({{plan.buffers, 1}, records(0, program.inputs), sample});
+        }
         const auto state = copy ? readback : sample;
         const FieldRange range = copy ? FieldRange{plan.copy.first, plan.copy.count} : FieldRange{0, program.states};
         if (program.graph)
@@ -168,34 +233,73 @@ struct Recording {
             pass.uses.push_back({{plan.result, version[plan.result]}, records(range.first, range.count), state});
     }
 
-    void finish(Plan& plan, std::uint64_t serial, std::span<const Step> steps) {
-        if (plan.copy.tag && plan.copyBeforeResolve)
-            consume(plan, true);
-        consume(plan, false);
-        if (plan.copy.tag && !plan.copyBeforeResolve)
-            consume(plan, true);
+    void finish(const Plan& plan, std::uint64_t serial, std::span<const Step> steps, Compiled& output) {
+        if (plan.copyBeforeResolve && plan.copySlot)
+            consume(plan, true, output.key.policy);
+        // fieldResolve disables the shader hook only for empty inputs.
+        // Paused simulation still consumes the new inputs and retained state.
+        if (plan.upload)
+            consume(plan, false, output.key.policy);
+        if (!plan.copyBeforeResolve && plan.copySlot)
+            consume(plan, true, output.key.policy);
 
-        std::array<Live, 3> current{};
+        std::array<Live, 4> current{};
         for (std::size_t i = 0; i < batch.resources.size(); ++i)
             current[i] = {batch.resources[i], serial};
-        plan.compiled = compile(batch, {domain, serial, std::span(current).first(batch.resources.size())});
-        plan.steps.reserve(steps.size());
-        for (auto i : plan.compiled.order) {
+        output.plan = compile(batch, {domain, serial, std::span(current).first(batch.resources.size())});
+        output.steps.reserve(steps.size());
+        for (auto i : output.plan.order) {
             const auto id = batch.passes[i].name;
             if (id.id == update)
-                plan.steps.push_back(steps[id.occurrence]);
+                output.steps.push_back(steps[id.occurrence]);
         }
+    }
+
+    std::shared_ptr<const Compiled> build(Plan& plan, const FieldFrame& frame, Compiled::Key key,
+                                          std::uint64_t serial) {
+        auto output = std::make_shared<Compiled>();
+        output->key = key;
+        begin(plan, key.valid);
+        std::vector<Step> steps;
+        if (program.graph) {
+            // visit checks the bound before any node is emitted.
+            if (frame.passes.size() <= FieldFrame::maxSteps)
+                steps.resize(frame.passes.size());
+            visit(program, frame, [&](unsigned i, const auto& command) {
+                steps[i] = {i, 0, 0, (command.words[3] + 63) / 64, command};
+                dispatch(steps[i], frame.passes[i].bindings, plan.buffers);
+            });
+            output->nodes.reserve(frame.passes.size());
+            for (const auto& node : frame.passes)
+                output->nodes.emplace_back(node);
+        } else {
+            const auto count = plan.upload ? frame.steps : 0u;
+            steps.resize(count);
+            for (unsigned i = 0; i < count; ++i) {
+                auto& step = steps[i];
+                step = {i, plan.result, 1 - plan.result, (program.states + 63) / 64, {}};
+                step.dispatch.words = {program.inputs, program.states, i, count};
+                dispatch(step, {}, plan.buffers);
+                plan.result = step.target;
+            }
+        }
+        finish(plan, serial, steps, *output);
+        output->result = plan.result;
+        return output;
     }
 };
 } // namespace
 
-Plan Schedule::prepare(FieldProgram definition, const FieldFrame& frame, Policy mode, Bindings current) {
+Plan Schedule::prepare(FieldProgram definition, const FieldFrame& frame, Policy mode, Bindings current,
+                       std::optional<unsigned> copySlot) {
     pending = false;
     if (!definition.inputs || !definition.states || definition.inputs > FieldProgram::maxRecords ||
         definition.states > FieldProgram::maxRecords || mode > Policy::implicitBeforeResolve ||
         mode < Policy::retainAfterResolve)
         throw std::invalid_argument("Invalid field program or policy");
     frame.validate(definition);
+    if (bool(frame.copy.tag) != copySlot.has_value() || (copySlot && *copySlot >= FieldCopy::slots))
+        throw std::invalid_argument("Invalid field copy staging slot");
     const auto [first, second] = current.states;
     if (!current.inputs || !first || current.inputs == first || current.inputs == second || first == second ||
         bool(second) == definition.graph)
@@ -213,35 +317,21 @@ Plan Schedule::prepare(FieldProgram definition, const FieldFrame& frame, Policy 
     plan.copyBeforeResolve = mode != Policy::retainAfterResolve;
     plan.buffers = definition.graph ? 1u : 2u;
     plan.copy = frame.copy;
+    plan.copySlot = copySlot;
     const auto valid = initialized || mode == Policy::implicitBeforeResolve;
     plan.clearInputs = !initialized && !plan.upload && mode == Policy::retainAfterResolve;
     plan.clearStates = !valid || frame.reset;
     plan.start = plan.clearStates && mode != Policy::retainAfterResolve ? 0u : source;
     plan.result = plan.start;
 
-    Recording recording(definition, plan.owner);
-    recording.begin(plan, valid);
-    std::vector<Step> steps;
-    if (definition.graph) {
-        // visit checks the bound before any node is emitted.
-        if (frame.passes.size() <= FieldFrame::maxSteps)
-            steps.resize(frame.passes.size());
-        visit(definition, frame, [&](unsigned i, const auto& dispatch) {
-            steps[i] = {i, 0, 0, (dispatch.words[3] + 63) / 64, dispatch};
-            recording.dispatch(steps[i], frame.passes[i].bindings, plan.buffers);
-        });
-    } else {
-        const auto count = plan.upload ? frame.steps : 0u;
-        steps.resize(count);
-        for (unsigned i = 0; i < count; ++i) {
-            auto& step = steps[i];
-            step = {i, plan.result, 1 - plan.result, (definition.states + 63) / 64, {}};
-            step.dispatch.words = {definition.inputs, definition.states, i, count};
-            recording.dispatch(step, {}, plan.buffers);
-            plan.result = step.target;
-        }
-    }
-    recording.finish(plan, serial, steps);
+    const Compiled::Key key{definition.inputs, definition.states, frame.steps, frame.copy.first, frame.copy.count,
+                            definition.graph, valid, plan.upload, frame.reset, mode, current, copySlot};
+    auto& entry = cache[plan.start];
+    if (!entry || !entry->matches(key, frame.passes))
+        entry = Recording(definition, plan.owner).build(plan, frame, key, serial);
+    plan.recording = entry;
+    plan.steps = entry->steps;
+    plan.result = entry->result;
     objects = current;
     program = definition;
     policy = mode;
@@ -250,14 +340,14 @@ Plan Schedule::prepare(FieldProgram definition, const FieldFrame& frame, Policy 
 }
 
 void Schedule::check(const Plan& plan, Bindings current) const {
-    if (!pending || serial != plan.serial || !session.accepts(plan.owner) || objects != current)
+    if (!pending || !plan.recording || serial != plan.serial || !session.accepts(plan.owner) || objects != current)
         throw std::invalid_argument("Stale or foreign field recording");
 }
 
 void Schedule::submitted(const Plan& plan) noexcept {
-    if (!pending || serial != plan.serial || !session.accepts(plan.owner))
+    if (!pending || !plan.recording || serial != plan.serial || !session.accepts(plan.owner))
         return;
-    source = plan.result;
+    source = plan.recording->result;
     initialized = true;
     pending = false;
 }

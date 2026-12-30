@@ -887,6 +887,16 @@ if(BUILD_TESTING)
     if(EMSCRIPTEN)
         set_property(TARGET engine-device-tests PROPERTY CXX_SCAN_FOR_MODULES OFF)
         target_link_options(engine-device-tests PRIVATE -sENVIRONMENT=node)
+        # Run Emdawn callbacks with a controlled queue, including dropped submissions.
+        find_program(ENGINE_NODE node REQUIRED NO_CMAKE_FIND_ROOT_PATH)
+        add_executable(engine-webgpu-marker-probe tests/webgpu-marker-probe.cpp)
+        target_link_libraries(engine-webgpu-marker-probe PRIVATE engine::render)
+        set_target_properties(engine-webgpu-marker-probe PROPERTIES CXX_SCAN_FOR_MODULES OFF SUFFIX ".mjs")
+        target_compile_options(engine-webgpu-marker-probe PRIVATE --use-port=emdawnwebgpu -fexceptions)
+        target_link_options(engine-webgpu-marker-probe PRIVATE --use-port=emdawnwebgpu -fexceptions
+            --no-entry -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=node -sSTACK_SIZE=1048576)
+        add_test(NAME engine-webgpu-marker-probe COMMAND "${ENGINE_NODE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/webgpu-marker-probe.mjs" $<TARGET_FILE:engine-webgpu-marker-probe>)
     endif()
     add_test(NAME engine-device-tests COMMAND engine-device-tests)
     add_executable(engine-transcode-tests transcode-tests.cpp)

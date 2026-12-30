@@ -13,16 +13,21 @@ using namespace detail;
 // Each row is the set of preceding passes, closed transitively when scheduled.
 // Input order resolves ready ties, but never substitutes for a required dependency.
 struct Dependencies {
+    struct Producer {
+        Index pass = none;
+        bool atomic = false;
+        std::size_t lifetime = 0; // One-based index into Plan::versions, assigned in first-use order.
+    };
+    std::map<std::pair<Index, Index>, Producer> producers;
     std::vector<std::vector<bool>> before;
     explicit Dependencies(const Batch& batch) : before(batch.passes.size(), std::vector<bool>(batch.passes.size())) {
-        std::map<std::pair<Index, Index>, Index> producers;
         for (Index i = 0; i < batch.resources.size(); ++i)
             if (const auto& boundary = batch.resources[i].external) {
                 if (boundary->parts.empty())
-                    producers[{i, boundary->version}] = none;
+                    producers.try_emplace({i, boundary->version});
                 for (const auto& part : boundary->parts)
                     if (part.version != none)
-                        producers[{i, part.version}] = none;
+                        producers.try_emplace({i, part.version});
             }
         for (Index i = 0; i < batch.passes.size(); ++i) {
             const auto& pass = batch.passes[i];
@@ -33,10 +38,18 @@ struct Dependencies {
                 require(parent < before.size() && parent != i && !before[i][parent], "Invalid or duplicate dependency");
                 before[i][parent] = true;
             }
-            for (const auto& use : pass.uses)
-                if (writes(use.state.access))
-                    require(producers.emplace(std::pair{use.version.resource, use.version.number}, i).second,
-                            "More than one producer for a logical version");
+            for (const auto& use : pass.uses) {
+                if (!writes(use.state.access))
+                    continue;
+                // One atomic dispatch may consume several prior versions and
+                // publish a single new one. visit() still checks each interval
+                // against its own input, so overlapping writes cannot qualify.
+                const bool atomic = use.state.access == Access::atomic;
+                const auto [it, inserted] =
+                    producers.try_emplace({use.version.resource, use.version.number}, Producer{i, atomic});
+                require(inserted || (atomic && it->second.atomic && it->second.pass == i),
+                        "More than one producer for a logical version");
+            }
         }
         for (Index i = 0; i < batch.passes.size(); ++i)
             for (const auto& use : batch.passes[i].uses) {
@@ -45,9 +58,10 @@ struct Dependencies {
                     continue;
                 const auto it = producers.find({use.version.resource, input});
                 require(it != producers.end(), "Missing producer for input version");
-                require(it->second != i, "Pass reads its own output");
-                if (!batch.explicitOrder && it->second != none)
-                    before[i][it->second] = true;
+                const auto producer = it->second.pass;
+                require(producer != i, "Pass reads its own output");
+                if (!batch.explicitOrder && producer != none)
+                    before[i][producer] = true;
             }
     }
     void schedule(std::vector<Index>& order) {
@@ -140,11 +154,15 @@ struct Compiler {
     }
 
     void touch(Version v, Index position) {
-        auto life = std::ranges::find(plan.versions, v, &ValueLife::version);
-        if (life == plan.versions.end())
+        // Every live version already has a producer entry. Reuse its lookup
+        // instead of scanning all prior lifetimes for each atomic subrange.
+        auto& index = deps.producers.at({v.resource, v.number}).lifetime;
+        if (!index) {
             plan.versions.push_back({v, {position, position}});
-        else
-            include(life->life, position);
+            index = plan.versions.size();
+        } else {
+            include(plan.versions[index - 1].life, position);
+        }
     }
 
     void synchronize(Index r, Cell& cell, Operation next, bool reads, bool write) {

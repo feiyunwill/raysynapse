@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: MIT
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+// A camera wait or a missed canvas can still submit earlier work. The
+// caller retries the same simulation tick, including its snapshot tag.
+const path = new URL('../engine/device/webgpu/transport.cpp', import.meta.url);
+const source = readFileSync(path, 'utf8').replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '');
+const start = source.indexOf('bool record(const Packet&');
+const end = source.indexOf('Pipeline::Pipeline(', start);
+assert.ok(start >= 0 && end > start, 'Find the WebGPU pipeline recording');
+const record = source.slice(start, end);
+const calls = [...record.matchAll(/\b(field\.copies\.available|field\.schedule\.(?:prepare|submitted)|encodeField|snapshot->(?:encode|submitted)|ScenePass::submit|sendUnseen)\s*\(/g)]
+  .map(match => match[1]);
+
+test('WebGPU camera and surface retries submit a prefix without changing the persistent field', () => {
+  assert.ok(/const auto sendUnseen\s*=[^{}]+{[^{}]*queue\.Submit\([^;]+;\s*return false;/.test(record),
+    'The wait path must submit the earlier command prefix and report no picture');
+  assert.ok(/if \(cameraPending\(\)[^;]+return sendUnseen\(\);/.test(record),
+    'Missing late camera retry boundary');
+  assert.ok(/if \(!surfaceImage\)\s*{[^{}]+return sendUnseen\(\);/.test(record),
+    'Missing late canvas retry boundary');
+  const last = calls.lastIndexOf('sendUnseen');
+  assert.ok(last >= 0);
+  assert.deepEqual(calls.slice(0, last + 1).filter(call => call !== 'sendUnseen').sort(),
+    ['field.copies.available', 'field.schedule.prepare'],
+    'An unseen prefix may admit a request but cannot clear, update, copy or publish it');
+});
+
+test('WebGPU commits the field and the reserved snapshot exactly once after full submission', () => {
+  const full = calls.slice(calls.lastIndexOf('sendUnseen') + 1);
+  assert.deepEqual(full, ['encodeField', 'snapshot->encode', 'ScenePass::submit',
+    'field.schedule.submitted', 'snapshot->submitted']);
+  assert.ok(/snapshot->encode\(\s*gpu,\s*encoder,\s*field\.states\[fieldPlan\.result\],\s*fieldPlan\.copy\s*\)/.test(record),
+    'Copy the state selected by the field plan');
+  assert.ok(/snapshot->submitted\(\s*fieldPlan\.copy\s*\)/.test(record),
+    'Publish the same planned snapshot');
+});
+
+test('WebGPU validates prior submission and selects the requested slot before new queue writes', () => {
+  const firstWrite = record.indexOf('queue.WriteBuffer(');
+  assert.ok(firstWrite >= 0);
+  const preparation = record.slice(0, firstWrite);
+  assert.ok(/field\.copies\.checkSubmission\(\);[\s\S]+snapshot\s*=\s*field\.copies\.available\(packet\.field\.copy\.tag\);/.test(preparation),
+    'Confirm the previous submission before admitting the same public tag');
+  assert.ok(/field\.schedule\.prepare\([^;]+field\.copies\.index\(snapshot\)/.test(preparation),
+    'Bind the actual free copy slot to the field plan');
+});

@@ -36,13 +36,30 @@ class PassTimer {
             timer.slot = nullptr;
             current = nullptr;
         }
+        // Seal the timed encoder just before submitting it. Never resolve an abandoned recording.
+        void seal(const wgpu::CommandEncoder& encoder) {
+            current = nullptr;
+            if (!timer.slot || !timer.slot->markers.queries())
+                return;
+            // Either command buffer can be discarded while a later map still succeeds.
+            // Independently poison two words, then let each submission clear its own.
+            constexpr std::array<std::uint32_t, 2> pending{1, 1};
+            const auto bytes = timer.slot->markers.queries() * sizeof(std::uint64_t);
+            timer.gpu.GetQueue().WriteBuffer(timer.slot->staging, bytes, pending.data(), sizeof(pending));
+            encoder.ClearBuffer(timer.slot->staging, bytes, sizeof(std::uint32_t));
+            sealed = true;
+        }
         // After the queue has the commands.
-        void sent() { timer.sent(); }
+        void sent() {
+            if (sealed)
+                timer.sent();
+        }
         Submission(const Submission&) = delete;
         Submission& operator=(const Submission&) = delete;
 
       private:
         PassTimer& timer;
+        bool sealed = false;
     };
 
     // Null for a pass that is not timed.
@@ -105,7 +122,7 @@ class PassTimer {
         able = queries && resolved;
         for (unsigned i = 0; i < SLOTS && able; ++i) {
             const wgpu::BufferDescriptor read{.label = "Pass times readback", .usage = wgpu::BufferUsage::MapRead | wgpu::BufferUsage::CopyDst,
-                                              .size = BYTES};
+                                              .size = BYTES + sizeof(std::uint64_t)};
             slots[i].staging = gpu.CreateBuffer(&read);
             slots[i].first = i * QUERIES;
             able = able && slots[i].staging;
@@ -114,20 +131,21 @@ class PassTimer {
     }
     // In a submission of its own, because some drivers write the last times only when the first has ended.
     void sent() {
-        if (!slot || !slot->markers.queries())
+        if (!slot)
             return;
         auto& own = *std::exchange(slot, nullptr);
-        current = nullptr;
         own.sent = render::detail::profileNow();
         const auto count = own.markers.queries();
+        const auto bytes = count * sizeof(std::uint64_t);
         const auto offset = std::uint64_t(own.first) * sizeof(std::uint64_t);
         const auto encoder = gpu.CreateCommandEncoder();
         encoder.ResolveQuerySet(queries, own.first, count, resolved, offset);
-        encoder.CopyBufferToBuffer(resolved, offset, own.staging, 0, count * sizeof(std::uint64_t));
+        encoder.CopyBufferToBuffer(resolved, offset, own.staging, 0, bytes);
+        encoder.ClearBuffer(own.staging, bytes + sizeof(std::uint32_t), sizeof(std::uint32_t));
         const auto commands = encoder.Finish();
         gpu.GetQueue().Submit(1, &commands);
         own.state->store(State::pending);
-        own.staging.MapAsync(wgpu::MapMode::Read, 0, count * sizeof(std::uint64_t), wgpu::CallbackMode::AllowSpontaneous,
+        own.staging.MapAsync(wgpu::MapMode::Read, 0, bytes + sizeof(std::uint64_t), wgpu::CallbackMode::AllowSpontaneous,
                              [state = own.state](wgpu::MapAsyncStatus status, wgpu::StringView) {
                                  state->store(status == wgpu::MapAsyncStatus::Success ? State::ready : State::failed);
                              });
@@ -139,10 +157,11 @@ class PassTimer {
         from.state->store(State::free);
         if (state == State::failed)
             return;
-        std::array<std::uint64_t, QUERIES> times{};
-        const auto read = from.staging.ReadMappedRange(0, times.data(), from.markers.queries() * sizeof(std::uint64_t));
+        std::array<std::uint64_t, QUERIES + 1> times{};
+        const auto count = from.markers.queries();
+        const auto read = from.staging.ReadMappedRange(0, times.data(), (count + 1) * sizeof(std::uint64_t));
         from.staging.Unmap();
-        if (read != wgpu::Status::Success)
+        if (read != wgpu::Status::Success || times[count] != 0)
             return;
         spans.clear();
         std::int64_t first = INT64_MAX;

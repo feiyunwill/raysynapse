@@ -2,6 +2,14 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Retry a field update without advancing twice
+
+30 December 2026. Rendering P1.4–P1.6 and P3.4–P3.5. A late WebGPU camera or surface wait could send the simulation with earlier lighting commands and retry it on the next picture. The [recording](../engine/device/webgpu/transport.cpp) now defers field commands until the last such wait has passed. All 24 simulated retries that had changed the state or sent an early copy preserved the expected state on replay. The [copy example](../examples/fields/web-copy/copy.cpp) tests rejected submissions, delayed errors and recreation. The [timer probe](../engine/device/tests/webgpu-marker-probe.mjs) discards stale readings when either command list goes missing.
+
+The field graph declares the selected readback slot and its valid byte range. Each buffer phase keeps one immutable recording. A change to its input shape requires a fresh plan. In a release CPU test with 64 updates, 32 writing scattered ranges and 32 using atomics, median preparation of a fresh plan fell from 215 ms to 6 ms over three trials. Repeating the same shape made no counted heap allocations. Check the hardware workload separately.
+
+Before these retry and caching changes, all 106 field images on each of D3D12 and Chromium WebGPU and 30 on Vulkan matched the previous captures on an RTX 4090. Vulkan synchronization validation passed 80 image checks across five profiles after the sampled format fix. These comparisons do not establish frame times or coverage of the updated submission path.
+
 ## Match the sampled Vulkan image format
 
 30 December 2026. Rendering P2.3, P3.4 and P3.5. On the RTX 4090, Vulkan synchronization validation reported an image format mismatch even though the captures matched. Slang 2026.24 inferred a four-channel 32-bit unsigned format for samples of the 16-bit focus shares and the stencil aspect of the outline mask. Those reads can produce undefined values.

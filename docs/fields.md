@@ -93,6 +93,8 @@ Use the [field examples](../examples/fields/README.md) for a grid, a volume and 
 
 To send a result to the game, set `frame.copy = {tag, first, count}` on the submitted `FieldFrame`. Use a unique nonzero 64-bit tag. On the submitting thread, call `pipeline.pollField(tag, destination)` with exactly `count` records. False leaves the destination untouched. Yield to the browser or do other work before trying again. True consumes the snapshot. Apply a returned force once, to the simulation tick it belongs to.
 
+On WebGPU a camera or surface wait can submit lighting work before the picture is ready. Retry the same simulation tick and tag. Field updates and copies run only on the attempt that reaches the resolve. WebGPU can report a rejected submission asynchronously even without a snapshot. If the pipeline reports an unconfirmed update or a missed copy, recreate the pipeline and restore the field from a known state before continuing. A successful map alone cannot prove that the GPU wrote the requested records.
+
 ## Cost
 
 - The pixel shader runs across the primary view. At 4× sampling the field shader can run four times at an edge. A resolve can upload up to 12 images and use four extra samplers. Budget four bytes per RGBA8 texel or eight per RGBA16F texel, including every layer and mip.

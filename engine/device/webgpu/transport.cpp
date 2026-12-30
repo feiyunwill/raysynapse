@@ -2789,6 +2789,7 @@ fn gone(p: vec3<f32>) -> f32 {
             overlay->pass.enableHdr();
         overlay->pass.encode(queue, encoder, output.CreateView(), size, hud.quads(), modes, sceneViews,
                              &background, hud.glyphSheet(), hdrActive);
+        timed.seal(encoder);
         ScenePass::submit(encoder);
         timed.sent();
         display.recorded = 0;
@@ -2835,11 +2836,14 @@ fn gone(p: vec3<f32>) -> f32 {
             effects.finish.debug = 0;
         lastLayer = PictureLayer(effects.finish.debug);
         layer = {};
+        if (field.program.enabled())
+            field.copies.checkSubmission();
+        auto* snapshot = field.copies.available(packet.field.copy.tag);
         const auto fieldPlan = field.program.enabled()
                                    ? field.schedule.prepare(field.program, packet.field,
-                                                            fp::Policy::implicitBeforeResolve, field.bindings())
+                                                            fp::Policy::implicitBeforeResolve, field.bindings(),
+                                                            field.copies.index(snapshot))
                                    : fp::Plan{};
-        auto* snapshot = field.copies.available(fieldPlan.copy.tag);
         const bool useCustom = effects.resolve.enabled;
         auto* const target = select(packet);
         auto& images = target ? target->scene : camera.window;
@@ -3183,9 +3187,6 @@ fn gone(p: vec3<f32>) -> f32 {
             const auto postFrame =
                 detail::fieldResolve(uniforms, packet.field, field.program, exposed.ambient);
             queue.WriteBuffer(field.uniforms, 0, &postFrame, sizeof(postFrame));
-            encodeField(encoder, packet.field.inputs, fieldPlan);
-            if (snapshot)
-                snapshot->encode(gpu, encoder, field.states[fieldPlan.result], fieldPlan.copy);
         } else if (useCustom) {
             const auto postFrame = detail::customResolve(uniforms, effects.resolve, exposed.ambient);
             queue.WriteBuffer(extension.uniforms, 0, &postFrame, sizeof(postFrame));
@@ -3889,6 +3890,14 @@ fn gone(p: vec3<f32>) -> f32 {
             }
             output = surfaceImage.CreateView();
         }
+        // A camera or surface wait can submit a prefix and retry the same
+        // simulation tick. Only the encoder that resolves this view may
+        // change its persistent state or write the requested snapshot.
+        if (field.program.enabled()) {
+            encodeField(encoder, packet.field.inputs, fieldPlan);
+            if (snapshot)
+                snapshot->encode(gpu, encoder, field.states[fieldPlan.result], fieldPlan.copy);
+        }
         const auto& bindings = field.program.enabled() ? field.resolve[images.write][fieldPlan.result]
                                : useCustom             ? extension.groups[images.write]
                                                        : images.resolve[images.write];
@@ -4012,7 +4021,9 @@ fn gone(p: vec3<f32>) -> f32 {
         if (culling)
             hiding.close(queue, packet.hidden);
         showing = {}; // The shadow pages of the next frame draw every object.
-        ScenePass::submit(encoder);
+        timed.seal(encoder);
+        field.copies.submit(gpu, fieldPlan.clearStates || !fieldPlan.steps.empty() || snapshot,
+                            [&] { ScenePass::submit(encoder); });
         if (upscaleSubmission.ticket.value) {
             upPart->submitted(upscaleSubmission.ticket);
             upscaleSubmission.ticket = {};
@@ -4097,6 +4108,7 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
 }
 Pipeline::~Pipeline() = default;
 bool Pipeline::pollField(uint64_t tag, std::span<glm::vec4> destination) {
+    impl_->field.copies.checkSubmission();
     return impl_->field.copies.poll(tag, destination);
 }
 std::string Pipeline::adapter() const {

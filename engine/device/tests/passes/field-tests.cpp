@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <iostream>
+#include <limits>
 
 namespace {
 using namespace engine::gpu;
@@ -30,7 +31,9 @@ template <class Test> void reject(const char* reason, Test test) {
 void ordinary(Policy mode) {
     fp::Schedule owner;
     constexpr FieldProgram program{1, 257};
-    const auto record = [&](const FieldFrame& frame) { return owner.prepare(program, frame, mode, pair); };
+    const auto record = [&](const FieldFrame& frame) {
+        return owner.prepare(program, frame, mode, pair, frame.copy.tag ? std::optional{0u} : std::nullopt);
+    };
     const bool retain = mode == Policy::retainAfterResolve;
     auto off = record({});
     require(!off.upload && off.steps.empty() && off.clearInputs == retain &&
@@ -39,7 +42,7 @@ void ordinary(Policy mode) {
     owner.submitted(off);
     auto step = record({values, 3});
     require(step.upload && !step.clearStates && step.start == 0 && step.result == 1 &&
-                step.buffers == 2 && step.steps.size() == 3 && step.compiled.order.size() == 5,
+                step.buffers == 2 && step.steps.size() == 3 && step.compiled().order.size() == 5,
             "Three updates and one resolve");
     for (unsigned i = 0; i < step.steps.size(); ++i) {
         const auto& pass = step.steps[i];
@@ -52,21 +55,34 @@ void ordinary(Policy mode) {
     require(owner.read() == 1, "Source committed on acceptance");
     auto bypass = record({});
     require(!bypass.upload && !bypass.clearStates && !bypass.clearInputs &&
-                bypass.result == 1 && bypass.steps.empty(),
+                bypass.result == 1 && bypass.steps.empty() && bypass.compiled().order.empty() &&
+                bypass.compiled().objects.size() == bypass.buffers,
             "Inactive frame preserves state");
     owner.submitted(bypass);
     auto abandoned = record({values, 1});
     auto pause = record({values, 0, false, {}, {123, 251, 6}});
     owner.submitted(abandoned);
     require(owner.read() == 1 && pause.steps.empty() && pause.result == 1 && pause.copy.tag == 123 &&
-                pause.copyBeforeResolve != retain && pause.compiled.order.size() == 3,
+                pause.copyBeforeResolve != retain && pause.compiled().order.size() == 3,
             "Paused copy must use last submitted source");
     const auto copyIndex = retain ? 2u : 1u;
-    require(std::ranges::any_of(pause.compiled.edges, [&](const auto& edge) {
+    require(std::ranges::any_of(pause.compiled().edges, [&](const auto& edge) {
                 return edge.after == copyIndex && edge.resource == 1 &&
                        edge.destination.access == graph::Access::copySource &&
                        std::get<rhi::ByteRange>(edge.range) == rhi::ByteRange{251 * 16, 6 * 16};
             }), "Copy of exact source records at the preserved boundary");
+    const auto resolveIndex = retain ? 1u : 2u;
+    require(std::ranges::any_of(pause.compiled().edges, [&](const auto& edge) {
+                return edge.before == 0 && edge.after == resolveIndex && edge.resource == pause.buffers &&
+                       edge.destination.stage == graph::Stage::fragment &&
+                       edge.destination.access == graph::Access::storageRead;
+            }), "An active pause still reads freshly uploaded inputs");
+    const auto trailer = mode == Policy::implicitBeforeResolve ? 4u : 0u;
+    require(pause.copySlot == 0u && std::ranges::any_of(pause.compiled().edges, [&](const auto& edge) {
+                return edge.after == copyIndex && edge.resource == pause.buffers + 1 &&
+                       edge.destination.access == graph::Access::copyTarget &&
+                       std::get<rhi::ByteRange>(edge.range) == rhi::ByteRange{0, 6 * 16 + trailer};
+            }), "Declare the reserved readback prefix including the completion word");
     owner.submitted(pause);
     auto reset = record({values, 0, true, {}, {124, 0, 1}});
     require(reset.clearStates && reset.steps.empty() && reset.start == unsigned(retain) &&
@@ -84,11 +100,13 @@ void fieldGraph(Policy mode) {
     const unsigned first[]{0}, second[]{1}, third[]{2};
     FieldNode nodes[]{{4, 1, read, second}, {4, 64, add, third}, {4, 65, write}};
     FieldFrame frame{values, 1, true, nodes, {61, 2, 6}};
-    const auto record = [&] { return owner.prepare(program, frame, mode, arena); };
+    const auto record = [&] {
+        return owner.prepare(program, frame, mode, arena, frame.copy.tag ? std::optional{1u} : std::nullopt);
+    };
     const auto plan = record();
     const auto packed = detail::fieldSchedule(program, frame);
     require(plan.buffers == 1 && plan.clearStates && plan.steps.size() == 3 &&
-                packed.size() == 3 && plan.compiled.order.size() == 6,
+                packed.size() == 3 && plan.compiled().order.size() == 6,
             "One arena, three updates, copy and resolve");
     for (unsigned i = 0; i < plan.steps.size(); ++i) {
         const auto& step = plan.steps[i];
@@ -97,7 +115,7 @@ void fieldGraph(Policy mode) {
                 "Topological order, host node index and dispatch constants");
     }
     unsigned coverage = 0, pieces = 0;
-    for (const auto& edge : plan.compiled.edges)
+    for (const auto& edge : plan.compiled().edges)
         if (edge.after == 2 && edge.hazard == graph::Hazard::readAfterWrite && edge.resource == 0) {
             require(edge.destination.access == graph::Access::atomic, "Atomic must consume previous values");
             const auto part = std::get<rhi::ByteRange>(edge.range);
@@ -124,6 +142,90 @@ void fieldGraph(Policy mode) {
     reject("Use a nonzero tag and 1..65536 valid state records for readback", [&] { record(); });
     frame.copy = {};
     require(record().steps.size() == 3, "Graph must recover after rejected recording");
+}
+
+void reuse() {
+    fp::Schedule owner;
+    constexpr FieldProgram program{1, 257};
+    constexpr auto mode = Policy::retainAfterResolve;
+    const auto record = [&](const FieldFrame& frame, std::optional<unsigned> slot = {}) {
+        return owner.prepare(program, frame, mode, pair, slot);
+    };
+    owner.submitted(record({}));
+    const auto even = record({values});
+    owner.submitted(even);
+    const auto odd = record({values});
+    owner.submitted(odd);
+    std::array changed{glm::vec4(7)};
+    const auto again = record({changed});
+    require(again.steps.data() == even.steps.data() && odd.steps.data() != even.steps.data() &&
+                &again.compiled() == &even.compiled(),
+            "Alternate immutable recordings without retaining the caller's payload");
+    reject("Stale or foreign field recording", [&] { owner.check(even, pair); });
+    changed[0].x = std::numeric_limits<float>::quiet_NaN();
+    reject("Field inputs must be finite", [&] { record({changed}); });
+    reject("Stale or foreign field recording", [&] { owner.check(again, pair); });
+
+    FieldFrame frame{values, 0, false, {}, {1, 3, 4}};
+    constexpr auto error = "Invalid field copy staging slot";
+    reject(error, [&] { record(frame); });
+    reject(error, [&] { record(frame, FieldCopy::slots); });
+    reject(error, [&] { record({values}, 0); });
+    const auto first = record(frame, 0);
+    frame.copy.tag += 1ull << 32;
+    const auto retag = record(frame, 0);
+    require(retag.copy.tag == frame.copy.tag && &retag.compiled() == &first.compiled(),
+            "New tag with identical staging range");
+    const auto moved = record(frame, 2);
+    require(moved.copySlot == 2u && &moved.compiled() != &first.compiled(), "Different staging slot");
+    ++frame.copy.first;
+    const auto shifted = record(frame, 2);
+    require(&shifted.compiled() != &moved.compiled() && even.steps.front().target == 1,
+            "Range changes replace the cache without invalidating earlier plan storage");
+}
+
+void fragmented() {
+    fp::Schedule owner;
+    constexpr FieldProgram program{1, 1024, true};
+    std::array<FieldNode, FieldFrame::maxSteps> nodes{};
+    std::array<std::array<FieldRange, FieldNode::maxBindings>, 32> writes;
+    const FieldRange atomic[]{{0, program.states, FieldAccess::atomic}};
+    std::array<unsigned, FieldFrame::maxSteps> parents{};
+    for (unsigned i = 0; i < nodes.size(); ++i) {
+        if (i < writes.size()) {
+            for (unsigned j = 0; j < writes[i].size(); ++j)
+                writes[i][j] = {2 * (FieldNode::maxBindings * i + j) + 1, 1, FieldAccess::write};
+            nodes[i] = {i, 1, writes[i]};
+        } else {
+            nodes[i] = {i, program.states, atomic};
+        }
+        if (i) {
+            parents[i] = i - 1;
+            nodes[i].after = {&parents[i], 1};
+        }
+    }
+    const auto record = [&] {
+        return owner.prepare(program, {values, 1, true, nodes}, Policy::resetBeforeResolve, arena);
+    };
+    const auto plan = record();
+    const auto& graph = plan.compiled();
+    require(graph.versions.size() == 418 && plan.steps.size() == 64,
+            "384 writes and 32 atomic bindings each publish one version, plus two initializations");
+    std::uint64_t bytes = 0;
+    for (const auto& item : graph.returned)
+        if (item.version.resource == 0) {
+            require(item.version.number == 417 && item.initialized, "Full arena returned from the final atomic");
+            bytes += std::get<rhi::ByteRange>(item.range).size;
+        }
+    require(bytes == 1024 * 16, "Complete arena coverage after 769 input intervals");
+    require(&record().compiled() == &graph, "Repeated graph reuses immutable storage");
+    writes[0][0].count = 0;
+    reject("Field node 0: Invalid field binding range or access", [&] { record(); });
+    writes[0][0].count = 1;
+    nodes.back().kernel = 75;
+    const auto updated = record();
+    require(updated.steps.back().dispatch.words[2] == 75 && plan.steps.back().dispatch.words[2] == 63,
+            "A caller may mutate nodes in place without invalidating an outstanding recording");
 }
 
 void limits() {
@@ -207,6 +309,8 @@ int main() try {
         fieldGraph(mode);
     }
     limits();
+    reuse();
+    fragmented();
     ownership();
     tags();
     std::cout << "Field schedules, graph ranges, bindings and copy slots passed\n";

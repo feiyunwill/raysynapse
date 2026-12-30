@@ -80,9 +80,10 @@ class FieldPass {
     // Validate before Slot::begin, even if the command list is still in flight.
     // A reservation does not become visible to poll() until the queue signals.
     [[nodiscard]] Plan prepare(Context& context, const FieldFrame& frame) {
-        Plan plan{schedule.prepare(program, frame, fp::Policy::retainAfterResolve, bindings()), frame.inputs};
+        auto* slot = detail::fieldCopySlot(snapshots, frame.copy.tag);
+        const auto index = slot ? std::optional<unsigned>(unsigned(slot - snapshots.data())) : std::nullopt;
+        Plan plan{schedule.prepare(program, frame, fp::Policy::retainAfterResolve, bindings(), index), frame.inputs, slot};
         const auto copy = plan.work.copy;
-        plan.destination = detail::fieldCopySlot(snapshots, copy.tag);
         if (!plan.destination)
             return plan;
         auto& buffer = plan.destination->buffer;

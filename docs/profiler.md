@@ -28,6 +28,8 @@ In a [starter](agents.md) build, run the player with `--smoke 420 --warm 60 --si
 - `Choose clusters` and `Prepare cluster shadows` are work on the processor. The graphics card reports its own cluster and depth passes separately.
 - Expand `Prepare shadows`. `Fit shadow maps` includes `Gather casters`, which validates geometry and finds changes. `Schedule pages` decides what can stay. Use `ownMs` when adding work together. Parent durations already include children.
 
+On WebGPU the renderer checks that the timed commands and the separate query resolve both reached the staging buffer. It drops a sample if either set of commands fails to run. Check the browser's GPU errors if gaps persist. For a driver-free test, build `engine-webgpu-marker-probe` in an Emscripten device build with testing enabled. Run `ctest -R engine-webgpu-marker-probe --output-on-failure` in that build directory.
+
 A timestamp belongs to the recording that issued it. Results can arrive several frames later. The renderer discards results from an earlier recording after you restart the profiler. Keep it running until the frames of interest finish.
 
 D3D12 and WebGPU measure pairs of timestamps for up to 256 named zones per recording. Vulkan shares a timestamp between adjacent zones. A 257th zone invalidates the Vulkan sample because the final duration would include work outside its label. An absent sample gives no information about the cost of the missing work.

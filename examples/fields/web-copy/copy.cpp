@@ -49,6 +49,30 @@ EMSCRIPTEN_KEEPALIVE int pollCopy(unsigned tag, unsigned length) {
     }
 }
 
+EMSCRIPTEN_KEEPALIVE int update(unsigned mode) {
+    if (!copies)
+        copies = std::make_unique<engine::webgpu::FieldCopies>();
+    const auto device = wgpu::Device::Acquire(emscripten_webgpu_get_device());
+    try {
+        copies->submit(device, mode != 0, [mode] {
+            if (mode == 2)
+                throw std::runtime_error("abandoned");
+        });
+        return success;
+    } catch (const std::runtime_error&) {
+        return failed;
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE int checkSubmission() {
+    try {
+        copies->checkSubmission();
+        return success;
+    } catch (const std::runtime_error&) {
+        return failed;
+    }
+}
+
 EMSCRIPTEN_KEEPALIVE void drop() {
     copies.reset();
 }

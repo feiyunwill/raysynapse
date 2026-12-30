@@ -73,6 +73,26 @@ void order(Suite& t) {
     b.passes[1].uses[0] = access(0, 1, {Stage::draw, Access::indirect, Layout::general});
     t.check(edge(t.run(b), Hazard::readAfterWrite, 0, 1), "Storage to indirect dependency");
 }
+void atomicRanges(Suite& t) {
+    constexpr ByteRange left{0, 32}, right{32, 32};
+    auto a = access(0, 3, atomic, left), b = access(0, 3, atomic, right);
+    a.previous = 1;
+    b.previous = 2;
+    Batch batch{{buffer(0)},
+                {pass(1, {access(0, 1, write, left), access(0, 2, write, right)}), pass(2, {a, b}),
+                 pass(3, {access(0, 3, read)})}};
+    const auto plan = t.run(batch);
+    t.check(plan.versions.size() == 3 && life(plan, {0, 3}) == Lifetime{2, 3},
+            "One atomic producer joins disjoint source versions");
+    batch.passes[1].uses[1].range = ByteRange{31, 33};
+    t.reject(batch, "Stale");
+    batch.passes[1].uses[1] = access(0, 3, write, right);
+    t.reject(batch, "More than one producer");
+    batch.passes[1].uses = {a};
+    batch.passes[2].uses = {b};
+    t.reject(batch, "More than one producer");
+}
+
 void handles(Suite& t) {
     auto b = pair();
     auto r = snapshot(b);
@@ -648,6 +668,7 @@ void exercise(Suite& t) {
         std::cout << "OK\n";
     };
     run("Ordering", order);
+    run("Atomic ranges", atomicRanges);
     run("Domains", handles);
     run("Aliasing", aliases);
     run("Versions", versions);

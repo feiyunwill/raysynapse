@@ -48,7 +48,15 @@ class Storage {
   }
 }
 
+const filters = [], checks = [];
+for (const name of ['GPUValidationError', 'GPUOutOfMemoryError', 'GPUInternalError'])
+  globalThis[name] = class extends Error {};
 const device = {
+  pushErrorScope(filter) { filters.push(filter); },
+  popErrorScope() {
+    const filter = filters.pop();
+    return new Promise(resolve => checks.push({ filter, resolve }));
+  },
   queue: {
     writeBuffer(dst, offset, data, start, size) {
       assert.equal(dst.mapped, false);
@@ -98,6 +106,7 @@ assert.equal(mod._ask(4), invalid);
 assert.equal(poll(2, 1), invalid);
 second.resolve();
 await setImmediate();
+assert.equal(mod._checkSubmission(), success);
 assert.equal(poll(2), success);
 assert.deepEqual(second.buffer.reads, [
   [bytes, 4],
@@ -119,6 +128,7 @@ await setImmediate();
 assert.equal(poll(2), failed);
 assert.deepEqual(dropped.buffer.reads, [[bytes, 4]]);
 assert.equal(dropped.buffer.mapped, false);
+assert.equal(mod._checkSubmission(), failed, 'a dropped submission invalidates the field state');
 assert.equal(poll(2), invalid);
 
 const rejected = ask(2);
@@ -147,5 +157,35 @@ assert.equal(poll(3), pending);
 replacement.resolve();
 await setImmediate();
 assert.equal(poll(3), success);
+assert.equal(mod._checkSubmission(), success);
+discard = true;
+const unpolled = ask(4);
+discard = false;
+unpolled.resolve();
+await setImmediate();
+assert.equal(mod._checkSubmission(), failed, 'a new frame must see the rejected submission before polling');
+assert.equal(mod._checkSubmission(), failed, 'failure persists until recreation');
+assert.equal(poll(4), invalid);
 mod._drop();
+// Updates without snapshots must also observe asynchronous queue refusal.
+for (const [i, ErrorType] of [GPUValidationError, GPUOutOfMemoryError, GPUInternalError].entries()) {
+  assert.equal(mod._update(0), success);
+  assert.equal(checks.length, 0);
+  assert.equal(mod._update(2), failed);
+  assert.equal(filters.length, 0);
+  checks.splice(0).forEach(check => check.resolve(null));
+  assert.equal(mod._update(1), success);
+  assert.deepEqual(checks.map(check => check.filter), ['validation', 'out-of-memory', 'internal']);
+  assert.equal(mod._checkSubmission(), success);
+  checks.splice(0).forEach((check, idx) => check.resolve(idx === i ? new ErrorType('injected') : null));
+  await setImmediate();
+  assert.equal(mod._checkSubmission(), failed);
+  assert.equal(mod._update(1), success);
+  mod._drop();
+  assert.equal(mod._update(0), success);
+  checks.splice(0).forEach(check => check.resolve(new ErrorType('old pipeline')));
+  await setImmediate();
+  assert.equal(mod._checkSubmission(), success);
+  mod._drop();
+}
 console.log('PASS WebGPU field copy queue, discarded submission, mapping errors and teardown');
