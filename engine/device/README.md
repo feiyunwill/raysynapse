@@ -8,6 +8,8 @@ For native C++, the [installed device example](../../examples/installed/README.m
 
 For renderer contributors, the [private hardware example](../../tools/staging/hardware/README.md) checks upload, indexed drawing, asynchronous readback and recovery without loading an application. The [graph tests](tests/graph/tests.cpp) exercise resource ordering with a CPU encoder. These interfaces are internal to the source build.
 
+To [enable layered focus](../../docs/game-optics.md#reserve-the-layers-in-your-own-pipeline), set `Quality::focusBlur` and stage the output and focus programs. Read `Pipeline::focusBlur()` after the draw. The three backend-specific `focus.hpp` files are private and no longer installed. Rebuild consumers against a clean SDK and use the pipeline API. The common [schedule](passes/focus.hpp) owns the seven dispatches and final composite.
+
 | API | Supply each frame | Rendering |
 |---|---|---|
 | [Device](device.hpp) | A prepared `FramePacket<>` and optional lighting | Forward pass with depth, material maps, direct light and blending |

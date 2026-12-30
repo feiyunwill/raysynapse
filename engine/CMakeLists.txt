@@ -216,7 +216,11 @@ if(BUILD_TESTING)
     target_compile_definitions(engine-rhi-recording-tests PRIVATE RHI_TEST_FAILURES=1)
     add_executable(engine-marker-tests device/tests/marker-tests.cpp)
     target_link_libraries(engine-marker-tests PRIVATE engine::render)
-    foreach(test IN ITEMS engine-rhi-storage-tests engine-rhi-recording-tests engine-graph-tests engine-marker-tests)
+    add_executable(engine-focus-schedule-tests device/passes/focus.cpp device/graph/plan.cpp
+                   device/tests/passes/focus-tests.cpp)
+    target_link_libraries(engine-focus-schedule-tests PRIVATE engine::render)
+    foreach(test IN ITEMS engine-rhi-storage-tests engine-rhi-recording-tests engine-graph-tests engine-marker-tests
+                          engine-focus-schedule-tests)
         target_compile_features(${test} PRIVATE cxx_std_23)
         if(EMSCRIPTEN)
             target_compile_options(${test} PRIVATE -fexceptions)

@@ -2053,8 +2053,7 @@ class Pipeline final {
                                     technique == ReflectionTechnique::planar && filtered &&
                                         packet.mirror.plane.maxRoughness > .25f};
                 activeReflection.movingMirror = packet.mirror.moving;
-                activeFocus = !detail::defocuses(effects)  ? FocusTechnique::none
-                              : focusReserved ? FocusTechnique::layered : FocusTechnique::compact;
+                activeFocus = detail::focusTechnique(detail::defocuses(effects), focusReserved);
                 activeOutline = {unsigned(packet.outline.draws.size()), packet.outline.area, outlineSamples};
                 activeDebug = packet.debug.stats;
                 activeReflection.draws = unsigned(packet.receivers.size() + packet.panes.size());

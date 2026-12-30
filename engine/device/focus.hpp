@@ -13,6 +13,10 @@ namespace engine::gpu {
 enum class FocusTechnique { none, compact, layered };
 
 namespace detail {
+// One decision for preparation, recording and the last accepted view report.
+[[nodiscard]] inline constexpr FocusTechnique focusTechnique(bool enabled, bool reserved) noexcept {
+    return !enabled ? FocusTechnique::none : reserved ? FocusTechnique::layered : FocusTechnique::compact;
+}
 // Mirrored in shaders/focus.slang. The passes work in half the pixels of the view.
 struct alignas(16) FocusFrame {
     glm::vec4 size; // xy the view, zw the layers, in pixels

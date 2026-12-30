@@ -91,24 +91,23 @@ test('ARC-08: reject broadened, unowned, expired and obsolete exceptions, allow 
   assert.match(review({ symbol: 'retired' }), /stale/);
 });
 
-// Check the dependency order in the existing layered blur before changing its
-// owner. A native trace must also prove the repetitions and actual resources.
-function checkFocusOrder(order) {
-  const inputs = { half: [], level: ['half'], tiles: ['half'], spread: ['tiles'], gather: ['level', 'spread'] };
-  const seen = new Set();
-  for (const pass of order) {
-    for (const input of inputs[pass]) assert.ok(seen.has(input), 'ARC-03: ' + pass + ' reads before ' + input);
-    seen.add(pass);
+// The compiled schedule test covers every binding, dispatch count and repeated
+// level. Refuse an independent adapter sequence even if its output still matches.
+test('ARC-02/03/07: all three focus encoders consume the shared schedule', () => {
+  assert.ok(files.has('engine/device/tests/passes/focus-tests.cpp'));
+  assert.ok(!exceptions.some(e => e.operation === 'layered blur'));
+  for (const [file, legacy] of [
+    ['d3d12/focus.hpp', 'run(GATHER, gather.Get(), sizes.layer, {});'],
+    ['webgpu/focus.hpp', 'run(gather, groups.gather, sizes.layer);'],
+    ['vulkan/focus.cpp', 'run(focus.gather, gather, behind, front.image);'],
+  ]) {
+    const path = 'engine/device/' + file;
+    const source = files.get(path);
+    assert.match(source, /\.record\(/, 'Missing schedule recording in ' + file);
+    const changed = new Map(files);
+    changed.set(path, source + '\n' + legacy);
+    assert.ok(violations(changed).some(reason => reason.includes(path) && reason.includes('layered blur')));
   }
-  assert.deepEqual(seen, new Set(Object.keys(inputs)));
-}
-
-test('ARC-03/07: the layered blur schedule has no read before its producer', () => {
-  for (const entry of exceptions.filter(e => e.operation === 'layered blur')) {
-    const calls = files.get(entry.file).matchAll(/\brun\s*\(\s*(?:focus\.)?(half|level|tiles|spread|gather)\b/gi);
-    checkFocusOrder(Array.from(calls, match => match[1].toLowerCase()));
-  }
-  assert.throws(() => checkFocusOrder(['half', 'level', 'spread', 'tiles', 'gather']), /spread reads before tiles/);
 });
 
 test('ARC-06/07: gather reads every level and the spread map at its declared register', () => {

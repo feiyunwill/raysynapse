@@ -21,6 +21,11 @@ export function sources() {
 
 const backends = ['d3d12', 'vulkan', 'webgpu'];
 const layers = ['rhi', 'graph', 'passes'];
+const owners = new Map([
+  ['engine/device/passes/focus.hpp', 'Focus blur'],
+  ['engine/device/passes/focus-graph.hpp', 'Focus blur'],
+  ['engine/device/passes/focus.cpp', 'Focus blur'],
+]);
 const device = 'engine/device/';
 const tests = /(?:^|\/)tests\/|(?:^|[./_-])tests?\.\w+$/;
 function layer(path) {
@@ -161,7 +166,7 @@ function buildEdges(files, report) {
 }
 
 const key = ({ rule, file, symbol, operation }) => [rule, file, symbol, operation].join(' ');
-export function violations(files, entries = exceptions, passOwners = new Map()) {
+export function violations(files, entries = exceptions, passOwners = owners) {
   const problems = [];
   const report = (rule, file, issue) => problems.push(rule + ' ' + file + ': ' + issue);
   const pending = new Set(entries.map(key));

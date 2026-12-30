@@ -12,17 +12,6 @@
   },
   {
     "rule": "ARC-02",
-    "file": "engine/device/d3d12/focus.hpp",
-    "symbol": "FocusPass::record",
-    "operation": "layered blur",
-    "owner": "Focus blur",
-    "reason": "The adapter still schedules layered focus.",
-    "safety": "Seven dispatches followed by the composite. Preserve the off path.",
-    "test": "engine/device/focus-tests.cpp",
-    "trigger": "Remove when layered focus dispatches use the shared schedule."
-  },
-  {
-    "rule": "ARC-02",
     "file": "engine/device/webgpu/transport.cpp",
     "symbol": "Pipeline::submit",
     "operation": "frame submission",
@@ -34,17 +23,6 @@
   },
   {
     "rule": "ARC-02",
-    "file": "engine/device/webgpu/focus.hpp",
-    "symbol": "FocusPass::encode",
-    "operation": "layered blur",
-    "owner": "Focus blur",
-    "reason": "The adapter still schedules layered focus.",
-    "safety": "Seven dispatches followed by the composite. Preserve the off path.",
-    "test": "engine/device/focus-tests.cpp",
-    "trigger": "Remove when layered focus dispatches use the shared schedule."
-  },
-  {
-    "rule": "ARC-02",
     "file": "engine/device/vulkan/transport.cpp",
     "symbol": "Pipeline::submit",
     "operation": "frame submission",
@@ -53,17 +31,6 @@
     "safety": "Keep submission, presentation and completion distinct.",
     "test": "engine/device/vulkan/state-tests.cpp",
     "trigger": "Remove when the shared frame executor owns submission."
-  },
-  {
-    "rule": "ARC-02",
-    "file": "engine/device/vulkan/focus.cpp",
-    "symbol": "Focus::Camera::encode",
-    "operation": "layered blur",
-    "owner": "Focus blur",
-    "reason": "The adapter still schedules layered focus.",
-    "safety": "Seven dispatches followed by the composite. Preserve the off path.",
-    "test": "engine/device/vulkan/output-tests.cpp",
-    "trigger": "Remove when layered focus dispatches use the shared schedule."
   },
   {
     "rule": "ARC-05",

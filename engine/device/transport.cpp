@@ -1061,7 +1061,7 @@ upscaling::PlanInput Pipeline::upscaleInput(const render::ViewInput& view, const
     const bool foreground = stripWidths || solidWidths;
     const bool localBloom = effects.finish.bloom > 0 && effects.finish.bloomFilter == BloomFilter::local;
     const bool compactBlur = (!focusReserved && effects.finish.defocus > 0) || effects.finish.shutter > 0;
-    input.spatialNeedsDepth = foreground || (focusReserved && detail::defocuses(effects)) || outlineSamples || effects.debugDraw || activeViews.screenReflections || weatherReserved || atmosphereHeight > 0;
+    input.spatialNeedsDepth = foreground || (detail::focusTechnique(detail::defocuses(effects), focusReserved) == FocusTechnique::layered) || outlineSamples || effects.debugDraw || activeViews.screenReflections || weatherReserved || atmosphereHeight > 0;
     // Marked thin foreground with lens effects, capped solids and coverage
     // bloom keep their stock fallbacks.
     if (solidWidths) {

@@ -1,218 +1,287 @@
+// SPDX-License-Identifier: MIT
 #pragma once
-// Layered focus blur of the WebGPU Pipeline. Mirrors d3d12/focus.hpp. Exists only with
-// Quality::focusBlur. Reads a view's finished linear picture and the depth in its resolved history,
-// and blends the blurred layers over that picture. See shaders/focus.slang and docs/game-optics.md.
 
+#include "../passes/focus-graph.hpp"
 #include "scene-pass.hpp"
-#include "../focus.hpp"
 #include "timing.hpp"
-#include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include <functional>
+#include <limits>
+#include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace engine::webgpu {
+namespace fx = gpu::passes::focus;
 
 class FocusPass {
   public:
-    // load finds a program by name. The last draw takes the vertex program of the output pass.
     void create(const Device& device, const std::function<wgpu::ShaderModule(const char*)>& load, unsigned slots) {
-        using namespace wgpu;
+        if (!device || !load)
+            throw std::invalid_argument("WebGPU focus requires a device and shader loader");
+        for (unsigned slot = 0; slot < views.size(); ++slot)
+            release(slot);
         gpu = device;
-        half = program(load("focus-half"), "focusHalf", 2, 2, wgpu::TextureFormat::RGBA16Uint);
-        level = program(load("focus-level"), "focusLevel", 1, 1);
-        tiles = program(load("focus-tiles"), "focusTiles", 1, 1);
-        spread = program(load("focus-spread"), "focusSpread", 1, 1);
-        gather = program(load("focus-gather"), "focusGather", 5, 2);
-        BindGroupLayoutEntry whole = sampled(5);
-        whole.texture.sampleType = TextureSampleType::Uint;
-        const std::array entries{uniform(0, FRAGMENT), sampled(1), sampled(2), sampled(3), sampled(4), whole, sampled(6), sampler(8)};
-        const BindGroupLayoutDescriptor shape{.entryCount = entries.size(), .entries = entries.data()};
-        drawLayout = gpu.CreateBindGroupLayout(&shape);
-        const PipelineLayoutDescriptor pipelineShape{.bindGroupLayoutCount = 1, .bindGroupLayouts = &drawLayout};
-        const BlendComponent over{.operation = BlendOperation::Add, .srcFactor = BlendFactor::One,
-                                  .dstFactor = BlendFactor::OneMinusSrcAlpha};
-        const BlendState blend{.color = over, .alpha = over};
-        const ColorTargetState target{.format = HDR, .blend = &blend,
-                                      .writeMask = ColorWriteMask::Red | ColorWriteMask::Green | ColorWriteMask::Blue};
-        const auto pixels = load("focus-ps");
-        const FragmentState fragment{.module = pixels, .entryPoint = "psFocus", .targetCount = 1, .targets = &target};
-        const RenderPipelineDescriptor desc{
-            .label = "Focus blur",
-            .layout = gpu.CreatePipelineLayout(&pipelineShape),
-            .vertex = {.module = load("output-vs"), .entryPoint = "vsOutput"},
-            .primitive = {.topology = PrimitiveTopology::TriangleList, .cullMode = CullMode::None},
-            .fragment = &fragment};
-        draw = gpu.CreateRenderPipeline(&desc);
-        const SamplerDescriptor linear{.magFilter = FilterMode::Linear, .minFilter = FilterMode::Linear};
+        domain = {id(gpu), generation()};
+        wgpu::Limits limits;
+        if (gpu.GetLimits(&limits) != wgpu::Status::Success)
+            throw std::runtime_error("WebGPU focus limits unavailable");
+        maxSize = limits.maxTextureDimension2D;
+        for (const auto& step : fx::steps) {
+            if (step.occurrence != 0)
+                continue; // Repeated dispatches share the program and layout.
+            auto& program = programs[unsigned(step.kernel)];
+            program.layout = layout(step);
+            const wgpu::PipelineLayoutDescriptor shape{.bindGroupLayoutCount = 1, .bindGroupLayouts = &program.layout};
+            const auto pipeline = gpu.CreatePipelineLayout(&shape);
+            const auto shader = step.program();
+            const auto module = load(shader.stem);
+            if (step.composite()) {
+                draw = composite(pipeline, load(fx::vertex.stem), module, shader.entry);
+            } else {
+                const wgpu::ComputePipelineDescriptor desc{.label = shader.entry, .layout = pipeline,
+                                                            .compute = {.module = module, .entryPoint = shader.entry}};
+                program.compute = gpu.CreateComputePipeline(&desc);
+            }
+        }
+        const wgpu::SamplerDescriptor linear{.magFilter = wgpu::FilterMode::Linear, .minFilter = wgpu::FilterMode::Linear};
         edges = gpu.CreateSampler(&linear);
         views.resize(slots);
     }
     [[nodiscard]] bool ready() const { return bool(draw); }
 
-    // Blurs `picture`, whose depths lie in the alpha of `depths`. Both have the size in the frame.
-    // Makes the images on first use and again when the size changes.
+    // The mapping target and the resolved history (or upscaler result) each supply one full
+    // view of a dedicated texture. A subview would also need the parent allocation identity.
     void encode(const wgpu::Queue& queue, const wgpu::CommandEncoder& encoder, unsigned slot,
                 const gpu::detail::FocusFrame& frame, const wgpu::TextureView& picture, const wgpu::TextureView& depths) {
         auto& v = views.at(slot);
-        const unsigned width = unsigned(frame.size.x), height = unsigned(frame.size.y);
-        if (v.width != width || v.height != height)
-            allocate(slot, width, height);
-        // The last frame may still read its constants, and a write to those would hold this one back.
-        if (!v.written || std::memcmp(&v.shown, &frame, sizeof(frame)) != 0) {
-            v.turn = (v.turn + 1) % TURNS;
-            queue.WriteBuffer(v.constants[v.turn], 0, &frame, sizeof(frame));
-            v.shown = frame;
-            v.written = true;
-        }
-        auto known = std::ranges::find_if(v.sources, [&](const auto& s) {
-            return s.picture.Get() == picture.Get() && s.depths.Get() == depths.Get();
-        });
-        if (known == v.sources.end()) {
-            if (v.sources.size() == SOURCES)
-                v.sources.erase(v.sources.begin());
-            Source next{picture, depths, {}, {}};
-            for (unsigned turn = 0; turn < TURNS; ++turn) {
-                next.half[turn] = group(half.layout, v.constants[turn], {&picture, &depths}, {&v.levels[0], &v.shares});
-                const std::array entries{bind(0, v.constants[turn]), bind(1, v.behind.view), bind(2, v.front.view),
-                                         bind(3, v.spread.view), bind(4, depths), bind(5, v.shares.view), bind(6, v.levels[0].view), bind(8, edges)};
-                const wgpu::BindGroupDescriptor desc{.layout = drawLayout, .entryCount = entries.size(), .entries = entries.data()};
-                next.draw[turn] = gpu.CreateBindGroup(&desc);
-            }
-            v.sources.push_back(std::move(next));
-            known = v.sources.end() - 1;
-        }
-        const auto sizes = gpu::detail::focusSizes(width, height);
-        const auto& groups = v.groups[v.turn];
-        const wgpu::ComputePassDescriptor label{.label = "Focus layers"};
-        auto pass = beginPass(encoder, label);
-        const auto run = [&](const Program& with, const wgpu::BindGroup& group, glm::uvec2 size) {
-            pass.SetPipeline(with.pipeline);
-            pass.SetBindGroup(0, group);
-            pass.DispatchWorkgroups((size.x + 7) / 8, (size.y + 7) / 8, 1);
+        if (!queue || !encoder || !picture || !depths || picture.Get() == depths.Get() ||
+            !(frame.size.x >= 1 && frame.size.x <= maxSize && frame.size.y >= 1 && frame.size.y <= maxSize))
+            throw std::invalid_argument("Invalid WebGPU focus inputs");
+        const glm::uvec2 size(frame.size);
+        if (v.size != size)
+            allocate(slot, size);
+
+        // A changed frame writes the other uniform buffer. Bind groups for both turns are
+        // cached separately from the two alternating histories.
+        const bool changed = !v.written || std::memcmp(&v.shown, &frame, sizeof(frame)) != 0;
+        const unsigned turn = changed ? (v.turn + 1) % TURNS : v.turn;
+        const auto& source = history(v, picture, depths);
+        const auto current = [&] {
+            fx::Bindings result{.domain = domain, .view = slot, .size = v.size};
+            for (const auto& step : fx::steps)
+                for (auto texture : step.writes)
+                    result[texture] = {id(v.images[unsigned(texture)].view), v.generation};
+            result[fx::Texture::picture] = {id(source.picture), source.generation};
+            result[fx::Texture::feedback] = {id(source.depths), source.generation};
+            result.constants = {id(v.constants[turn]), v.generation};
+            return result;
         };
-        run(half, known->half[v.turn], sizes.layer);
-        for (unsigned i = 1; i < gpu::detail::focusLevels; ++i)
-            run(level, groups.levels[i - 1], sizes.levels[i]);
-        run(tiles, groups.tiles, sizes.tiles);
-        run(spread, groups.spread, sizes.tiles);
-        run(gather, groups.gather, sizes.layer);
-        pass.End();
-        const wgpu::RenderPassColorAttachment color{.view = picture, .loadOp = wgpu::LoadOp::Load, .storeOp = wgpu::StoreOp::Store};
-        const wgpu::RenderPassDescriptor desc{.label = "Focus blur", .colorAttachmentCount = 1, .colorAttachments = &color};
-        auto over = beginPass(encoder, desc);
-        over.SetPipeline(draw);
-        over.SetBindGroup(0, known->draw[v.turn]);
-        over.Draw(3);
-        over.End();
+        v.schedule.prepare(current());
+
+        // The schedule checks the live bindings before the first queue write. WebGPU can
+        // keep all compute dispatches in one pass, with a usage scope per dispatch.
+        wgpu::ComputePassEncoder pass;
+        const auto group = [&](const fx::Step& step) -> const wgpu::BindGroup& {
+            return (step.usesFeedback() ? source.groups : v.groups)[turn][step.index];
+        };
+        const auto dispatch = [&](const fx::Step& step, glm::uvec2 groups) {
+            if (!pass) {
+                if (changed) {
+                    queue.WriteBuffer(v.constants[turn], 0, &frame, sizeof(frame));
+                    v.turn = turn;
+                    v.shown = frame;
+                    v.written = true;
+                }
+                pass = beginPass(encoder, wgpu::ComputePassDescriptor{.label = "Focus layers"});
+            }
+            pass.SetPipeline(programs[unsigned(step.kernel)].compute);
+            pass.SetBindGroup(0, group(step));
+            pass.DispatchWorkgroups(groups.x, groups.y, 1);
+        };
+        const auto blend = [&](const fx::Step& step) {
+            pass.End();
+            const wgpu::RenderPassColorAttachment color{.view = source.picture, .loadOp = wgpu::LoadOp::Load,
+                                                         .storeOp = wgpu::StoreOp::Store};
+            const wgpu::RenderPassDescriptor desc{.label = "Focus blur", .colorAttachmentCount = 1, .colorAttachments = &color};
+            auto over = beginPass(encoder, desc);
+            over.SetPipeline(draw);
+            over.SetBindGroup(0, group(step));
+            over.Draw(3);
+            over.End();
+        };
+        v.schedule.record(current(), dispatch, blend);
     }
+
     void release(unsigned slot) {
         auto& v = views.at(slot);
-        for (auto* image : {&v.levels[0], &v.levels[1], &v.levels[2], &v.levels[3], &v.tiles, &v.spread, &v.behind, &v.front, &v.shares})
-            if (image->texture)
-                image->texture.Destroy();
+        for (auto& image : v.images)
+            if (image.texture)
+                image.texture.Destroy();
         for (const auto& own : v.constants)
             if (own)
                 own.Destroy();
+        // Preserve the graph order. The next encode must prepare the replacement bindings.
+        auto order = std::move(v.schedule);
         v = {};
+        v.schedule = std::move(order);
     }
 
   private:
-    static constexpr unsigned TURNS = 2;   // Sets of constants, so a frame never writes what the last one reads.
-    static constexpr unsigned SOURCES = 2; // A view has two histories.
+    static constexpr unsigned TURNS = 2, SOURCES = 2;
+    using Groups = std::array<std::array<wgpu::BindGroup, fx::steps.size()>, TURNS>;
     struct Program {
         wgpu::BindGroupLayout layout;
-        wgpu::ComputePipeline pipeline;
+        wgpu::ComputePipeline compute;
     };
     struct Source {
         wgpu::TextureView picture, depths;
-        std::array<wgpu::BindGroup, TURNS> half, draw;
-    };
-    struct Groups {
-        std::array<wgpu::BindGroup, gpu::detail::focusLevels - 1> levels;
-        wgpu::BindGroup tiles, spread, gather;
+        unsigned generation = 0;
+        Groups groups;
     };
     struct View {
-        unsigned width = 0, height = 0, turn = 0;
-        std::array<Image, gpu::detail::focusLevels> levels;
-        Image tiles, spread, behind, front, shares;
+        glm::uvec2 size{};
+        unsigned generation = 0, turn = 0, nextSource = 0;
+        std::array<Image, fx::textureCount> images;
         std::array<wgpu::Buffer, TURNS> constants;
-        std::array<Groups, TURNS> groups;
-        std::vector<Source> sources;
+        Groups groups;
+        std::array<Source, SOURCES> sources;
         gpu::detail::FocusFrame shown{};
         bool written = false;
+        fx::Schedule schedule;
     };
-    // Reads at 1 to 5, images written at 6 and 7, the sampler at 8.
-    Program program(const wgpu::ShaderModule& module, const char* entry, unsigned reads, unsigned writes,
-                    wgpu::TextureFormat second = HDR) const {
+
+    static std::uint64_t id(const auto& object) { return reinterpret_cast<std::uintptr_t>(object.Get()); }
+    unsigned generation() {
+        if (serial == std::numeric_limits<unsigned>::max())
+            throw std::overflow_error("WebGPU focus generations exhausted");
+        return ++serial;
+    }
+    static wgpu::TextureFormat format(fx::Texture texture) {
+        return fx::integer(texture) ? wgpu::TextureFormat::RGBA16Uint : HDR;
+    }
+    static void textures(const fx::Step& step, auto&& add) {
+        for (unsigned slot = fx::firstRead; auto texture : step.reads)
+            add(slot++, texture, false);
+        for (unsigned slot = fx::firstWrite; auto texture : step.writes)
+            add(slot++, texture, true);
+    }
+    wgpu::BindGroupLayout layout(const fx::Step& step) const {
         using namespace wgpu;
-        std::vector<BindGroupLayoutEntry> entries{uniform(0, ShaderStage::Compute)};
-        for (unsigned i = 0; i < reads; ++i)
-            entries.push_back({.binding = 1 + i, .visibility = ShaderStage::Compute, .texture = {.sampleType = TextureSampleType::Float}});
-        for (unsigned i = 0; i < writes; ++i)
-            entries.push_back({.binding = 6 + i, .visibility = ShaderStage::Compute,
-                               .storageTexture = {.access = StorageTextureAccess::WriteOnly, .format = i ? second : HDR}});
-        entries.push_back({.binding = 8, .visibility = ShaderStage::Compute, .sampler = {.type = SamplerBindingType::Filtering}});
-        const BindGroupLayoutDescriptor shape{.entryCount = entries.size(), .entries = entries.data()};
-        Program made{gpu.CreateBindGroupLayout(&shape), {}};
-        const PipelineLayoutDescriptor pipelineShape{.bindGroupLayoutCount = 1, .bindGroupLayouts = &made.layout};
-        const ComputePipelineDescriptor desc{.label = entry, .layout = gpu.CreatePipelineLayout(&pipelineShape),
-                                             .compute = {.module = module, .entryPoint = entry}};
-        made.pipeline = gpu.CreateComputePipeline(&desc);
-        return made;
+        const auto visibility = step.composite() ? FRAGMENT : ShaderStage::Compute;
+        std::array<BindGroupLayoutEntry, fx::samplerSlot + 1> entries{};
+        unsigned count = 0;
+        entries[count++] = uniform(fx::frameSlot, visibility);
+        textures(step, [&](unsigned slot, fx::Texture texture, bool write) {
+            auto& entry = entries[count++];
+            entry.binding = slot;
+            entry.visibility = visibility;
+            if (write) {
+                entry.storageTexture = {.access = StorageTextureAccess::WriteOnly, .format = format(texture)};
+            } else {
+                entry.texture = {.sampleType = fx::integer(texture) ? TextureSampleType::Uint : TextureSampleType::Float,
+                                 .viewDimension = step.composite() ? TextureViewDimension::e2D : TextureViewDimension::Undefined};
+            }
+        });
+        entries[count++] = {.binding = fx::samplerSlot, .visibility = visibility, .sampler = {.type = SamplerBindingType::Filtering}};
+        const BindGroupLayoutDescriptor desc{.entryCount = count, .entries = entries.data()};
+        return gpu.CreateBindGroupLayout(&desc);
     }
-    wgpu::BindGroup group(const wgpu::BindGroupLayout& layout, const wgpu::Buffer& constants,
-                          std::initializer_list<const wgpu::TextureView*> reads, std::initializer_list<const Image*> writes) const {
-        std::vector<wgpu::BindGroupEntry> entries{bind(0, constants)};
-        for (unsigned i = 1; const auto* view : reads)
-            entries.push_back(bind(i++, *view));
-        for (unsigned i = 6; const auto* image : writes)
-            entries.push_back(bind(i++, image->view));
-        entries.push_back(bind(8, edges));
-        const wgpu::BindGroupDescriptor desc{.layout = layout, .entryCount = entries.size(), .entries = entries.data()};
-        return gpu.CreateBindGroup(&desc);
+    wgpu::RenderPipeline composite(const wgpu::PipelineLayout& pipeline, const wgpu::ShaderModule& vertex,
+                                   const wgpu::ShaderModule& pixels, const char* entry) const {
+        using namespace wgpu;
+        const BlendComponent over{.operation = BlendOperation::Add, .srcFactor = BlendFactor::One,
+                                  .dstFactor = BlendFactor::OneMinusSrcAlpha};
+        const BlendState blend{.color = over, .alpha = over};
+        const ColorTargetState target{.format = HDR, .blend = &blend,
+                                      .writeMask = ColorWriteMask::Red | ColorWriteMask::Green | ColorWriteMask::Blue};
+        const FragmentState fragment{.module = pixels, .entryPoint = entry, .targetCount = 1, .targets = &target};
+        const RenderPipelineDescriptor desc{
+            .label = "Focus blur",
+            .layout = pipeline,
+            .vertex = {.module = vertex, .entryPoint = fx::vertex.entry},
+            .primitive = {.topology = PrimitiveTopology::TriangleList, .cullMode = CullMode::None},
+            .fragment = &fragment};
+        return gpu.CreateRenderPipeline(&desc);
     }
-    Image image(glm::uvec2 size, const char* label, wgpu::TextureFormat format = HDR) const {
-        const wgpu::TextureDescriptor desc{.label = label,
-                                           .usage = wgpu::TextureUsage::StorageBinding | wgpu::TextureUsage::TextureBinding,
-                                           .dimension = wgpu::TextureDimension::e2D,
-                                           .size = {size.x, size.y, 1},
-                                           .format = format};
-        Image made{gpu.CreateTexture(&desc), {}};
-        made.view = made.texture.CreateView();
-        return made;
+
+    void bindGroups(View& v, Source* source) const {
+        auto& groups = source ? source->groups : v.groups;
+        for (const auto& step : fx::steps) {
+            if (step.usesFeedback() != bool(source))
+                continue;
+            std::array<wgpu::BindGroupEntry, fx::samplerSlot + 1> entries{};
+            unsigned count = 1;
+            textures(step, [&](unsigned slot, fx::Texture texture, bool) {
+                const auto* view = &v.images[unsigned(texture)].view;
+                if (source && texture == fx::Texture::picture)
+                    view = &source->picture;
+                if (source && texture == fx::Texture::feedback)
+                    view = &source->depths;
+                if (!*view)
+                    throw std::runtime_error("Missing WebGPU focus view");
+                entries[count++] = bind(slot, *view);
+            });
+            entries[count++] = bind(fx::samplerSlot, edges);
+            const wgpu::BindGroupDescriptor desc{.layout = programs[unsigned(step.kernel)].layout,
+                                                  .entryCount = count, .entries = entries.data()};
+            for (unsigned turn = 0; turn < TURNS; ++turn) {
+                entries[0] = bind(fx::frameSlot, v.constants[turn]);
+                auto& group = groups[turn][step.index];
+                group = gpu.CreateBindGroup(&desc);
+                if (!group)
+                    throw std::runtime_error("Missing WebGPU focus bind group");
+            }
+        }
     }
-    void allocate(unsigned slot, unsigned width, unsigned height) {
+    const Source& history(View& v, const wgpu::TextureView& picture, const wgpu::TextureView& depths) {
+        for (const auto& source : v.sources)
+            if (source.picture.Get() == picture.Get() && source.depths.Get() == depths.Get())
+                return source;
+        Source made{picture, depths, generation(), {}};
+        bindGroups(v, &made);
+        auto& next = v.sources[v.nextSource];
+        v.nextSource = (v.nextSource + 1) % SOURCES;
+        next = std::move(made);
+        return next;
+    }
+    void allocate(unsigned slot, glm::uvec2 size) {
         release(slot);
         auto& v = views.at(slot);
-        const auto sizes = gpu::detail::focusSizes(width, height);
-        for (unsigned i = 0; i < gpu::detail::focusLevels; ++i)
-            v.levels[i] = image(sizes.levels[i], "Focus level");
-        v.tiles = image(sizes.tiles, "Focus tiles");
-        v.spread = image(sizes.tiles, "Focus reach");
-        v.behind = image(sizes.layer, "Focus behind");
-        v.front = image(sizes.layer, "Focus in front");
-        v.shares = image(sizes.layer, "Focus silhouettes", wgpu::TextureFormat::RGBA16Uint);
+        v.generation = generation();
+        const auto sizes = gpu::detail::focusSizes(size.x, size.y);
+        for (const auto& step : fx::steps)
+            for (auto texture : step.writes) {
+                const auto extent = fx::extent(texture, sizes, size);
+                const wgpu::TextureDescriptor desc{
+                    .label = fx::label(texture),
+                    .usage = wgpu::TextureUsage::StorageBinding | wgpu::TextureUsage::TextureBinding,
+                    .dimension = wgpu::TextureDimension::e2D,
+                    .size = {extent.x, extent.y, 1},
+                    .format = format(texture)};
+                auto& image = v.images[unsigned(texture)];
+                image.texture = gpu.CreateTexture(&desc);
+                if (!image.texture)
+                    throw std::runtime_error("Missing WebGPU focus texture");
+                image.view = image.texture.CreateView();
+            }
         const wgpu::BufferDescriptor constants{.label = "Focus constants", .usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst,
                                                .size = sizeof(gpu::detail::FocusFrame)};
-        for (unsigned turn = 0; turn < TURNS; ++turn) {
-            const auto& frame = v.constants[turn] = gpu.CreateBuffer(&constants);
-            auto& g = v.groups[turn];
-            for (unsigned i = 1; i < gpu::detail::focusLevels; ++i)
-                g.levels[i - 1] = group(level.layout, frame, {&v.levels[i - 1].view}, {&v.levels[i]});
-            g.tiles = group(tiles.layout, frame, {&v.levels[0].view}, {&v.tiles});
-            g.spread = group(spread.layout, frame, {&v.tiles.view}, {&v.spread});
-            g.gather = group(gather.layout, frame,
-                             {&v.levels[0].view, &v.levels[1].view, &v.levels[2].view, &v.levels[3].view, &v.spread.view},
-                             {&v.behind, &v.front});
+        for (auto& frame : v.constants) {
+            frame = gpu.CreateBuffer(&constants);
+            if (!frame)
+                throw std::runtime_error("Missing WebGPU focus constants");
         }
-        v.width = width;
-        v.height = height;
+        bindGroups(v, nullptr);
+        v.size = size;
     }
+
     Device gpu;
-    Program half, level, tiles, spread, gather;
-    wgpu::BindGroupLayout drawLayout;
+    gpu::rhi::Domain domain{};
+    unsigned serial = 0, maxSize = 0;
+    std::array<Program, fx::programs.size()> programs;
     wgpu::RenderPipeline draw;
     wgpu::Sampler edges;
     std::vector<View> views;

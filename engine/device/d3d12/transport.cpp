@@ -2866,7 +2866,7 @@ struct Pipeline::Impl {
             checkDisplay();
         const bool automatic = effects.exposure.mode == ExposureMode::automatic;
         const bool pyramid = detail::pyramidBloom(effects.finish); // Validated: needs the output pass.
-        const bool defocused = focus.ready() && detail::defocuses(effects); // It requires the output pass.
+        const bool defocused = detail::focusTechnique(detail::defocuses(effects), focus.ready()) == FocusTechnique::layered;
         const bool raining = falling.ready() && packet.weather.drops.count > 0;
         const UINT outputSlot = offscreen ? 1 + packet.target : 0;
         auto* const upscale = packet.upscalePrepared && outputSlot < upscales.size() ? &upscales[outputSlot] : nullptr;

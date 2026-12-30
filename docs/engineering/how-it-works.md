@@ -531,6 +531,8 @@ Guide: [Studio camera settings](../optics.md).
 
 Guide: [Add depth of field and motion blur](../game-optics.md).
 
+**Recording.** The [shared schedule](../../engine/device/passes/focus.hpp) lists the read and write slots, repeated reductions and workgroup sizes for all three devices. The [graph](../../engine/device/passes/focus.cpp) imports a resolved picture and its depth feedback. The picture returns as a colour attachment. Feedback stays readable. Only step order is reused across compatible views. Before recording, the camera checks the current images, extent and generations. The adapter retains the resources until its submission finishes.
+
 **The layers.** With `Quality::focusBlur` the passes of [focus.slang](../../engine/device/shaders/focus.slang) run after the resolve and before bloom, on the finished linear picture. They work in half the pixels each way:
 
 1. The picture with its signed radius, and three smaller copies. A texel takes the radius of the nearest surface around it, because antialiasing spreads a silhouette over a pixel. A texel that touches a sharp edge gives no colour.

@@ -2,6 +2,7 @@
 #include "output.hpp"
 #include "focus.hpp"
 #include "../hud.hpp"
+#include "../passes/focus.hpp"
 #include <utility>
 
 namespace engine::gpu::vk {
@@ -306,7 +307,7 @@ bool OutputPass::prepare(unsigned slot, const Effects& effects, detail::Constant
                          unsigned write, VkImageView feedback) {
     auto& p = *state;
     p.pyramid = detail::pyramidBloom(effects.finish);
-    p.blurred = p.focus && detail::defocuses(effects);
+    p.blurred = passes::focus::select(detail::defocuses(effects), bool(p.focus)) == FocusTechnique::layered;
     if (!high && !drops && !p.automatic && !p.pyramid && !p.blurred && !detail::sharpens(effects.finish))
         return false;
     auto& camera = p.views.at(slot);
@@ -314,7 +315,7 @@ bool OutputPass::prepare(unsigned slot, const Effects& effects, detail::Constant
         camera = std::make_unique<State::Camera>(p, slot, color, history);
     if (p.blurred) {
         if (!camera->blur)
-            camera->blur = std::make_unique<Focus::Camera>(p.context, *p.focus, camera->scene, history);
+            camera->blur = std::make_unique<Focus::Camera>(p.context, *p.focus, camera->scene, history, slot);
         const auto& lens = effects.finish;
         camera->blur->prepare(detail::focusFrame(color.extent.width, color.extent.height, lens.focusDistance,
                                                  lens.defocus, lens.maxBlurPixels),

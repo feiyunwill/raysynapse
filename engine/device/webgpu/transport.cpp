@@ -2853,7 +2853,7 @@ fn gone(p: vec3<f32>) -> f32 {
         const bool automatic = effects.exposure.mode == ExposureMode::automatic;
         chosen = packet.ranges;
         const bool pyramid = detail::pyramidBloom(effects.finish); // Validated: needs the output pass.
-        const bool defocused = focus.ready() && detail::defocuses(effects); // It requires the output pass.
+        const bool defocused = detail::focusTechnique(detail::defocuses(effects), focus.ready()) == FocusTechnique::layered;
         const bool raining = falling && packet.weather.drops.count > 0;
         const bool linear = mapping.ready() && (raining || automatic || (!target && hdrActive) || pyramid || defocused || detail::sharpens(effects.finish));
         const unsigned outputSlot = target ? 1 + packet.target : 0;

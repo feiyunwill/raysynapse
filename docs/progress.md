@@ -2,6 +2,12 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Record the same focus steps on three devices
+
+30 December 2026. Rendering P2.3, P1.4–P1.6 and P3.4–P3.5. The [schedule test](../engine/device/tests/passes/focus-tests.cpp) exercises odd sizes, a single pixel, repeated kernels, stale views and allocation overlap. An invalid recording reaches neither the dispatch nor the draw callback. Buffer IDs, image view IDs and memory allocations have independent namespaces.
+
+The initial Windows comparison used the [focus chart](../examples/kit-check/check.mjs) on an RTX 4090, driver 616.92. D3D12 and Chromium WebGPU each matched 79 original images exactly. Each recorded 4,515 compute dispatches and 645 composites. The 5 compact and 315 disabled views on each player recorded no layered work. After the composite, 640 views went on to a draw and 5 to a dispatch. Vulkan matched all 27 original output images and all 16 upscaled display images. These are same-API comparisons to `861fb1ea`. The timing, validation and memory checks are separate.
+
 ## Keep GPU zones with their recording
 
 30 December 2026. Rendering P1.5, P3.3–P3.5. The [marker test](../engine/device/tests/marker-tests.cpp) exercises 255, 256 and 257 labels, delayed measurements and a profiler restart. Run `ctest --test-dir out/core -R engine-marker-tests --output-on-failure` after building the tests. At those boundaries the paired adapters use 510, 512 and 512 queries. The Vulkan adapter uses 256, 257 and zero. Another append after overflow cannot restore an invalid recording.
