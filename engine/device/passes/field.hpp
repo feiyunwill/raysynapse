@@ -22,12 +22,22 @@ struct Step {
     unsigned node, source, target, groups;
     detail::FieldDispatch dispatch;
 };
-struct Compiled;
-struct Plan {
+// These values are admitted together for one submission. The graph cache
+// deliberately excludes the readback tag and the chosen physical slot.
+struct Controls {
     bool upload{}, clearInputs{}, clearStates{}, copyBeforeResolve{};
     unsigned buffers{}, start{}, result{};
     FieldCopy copy{};
     std::optional<unsigned> copySlot; // Physical binding for this submission only.
+    bool operator==(const Controls& b) const {
+        return upload == b.upload && clearInputs == b.clearInputs && clearStates == b.clearStates &&
+               copyBeforeResolve == b.copyBeforeResolve && buffers == b.buffers && start == b.start &&
+               result == b.result && copySlot == b.copySlot && copy.tag == b.copy.tag &&
+               copy.first == b.copy.first && copy.count == b.copy.count;
+    }
+};
+struct Compiled;
+struct Plan : Controls {
     std::span<const Step> steps; // Owned by this recording even if its cache entry is replaced.
     [[nodiscard]] const graph::Plan& compiled() const;
 
@@ -55,7 +65,8 @@ class Schedule {
     std::array<std::shared_ptr<const Compiled>, 2> cache;
     rhi::Session session;
     std::uint64_t serial{};
-    bool pending{}, initialized{};
+    std::optional<Controls> pending;
+    bool initialized{};
     unsigned source{};
     Bindings objects{};
     FieldProgram program{};
@@ -77,9 +88,16 @@ struct Kernel {
 struct Memory {
     std::uint64_t object{}, bytes{};
 };
+// Read the actual fragment bindings, including on paused or bypassed views.
+// A snapshot has its own independently reserved slot in the native ring.
+struct Resolve {
+    std::uint64_t inputs{}, state{};
+};
 struct Transfer {
     Memory parameters{}, snapshot{};
     std::uint64_t offset{}, zeros{};
+    Resolve resolve{};
+    std::optional<unsigned> copySlot;
 };
 
 // One scratch recording per active field. The native flight owns the lease,

@@ -246,6 +246,22 @@ struct Recording {
         for (std::size_t i = 0; i < batch.resources.size(); ++i)
             current[i] = {batch.resources[i], serial};
         output.plan = compile(batch, {domain, serial, std::span(current).first(batch.resources.size())});
+        // The native resolve borrows exactly these versions. The arena can
+        // straddle multiple generations within a single copy or read.
+        if (program.graph) {
+            for (auto part = arena.versions.begin(); part != arena.versions.end(); ++part) {
+                const auto next = std::next(part);
+                const auto end = next == arena.versions.end() ? program.states : next->first;
+                if (part->first < end)
+                    output.plan.requireReturn({state0, part->second}, records(part->first, end - part->first), sample);
+            }
+        } else {
+            output.plan.requireReturn({plan.result, version[plan.result]}, states, sample);
+        }
+        if (plan.upload)
+            output.plan.requireReturn({plan.buffers, 1}, records(0, program.inputs), sample);
+        if (plan.copySlot)
+            output.plan.requireReturn({plan.buffers + 1, 1}, batch.resources.back().placement, upload);
         output.steps.reserve(steps.size());
         for (auto i : output.plan.order) {
             const auto id = batch.passes[i].name;
@@ -291,7 +307,7 @@ struct Recording {
 
 Plan Schedule::prepare(FieldProgram definition, const FieldFrame& frame, Policy mode, Bindings current,
                        std::optional<unsigned> copySlot) {
-    pending = false;
+    pending.reset();
     if (!definition.inputs || !definition.states || definition.inputs > FieldProgram::maxRecords ||
         definition.states > FieldProgram::maxRecords || mode > Policy::implicitBeforeResolve ||
         mode < Policy::retainAfterResolve)
@@ -337,14 +353,14 @@ Plan Schedule::prepare(FieldProgram definition, const FieldFrame& frame, Policy 
     objects = current;
     program = definition;
     policy = mode;
-    pending = true;
+    pending = static_cast<const Controls&>(plan);
     return plan;
 }
 
 void Schedule::check(const Plan& plan, Bindings current) const {
     if (!pending || !plan.recording || serial != plan.serial || !session.accepts(plan.owner) || objects != current ||
         plan.steps.data() != plan.recording->steps.data() || plan.steps.size() != plan.recording->steps.size() ||
-        plan.result != plan.recording->result || plan.buffers != (program.graph ? 1u : 2u))
+        plan != *pending)
         throw std::invalid_argument("Stale or foreign field recording");
 }
 
@@ -372,6 +388,9 @@ void Compute::prepare(const Schedule& schedule, const Plan& plan, Bindings curre
     const auto persistent = [&](std::uint64_t id) {
         return id && (id == current.inputs || id == current.states[0] || id == current.states[1]);
     };
+    if (transfer.resolve.inputs != current.inputs || transfer.resolve.state != current.states[plan.result] ||
+        transfer.copySlot != plan.copySlot)
+        throw std::invalid_argument("Field resolve or copy slot differs from the prepared recording");
     if (kernel.bound != current || (!root && kernel.parameters != params.object) ||
         persistent(copy.object) || persistent(params.object) || persistent(transfer.zeros) ||
         (copy.object && (copy.object == params.object || copy.object == transfer.zeros)) ||
@@ -450,6 +469,6 @@ void Schedule::submitted(const Plan& plan) noexcept {
         return;
     source = plan.recording->result;
     initialized = true;
-    pending = false;
+    pending.reset();
 }
 } // namespace engine::gpu::passes::field

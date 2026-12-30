@@ -2,6 +2,7 @@
 #pragma once
 
 #include "graphics.hpp"
+#include "../passes/focus.hpp"
 #include "../transport.hpp"
 
 namespace engine::gpu::rhi {
@@ -33,7 +34,7 @@ class OutputPass {
     void enableHdr(const std::filesystem::path&, VkRenderPass);
     bool prepare(unsigned slot, const Effects&, detail::Constants&, const Image& color,
                  const std::array<Image, 2>& history, bool drops, const HdrOutput*,
-                 unsigned write, VkImageView feedback);
+                 unsigned write, const Image& feedback);
     // Prepare the optional linear foreground target before recording. It
     // is composited after resolve and before the meter and lens effects.
     [[nodiscard]] VkFramebuffer foreground(unsigned slot, VkRenderPass);
@@ -51,7 +52,8 @@ class OutputPass {
         bool focus = false;
     };
     [[nodiscard]] Linear prepared(unsigned slot) const;
-    void defocus(VkCommandBuffer, unsigned slot, unsigned write, rhi::Lease<40>&);
+    [[nodiscard]] passes::focus::Images defocus(VkCommandBuffer, unsigned slot, unsigned write,
+                                                passes::focus::Images, rhi::Lease<40>&);
     void map(VkCommandBuffer, unsigned slot, const HdrOutput*);
     struct State;
     std::unique_ptr<State> state;

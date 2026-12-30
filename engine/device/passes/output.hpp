@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "focus.hpp"
 #include "../field.hpp"
 #include "../hud.hpp"
 #include "../outline.hpp"
@@ -102,7 +103,7 @@ class Composition {
     const Surface target;
 
     Composition(Surface output, bool window, std::uint64_t feedback, std::uint64_t intermediate, Stages steps)
-        : target(output), order(steps) {
+        : target(output), order(steps), images{intermediate, feedback} {
         target.check(window);
         if (!feedback || target.image == feedback || target.image == intermediate ||
             feedback == intermediate || bool(intermediate) != (order.linear && !order.kept) ||
@@ -117,14 +118,15 @@ class Composition {
             thin();
         if (order.rain)
             drops();
-        if (order.focus)
-            blur();
+        if (order.focus && blur(images) != images)
+            throw std::invalid_argument("Focus returned different display images");
         if (order.linear)
             map();
     }
 
   private:
     const Stages order;
+    const focus::Images images;
 };
 
 // Only the final resolve reads host parameters. A staged but disabled

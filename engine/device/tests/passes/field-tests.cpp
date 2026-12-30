@@ -83,6 +83,14 @@ void ordinary(Policy mode) {
                        edge.destination.access == graph::Access::copyTarget &&
                        std::get<rhi::ByteRange>(edge.range) == rhi::ByteRange{0, 6 * 16 + trailer};
             }), "Declare the reserved readback prefix including the completion word");
+    const graph::State readable{graph::Stage::fragment, graph::Access::storageRead, graph::Layout::general};
+    const graph::State copied{graph::Stage::transfer, graph::Access::copyTarget, graph::Layout::copyTarget};
+    pause.compiled().requireReturn({pause.result, 0}, rhi::ByteRange{0, 257 * 16}, readable);
+    pause.compiled().requireReturn({pause.buffers, 1}, rhi::ByteRange{0, 16}, readable);
+    pause.compiled().requireReturn({pause.buffers + 1, 1}, rhi::ByteRange{0, 6 * 16 + trailer}, copied);
+    reject("Incomplete returned range", [&] {
+        pause.compiled().requireReturn({pause.buffers + 1, 1}, rhi::ByteRange{0, 6 * 16 + trailer + 1}, copied);
+    });
     owner.submitted(pause);
     auto reset = record({values, 0, true, {}, {124, 0, 1}});
     require(reset.clearStates && reset.steps.empty() && reset.start == unsigned(retain) &&
@@ -125,6 +133,15 @@ void fieldGraph(Policy mode) {
             ++pieces;
         }
     require(pieces == 3 && coverage == 0x78, "Atomic crossing cleared and overwritten intervals");
+    // The atomic replaces the overlapping write. Snapshot and resolve split
+    // the ranges without changing which bytes a fragment consumer receives.
+    const graph::State readable{graph::Stage::fragment, graph::Access::storageRead, graph::Layout::general};
+    plan.compiled().requireReturn({0, 1}, rhi::ByteRange{0, 3 * 16}, readable);
+    plan.compiled().requireReturn({0, 3}, rhi::ByteRange{3 * 16, 4 * 16}, readable);
+    plan.compiled().requireReturn({0, 1}, rhi::ByteRange{7 * 16, 58 * 16}, readable);
+    reject("Incorrect returned version or state", [&] {
+        plan.compiled().requireReturn({0, 2}, rhi::ByteRange{4 * 16, 2 * 16}, readable);
+    });
     owner.submitted(plan);
     frame.reset = false;
     frame.passes = {};
@@ -297,7 +314,7 @@ void compute(Policy mode) {
     fp::Compute commands;
     const auto root = mode == Policy::retainAfterResolve;
     const fp::Kernel kernel{10, 11, {12, 13}, pair, root ? 0u : 14u, 5, 16, {257 * 16, 257 * 16}};
-    fp::Transfer pages{{14, 64 * 256}, {}, 0, 15};
+    fp::Transfer pages{{14, 64 * 256}, {}, 0, 15, {2, 3}, {}};
     const auto empty = owner.prepare(program, {}, mode, pair);
     commands.prepare(owner, empty, pair, kernel, pages, flight);
     require(flight.state() == rhi::QueueState::recorded && flight.size() == (root ? 4u : 3u),
@@ -308,7 +325,35 @@ void compute(Policy mode) {
     require(!calls && flight.abandon(), "Drop bypass without dispatch");
 
     const auto pause = owner.prepare(program, {values, 0, true, {}, {21, 64, 2}}, mode, pair, 2);
+    const auto altered = [&](auto change) {
+        auto stale = pause;
+        change(stale);
+        reject("Stale or foreign field recording", [&] { owner.check(stale, pair); });
+        owner.check(pause, pair);
+    };
+    altered([](auto& work) { work.copy.first = UINT32_MAX; });
+    altered([](auto& work) { ++work.copy.count; });
+    altered([](auto& work) { ++work.copy.tag; });
+    altered([](auto& work) { work.copySlot = 1u; });
+    altered([](auto& work) { work.copyBeforeResolve = !work.copyBeforeResolve; });
+    altered([](auto& work) { work.clearStates = !work.clearStates; });
+    altered([](auto& work) { work.clearInputs = !work.clearInputs; });
+    altered([](auto& work) { work.upload = !work.upload; });
+    altered([](auto& work) { work.start = 1 - work.start; });
+    altered([](auto& work) { work.result = 1 - work.result; });
     pages.snapshot = {16, 32};
+    pages.copySlot = 2;
+    const auto wrong = [&](auto change) {
+        auto stale = pages;
+        change(stale);
+        reject("Field resolve or copy slot differs from the prepared recording",
+               [&] { commands.prepare(owner, pause, pair, kernel, stale, flight); });
+        require(!flight.size() && !calls, "Work encoded before field consumer preflight");
+    };
+    wrong([](auto& transfer) { transfer.copySlot.reset(); });
+    wrong([](auto& transfer) { transfer.copySlot = 0; });
+    wrong([](auto& transfer) { transfer.resolve.state = 4; });
+    wrong([](auto& transfer) { transfer.resolve.inputs = 1; });
     if (mode == Policy::implicitBeforeResolve) {
         reject("Invalid field readback allocation", [&] { commands.prepare(owner, pause, pair, kernel, pages, flight); });
         pages.snapshot.bytes += 4;
@@ -320,6 +365,7 @@ void compute(Policy mode) {
     require(!calls && flight.abandon(), "Pause must admit snapshot without dispatch");
 
     pages.snapshot = {};
+    pages.copySlot.reset();
     const auto work = owner.prepare(program, {values, 64}, mode, pair);
     auto stale = kernel;
     for (unsigned i = 0; i < 3; ++i) {
@@ -372,7 +418,7 @@ void graphCompute(Policy mode) {
     const auto work = owner.prepare({1, 65, true}, {values, 1, true, nodes}, mode, arena);
     const bool root = mode == Policy::retainAfterResolve;
     const fp::Kernel kernel{10, 11, {12, 0}, arena, root ? 0u : 14u, 2, 16, {65 * 16, 0}};
-    const fp::Transfer pages{{14, 3 * 256}, {}, root ? 256u : 0u, 15};
+    const fp::Transfer pages{{14, 3 * 256}, {}, root ? 256u : 0u, 15, {2, 3}, {}};
     commands.prepare(owner, work, arena, kernel, pages, flight);
     unsigned calls = 0;
     commands.record(owner, work, arena, [&](const fp::Step& step, const rhi::Dispatch& command) {

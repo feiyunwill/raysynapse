@@ -295,7 +295,7 @@ void OutputPass::enableHdr(const std::filesystem::path& directory, VkRenderPass 
 
 bool OutputPass::prepare(unsigned slot, const Effects& effects, detail::Constants& frame, const Image& color,
                          const std::array<Image, 2>& history, bool drops, const HdrOutput* high,
-                         unsigned write, VkImageView feedback) {
+                         unsigned write, const Image& feedback) {
     auto& p = *state;
     const passes::output::Mapping finishing(effects, slot, high != nullptr, drops, bool(p.focus));
     p.pyramid = finishing.pyramid;
@@ -362,12 +362,13 @@ void OutputPass::resolve(VkCommandBuffer cmd, unsigned slot, unsigned write, VkD
 void OutputPass::finish(VkCommandBuffer cmd, unsigned slot, unsigned write, const HdrOutput* high,
                         passes::focus::Lease& lease) {
     if (state->blurred)
-        defocus(cmd, slot, write, lease);
+        (void)defocus(cmd, slot, write, state->views.at(slot)->blur->inputs(), lease);
     map(cmd, slot, high);
 }
 
-void OutputPass::defocus(VkCommandBuffer cmd, unsigned slot, unsigned write, passes::focus::Lease& lease) {
-    state->views.at(slot)->blur->encode(cmd, write, lease);
+passes::focus::Images OutputPass::defocus(VkCommandBuffer cmd, unsigned slot, unsigned write,
+                                         passes::focus::Images previous, passes::focus::Lease& lease) {
+    return state->views.at(slot)->blur->encode(cmd, write, previous, lease);
 }
 
 void OutputPass::map(VkCommandBuffer cmd, unsigned slot, const HdrOutput* high) {

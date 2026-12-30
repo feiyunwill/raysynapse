@@ -153,6 +153,10 @@ struct Plan {
     std::vector<ValueLife> versions;
     std::vector<Returned> returned;
     Bytes peakBytes = 0; // Whole physical allocations, counted once across their lifetime.
+
+    // A caller can require a particular published value even if intermediate
+    // passes split its range. Call when compiling, before native recording.
+    void requireReturn(Version, const Range&, State) const;
 };
 
 Range slice(const Range& parent, const Range& relative);

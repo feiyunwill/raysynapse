@@ -121,6 +121,15 @@ class OutputPass {
         view.view = view.texture.CreateView();
         return view.view;
     }
+    // A linear focus composition must feed the same texture to the display
+    // bind group. A retained resolve without a separate picture skips this.
+    [[nodiscard]] const wgpu::Texture& image(unsigned slot, const wgpu::TextureView& source) const {
+        const auto& view = views.at(slot);
+        if (!source || view.view.Get() != source.Get() || !view.texture ||
+            view.sources.at(view.source).view.Get() != source.Get())
+            throw std::invalid_argument("WebGPU output no longer reads the linear picture");
+        return view.texture;
+    }
     // The image encode() reads this frame: the view's resolve target, or the resolved history when
     // that already is the picture. levels makes the bloom pyramid's images for it on first use.
     // Throws if Quality::bloomPyramid was not reserved.

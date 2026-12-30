@@ -1672,7 +1672,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const auto* high = camera.high.get();
     const float white = high ? high->white : 0.f;
     const bool linear = p.mapping && p.mapping->prepare(view, effects, frame, camera.color, camera.history,
-                                                       drops, high, camera.write, feedback.view);
+                                                       drops, high, camera.write, feedback);
     const auto imageId = [](const Image& image) { return std::bit_cast<std::uint64_t>(image.image); };
     const auto shape = [](const Image& image) -> mx::Attachment {
         return {{image.extent.width, image.extent.height}, unsigned(image.sampleCount)};
@@ -2414,7 +2414,9 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         }
     };
     const auto drawDrops = [&] { p.weather->drops(cmd, mapped); };
-    const auto drawFocus = [&] { p.mapping->defocus(cmd, view, camera.write, flightImports.lens); };
+    const auto drawFocus = [&](passes::focus::Images previous) {
+        return p.mapping->defocus(cmd, view, camera.write, previous, flightImports.lens);
+    };
     composition.record(drawForeground, drawDrops, drawFocus, [&] {
         p.mapping->map(cmd, view, high);
         if (shapes)

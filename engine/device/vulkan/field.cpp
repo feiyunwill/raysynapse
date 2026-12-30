@@ -153,8 +153,11 @@ struct HostResolve::Simulation {
         const auto memory = [](const Buffer& buffer) {
             return fp::Memory{std::bit_cast<uint64_t>(buffer.buffer), buffer.size};
         };
-        commands.prepare(schedule, plan, current(), shaderBindings,
-                         {memory(parameters), planned ? memory(planned->staging) : fp::Memory{}}, lease);
+        const fp::Transfer pages{.parameters = memory(parameters),
+                                 .snapshot = planned ? memory(planned->staging) : fp::Memory{},
+                                 .resolve = {memory(inputs).object, memory(states.at(plan.result)).object},
+                                 .copySlot = planned ? std::optional{unsigned(planned - copies.data())} : std::nullopt};
+        commands.prepare(schedule, plan, current(), shaderBindings, pages, lease);
         if (plan.upload)
             inputs.write(frame.inputs.data(), frame.inputs.size_bytes());
         for (size_t i = 0; i < plan.steps.size(); ++i)

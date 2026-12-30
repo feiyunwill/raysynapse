@@ -15,6 +15,7 @@ struct Binding {
     std::uint64_t object = 0;
     std::uint32_t generation = 0;
     std::uint64_t allocation = 0;
+    [[nodiscard]] std::uint64_t backing() const { return allocation ? allocation : object; }
     bool operator==(const Binding&) const = default;
 };
 
@@ -24,6 +25,10 @@ struct Bindings {
     glm::uvec2 size{};
     std::array<Binding, textureCount> images{};
     Binding constants{}; // Empty for inline root constants.
+    bool sampledPicture = false; // An overlay may enter and leave in shader-read layout.
+    [[nodiscard]] Images external() const {
+        return {(*this)[Texture::picture].backing(), (*this)[Texture::feedback].backing()};
+    }
 
     Binding& operator[](Texture texture) { return images.at(unsigned(texture)); }
     const Binding& operator[](Texture texture) const { return images.at(unsigned(texture)); }
@@ -86,7 +91,7 @@ struct Composite {
 
 class Recording {
   public:
-    Recording(const Schedule&, const Bindings&, const Programs&, const Tables&, Lease&);
+    Recording(const Schedule&, const Bindings&, const Programs&, const Tables&, Images previous, Lease&);
     Recording(const Recording&) = delete;
     Recording& operator=(const Recording&) = delete;
 

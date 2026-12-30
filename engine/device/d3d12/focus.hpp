@@ -132,14 +132,14 @@ class FocusPass {
 
     // The picture is a render target and the depths are readable by pixel shaders, and both are again
     // afterwards. Sets this pass's descriptor heap: the caller sets its own again.
-    void record(List& list, UINT slot, UINT turn, const detail::FocusFrame& frame,
-                D3D12_CPU_DESCRIPTOR_HANDLE target, fx::Lease& lease) {
+    [[nodiscard]] fx::Images record(List& list, UINT slot, UINT turn, const detail::FocusFrame& frame,
+                                    D3D12_CPU_DESCRIPTOR_HANDLE target, fx::Images previous, fx::Lease& lease) {
         const auto& v = views.at(slot);
         const auto current = bindings(v, slot, turn, v.generation.at(turn));
         fx::Tables tables;
         for (const auto& step : fx::steps)
             tables[step.index] = &v.tables[turn][step.index];
-        fx::Recording recording(v.schedule[turn], current, native, tables, lease);
+        fx::Recording recording(v.schedule[turn], current, native, tables, previous, lease);
         auto& picture = *v.picture[turn].Get();
         auto& depths = *v.depths[turn].Get();
         constexpr auto PIXEL = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -178,6 +178,7 @@ class FocusPass {
         };
         recording.encode(dispatch, composite);
         transition(list, depths, READABLE, PIXEL);
+        return {reinterpret_cast<std::uintptr_t>(&picture), reinterpret_cast<std::uintptr_t>(&depths)};
     }
 
   private:

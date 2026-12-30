@@ -7,6 +7,25 @@ namespace engine::gpu::graph {
 Range slice(const Range& parent, const Range& relative) {
     return detail::compose(parent, relative);
 }
+
+void Plan::requireReturn(Version value, const Range& range, State state) const {
+    detail::check(range);
+    if (const auto* image = std::get_if<rhi::ImageRange>(&range))
+        detail::require(image->mipCount <= 32, "Invalid returned mip count");
+    // publish() partitions each external resource into disjoint cells.
+    auto remaining = detail::units(range);
+    for (const auto& cell : returned) {
+        if (cell.version.resource != value.resource)
+            continue;
+        if (const auto part = detail::intersect(cell.range, range)) {
+            detail::require(cell.initialized && cell.version == value && cell.state == state,
+                            "Incorrect returned version or state");
+            remaining -= detail::units(*part);
+        }
+    }
+    detail::require(!remaining, "Incomplete returned range");
+}
+
 namespace {
 using namespace detail;
 

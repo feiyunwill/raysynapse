@@ -113,7 +113,8 @@ class FieldPass {
                                 {state[0]->GetDesc().Width, program.graph ? 0 : state[1]->GetDesc().Width}};
         const fp::Transfer pages{memory(transfer.upload),
                                  plan.destination ? memory(plan.destination->buffer) : fp::Memory{},
-                                 program.graph ? graphOffset : 0, id(zeros)};
+                                 program.graph ? graphOffset : 0, id(zeros), {id(inputs), id(state.at(work.result))},
+                                 plan.destination ? std::optional{unsigned(plan.destination - snapshots.data())} : std::nullopt};
         commands.prepare(schedule, work, bindings(), shader, pages, lease);
         if (work.upload) {
             const auto bytes = plan.values.size_bytes();

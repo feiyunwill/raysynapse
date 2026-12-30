@@ -27,8 +27,10 @@ class Focus {
         Camera(Context&, const Focus&, const Image& picture, const std::array<Image, 2>& history, unsigned view);
         ~Camera();
         Camera(Camera&&) noexcept;
-        void prepare(const detail::FocusFrame&, VkDevice, unsigned write, VkImageView feedback);
-        void encode(VkCommandBuffer, unsigned write, passes::focus::Lease&) const;
+        void prepare(const detail::FocusFrame&, VkDevice, unsigned write, const Image& feedback);
+        [[nodiscard]] passes::focus::Images inputs() const;
+        [[nodiscard]] passes::focus::Images encode(VkCommandBuffer, unsigned write, passes::focus::Images,
+                                                   passes::focus::Lease&) const;
     };
 };
 } // namespace engine::gpu::vk

@@ -56,13 +56,17 @@ class FocusPass {
     }
     [[nodiscard]] bool ready() const { return bool(draw); }
 
-    // The mapping target and the resolved history (or upscaler result) each supply one full
-    // view of a dedicated texture. A subview would also need the parent allocation identity.
-    void encode(const wgpu::Queue& queue, const wgpu::CommandEncoder& encoder, unsigned slot,
-                const gpu::detail::FocusFrame& frame, const wgpu::TextureView& picture, const wgpu::TextureView& depths,
-                fx::Lease& lease) {
+    // Borrow one full view and its dedicated texture for this recording.
+    struct Input {
+        const wgpu::TextureView& view;
+        const wgpu::Texture& texture;
+    };
+    [[nodiscard]] fx::Images encode(const wgpu::Queue& queue, const wgpu::CommandEncoder& encoder, unsigned slot,
+                                    const gpu::detail::FocusFrame& frame, Input picture, Input depths,
+                                    fx::Images previous, fx::Lease& lease) {
         auto& v = views.at(slot);
-        if (!queue || !encoder || !picture || !depths || picture.Get() == depths.Get() ||
+        if (!queue || !encoder || !picture.view || !depths.view || !picture.texture || !depths.texture ||
+            picture.view.Get() == depths.view.Get() || picture.texture.Get() == depths.texture.Get() ||
             !(frame.size.x >= 1 && frame.size.x <= maxSize && frame.size.y >= 1 && frame.size.y <= maxSize))
             throw std::invalid_argument("Invalid WebGPU focus inputs");
         const glm::uvec2 size(frame.size);
@@ -78,9 +82,10 @@ class FocusPass {
             fx::Bindings result{.domain = native.domain, .view = slot, .size = v.size};
             for (const auto& step : fx::steps)
                 for (auto texture : step.writes)
-                    result[texture] = {id(v.images[unsigned(texture)].view), v.generation};
-            result[fx::Texture::picture] = {id(source.picture), source.generation};
-            result[fx::Texture::feedback] = {id(source.depths), source.generation};
+                    result[texture] = {id(v.images[unsigned(texture)].view), v.generation,
+                                       id(v.images[unsigned(texture)].texture)};
+            result[fx::Texture::picture] = {id(picture.view), source.generation, id(picture.texture)};
+            result[fx::Texture::feedback] = {id(depths.view), source.generation, id(depths.texture)};
             result.constants = {id(v.constants[turn]), v.generation};
             return result;
         };
@@ -92,7 +97,7 @@ class FocusPass {
         fx::Tables tables;
         for (const auto& step : fx::steps)
             tables[step.index] = &group(step.index).table;
-        fx::Recording recording(v.schedule, live, native, tables, lease);
+        fx::Recording recording(v.schedule, live, native, tables, previous, lease);
 
         // Seal every imported descriptor before writing constants. WebGPU can
         // keep the dispatches in one pass, with a usage scope per dispatch.
@@ -123,6 +128,7 @@ class FocusPass {
             over.End();
         };
         recording.encode(dispatch, blend);
+        return source.images;
     }
 
     void release(unsigned slot) {
@@ -152,6 +158,7 @@ class FocusPass {
     };
     struct Source {
         wgpu::TextureView picture, depths;
+        fx::Images images{};
         unsigned generation = 0;
         Groups groups;
     };
@@ -238,7 +245,10 @@ class FocusPass {
                     throw std::runtime_error("Missing WebGPU focus view");
                 entries[count++] = bind(slot, *view);
                 const bool external = texture == fx::Texture::picture || texture == fx::Texture::feedback;
-                table.slots[slot] = {id(*view), external ? source->generation : v.generation};
+                const auto storage = texture == fx::Texture::picture    ? source->images.picture
+                                   : texture == fx::Texture::feedback ? source->images.feedback
+                                                                      : id(v.images[unsigned(texture)].texture);
+                table.slots[slot] = {id(*view), external ? source->generation : v.generation, storage};
             });
             entries[count++] = bind(fx::samplerSlot, edges);
             const wgpu::BindGroupDescriptor desc{.layout = programs[unsigned(step.kernel)].layout,
@@ -255,11 +265,11 @@ class FocusPass {
             }
         }
     }
-    const Source& history(View& v, const wgpu::TextureView& picture, const wgpu::TextureView& depths) {
+    const Source& history(View& v, Input picture, Input depths) {
         for (const auto& source : v.sources)
-            if (source.picture.Get() == picture.Get() && source.depths.Get() == depths.Get())
+            if (source.picture.Get() == picture.view.Get() && source.depths.Get() == depths.view.Get())
                 return source;
-        Source made{picture, depths, generation(), {}};
+        Source made{picture.view, depths.view, {id(picture.texture), id(depths.texture)}, generation(), {}};
         bindGroups(v, &made);
         auto& next = v.sources[v.nextSource];
         v.nextSource = (v.nextSource + 1) % SOURCES;

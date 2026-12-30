@@ -97,9 +97,22 @@ void graphContract(const fx::Bindings& b) {
     const auto picture = unsigned(T::picture);
     require(target.version == graph::Version{picture, 2} && target.previous == 1 &&
             target.load == graph::Load::load && target.store == graph::Store::store, "Picture blend contract");
-    require(std::ranges::any_of(plan.returned, [&](const auto& r) {
-        return r.version == target.version && r.initialized && r.state.access == graph::Access::color;
-    }), "Missing published picture");
+    constexpr graph::State colour{graph::Stage::attachment, graph::Access::color, graph::Layout::color};
+    constexpr graph::State sampled{graph::Stage::fragment, graph::Access::sample, graph::Layout::sampled};
+    const auto state = b.sampledPicture ? sampled : colour;
+    const auto& input = batch.resources[picture].external.value();
+    require(input.version == 1 && input.entry == state && input.initialized, "Incorrect imported picture");
+    plan.requireReturn(target.version, rhi::ImageRange{}, state);
+    plan.requireReturn({unsigned(T::feedback), 1}, rhi::ImageRange{}, sampled);
+    reject([&] { plan.requireReturn({picture, 1}, rhi::ImageRange{}, state); });
+    reject([&] { plan.requireReturn(target.version, rhi::ImageRange{}, b.sampledPicture ? colour : sampled); });
+    reject([&] { plan.requireReturn(target.version, rhi::ImageRange{.firstMip = 1}, state); });
+    reject([&] { plan.requireReturn(target.version, rhi::ImageRange{.layerCount = 2}, state); });
+    reject([&] { plan.requireReturn(target.version, rhi::ImageRange{.aspects = rhi::Aspect::depth}, state); });
+    require(std::ranges::any_of(plan.edges, [&](const auto& edge) {
+        return edge.resource == picture && edge.before == 7 && edge.after == graph::none &&
+               edge.source == colour && edge.destination == sampled && edge.hazard == graph::Hazard::layout;
+    }) == b.sampledPicture, "Incorrect final layout transition");
     require(plan.objects[unsigned(T::level0)] == graph::Lifetime{1, 8}, "Level 0 must survive the blend");
     require(plan.objects[unsigned(T::ranges)] == graph::Lifetime{5, 6}, "Tile range lifetime");
     // All images except the consumed tile ranges are live during the gather.
@@ -174,6 +187,7 @@ void recording() {
     };
     changed([](auto& v) { ++v.domain.epoch; });
     changed([](auto& v) { ++v.view; });
+    changed([](auto& v) { v.sampledPicture = !v.sampledPicture; });
     changed([](auto& v) { ++v.constants.generation; });
     changed([](auto& v) { ++v[T::shares].generation; });
     changed([](auto& v) { v[T::feedback].object += 1ull << 32; });
@@ -225,8 +239,9 @@ void adopted(fx::Bindings b) {
     }
     fx::Lease flight;
     unsigned encoded = 0;
+    auto previous = b.external();
     const auto record = [&] {
-        fx::Recording job(schedule, b, native, tables, flight);
+        fx::Recording job(schedule, b, native, tables, previous, flight);
         require(flight.state() == rhi::QueueState::recorded && flight.size() == (b.constants.object ? 33 : 32),
                 "Incomplete focus lease");
         const auto dispatch = [&](const rhi::Dispatch& command) {
@@ -253,7 +268,16 @@ void adopted(fx::Bindings b) {
         reject(record);
         require(encoded == 0 && flight.state() == rhi::QueueState::idle, "Partial focus recording");
     };
+    ++previous.picture;
+    refuse();
+    previous = b.external();
+    ++previous.feedback;
+    refuse();
+    previous = b.external();
     auto& feedback = bound.back().slots[fx::firstRead + 3];
+    ++feedback.allocation;
+    refuse();
+    --feedback.allocation;
     ++feedback.generation;
     refuse();
     --feedback.generation;
@@ -341,6 +365,12 @@ int main() try {
     auto b = example();
     graphContract(b);
     adopted(b);
+    b.sampledPicture = true;
+    for (unsigned i = 0; i < fx::textureCount; ++i)
+        b.images[i].allocation = 5000 + i;
+    graphContract(b);
+    adopted(b);
+    b = example();
     b.constants = {};
     graphContract(b);
     adopted(b);

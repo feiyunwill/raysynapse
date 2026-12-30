@@ -522,7 +522,11 @@ struct Pipeline::Impl final : MapScene {
         wgpu::Buffer inputs, parameters, uniforms;
         std::array<wgpu::Buffer, 2> states;
         std::array<wgpu::BindGroup, 2> updates;
-        std::array<std::array<wgpu::BindGroup, 2>, 2> resolve;
+        struct Resolve {
+            wgpu::BindGroup group;
+            fp::Resolve buffers;
+        };
+        std::array<std::array<Resolve, 2>, 2> resolve;
         wgpu::ComputePipeline compute;
         std::vector<Step> steps;
         FieldCopies copies;
@@ -590,14 +594,16 @@ struct Pipeline::Impl final : MapScene {
     }
 
     void encodeField(const wgpu::CommandEncoder& encoder, std::span<const glm::vec4> inputs, const fp::Plan& plan,
-                     FieldCopies::Slot* snapshot, fp::Lease& lease) {
+                     FieldCopies::Slot* snapshot, fp::Resolve resolve, fp::Lease& lease) {
         const auto memory = [](const wgpu::Buffer& buffer) {
             return fp::Memory{reinterpret_cast<std::uintptr_t>(buffer.Get()), buffer.GetSize()};
         };
         if (snapshot)
             snapshot->prepare(gpu, field.states[plan.result]);
-        field.commands->prepare(field.schedule, plan, field.bindings(), field.shaderBindings,
-                                {memory(field.parameters), snapshot ? memory(snapshot->staging) : fp::Memory{}}, lease);
+        const fp::Transfer pages{.parameters = memory(field.parameters),
+                                 .snapshot = snapshot ? memory(snapshot->staging) : fp::Memory{},
+                                 .resolve = resolve, .copySlot = field.copies.index(snapshot)};
+        field.commands->prepare(field.schedule, plan, field.bindings(), field.shaderBindings, pages, lease);
         if (!plan.upload)
             return;
         queue.WriteBuffer(field.inputs, 0, inputs.data(), inputs.size_bytes());
@@ -2000,11 +2006,15 @@ fn gone(p: vec3<f32>) -> f32 {
         for (unsigned i = 0; i < 2; ++i) {
             if (field.program.enabled()) {
                 // Frame history and simulation steps have independent parity. Resize never resets state.
-                for (unsigned j = 0; j < field.buffers(); ++j)
-                    field.resolve[i][j] = group(
-                        camera.postLayout, {bind(0, field.uniforms), bind(1, images.hdr.view),
-                                            bind(2, images.motion.view), bind(3, images.history[1 - i].view),
-                                            bind(4, clamp), bind(5, field.inputs), bind(6, field.states[j])});
+                for (unsigned j = 0; j < field.buffers(); ++j) {
+                    const auto input = bind(5, field.inputs), state = bind(6, field.states[j]);
+                    auto& target = field.resolve[i][j];
+                    target.group = group(camera.postLayout, {bind(0, field.uniforms), bind(1, images.hdr.view),
+                                         bind(2, images.motion.view), bind(3, images.history[1 - i].view),
+                                         bind(4, clamp), input, state});
+                    target.buffers = {reinterpret_cast<std::uintptr_t>(input.buffer.Get()),
+                                      reinterpret_cast<std::uintptr_t>(state.buffer.Get())};
+                }
             } else if (extension.uniforms) {
                 auto& entries = extension.resources;
                 entries[1] = bind(1, images.hdr.view);
@@ -3914,12 +3924,13 @@ fn gone(p: vec3<f32>) -> f32 {
             outputImage = imageId(surfaceImage);
             output = surfaceImage.CreateView();
         }
-        const auto delivery = cameraWork.output(cameraInputs(), outputImage);
+        const auto resolved = cameraInputs();
+        const auto delivery = cameraWork.output(resolved, outputImage);
         const po::Composition composition(
-            {reinterpret_cast<std::uintptr_t>(output.Get()), {viewWidth, viewHeight},
-             std::uint32_t(finishing.hdr ? HDR : OUTPUT), finishing.hdr},
-            delivery.presents(), reinterpret_cast<std::uintptr_t>(feedback.Get()),
-            reinterpret_cast<std::uintptr_t>(linearTarget.Get()), {thinOverlay, raining, defocused, delivery.linear, kept});
+            {outputImage, {viewWidth, viewHeight}, std::uint32_t(finishing.hdr ? HDR : OUTPUT), finishing.hdr},
+            delivery.presents(), fsr ? resolved.reconstructed : spatial ? resolved.color : resolved.history[1],
+            linearTarget ? imageId(mapping.image(outputSlot, linearTarget)) : 0,
+            {thinOverlay, raining, defocused, delivery.linear, kept});
         std::shared_ptr<passes::FrameImports> imports;
         if (defocused || field.program.enabled())
             imports = std::make_shared<passes::FrameImports>();
@@ -3927,11 +3938,12 @@ fn gone(p: vec3<f32>) -> f32 {
         // simulation tick. Only the encoder that resolves this view may
         // change its persistent state or write the requested snapshot.
         if (field.program.enabled()) {
-            encodeField(encoder, packet.field.inputs, fieldPlan, snapshot, imports->field);
+            encodeField(encoder, packet.field.inputs, fieldPlan, snapshot,
+                        field.resolve.at(images.write).at(fieldPlan.result).buffers, imports->field);
             if (snapshot)
                 snapshot->encode(gpu, encoder, field.states[fieldPlan.result], fieldPlan.copy);
         }
-        const auto& bindings = resolvePlan == po::Resolve::field ? field.resolve[images.write][fieldPlan.result]
+        const auto& bindings = resolvePlan == po::Resolve::field ? field.resolve[images.write][fieldPlan.result].group
                                : useCustom             ? extension.groups[images.write]
                                                        : images.resolve[images.write];
         passes::temporal::Sample currentSample;
@@ -3993,11 +4005,13 @@ fn gone(p: vec3<f32>) -> f32 {
                 in.around = openSky->shares();
             falling->drops(queue, encoder, plan, in, feedback, linearTarget);
         };
-        const auto drawFocus = [&] {
-            focus.encode(queue, encoder, outputSlot,
-                         detail::focusFrame(viewWidth, viewHeight, effects.finish.focusDistance, effects.finish.defocus,
-                                            effects.finish.maxBlurPixels),
-                         linearTarget, feedback, imports->lens);
+        const auto drawFocus = [&](passes::focus::Images previous) {
+            return focus.encode(queue, encoder, outputSlot,
+                                detail::focusFrame(viewWidth, viewHeight, effects.finish.focusDistance, effects.finish.defocus,
+                                                   effects.finish.maxBlurPixels),
+                                {linearTarget, mapping.image(outputSlot, linearTarget)},
+                                {feedback, fsr ? upPart->resultTexture() : images.history[images.write].texture},
+                                previous, imports->lens);
         };
         composition.record(drawForeground, drawDrops, drawFocus, [&] {
             mapping.encode(queue, encoder, finalPass, output, finishing.hdr, track.generation(outputSlot));

@@ -11,6 +11,7 @@ using graph::State;
 constexpr State color{Stage::attachment, Access::color, Layout::color};
 constexpr State storage{Stage::compute, Access::storageWrite, Layout::general};
 constexpr State sampled(Stage stage) { return {stage, Access::sample, Layout::sampled}; }
+constexpr State boundary(const Bindings& b) { return b.sampledPicture ? sampled(Stage::fragment) : color; }
 constexpr State uniform(Stage stage) { return {stage, Access::uniformRead, Layout::general}; }
 
 // Object handles and backing allocations belong to different namespaces.
@@ -49,7 +50,7 @@ graph::Resource image(const Bindings& b, const detail::FocusSizes& sizes, Textur
     graph::Resource resource{graph::Kind::image, id, id, {0, bytes}, bytes, graph::allow(Access::sample), shape, {}};
     if (texture == Texture::picture) {
         resource.usages |= graph::allow(Access::color);
-        resource.external = graph::Boundary{1, true, color, color, {}};
+        resource.external = graph::Boundary{1, true, boundary(b), boundary(b), {}};
     } else if (texture == Texture::feedback) {
         const auto state = sampled(Stage::fragment);
         resource.external = graph::Boundary{1, true, state, state, {}};
@@ -104,7 +105,8 @@ graph::Batch declare(const Bindings& b) {
 }
 
 void Schedule::prepare(const Bindings& b) {
-    if (prepared.domain != b.domain || !prepared.domain.device || bool(prepared.constants.object) != bool(b.constants.object)) {
+    if (prepared.domain != b.domain || !prepared.domain.device || prepared.sampledPicture != b.sampledPicture ||
+        bool(prepared.constants.object) != bool(b.constants.object)) {
         const auto batch = declare(b);
         // This is a one-recording lease. The native owner is responsible for
         // retaining the actual objects beyond recording until GPU completion.
@@ -114,6 +116,10 @@ void Schedule::prepare(const Bindings& b) {
         const auto plan = graph::compile(batch, {b.domain, 1, std::span(live).first(batch.resources.size())});
         if (plan.order.size() != steps.size())
             throw std::logic_error("Incomplete focus schedule");
+        plan.requireReturn({unsigned(Texture::picture), 2}, rhi::ImageRange{}, boundary(b));
+        plan.requireReturn({unsigned(Texture::feedback), 1}, rhi::ImageRange{}, sampled(Stage::fragment));
+        if (b.constants.object)
+            plan.requireReturn({textureCount, 1}, rhi::ByteRange{0, sizeof(detail::FocusFrame)}, uniform(Stage::compute));
         std::ranges::copy(plan.order, order.begin());
     } else {
         // Shape, format, usages, one level per texture and disjoint storage
@@ -138,8 +144,10 @@ rhi::Import<Ref> adopt(rhi::Domain domain, unsigned slot, Binding b) {
 } // namespace
 
 Recording::Recording(const Schedule& schedule, const Bindings& current, const Programs& native,
-                     const Tables& tables, Lease& flight)
+                     const Tables& tables, Images previous, Lease& flight)
     : lease(flight), compute(native.domain, commands, native.maximum) {
+    if (!previous.picture || !previous.feedback || previous.picture == previous.feedback || previous != current.external())
+        throw std::invalid_argument("Focus images do not match the resolve");
     if (native.domain != current.domain)
         throw std::invalid_argument("Focus program belongs to another device");
     const auto domain = native.domain;

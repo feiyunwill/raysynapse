@@ -3,6 +3,7 @@
 
 #include "../focus.hpp"
 #include <array>
+#include <cstdint>
 #include <span>
 #include <stdexcept>
 
@@ -12,6 +13,13 @@ namespace engine::gpu::passes::focus {
 [[nodiscard]] constexpr FocusTechnique select(bool enabled, bool reserved) noexcept {
     return detail::focusTechnique(enabled, reserved);
 }
+
+// The resolve and display passes own these two dedicated images. Both
+// handoffs use parent storage identities, even when the API binds views.
+struct Images {
+    std::uint64_t picture, feedback;
+    bool operator==(const Images&) const = default;
+};
 
 enum class Texture : unsigned { picture, feedback, level0, level1, level2, level3, shares, ranges, reach, behind, front, count };
 enum class Kernel : unsigned { half, level, tiles, spread, gather, composite };

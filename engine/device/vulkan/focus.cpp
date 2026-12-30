@@ -94,6 +94,7 @@ struct Focus::Camera::State {
     std::array<std::array<Group, std::tuple_size_v<History>>, fx::steps.size()> groups{};
     fx::Schedule schedule;
     VkImageView feedback{};
+    VkImage feedbackImage{};
     std::uint32_t feedbackGeneration{};
     unsigned prepared = graph::none;
 
@@ -138,6 +139,17 @@ struct Focus::Camera::State {
         return images[unsigned(image)].view;
     }
 
+    fx::Binding textureBinding(fx::Texture resource) const {
+        const auto image = resource == fx::Texture::picture    ? picture.image
+                           : resource == fx::Texture::feedback ? feedbackImage
+                                                              : images[unsigned(resource)].image;
+        if (!image)
+            throw std::invalid_argument("Missing Vulkan focus image");
+        auto viewBinding = binding(imageView(resource), resource == fx::Texture::feedback ? feedbackGeneration : generation);
+        viewBinding.allocation = std::bit_cast<std::uint64_t>(image);
+        return viewBinding;
+    }
+
     fx::Bindings current() const {
         if (targetView != picture.view || extent.width != picture.extent.width || extent.height != picture.extent.height)
             throw std::invalid_argument("Vulkan focus framebuffer needs a new camera");
@@ -146,10 +158,10 @@ struct Focus::Camera::State {
         live.view = view;
         live.size = {extent.width, extent.height};
         live.constants = binding(uniforms.buffer, generation);
-        for (unsigned i = 0; i < fx::textureCount; ++i) {
-            const auto image = fx::Texture(i);
-            live[image] = binding(imageView(image), image == fx::Texture::feedback ? feedbackGeneration : generation);
-        }
+        // overlayPass loads and stores colour between shader-read layouts.
+        live.sampledPicture = true;
+        for (unsigned i = 0; i < fx::textureCount; ++i)
+            live.images[i] = textureBinding(fx::Texture(i));
         return live;
     }
 
@@ -168,7 +180,7 @@ struct Focus::Camera::State {
                 for (unsigned slot = fx::firstWrite; auto image : step.writes) {
                     const auto destination = imageView(image);
                     bindStorageImage(device, group.set, slot, destination);
-                    table.slots[slot++] = binding(destination, generation);
+                    table.slots[slot++] = textureBinding(image);
                 }
             }
             table.generation = step.usesFeedback() ? feedbackGeneration : generation;
@@ -176,7 +188,7 @@ struct Focus::Camera::State {
                 if (fresh || image == fx::Texture::feedback) {
                     const auto input = imageView(image);
                     bindTexture(device, group.set, slot, input);
-                    table.slots[slot] = binding(input, image == fx::Texture::feedback ? feedbackGeneration : generation);
+                    table.slots[slot] = textureBinding(image);
                 }
                 ++slot;
             }
@@ -194,16 +206,19 @@ Focus::Camera::Camera(Context& ctx, const Focus& focus, const Image& picture, co
 Focus::Camera::~Camera() = default;
 Focus::Camera::Camera(Camera&&) noexcept = default;
 
-void Focus::Camera::prepare(const detail::FocusFrame& frame, VkDevice device, unsigned write, VkImageView feedback) {
+void Focus::Camera::prepare(const detail::FocusFrame& frame, VkDevice device, unsigned write, const Image& feedback) {
     auto& s = *state;
     s.prepared = graph::none;
     const auto layer = detail::focusSizes(s.extent.width, s.extent.height).layer;
-    if (device != s.pool.device || write >= std::tuple_size_v<State::History> || !feedback ||
+    if (device != s.pool.device || write >= std::tuple_size_v<State::History> || !feedback.view ||
+        !feedback.image || feedback.sampleCount != VK_SAMPLE_COUNT_1_BIT ||
+        feedback.extent.width != s.extent.width || feedback.extent.height != s.extent.height ||
         frame.size != glm::vec4(s.extent.width, s.extent.height, layer.x, layer.y))
         throw std::invalid_argument("Invalid Vulkan focus bindings or dimensions");
     // The view fence has retired. FSR can replace a history view even when the
     // driver reuses the handle, so issue a new generation for every rebind.
-    s.feedback = feedback;
+    s.feedback = feedback.view;
+    s.feedbackImage = feedback.image;
     s.feedbackGeneration = s.programs.session.issue(s.programs.session.domain());
     s.schedule.prepare(s.current());
     s.update(device, write);
@@ -211,7 +226,11 @@ void Focus::Camera::prepare(const detail::FocusFrame& frame, VkDevice device, un
     s.prepared = write;
 }
 
-void Focus::Camera::encode(VkCommandBuffer cmd, unsigned write, fx::Lease& lease) const {
+fx::Images Focus::Camera::inputs() const {
+    return {std::bit_cast<std::uint64_t>(state->picture.image), std::bit_cast<std::uint64_t>(state->feedbackImage)};
+}
+
+fx::Images Focus::Camera::encode(VkCommandBuffer cmd, unsigned write, fx::Images previous, fx::Lease& lease) const {
     auto& s = *state;
     if (!cmd || write >= std::tuple_size_v<State::History> || s.prepared != write)
         throw std::invalid_argument("Vulkan focus history was not prepared");
@@ -221,7 +240,7 @@ void Focus::Camera::encode(VkCommandBuffer cmd, unsigned write, fx::Lease& lease
     fx::Tables tables;
     for (const auto& step : fx::steps)
         tables[step.index] = &group(step.index).table;
-    fx::Recording recording(s.schedule, s.current(), s.programs.native, tables, lease);
+    fx::Recording recording(s.schedule, s.current(), s.programs.native, tables, previous, lease);
     s.uniforms.write(s.constants.data(), s.constants.size());
     const auto compute = [&](const rhi::Dispatch& command) {
         const auto& kernel = s.programs.kernels[command.pipeline.handle.id.slot];
@@ -248,5 +267,6 @@ void Focus::Camera::encode(VkCommandBuffer cmd, unsigned write, fx::Lease& lease
         vkCmdEndRenderPass(cmd);
     };
     recording.encode(compute, composite);
+    return inputs();
 }
 } // namespace engine::gpu::vk

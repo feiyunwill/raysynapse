@@ -4463,12 +4463,12 @@ struct Pipeline::Impl {
                 in.around = &openSky.shares();
             falling.drops(context, list, rain, in, feedback, linearTarget, &slot);
         };
-        const auto drawFocus = [&] {
+        const auto drawFocus = [&](passes::focus::Images previous) {
             const TimedPass pass(list, "Focus blur");
-            focus.record(list, outputSlot, historyWrite,
-                         detail::focusFrame(viewWidth, viewHeight, effects.finish.focusDistance, effects.finish.defocus,
-                                            effects.finish.maxBlurPixels),
-                         linearTarget, flightImports.lens);
+            return focus.record(list, outputSlot, historyWrite,
+                                detail::focusFrame(viewWidth, viewHeight, effects.finish.focusDistance, effects.finish.defocus,
+                                                   effects.finish.maxBlurPixels),
+                                linearTarget, previous, flightImports.lens);
         };
         composition.record(drawForeground, drawDrops, drawFocus, [&] {
             bool bounded = false;
