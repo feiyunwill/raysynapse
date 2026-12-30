@@ -16,7 +16,7 @@
 
 ## Share scattering and pressure work
 
-30 December 2026. Rendering P2.2 and P4.4. The three adapters use a [sky schedule](../engine/device/passes/sky.hpp) for scattering and atlas updates and a [volume schedule](../engine/device/passes/volume.hpp) for simulation and transparent groups. The D3D12 adapter orders successive lamp writes that can hit the same light. CPU tests cover scattering turns, tile bounds, persistent slots and pressure order. Check camera cuts, overlapping volumes, dropped pictures and live lighting on each device before drawing conclusions about visual quality.
+30 December 2026. Rendering P2.2 and P4.4. The three adapters use a [sky schedule](../engine/device/passes/sky.hpp) for scattering and atlas updates and a [volume schedule](../engine/device/passes/volume.hpp) for simulation and transparent groups. The D3D12 adapter orders successive lamp writes that can hit the same light. CPU tests cover scattering turns, tile bounds, persistent slots and pressure order. The WebAssembly open-sky test uses a checked 1 MiB stack because two active views overflowed the default 64 KiB in the shared-picture test. Check camera cuts, overlapping volumes, dropped pictures and live lighting on each device before drawing conclusions about visual quality.
 
 ## Retain cluster recovery after a visibility change
 

@@ -418,7 +418,7 @@ void sharedPictures() {
         from.clouds.cover = .5f, from.highClouds.cirrus = .4f;
         auto to = from, sky = from;
         to.clouds.cover = .9f;
-        engine::render::Perspective camera;
+        engine::render::Perspective camera{{0, 0, 0}, {0, 0, -1}, 1.f, 16.f / 9.f, .1f, 1000.f};
         camera.eye = {0, 2, 0};
         SkyWork work;
         work.track = SkyTrack(2), work.clouds = CloudWork(2);
@@ -459,7 +459,7 @@ void clearing() {
         const std::string called = cut ? "behind a cut " : "in play ";
         OpenSky sky;
         sky.tier = engine::render::SkyTier::medium, sky.clouds.cover = .6f;
-        engine::render::Perspective camera;
+        engine::render::Perspective camera{{0, 0, 0}, {0, 0, -1}, 1.f, 16.f / 9.f, .1f, 1000.f};
         camera.eye = {0, 2, 0};
         SkyWork work;
         work.track = SkyTrack(1), work.clouds = CloudWork(1);
@@ -495,7 +495,7 @@ void clearing() {
 void track() {
     gpu::detail::SkyTrack track(4);
     OpenSky sky;
-    engine::render::Perspective camera;
+    engine::render::Perspective camera{{0, 0, 0}, {0, 0, -1}, 1.f, 16.f / 9.f, .1f, 1000.f};
     const auto step = [&](unsigned slot) { return track.step(slot, sky, camera, {640, 360}, {0, 0}, 1, false); };
     const auto one = step(0);
     expect(one.air && one.drives && one.shine.count, "a first view works out everything");
@@ -638,7 +638,7 @@ void cloudMaps() {
         render::OpenSky sky;
         sky.tier = tier;
         sky.clouds.cover = 1;
-        render::Perspective camera;
+        render::Perspective camera{{0, 0, 0}, {0, 0, -1}, 1.f, 16.f / 9.f, .1f, 1000.f};
         camera.eye = {0, 1.7f, -60};
         SkyWork work;
         const auto sizes = cloudSizes(tier);
@@ -1037,7 +1037,7 @@ void cloudPace() {
         const auto shown = [&](float share) {
             auto sky = render::blend(a, b, share);
             sky.time = time += 1. / fps;
-            render::Perspective camera;
+            render::Perspective camera{{0, 0, 0}, {0, 0, -1}, 1.f, 16.f / 9.f, .1f, 1000.f};
             camera.eye = {0, 2, 0};
             SkyWork::Inputs in{.size = {640, 360}, .cut = work.clouds.arrives(0), .ready = true};
             work.plan(0, sky, camera, in);
@@ -1129,7 +1129,7 @@ void clouds() {
     namespace render = engine::render;
     render::OpenSky sky;
     sky.tier = render::SkyTier::medium;
-    render::Perspective camera;
+    render::Perspective camera{{0, 0, 0}, {0, 0, -1}, 1.f, 16.f / 9.f, .1f, 1000.f};
     camera.eye = {0, 2, 0};
     SkyWork work;
     work.track = SkyTrack(3);

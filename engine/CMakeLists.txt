@@ -294,6 +294,11 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME ${test} COMMAND ${test})
     endforeach()
+    if(EMSCRIPTEN)
+        # Shared sky pictures retain several complete camera histories. The
+        # default 64 KiB stack overflows before the second view can run.
+        target_link_options(engine-open-sky-tests PRIVATE -sSTACK_SIZE=1048576 -sSTACK_OVERFLOW_CHECK=2)
+    endif()
     add_executable(engine-mesh-stream-tests render/stream-tests.cpp)
     target_link_libraries(engine-mesh-stream-tests PRIVATE engine::render)
     add_test(NAME engine-mesh-stream-tests COMMAND engine-mesh-stream-tests)
