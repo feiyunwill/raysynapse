@@ -7,7 +7,8 @@ import { additions, exceptions, sources, violations } from './architecture.mjs';
 
 const read = file => readFileSync(resolve(import.meta.dirname, '..', file), 'utf8');
 const files = sources();
-const guard = (pairs, entries = [], owners = []) => violations(new Map(pairs), entries, new Map(owners));
+const guard = (pairs, entries = [], owners = [], native = {}) =>
+  violations(new Map(pairs), entries, new Map(owners), native);
 const owner = ['engine/device/passes/light.cpp', 'Lighting'];
 
 test('ARC-08: contributors find one contract and the checks for all eight rules', () => {
@@ -64,8 +65,85 @@ test('ARC-02/05: a new stock operation reuses a command without adapter changes'
     ['engine/device/graph/work.hpp', '#include "../rhi/list.hpp"'],
     ['engine/device/vulkan/list.cpp', '#include "../rhi/list.hpp"\nvoid List::issue() { vkCmdDraw(cmd,3,1,0,0); }'],
   ];
-  assert.deepEqual(guard(operation), []);
-  assert.deepEqual(guard([...operation, [owner[0], '#include "../graph/work.hpp"\nvoid light(List& list) { list.issue(); }']], [], [owner]), []);
+  const native = { 'engine/device/vulkan/list.cpp': { 'List::issue': 'vkCmdDraw' } };
+  assert.deepEqual(guard(operation, [], [], native), []);
+  const shared = [owner[0], '#include "../graph/work.hpp"\nvoid light(List& list) { list.issue(); }'];
+  assert.deepEqual(guard([...operation, shared], [], [owner], native), []);
+});
+
+test('ARC-05: native classification follows the operation, count, scope and adapter source', () => {
+  const path = 'engine/device/d3d12/encode.hpp';
+  const native = { [path]: { 'Light::record': 'Dispatch SetPipelineState' } };
+  const body = 'list->Dispatch(1,1,1); list->SetPipelineState(pso);';
+  const code = 'struct Light { void record() { ' + body + ' } };';
+  const check = (text, file = path) => guard([[file, text]], [], [], native).join('\n');
+  assert.equal(check(code), '');
+  assert.equal(check('// c->Draw();\n' + code.replace('Dispatch', ' /* comment */ Dispatch\n')
+    + '\nconst char* text = R"msg(list->Draw();)msg";'), '');
+  assert.match(check(code.replace(body, body + ' list->Dispatch(2,2,2);')), /Light::record.*Dispatch\*2/);
+  assert.match(check(code.replace('Dispatch', 'ExecuteIndirect')), /Light::record.*ExecuteIndirect/);
+  assert.match(check(code.replace(body, 'auto call = &Alias::Dispatch; list->SetPipelineState(pso);')),
+    /Light::record.*-Dispatch \+ref\.Dispatch/);
+  assert.match(check(code.replace('record', 'moved')), /Light::moved.*Dispatch/);
+  assert.match(check(code, 'engine/device/d3d12/moved.hpp'), /moved.hpp.*Dispatch/);
+  assert.match(check(''), /remove.*Dispatch|stale/);
+  assert.match(guard([], [], [], native).join('\n'), /stale/);
+  assert.match(guard([[owner[0], code]], [], [owner], { [owner[0]]: native[path] }).join('\n'), /move .*Dispatch/);
+  assert.equal(check(code), '');
+});
+
+test('ARC-05: native references survive aliases, conditional constructors and JS property syntax', () => {
+  const conditional = '#if DEBUG\nPass::Pass(int) {\n#else\nPass::Pass() {\n#endif\n}\n';
+  for (const [file, text, expected] of [
+    ['vulkan/copy.cpp', 'auto emit = &vkCmdCopyBuffer; emit(cmd);', /vkCmdCopyBuffer/],
+    ['vulkan/copy.hpp', 'PFN_vkCmdDraw indirect{};', /PFN_vkCmdDraw/],
+    ['vulkan/copy.cpp', 'ctx.rays.build(cmd, 1, &info, &ranges);', /pfn\.build/],
+    ['d3d12/list.inl', 'using Alias = List; auto call = &Alias::ResourceBarrier;', /ResourceBarrier/],
+    ['d3d12/list.cpp', 'auto& out = command; out.CopyTextureRegion(a,b);', /CopyTextureRegion/],
+    ['webgpu/list.cpp', conditional + 'void Pass::run() { enc.DrawIndexed(3); }', /Pass::run.*DrawIndexed/],
+    ['webgpu/list.cpp', 'EM_JS(void, submit_frame, (), { gpu.queue.submit([]); });', /submit_frame.*submit/],
+    ['webgpu/list.mjs', 'const issue = pass["dispatchWorkgroups"].bind(pass);', /dispatchWorkgroups/],
+    ['webgpu/list.js', 'const { drawIndexed: issue } = pass; issue(3);', /drawIndexed/],
+    ['webgpu/list.mjs', 'encoder?.copyBufferToTexture(a,b,c);', /copyBufferToTexture/],
+  ]) {
+    const errors = guard([['engine/device/' + file, text]]).join('\n');
+    assert.match(errors, expected, file + ' missed ' + text);
+  }
+  assert.deepEqual(guard([[owner[0], 'void run() { list.drawIndexed(3); queue.submit(); }']], [], [owner]), []);
+});
+
+test('ARC-01/05: moving native work behind another include or JS import still fails', () => {
+  const issues = guard([
+    ['engine/device/d3d12/list.cpp', '#include <bridge/helper.hpp>'],
+    ['engine/bridge/helper.hpp', '#include "impl.ipp"\n#include "../device/vulkan/record.hpp"'],
+    ['engine/bridge/impl.ipp', 'void copy() { renamed->CopyResource(a,b); }'],
+    ['engine/device/vulkan/record.hpp', 'void record();'],
+    ['engine/device/webgpu/filter.mjs', 'import { record } from "../../bridge/pass.mjs";'],
+    ['engine/bridge/pass.mjs', 'export function record() { pass.draw(3); }'],
+    [owner[0], '#define PASS "hidden.hpp"\n#include PASS'],
+  ], [], [owner]).join('\n');
+  assert.match(issues, /list\.cpp.*impl\.ipp.*CopyResource/);
+  assert.match(issues, /list\.cpp.*vulkan\/record/);
+  assert.match(issues, /filter\.mjs.*pass\.mjs.*draw/);
+  assert.match(issues, /light\.cpp.*literal include/);
+});
+
+test('ARC-05: adding a native command to each existing stock lowering fails independently', () => {
+  const modified = new Map(files);
+  for (const [source, statement] of [
+    ['d3d12/focus.hpp', 'list->Dispatch(1,1,1);'],
+    ['vulkan/focus.cpp', 'vkCmdDraw(cmd, 3, 1, 0, 0);'],
+    ['webgpu/focus.hpp', 'encoder.Draw(3);'],
+    ['webgpu/particles.mjs', 'pass.dispatchWorkgroups(1);'],
+  ]) {
+    const path = 'engine/device/' + source;
+    assert.ok(files.has(path));
+    modified.set(path, files.get(path) + '\n' + statement);
+  }
+  const issues = violations(modified);
+  assert.equal(issues.length, 4, issues.join('\n'));
+  for (const op of ['Dispatch', 'vkCmdDraw', 'Draw', 'dispatchWorkgroups'])
+    assert.ok(issues.some(issue => issue.includes('ARC-05') && issue.includes(op)), op);
 });
 
 test('ARC-02/05: only shared submission can publish a view and only the adapter can log a browser warning', () => {
@@ -94,7 +172,8 @@ test('ARC-08: reject broadened, unowned, expired and obsolete exceptions, allow 
   assert.deepEqual(additions(exceptions, exceptions.slice(1)), []);
   assert.equal(additions(exceptions, [broad]).length, 1);
   assert.equal(additions(exceptions, [{ ...original, safety: 'any' }]).length, 1);
-  const review = change => violations(files, [{ ...original, ...change }, ...exceptions.slice(1)]).join('\n');
+  const pair = [original.file, original.test].map(path => [path, files.get(path)]);
+  const review = change => guard(pair, [{ ...original, ...change }]).join('\n');
   assert.match(review(broad), /unregistered/);
   assert.match(review({ owner: '' }), /owner/);
   assert.match(review({ test: 'engine/device/absent-tests.cpp' }), /test/);
@@ -107,6 +186,8 @@ test('ARC-08: reject broadened, unowned, expired and obsolete exceptions, allow 
 test('ARC-02/03/07: all three focus encoders consume the shared schedule', () => {
   assert.ok(files.has('engine/device/tests/passes/focus-tests.cpp'));
   assert.ok(!exceptions.some(e => e.operation === 'layered blur'));
+  const changed = new Map(files);
+  const expected = [];
   for (const [file, legacy] of [
     ['d3d12/focus.hpp', 'run(GATHER, gather.Get(), sizes.layer, {});'],
     ['webgpu/focus.hpp', 'run(gather, groups.gather, sizes.layer);'],
@@ -117,10 +198,12 @@ test('ARC-02/03/07: all three focus encoders consume the shared schedule', () =>
     const records = /fx::Recording\s+recording\([^;]*\bschedule\b[^;]*\);[^]*?\brecording\.encode\(/;
     assert.match(source, records, 'Missing schedule recording in ' + file);
     assert.doesNotMatch(source.replace('recording.encode(', 'encode('), records);
-    const changed = new Map(files);
     changed.set(path, source + '\n' + legacy);
-    assert.ok(violations(changed).some(reason => reason.includes(path) && reason.includes('layered blur')));
+    expected.push(path);
   }
+  const problems = violations(changed);
+  for (const path of expected)
+    assert.ok(problems.some(reason => reason.includes(path) && reason.includes('layered blur')));
 });
 
 test('ARC-06/07: gather reads every level and the spread map at its declared register', () => {

@@ -1,0 +1,1255 @@
+{
+  "engine/device/d3d12/air.hpp": {
+    "AirVolume::address": "GetGPUVirtualAddress",
+    "AirVolume::begin": "CopyBufferRegion GetDesc Reset",
+    "AirVolume::bytes": "GetDesc",
+    "AirVolume::none": "GetGPUVirtualAddress"
+  },
+  "engine/device/d3d12/ambient-occlusion.hpp": {
+    "OcclusionPass::field": "GetGPUVirtualAddress",
+    "OcclusionPass::prepare": "GetDesc",
+    "OcclusionPass::record": "CreateShaderResourceView*2 Dispatch GetGPUVirtualAddress*5 SetComputeRoot32BitConstants SetComputeRootDescriptorTable SetComputeRootShaderResourceView*6 SetComputeRootSignature SetComputeRootUnorderedAccessView*2 SetDescriptorHeaps SetPipelineState",
+    "OcclusionPass::uavBarrier": "ResourceBarrier"
+  },
+  "engine/device/d3d12/bend.cpp": {
+    "BendPass::encode": "CopyBufferRegion Dispatch GetDesc GetGPUVirtualAddress*2 SetComputeRoot32BitConstants SetComputeRootShaderResourceView SetComputeRootSignature SetComputeRootUnorderedAccessView SetPipelineState"
+  },
+  "engine/device/d3d12/bend.hpp": {
+    "BendPass::create": "CopyBufferRegion CreateComputePipelineState"
+  },
+  "engine/device/d3d12/bloom.hpp": {
+    "BloomPyramid::dispatch": "Dispatch SetComputeRoot32BitConstants SetComputeRootDescriptorTable*2 SetPipelineState",
+    "BloomPyramid::prepare": "CreateShaderResourceView",
+    "BloomPyramid::record": "SetComputeRootSignature SetDescriptorHeaps",
+    "BloomPyramid::srv": "CreateShaderResourceView",
+    "BloomPyramid::uav": "CreateUnorderedAccessView"
+  },
+  "engine/device/d3d12/cache-proof.cpp": {
+    "compute": "CreateRootSignature D3D12SerializeRootSignature GetBufferPointer GetBufferSize"
+  },
+  "engine/device/d3d12/capture.cpp": {
+    "Capture::record": "CopyTextureRegion GetCopyableFootprints GetDesc",
+    "Capture::save": "Commit*2 CreateEncoder CreateNewFrame CreateStream GetDesc Initialize*2 InitializeFromFilename SetPixelFormat SetSize WritePixels*2"
+  },
+  "engine/device/d3d12/clusters.hpp": {
+    "ClusterPass::argumentBytes": "GetDesc",
+    "ClusterPass::begin": "CopyBufferRegion*3 GetDesc",
+    "ClusterPass::bind": "GetGPUVirtualAddress*7 SetComputeRootConstantBufferView SetComputeRootShaderResourceView*2 SetComputeRootSignature SetComputeRootUnorderedAccessView",
+    "ClusterPass::bytes": "GetDesc",
+    "ClusterPass::create": "CreateCommandSignature",
+    "ClusterPass::deepen": "GetDesc",
+    "ClusterPass::draw": "ExecuteIndirect",
+    "ClusterPass::drawnAddress": "GetGPUVirtualAddress",
+    "ClusterPass::indexView": "GetDesc GetGPUVirtualAddress",
+    "ClusterPass::pick": "CopyBufferRegion*2",
+    "ClusterPass::poolAddress": "GetGPUVirtualAddress",
+    "ClusterPass::prepare": "GetDesc*3",
+    "ClusterPass::record": "ExecuteIndirect SetPipelineState",
+    "ClusterPass::report": "CopyBufferRegion*2",
+    "ClusterPass::reserve": "GetDesc",
+    "ClusterPass::run": "Dispatch SetPipelineState",
+    "ClusterPass::treeAddress": "GetGPUVirtualAddress",
+    "ClusterPass::widen": "GetDesc",
+    "ClusterPass::wrote": "ResourceBarrier"
+  },
+  "engine/device/d3d12/contact-shadows.hpp": {
+    "ContactPass::record": "CreateShaderResourceView Dispatch GetGPUVirtualAddress ResourceBarrier SetComputeRoot32BitConstants SetComputeRootDescriptorTable SetComputeRootSignature SetComputeRootUnorderedAccessView SetDescriptorHeaps SetPipelineState"
+  },
+  "engine/device/d3d12/context.cpp": {
+    "Context::Context": "As*2 CheckFeatureSupport*4 CreateCommandQueue CreateDXGIFactory2 CreateFence D3D12CreateDevice D3D12GetDebugInterface*2 EnableDebugLayer EnumAdapterByGpuPreference EnumWarpAdapter GetDesc1 GetTimestampFrequency Reset SetBreakOnSeverity*2 SetEnableGPUBasedValidation SetPageFaultEnablement",
+    "Context::ahead": "Reset*2",
+    "Context::allocated": "QueryVideoMemoryInfo",
+    "Context::allocator": "CreateCommandAllocator",
+    "Context::commandList": "CreateCommandList",
+    "Context::follow": "Attach SetPrivateDataInterface",
+    "Context::lost": "As GetDeviceRemovedReason GetPageFaultAllocationOutput",
+    "Context::memory": "QueryVideoMemoryInfo*2",
+    "Context::messages": "ClearStoredMessages GetMessage*2 GetNumStoredMessagesAllowedByRetrievalFilter",
+    "Context::send": "Close ExecuteCommandLists GetCompletedValue Signal",
+    "Context::stage": "GetCompletedValue Map",
+    "Context::stopVendors": "GetDeviceRemovedReason*2",
+    "Context::submit": "Close",
+    "Context::tryCreate": "CreateCommittedResource GetResourceAllocationInfo SetName",
+    "Context::wait": "GetCompletedValue*2 SetEventOnCompletion",
+    "Context::~Context": "GetDeviceRemovedReason",
+    "Descriptors::cpu": "GetCPUDescriptorHandleForHeapStart",
+    "Descriptors::create": "CreateDescriptorHeap GetDescriptorHandleIncrementSize",
+    "Descriptors::gpu": "GetGPUDescriptorHandleForHeapStart",
+    "Mapping::Mapping": "Map",
+    "Mapping::~Mapping": "Unmap",
+    "PassMarks::create": "CheckFeatureSupport*2 CreatePlacedResource OpenExistingHeapFromAddress Reset*2 SetName",
+    "PassMarks::write": "GetGPUVirtualAddress WriteBufferImmediate",
+    "transition": "ResourceBarrier"
+  },
+  "engine/device/d3d12/context.hpp": {
+    "Context::finished": "GetCompletedValue"
+  },
+  "engine/device/d3d12/cull.hpp": {
+    "CullPass::create": "CreateCommandSignature CreateComputePipelineState GetDesc*2",
+    "CullPass::record": "Dispatch GetGPUVirtualAddress*2 SetComputeRootConstantBufferView SetComputeRootShaderResourceView*3 SetComputeRootSignature SetComputeRootUnorderedAccessView SetPipelineState"
+  },
+  "engine/device/d3d12/debug-draw.hpp": {
+    "DebugPass::draw": "CreateShaderResourceView DrawInstanced IASetPrimitiveTopology OMSetRenderTargets SetDescriptorHeaps SetGraphicsRootConstantBufferView SetGraphicsRootDescriptorTable SetGraphicsRootShaderResourceView SetGraphicsRootSignature SetPipelineState"
+  },
+  "engine/device/d3d12/depth-pyramid.hpp": {
+    "DepthPyramid::address": "GetGPUVirtualAddress",
+    "DepthPyramid::bytes": "GetDesc",
+    "DepthPyramid::cover": "CreateShaderResourceView Dispatch GetDesc GetGPUVirtualAddress*2 ResourceBarrier SetComputeRoot32BitConstant SetComputeRootConstantBufferView SetComputeRootDescriptorTable SetComputeRootSignature SetComputeRootUnorderedAccessView SetDescriptorHeaps SetPipelineState*2"
+  },
+  "engine/device/d3d12/device.cpp": {
+    "Device::Impl::bind": "GetDesc",
+    "Device::Impl::draw": "ClearDepthStencilView ClearRenderTargetView DrawIndexedInstanced ExecuteIndirect OMSetRenderTargets SetDescriptorHeaps SetGraphicsRoot32BitConstant SetGraphicsRootConstantBufferView SetGraphicsRootDescriptorTable SetGraphicsRootShaderResourceView SetGraphicsRootSignature SetPipelineState",
+    "Device::Impl::open": "Reset*2",
+    "Device::Impl::present": "ClearRenderTargetView",
+    "Device::Impl::renderTo": "ClearRenderTargetView",
+    "Device::Impl::resize": "CreateDepthStencilView",
+    "Device::Impl::setTargets": "CreateDepthStencilView CreateRenderTargetView CreateShaderResourceView*2",
+    "Device::Impl::skin": "GetDesc",
+    "Device::Impl::submit": "GetGPUVirtualAddress Reset*2"
+  },
+  "engine/device/d3d12/diffuse.hpp": {
+    "DiffusePass::createHierarchy": "QueryVideoMemoryInfo",
+    "DiffusePass::encode": "Dispatch GetGPUVirtualAddress ResourceBarrier SetComputeRootConstantBufferView SetComputeRootShaderResourceView*4 SetComputeRootSignature SetComputeRootUnorderedAccessView SetPipelineState"
+  },
+  "engine/device/d3d12/display.cpp": {
+    "Display::create": "As Attach*2 CreateSwapChainForHwnd Detach MakeWindowAssociation",
+    "Display::encode": "CheckColorSpaceSupport Reset ResizeBuffers SetColorSpace1",
+    "Display::present": "GetDeviceRemovedReason Present",
+    "Display::probe": "As CreateDXGIFactory2 EnumAdapters1 EnumOutputs GetDesc GetDesc1 IsCurrent Reset",
+    "Display::resize": "CreateRenderTargetView*2 GetBuffer Reset ResizeBuffers",
+    "viewport": "RSSetScissorRects RSSetViewports"
+  },
+  "engine/device/d3d12/display.hpp": {
+    "Display::acquire": "GetCurrentBackBufferIndex"
+  },
+  "engine/device/d3d12/field.hpp": {
+    "FieldPass::FieldPass": "GetDesc",
+    "FieldPass::bind": "GetGPUVirtualAddress*2 SetGraphicsRootShaderResourceView*2",
+    "FieldPass::clear": "CopyBufferRegion GetDesc*2",
+    "FieldPass::encode": "CopyBufferRegion Dispatch*2 GetDesc*4 GetGPUVirtualAddress*6 ResourceBarrier SetComputeRoot32BitConstants SetComputeRootConstantBufferView SetComputeRootShaderResourceView*2 SetComputeRootSignature SetComputeRootUnorderedAccessView*2 SetPipelineState",
+    "FieldPass::poll": "GetDeviceRemovedReason",
+    "FieldPass::prepare": "GetDesc",
+    "FieldPass::snapshot": "CopyBufferRegion"
+  },
+  "engine/device/d3d12/focus.hpp": {
+    "FocusPass::prepare": "CreateShaderResourceView CreateUnorderedAccessView",
+    "FocusPass::record": "Dispatch DrawInstanced IASetPrimitiveTopology OMSetRenderTargets SetComputeRoot32BitConstants SetComputeRootDescriptorTable*2 SetComputeRootSignature SetDescriptorHeaps SetGraphicsRoot32BitConstants SetGraphicsRootDescriptorTable*2 SetGraphicsRootSignature SetPipelineState*2",
+    "FocusPass::releaseDepth": "Reset"
+  },
+  "engine/device/d3d12/fog.hpp": {
+    "FogPass::background": "DrawInstanced SetGraphicsRoot32BitConstant SetPipelineState",
+    "FogPass::historyBytes": "GetDesc",
+    "FogPass::record": "CopyBufferRegion*2 Dispatch*3 GetDesc*2 GetGPUVirtualAddress*7 SetComputeRootConstantBufferView*2 SetComputeRootDescriptorTable*2 SetComputeRootShaderResourceView*5 SetComputeRootSignature SetComputeRootUnorderedAccessView*3 SetPipelineState*3",
+    "FogPass::volumeBytes": "GetDesc"
+  },
+  "engine/device/d3d12/geometry.cpp": {
+    "Geometry::collect": "GetDesc Reset",
+    "Geometry::edit": "CopyBufferRegion*4 CreateShaderResourceView GetDesc*10 GetGPUVirtualAddress*3 GetResourceAllocationInfo ResourceBarrier",
+    "Geometry::lightViews": "GetDesc*2 GetGPUVirtualAddress*2",
+    "Geometry::replacePlanned": "CreateShaderResourceView",
+    "Geometry::upload": "CreateShaderResourceView GetGPUVirtualAddress*3",
+    "Upload::Upload": "Reset*2",
+    "Upload::copyImage": "CopyTextureRegion GetCopyableFootprints",
+    "Upload::geometry": "CopyBufferRegion",
+    "Upload::image": "GetDesc",
+    "Upload::placed": "CreateHeap CreatePlacedResource GetResourceAllocationInfo ResourceBarrier SetName",
+    "Upload::stage": "GetDesc",
+    "Upload::startFrame": "EndQuery",
+    "Upload::submitAndWait": "Reset*2"
+  },
+  "engine/device/d3d12/geometry.hpp": {
+    "Geometry::bind": "IASetIndexBuffer IASetPrimitiveTopology IASetVertexBuffers*4",
+    "Geometry::draw": "DrawIndexedInstanced IASetVertexBuffers SetGraphicsRoot32BitConstant SetGraphicsRootDescriptorTable SetPipelineState"
+  },
+  "engine/device/d3d12/hidden.hpp": {
+    "HiddenPass::bytes": "GetDesc",
+    "HiddenPass::counted": "GetDesc GetGPUVirtualAddress",
+    "HiddenPass::create": "CreateCommandSignature",
+    "HiddenPass::draw": "ExecuteIndirect",
+    "HiddenPass::listed": "GetGPUVirtualAddress",
+    "HiddenPass::look": "CopyBufferRegion*2 Dispatch*2 ExecuteIndirect GetGPUVirtualAddress*4 SetComputeRootConstantBufferView SetComputeRootShaderResourceView SetComputeRootSignature SetComputeRootUnorderedAccessView SetPipelineState*3",
+    "HiddenPass::occlusionStorage": "GetDesc*5",
+    "HiddenPass::reserve": "GetDesc"
+  },
+  "engine/device/d3d12/light-points.hpp": {
+    "LightPointPass::record": "CreateShaderResourceView Dispatch GetGPUVirtualAddress ResourceBarrier SetComputeRoot32BitConstants SetComputeRootDescriptorTable SetComputeRootSignature SetComputeRootUnorderedAccessView SetDescriptorHeaps SetPipelineState"
+  },
+  "engine/device/d3d12/lobes.hpp": {
+    "SceneColour::barrier": "ResourceBarrier",
+    "SceneColour::depthView": "CreateShaderResourceView GetDesc",
+    "SceneColour::measure": "DrawInstanced OMSetRenderTargets SetGraphicsRootDescriptorTable SetPipelineState",
+    "SceneColour::record": "DrawInstanced*2 OMSetRenderTargets*2 SetGraphicsRoot32BitConstant SetGraphicsRootDescriptorTable*2 SetPipelineState*2",
+    "SceneColour::targets": "CreateRenderTargetView*2",
+    "SceneColour::views": "CreateShaderResourceView*3"
+  },
+  "engine/device/d3d12/map-cost.hpp": {
+    "measureMaps": "GetCopyableFootprints GetDescriptorHandleIncrementSize GetResourceAllocationInfo*2"
+  },
+  "engine/device/d3d12/open-sky.hpp": {
+    "OpenSkyPass::create": "CopyTextureRegion",
+    "OpenSkyPass::draw": "DrawInstanced*3 SetDescriptorHeaps SetGraphicsRoot32BitConstant SetGraphicsRootConstantBufferView*3 SetGraphicsRootDescriptorTable SetGraphicsRootSignature SetPipelineState*3",
+    "OpenSkyPass::encode": "Dispatch GetGPUVirtualAddress SetComputeRootConstantBufferView*2 SetComputeRootDescriptorTable*2 SetComputeRootSignature SetDescriptorHeaps SetPipelineState",
+    "OpenSkyPass::farAir": "Dispatch GetDesc GetGPUVirtualAddress SetComputeRootConstantBufferView*2 SetComputeRootDescriptorTable*2 SetComputeRootSignature SetDescriptorHeaps SetPipelineState",
+    "OpenSkyPass::flush": "ResourceBarrier",
+    "OpenSkyPass::follow": "CreateShaderResourceView*2",
+    "OpenSkyPass::layer": "SetDescriptorHeaps SetGraphicsRoot32BitConstant SetGraphicsRootConstantBufferView*3 SetGraphicsRootDescriptorTable SetGraphicsRootShaderResourceView SetGraphicsRootSignature",
+    "OpenSkyPass::makeCovers": "CreateGraphicsPipelineState",
+    "OpenSkyPass::milkyWay": "CreateShaderResourceView*2 CreateUnorderedAccessView",
+    "OpenSkyPass::over": "CreateDepthStencilView DrawInstanced*2 GetGPUVirtualAddress IASetPrimitiveTopology OMSetRenderTargets SetDescriptorHeaps SetGraphicsRoot32BitConstant SetGraphicsRootConstantBufferView*3 SetGraphicsRootDescriptorTable SetGraphicsRootShaderResourceView SetGraphicsRootSignature SetPipelineState*2",
+    "OpenSkyPass::tables": "CreateShaderResourceView*5 CreateUnorderedAccessView*3",
+    "OpenSkyPass::views": "CreateShaderResourceView",
+    "OpenSkyPass::writeBuffer": "CreateUnorderedAccessView"
+  },
+  "engine/device/d3d12/outline.hpp": {
+    "OutlinePass::begin": "ClearDepthStencilView GetGPUVirtualAddress OMSetRenderTargets",
+    "OutlinePass::create": "Map",
+    "OutlinePass::finish": "CreateShaderResourceView DrawInstanced*2 GetGPUVirtualAddress IASetPrimitiveTopology OMSetRenderTargets*2 RSSetScissorRects RSSetViewports SetDescriptorHeaps SetGraphicsRootConstantBufferView SetGraphicsRootDescriptorTable SetGraphicsRootSignature SetPipelineState*2",
+    "OutlinePass::reserve": "CreateDepthStencilView CreateRenderTargetView"
+  },
+  "engine/device/d3d12/output.hpp": {
+    "OutputPass::create": "CheckFeatureSupport",
+    "OutputPass::imageBytes": "GetDesc*2 GetResourceAllocationInfo*2",
+    "OutputPass::noGlow": "CreateShaderResourceView",
+    "OutputPass::prepare": "CreateRenderTargetView CreateShaderResourceView GetDesc",
+    "OutputPass::prepareBloom": "GetDesc",
+    "OutputPass::record": "CopyBufferRegion Dispatch*2 DrawInstanced GetGPUVirtualAddress*4 IASetPrimitiveTopology OMSetRenderTargets SetComputeRoot32BitConstants SetComputeRootDescriptorTable SetComputeRootSignature SetComputeRootUnorderedAccessView*2 SetDescriptorHeaps SetGraphicsRoot32BitConstants SetGraphicsRootDescriptorTable*2 SetGraphicsRootShaderResourceView*2 SetGraphicsRootSignature SetPipelineState*4",
+    "OutputPass::release": "Reset*2",
+    "OutputPass::revisit": "Dispatch*3 GetGPUVirtualAddress SetComputeRootConstantBufferView SetComputeRootDescriptorTable*2 SetComputeRootSignature SetComputeRootUnorderedAccessView SetPipelineState*3",
+    "OutputPass::stateFor": "GetGPUVirtualAddress",
+    "OutputPass::uavBarrier": "ResourceBarrier",
+    "OutputPass::zero": "CopyBufferRegion*2"
+  },
+  "engine/device/d3d12/overlay.hpp": {
+    "HudPass::copyGlyphs": "CopyTextureRegion CreateShaderResourceView",
+    "HudPass::draw": "DrawInstanced IASetPrimitiveTopology OMSetRenderTargets SetDescriptorHeaps SetGraphicsRoot32BitConstant*2 SetGraphicsRoot32BitConstants SetGraphicsRootDescriptorTable SetGraphicsRootShaderResourceView SetGraphicsRootSignature SetPipelineState",
+    "HudPass::nullView": "CreateShaderResourceView",
+    "HudPass::setFeed": "CreateShaderResourceView",
+    "HudPass::source": "CreateShaderResourceView GetDesc",
+    "UploadRing::allocate": "GetGPUVirtualAddress Map"
+  },
+  "engine/device/d3d12/particles.hpp": {
+    "ParticleBatch::ParticleBatch": "Close",
+    "ParticleBatch::begin": "Reset*2",
+    "ParticleBatch::bind": "GetGPUVirtualAddress*2 SetGraphicsRootShaderResourceView*2",
+    "ParticleBatch::constants": "As*2 GetDesc GetDevice GetHeapProperties",
+    "ParticleBatch::createPipelines": "CreateCommandSignature CreateComputePipelineState*2 CreateRootSignature D3D12SerializeRootSignature GetBufferPointer GetBufferSize",
+    "ParticleBatch::draw": "ExecuteIndirect",
+    "ParticleBatch::load": "CopyBufferRegion*2",
+    "ParticleBatch::run": "Dispatch GetGPUVirtualAddress*7 ResourceBarrier SetComputeRootConstantBufferView SetComputeRootShaderResourceView*2 SetComputeRootSignature SetComputeRootUnorderedAccessView*4 SetPipelineState",
+    "ParticleBatch::setInteractions": "CopyBufferRegion",
+    "ParticleBatch::setMovingCollider": "CopyBufferRegion GetDesc"
+  },
+  "engine/device/d3d12/pictures.hpp": {
+    "PictureSet::record": "CopyTextureRegion GetDesc",
+    "PictureSet::views": "CreateShaderResourceView*2"
+  },
+  "engine/device/d3d12/pipeline.cpp": {
+    "attached": "GetPrivateData",
+    "clearMessages": "As ClearStoredMessages",
+    "create": "Reset",
+    "environment": "CheckInterfaceSupport GetDesc1 SetPrivateData",
+    "identify": "SetPrivateData",
+    "make": "CreateComputePipelineState CreateGraphicsPipelineState",
+    "save": "GetBufferPointer GetBufferSize GetCachedBlob",
+    "signature": "CreateRootSignature D3D12SerializeRootSignature GetBufferPointer*3 GetBufferSize*2"
+  },
+  "engine/device/d3d12/ray-shadows.hpp": {
+    "RayScene::address": "GetGPUVirtualAddress",
+    "RayScene::build": "BuildRaytracingAccelerationStructure CopyResource GetGPUVirtualAddress*3",
+    "RayScene::bytes": "GetDesc",
+    "RayScene::cutAddress": "GetGPUVirtualAddress",
+    "RayScene::forget": "Reset",
+    "RayScene::need": "GetRaytracingAccelerationStructurePrebuildInfo",
+    "RayScene::order": "ResourceBarrier",
+    "RayScene::pose": "BuildRaytracingAccelerationStructure GetGPUVirtualAddress",
+    "RayScene::reserve": "GetDesc GetRaytracingAccelerationStructurePrebuildInfo",
+    "RayScene::settle": "CopyRaytracingAccelerationStructure GetGPUVirtualAddress",
+    "RayScene::update": "BuildRaytracingAccelerationStructure GetDesc GetGPUVirtualAddress*3",
+    "RayShadowPass::prepare": "GetDesc",
+    "RayShadowPass::record": "CreateShaderResourceView Dispatch GetDesc*3 GetGPUVirtualAddress*4 ResourceBarrier SetComputeRootConstantBufferView*2 SetComputeRootDescriptorTable*2 SetComputeRootShaderResourceView*4 SetComputeRootSignature*2 SetComputeRootUnorderedAccessView*3 SetDescriptorHeaps*2 SetPipelineState*4"
+  },
+  "engine/device/d3d12/rays.cpp": {
+    "Rays::tryCreate": "BuildRaytracingAccelerationStructure CopyBufferRegion GetGPUVirtualAddress*3 GetResourceAllocationInfo Reset*2",
+    "Rays::update": "BuildRaytracingAccelerationStructure*2 GetDesc GetGPUVirtualAddress*4",
+    "orderWrites": "ResourceBarrier",
+    "sizes": "GetRaytracingAccelerationStructurePrebuildInfo"
+  },
+  "engine/device/d3d12/rays.hpp": {
+    "Rays::address": "GetGPUVirtualAddress",
+    "Rays::indexAddress": "GetGPUVirtualAddress"
+  },
+  "engine/device/d3d12/reflections.hpp": {
+    "MirrorTargets::begin": "ClearDepthStencilView ClearRenderTargetView*2 OMSetRenderTargets",
+    "MirrorTargets::prepare": "CreateDepthStencilView CreateRenderTargetView*2 GetResourceAllocationInfo*4",
+    "ReflectionPass::barrier": "ResourceBarrier",
+    "ReflectionPass::computeTrace": "Dispatch*3 ExecuteIndirect GetGPUVirtualAddress*3 ResourceBarrier*4 SetComputeRootConstantBufferView*2 SetComputeRootDescriptorTable*2 SetComputeRootSignature*4 SetComputeRootUnorderedAccessView*4 SetDescriptorHeaps SetPipelineState*4",
+    "ReflectionPass::create": "CreateCommandSignature",
+    "ReflectionPass::prefilter": "Dispatch SetComputeRootDescriptorTable SetComputeRootSignature SetComputeRootUnorderedAccessView SetPipelineState",
+    "ReflectionPass::pyramidViews": "CreateShaderResourceView*2",
+    "ReflectionPass::uav": "CreateUnorderedAccessView",
+    "ReflectionPass::upload": "GetGPUVirtualAddress",
+    "ReflectionPass::views": "CreateShaderResourceView*11"
+  },
+  "engine/device/d3d12/rhi.cpp": {
+    "Adapter::Impl::Impl": "CheckFeatureSupport*2 Close CreateCommandAllocator CreateCommandList CreateCommandQueue CreateDXGIFactory2 CreateFence D3D12CreateDevice EnumAdapterByGpuPreference GetDesc1",
+    "Adapter::abandon": "Close",
+    "Adapter::begin": "Reset*2",
+    "Adapter::beginColor": "ClearRenderTargetView GetCPUDescriptorHandleForHeapStart OMSetRenderTargets RSSetScissorRects RSSetViewports",
+    "Adapter::bind": "IASetPrimitiveTopology SetGraphicsRootSignature SetPipelineState",
+    "Adapter::close": "GetCompletedValue GetDeviceRemovedReason SetEventOnCompletion Signal",
+    "Adapter::copy": "CopyTextureRegion ResourceBarrier*2",
+    "Adapter::drawIndexed": "DrawIndexedInstanced",
+    "Adapter::endColor": "OMSetRenderTargets",
+    "Adapter::graphics": "CreateGraphicsPipelineState CreateRootSignature D3D12SerializeRootSignature GetBufferPointer GetBufferSize",
+    "Adapter::indices": "GetGPUVirtualAddress IASetIndexBuffer",
+    "Adapter::poll": "GetCompletedValue Map Unmap",
+    "Adapter::submit": "Close ExecuteCommandLists Signal",
+    "Adapter::target": "CreateDescriptorHeap CreateRenderTargetView GetCPUDescriptorHandleForHeapStart",
+    "Adapter::upload": "Map Unmap",
+    "Adapter::vertices": "GetGPUVirtualAddress IASetVertexBuffers",
+    "allocate": "CreateCommittedResource"
+  },
+  "engine/device/d3d12/scatter.hpp": {
+    "ScatterPass::allocate": "CreateRenderTargetView GetDesc",
+    "ScatterPass::record": "ClearRenderTargetView*2 DrawInstanced GetGPUVirtualAddress IASetPrimitiveTopology OMSetRenderTargets*2 SetGraphicsRootConstantBufferView SetGraphicsRootDescriptorTable*3 SetPipelineState",
+    "ScatterPass::views": "CreateShaderResourceView*2"
+  },
+  "engine/device/d3d12/skinning.hpp": {
+    "SkinPass::create": "CreateComputePipelineState",
+    "SkinPass::encode": "CopyBufferRegion Dispatch GetDesc*2 GetGPUVirtualAddress*6 Reset SetComputeRoot32BitConstants SetComputeRootShaderResourceView*3 SetComputeRootSignature SetComputeRootUnorderedAccessView SetPipelineState*2",
+    "SkinPass::sync": "CopyBufferRegion*4 GetDesc*4",
+    "SkinStorage::initial": "CopyBufferRegion*2 Reset*2"
+  },
+  "engine/device/d3d12/sky-graph.hpp": {
+    "SkyGraph::begin": "GetDesc",
+    "SkyGraph::compile": "CreateComputePipelineState",
+    "SkyGraph::empty": "CreateShaderResourceView CreateUnorderedAccessView",
+    "SkyGraph::flush": "ResourceBarrier",
+    "SkyGraph::readView": "CreateShaderResourceView*2",
+    "SkyGraph::run": "CopyTextureRegion*3 Dispatch GetGPUVirtualAddress SetComputeRootConstantBufferView*2 SetComputeRootDescriptorTable*2 SetComputeRootSignature SetDescriptorHeaps SetPipelineState",
+    "SkyGraph::writeView": "CreateUnorderedAccessView"
+  },
+  "engine/device/d3d12/sky.hpp": {
+    "SkyPass::draw": "SetGraphicsRootDescriptorTable",
+    "SkyPass::drawAtmosphere": "DrawInstanced SetGraphicsRoot32BitConstant SetPipelineState",
+    "SkyPass::views": "CreateShaderResourceView"
+  },
+  "engine/device/d3d12/slot.hpp": {
+    "Slot::begin": "GetDesc Reset*2",
+    "Slot::stageVertices": "GetDesc",
+    "Slot::updateVertices": "CopyBufferRegion"
+  },
+  "engine/device/d3d12/targets.hpp": {
+    "checkTargetMemory": "GetResourceAllocationInfo",
+    "clearTarget": "ClearRenderTargetView",
+    "createTarget": "CreateRenderTargetView GetResourceAllocationInfo",
+    "depthStencilView": "CreateDepthStencilView*2 GetDesc",
+    "openCommands": "Reset*2"
+  },
+  "engine/device/d3d12/terrain-layers.hpp": {
+    "TerrainLayerSet::copy": "CopyTextureRegion GetCopyableFootprints GetDesc",
+    "TerrainLayerSet::paint": "CopyTextureRegion",
+    "TerrainLayerSet::placementBuffer": "CopyBufferRegion",
+    "TerrainLayerSet::views": "CreateShaderResourceView*3 GetDesc"
+  },
+  "engine/device/d3d12/timing.hpp": {
+    "PassTimer::Submission::close": "ResolveQueryData",
+    "PassTimer::collect": "GetClockCalibration",
+    "PassTimer::open": "CreateQueryHeap",
+    "TimedPass": "EndQuery",
+    "end": "EndEvent EndQuery",
+    "mark": "BeginEvent"
+  },
+  "engine/device/d3d12/transport.cpp": {
+    "Pipeline::Impl::attachmentShape": "GetDesc",
+    "Pipeline::Impl::colorViews": "CreateRenderTargetView CreateShaderResourceView",
+    "Pipeline::Impl::configureTargets": "CreateShaderResourceView",
+    "Pipeline::Impl::configureViews": "GetResourceAllocationInfo",
+    "Pipeline::Impl::copyPages": "CopyTextureRegion ResourceBarrier",
+    "Pipeline::Impl::edit": "CreateShaderResourceView",
+    "Pipeline::Impl::fogVolume": "GetGPUVirtualAddress*2",
+    "Pipeline::Impl::giveUp": "Close",
+    "Pipeline::Impl::historyPair": "GetDesc GetResourceAllocationInfo",
+    "Pipeline::Impl::layered": "SetGraphicsRootDescriptorTable*2",
+    "Pipeline::Impl::lightTargets": "CreateDepthStencilView",
+    "Pipeline::Impl::localHeadroom": "QueryVideoMemoryInfo",
+    "Pipeline::Impl::pageSlices": "CreateDepthStencilView",
+    "Pipeline::Impl::pageView": "CreateShaderResourceView",
+    "Pipeline::Impl::postViews": "CreateShaderResourceView*4 GetDesc",
+    "Pipeline::Impl::prepareHistory": "GetResourceAllocationInfo",
+    "Pipeline::Impl::presentTargets": "ClearRenderTargetView",
+    "Pipeline::Impl::record": "ClearDepthStencilView*3 ClearRenderTargetView*2 CopyBufferRegion*4 DrawInstanced*2 GetDesc*8 GetGPUVirtualAddress*18 IASetIndexBuffer*4 IASetPrimitiveTopology IASetVertexBuffers*2 OMSetRenderTargets*12 OMSetStencilRef SetDescriptorHeaps*12 SetGraphicsRoot32BitConstant*6 SetGraphicsRoot32BitConstants SetGraphicsRootConstantBufferView*14 SetGraphicsRootDescriptorTable*50 SetGraphicsRootShaderResourceView*25 SetGraphicsRootSignature*6 SetGraphicsRootUnorderedAccessView SetPipelineState*4",
+    "Pipeline::Impl::releaseStock": "Reset*3",
+    "Pipeline::Impl::reserveLight": "CopyBufferRegion GetDesc",
+    "Pipeline::Impl::reservedViews": "CreateShaderResourceView*3 GetDesc",
+    "Pipeline::Impl::resolveViews": "CreateShaderResourceView",
+    "Pipeline::Impl::restoreStock": "CreateRenderTargetView GetResourceAllocationInfo*2",
+    "Pipeline::Impl::scene": "CreateShaderResourceView*2 GetGPUVirtualAddress*2",
+    "Pipeline::Impl::targetTables": "CreateShaderResourceView",
+    "Pipeline::Impl::windowImages": "GetDesc GetResourceAllocationInfo",
+    "Pipeline::loseDevice": "RemoveDevice",
+    "Pipeline::prepareUpscale": "CreateShaderResourceView*3 Reset*4",
+    "StudioTimestamps::create": "CreateQueryHeap",
+    "StudioTimestamps::mark": "EndQuery*2 ResolveQueryData"
+  },
+  "engine/device/d3d12/upscale-camera.cpp": {
+    "UpscaleCameras::Impl::launch": "CreateGraphicsPipelineState"
+  },
+  "engine/device/d3d12/upscale-part.cpp": {
+    "Bridge::beginMasks": "ClearRenderTargetView",
+    "Bridge::encode": "Dispatch SetComputeRoot32BitConstants SetComputeRootConstantBufferView SetComputeRootDescriptorTable*2 SetComputeRootSignature SetDescriptorHeaps SetPipelineState",
+    "Bridge::finish": "DrawInstanced IASetPrimitiveTopology OMSetRenderTargets RSSetScissorRects RSSetViewports SetDescriptorHeaps SetGraphicsRoot32BitConstants SetGraphicsRootConstantBufferView SetGraphicsRootDescriptorTable SetGraphicsRootShaderResourceView SetGraphicsRootSignature SetPipelineState",
+    "Bridge::maskDraw": "DrawInstanced IASetPrimitiveTopology OMSetRenderTargets RSSetScissorRects RSSetViewports SetDescriptorHeaps SetGraphicsRoot32BitConstants SetGraphicsRootConstantBufferView SetGraphicsRootDescriptorTable SetGraphicsRootSignature SetPipelineState",
+    "Bridge::prepare": "CreateRenderTargetView*3 CreateUnorderedAccessView*2 GetResourceAllocationInfo",
+    "Bridge::prepareSpatial": "GetDesc",
+    "Bridge::snapshot": "Dispatch SetComputeRoot32BitConstants SetComputeRootConstantBufferView SetComputeRootDescriptorTable*2 SetComputeRootSignature SetDescriptorHeaps SetPipelineState",
+    "Bridge::srv": "CreateShaderResourceView"
+  },
+  "engine/device/d3d12/upscale/amd.cpp": {
+    "defined": "CreateCommittedResource CreateHeap GetDesc*2 GetDevice*2 GetDeviceRemovedReason GetResourceAllocationInfo QueryInterface*2 Release*6 Reset*2"
+  },
+  "engine/device/d3d12/upscale/cloud-mask.hpp": {
+    "CloudMask::Storage::allocate": "GetResourceAllocationInfo",
+    "CloudMask::Storage::bindStatic": "CreateShaderResourceView*2 CreateUnorderedAccessView",
+    "CloudMask::record": "CreateShaderResourceView Dispatch DrawInstanced GetGPUVirtualAddress IASetPrimitiveTopology OMSetRenderTargets RSSetScissorRects RSSetViewports SetComputeRootConstantBufferView*2 SetComputeRootDescriptorTable*2 SetComputeRootSignature SetDescriptorHeaps*2 SetGraphicsRootConstantBufferView*2 SetGraphicsRootDescriptorTable SetGraphicsRootSignature SetPipelineState*2"
+  },
+  "engine/device/d3d12/upscale/dlss.cpp": {
+    "defined": "Attach Detach"
+  },
+  "engine/device/d3d12/upscale/proof.cpp": {
+    "Budget::observe": "QueryVideoMemoryInfo*2",
+    "Budget::reserve": "GetResourceAllocationInfo",
+    "Samples::Samples": "CreateDepthStencilView CreateQueryHeap GetCopyableFootprints*2",
+    "Samples::fill": "ClearDepthStencilView CopyTextureRegion",
+    "Samples::read": "CopyTextureRegion ResolveQueryData",
+    "Samples::snapshot": "GetDesc",
+    "Samples::verify": "GetDesc",
+    "multi": "Close*2 EndQuery*2 GetDesc",
+    "test": "EndQuery*2"
+  },
+  "engine/device/d3d12/upscale/upscale.cpp": {
+    "Session::Api::allocate": "CreateCommittedResource GetResourceAllocationInfo Release SetPrivateData",
+    "Session::Api::checkDevice": "GetDeviceRemovedReason",
+    "Session::Api::deallocate": "GetPrivateData Release",
+    "Session::Api::releaseDevice": "Reset*3",
+    "Session::attach": "Attach Detach",
+    "Session::bind": "CheckFeatureSupport GetAdapterLuid QueryInterface",
+    "Session::evaluate": "GetDevice*2",
+    "normalizedError": "GetDesc*6",
+    "validImages": "GetDesc*2"
+  },
+  "engine/device/d3d12/upscale/vendor-part.cpp": {
+    "Part::beginMasks": "ClearRenderTargetView",
+    "Part::encode": "DrawInstanced*2 IASetPrimitiveTopology*2 OMSetRenderTargets*2 RSSetScissorRects RSSetViewports SetDescriptorHeaps SetGraphicsRoot32BitConstants*2 SetGraphicsRootConstantBufferView SetGraphicsRootDescriptorTable*2 SetGraphicsRootShaderResourceView SetGraphicsRootSignature*2 SetPipelineState*2",
+    "Part::evaluateVendor": "Close*3 Dispatch*2 GetDeviceRemovedReason Reset*3 SetComputeRoot32BitConstants*2 SetComputeRootConstantBufferView SetComputeRootDescriptorTable*4 SetComputeRootSignature*2 SetDescriptorHeaps*2 SetPipelineState*2",
+    "Part::maskDraw": "DrawInstanced IASetPrimitiveTopology OMSetRenderTargets RSSetScissorRects RSSetViewports SetDescriptorHeaps SetGraphicsRoot32BitConstants SetGraphicsRootConstantBufferView SetGraphicsRootDescriptorTable SetGraphicsRootSignature SetPipelineState",
+    "Part::prepareVendor": "Close CreateRenderTargetView*3 CreateShaderResourceView CreateUnorderedAccessView*7 Dispatch GetDeviceRemovedReason GetResourceAllocationInfo Reset SetComputeRootDescriptorTable SetComputeRootSignature SetDescriptorHeaps SetPipelineState",
+    "Part::snapshot": "Dispatch SetComputeRoot32BitConstants SetComputeRootConstantBufferView SetComputeRootDescriptorTable*2 SetComputeRootSignature SetDescriptorHeaps SetPipelineState",
+    "Part::~Part": "GetDeviceRemovedReason"
+  },
+  "engine/device/d3d12/upscaling.cpp": {
+    "Fsr31::Impl::bindInputs": "CreateShaderResourceView CreateUnorderedAccessView GetDesc*4",
+    "Fsr31::Impl::encode": "ClearRenderTargetView CopyBufferRegion CopyTextureRegion Dispatch GetGPUVirtualAddress*2 SetComputeRootConstantBufferView*2 SetComputeRootDescriptorTable SetComputeRootSignature SetDescriptorHeaps SetPipelineState",
+    "Fsr31::Impl::prepare": "CreateRenderTargetView GetDesc",
+    "Fsr31::Impl::requests": "GetResourceAllocationInfo",
+    "Fsr31::Programs::Programs": "CheckFeatureSupport",
+    "uavBarrier": "ResourceBarrier"
+  },
+  "engine/device/d3d12/visibility.hpp": {
+    "VisibilityPass::bind": "IASetVertexBuffers",
+    "VisibilityPass::captureCounts": "CopyBufferRegion",
+    "VisibilityPass::create": "CreateCommandSignature CreateComputePipelineState GetGPUVirtualAddress",
+    "VisibilityPass::dispatch": "Dispatch GetGPUVirtualAddress*7 ResourceBarrier*2 SetComputeRootConstantBufferView SetComputeRootShaderResourceView*4 SetComputeRootSignature SetComputeRootUnorderedAccessView*3 SetPipelineState",
+    "VisibilityPass::draw": "ExecuteIndirect",
+    "VisibilityPass::upload": "CopyBufferRegion GetDesc*2",
+    "VisibilityPass::uploadCapacity": "GetDesc"
+  },
+  "engine/device/d3d12/volumes.hpp": {
+    "VolumePass::allocate": "CreateShaderResourceView CreateUnorderedAccessView QueryVideoMemoryInfo",
+    "VolumePass::around": "CopyBufferRegion*2 GetDesc GetGPUVirtualAddress*2",
+    "VolumePass::draw": "ClearRenderTargetView*2 DrawInstanced*2 GetGPUVirtualAddress*2 IASetPrimitiveTopology OMSetRenderTargets*4 RSSetScissorRects*2 RSSetViewports SetDescriptorHeaps SetGraphicsRootConstantBufferView*5 SetGraphicsRootDescriptorTable*7 SetGraphicsRootShaderResourceView*2 SetGraphicsRootSignature SetPipelineState*5",
+    "VolumePass::flush": "ResourceBarrier",
+    "VolumePass::image": "CreateCommittedResource GetResourceAllocationInfo SetName",
+    "VolumePass::lost": "Reset",
+    "VolumePass::open": "CreateShaderResourceView*2",
+    "VolumePass::paint": "CopyTextureRegion CreateShaderResourceView GetCopyableFootprints",
+    "VolumePass::resize": "CreateRenderTargetView*2 CreateShaderResourceView*4 Reset*2",
+    "VolumePass::shine": "CreateShaderResourceView*2 Dispatch GetGPUVirtualAddress*4 SetComputeRootConstantBufferView*2 SetComputeRootDescriptorTable*2 SetComputeRootShaderResourceView*4 SetComputeRootSignature SetDescriptorHeaps SetPipelineState",
+    "VolumePass::solidsFormat": "CheckFeatureSupport",
+    "VolumePass::step": "Dispatch*3 GetGPUVirtualAddress*5 SetComputeRootConstantBufferView*3 SetComputeRootDescriptorTable*2 SetComputeRootShaderResourceView SetComputeRootSignature*3 SetComputeRootUnorderedAccessView*4 SetDescriptorHeaps SetPipelineState*3",
+    "VolumePass::upload": "GetDesc GetGPUVirtualAddress"
+  },
+  "engine/device/d3d12/weather.hpp": {
+    "WeatherPass::Turn::put": "GetGPUVirtualAddress",
+    "WeatherPass::background": "DrawInstanced SetGraphicsRoot32BitConstant SetPipelineState",
+    "WeatherPass::drops": "CopyBufferRegion*3 CreateShaderResourceView CreateUnorderedAccessView Dispatch*3 DrawInstanced*2 GetDesc*2 GetGPUVirtualAddress*7 IASetPrimitiveTopology*3 OMSetRenderTargets SetComputeRootConstantBufferView*2 SetComputeRootDescriptorTable*4 SetComputeRootShaderResourceView*5 SetComputeRootSignature SetComputeRootUnorderedAccessView*2 SetDescriptorHeaps SetGraphicsRootConstantBufferView SetGraphicsRootDescriptorTable SetGraphicsRootShaderResourceView SetGraphicsRootSignature SetPipelineState*5",
+    "WeatherPass::release": "GetDesc",
+    "WeatherPass::shade": "CopyBufferRegion Dispatch GetGPUVirtualAddress SetComputeRootSignature SetComputeRootUnorderedAccessView SetPipelineState",
+    "WeatherPass::share": "CopyBufferRegion*5",
+    "WeatherPass::shelter": "ClearDepthStencilView CopyBufferRegion CreateDepthStencilView CreateShaderResourceView Dispatch GetGPUVirtualAddress OMSetRenderTargets ResourceBarrier SetComputeRootDescriptorTable SetComputeRootSignature SetComputeRootUnorderedAccessView SetDescriptorHeaps SetPipelineState*3"
+  },
+  "engine/device/vulkan/capture.cpp": {
+    "capture": "vkCmdCopyImageToBuffer vkCmdPipelineBarrier*2"
+  },
+  "engine/device/vulkan/cloud-layer.cpp": {
+    "CloudLayer::over": "vkCmdBindDescriptorSets*2 vkCmdBindPipeline*2 vkCmdDraw*2 vkCmdEndRenderPass",
+    "CloudLayer::prepare": "vkUpdateDescriptorSets",
+    "CloudLayer::whole": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDraw",
+    "createOverlay": "ref.vkCreateRenderPass"
+  },
+  "engine/device/vulkan/clusters.cpp": {
+    "ClusterDraw::draw": "vkCmdBindDescriptorSets vkCmdBindIndexBuffer*2 vkCmdBindPipeline vkCmdDrawIndexedIndirect",
+    "ClusterPass::State::run": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdCopyBuffer*4 vkCmdDispatchIndirect vkCmdFillBuffer",
+    "publish": "vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/context.cpp": {
+    "Context::Monitor::read": "As EnumAdapters1 EnumOutputs GetDesc GetDesc1 IsCurrent Reset*3 ref.CreateDXGIFactory1",
+    "Context::Monitor::~Monitor": "Reset*2",
+    "Context::beginSlot": "vkBeginCommandBuffer vkResetCommandPool",
+    "Context::bindVertex": "pfn.bindVertices vkCmdBindVertexBuffers",
+    "Context::createDevice": "PFN_vkCmdBindVertexBuffers2EXT PFN_vkCmdSetDepthWriteEnableEXT vkCreateDevice*2 vkEnumeratePhysicalDevices vkGetDeviceProcAddr*2 vkGetDeviceQueue vkGetPhysicalDeviceFeatures vkGetPhysicalDeviceFeatures2 vkGetPhysicalDeviceProperties vkGetPhysicalDeviceProperties2 vkGetPhysicalDeviceQueueFamilyProperties*2 vkGetPhysicalDeviceSurfaceCapabilitiesKHR vkGetPhysicalDeviceSurfaceSupportKHR",
+    "Context::createInstance": "vkCreateInstance vkCreateWin32SurfaceKHR vkEnumerateInstanceExtensionProperties*2",
+    "Context::finished": "vkGetFenceStatus",
+    "Context::headroom": "vkGetPhysicalDeviceMemoryProperties2",
+    "Context::present": "vkAcquireNextImageKHR vkCmdBlitImage vkCmdPipelineBarrier*2 vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+    "Context::rebuild": "vkCreateSemaphore*2 vkCreateSwapchainKHR vkDestroySemaphore vkDeviceWaitIdle vkGetPhysicalDeviceSurfaceCapabilitiesKHR vkGetPhysicalDeviceSurfacePresentModesKHR vkGetSwapchainImagesKHR",
+    "Context::release": "vkDestroyCommandPool vkDestroyDevice vkDestroyFence vkDestroyInstance vkDestroySemaphore vkDestroySurfaceKHR vkDeviceWaitIdle",
+    "Context::releaseSwapchain": "vkDestroySemaphore vkDestroySwapchainKHR",
+    "Context::reserveSplit": "vkAllocateCommandBuffers",
+    "Context::split": "vkBeginCommandBuffer vkEndCommandBuffer",
+    "Context::submit": "vkEndCommandBuffer vkQueuePresentKHR vkQueueSubmit vkResetFences",
+    "Context::wait": "vkWaitForFences",
+    "Context::waitSlot": "vkWaitForFences",
+    "hasExtension": "vkEnumerateDeviceExtensionProperties",
+    "surfaceFormat": "vkGetPhysicalDeviceFormatProperties*2 vkGetPhysicalDeviceSurfaceFormatsKHR",
+    "vsync": "vkAllocateCommandBuffers vkCreateCommandPool vkCreateFence vkCreateSemaphore"
+  },
+  "engine/device/vulkan/context.hpp": {
+    "Context": "PFN_vkCmdBindVertexBuffers2EXT PFN_vkCmdSetDepthWriteEnableEXT"
+  },
+  "engine/device/vulkan/cull.cpp": {
+    "CullPass::encode": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDispatch vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/debug-draw.cpp": {
+    "DebugPass::draw": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDraw"
+  },
+  "engine/device/vulkan/deform.cpp": {
+    "Deform::encode": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdCopyBuffer vkCmdDispatch vkCmdPipelineBarrier*3",
+    "Deform::reserve": "vkUpdateDescriptorSets"
+  },
+  "engine/device/vulkan/device.cpp": {
+    "Device::Impl::draw": "vkCmdBindDescriptorSets*2 vkCmdBindPipeline vkCmdDrawIndexed vkCmdDrawIndexedIndirect vkCmdEndRenderPass",
+    "Device::Impl::present": "vkCmdEndRenderPass",
+    "Device::Impl::targets": "vkCmdEndRenderPass",
+    "Target::Target": "ref.vkCreateImageView"
+  },
+  "engine/device/vulkan/diagnostics.cpp": {
+    "@file": "PFN_vkGetInstanceProcAddr",
+    "Diagnostics::close": "pfn.destroy",
+    "Diagnostics::open": "PFN_vkCmdInsertDebugUtilsLabelEXT PFN_vkCreateDebugUtilsMessengerEXT PFN_vkDestroyDebugUtilsMessengerEXT pfn.create pfn.lookup*3",
+    "Diagnostics::pass": "pfn.label"
+  },
+  "engine/device/vulkan/diagnostics.hpp": {
+    "Diagnostics": "PFN_vkCmdInsertDebugUtilsLabelEXT PFN_vkDestroyDebugUtilsMessengerEXT PFN_vkGetInstanceProcAddr ref.vkGetInstanceProcAddr"
+  },
+  "engine/device/vulkan/diffuse.cpp": {
+    "DiffusePass::uploadLights": "vkCmdCopyBuffer*3 vkCmdFillBuffer",
+    "barrier": "vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/field.cpp": {
+    "FieldRead::bind": "vkUpdateDescriptorSets",
+    "HostResolve::Simulation::encode": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdCopyBuffer vkCmdDispatch vkCmdFillBuffer vkCmdPipelineBarrier",
+    "HostResolve::draw": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDraw",
+    "orderState": "vkCmdPipelineBarrier",
+    "resolveSampler": "ref.vkCreateSampler"
+  },
+  "engine/device/vulkan/focus.cpp": {
+    "Focus::Camera::encode": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDraw vkCmdEndRenderPass"
+  },
+  "engine/device/vulkan/fog-pass.cpp": {
+    "FogPass::Camera::encode": "vkCmdPipelineBarrier",
+    "FogPass::background": "vkCmdBindPipeline vkCmdDraw",
+    "publish": "vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/geometry.cpp": {
+    "Geometry::bind": "vkAllocateDescriptorSets vkUpdateDescriptorSets",
+    "Geometry::bindMesh": "vkCmdBindIndexBuffer",
+    "Geometry::copyEdits": "vkCmdCopyBuffer vkCmdPipelineBarrier",
+    "Geometry::flushBatches": "vkCmdPipelineBarrier",
+    "Geometry::updateBindings": "vkUpdateDescriptorSets",
+    "SceneUpdate::commit": "vkCmdCopyBuffer*2 vkCmdFillBuffer vkCmdPipelineBarrier*2"
+  },
+  "engine/device/vulkan/graphics.cpp": {
+    "allocate": "vkAllocateDescriptorSets",
+    "beginPass": "vkCmdBeginRenderPass vkCmdSetScissor vkCmdSetViewport",
+    "colorPass": "ref.vkCreateRenderPass",
+    "computePipeline": "ref.vkCreateComputePipelines",
+    "depthSupport": "vkGetPhysicalDeviceFormatProperties vkGetPhysicalDeviceImageFormatProperties",
+    "descriptorLayout": "ref.vkCreateDescriptorSetLayout",
+    "descriptorPool": "ref.vkCreateDescriptorPool",
+    "dispatch": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDispatch",
+    "framebuffer": "ref.vkCreateFramebuffer",
+    "graphics": "ref.vkCreateGraphicsPipelines",
+    "overlayPass": "ref.vkCreateRenderPass",
+    "pipelineLayout": "ref.vkCreatePipelineLayout",
+    "sampler": "ref.vkCreateSampler",
+    "shader": "ref.vkCreateShaderModule",
+    "storageTransition": "vkCmdPipelineBarrier",
+    "write": "vkUpdateDescriptorSets"
+  },
+  "engine/device/vulkan/graphics.hpp": {
+    "@file": "ref.vkDestroyDescriptorPool ref.vkDestroyDescriptorSetLayout ref.vkDestroyFramebuffer ref.vkDestroyImageView ref.vkDestroyPipeline ref.vkDestroyPipelineLayout ref.vkDestroyRenderPass ref.vkDestroySampler ref.vkDestroyShaderModule",
+    "DrawBindings::bindPipeline": "vkCmdBindPipeline",
+    "DrawBindings::bindSet0": "vkCmdBindDescriptorSets",
+    "DrawBindings::bindSet1": "vkCmdBindDescriptorSets",
+    "DrawBindings::bindSet2": "vkCmdBindDescriptorSets"
+  },
+  "engine/device/vulkan/hud.cpp": {
+    "HudPass::draw": "vkCmdBindDescriptorSets*2 vkCmdBindPipeline vkCmdDraw",
+    "recordGlyphUpload": "vkCmdCopyBufferToImage vkCmdPipelineBarrier*2"
+  },
+  "engine/device/vulkan/layer-upload.hpp": {
+    "transition": "vkCmdPipelineBarrier",
+    "upload": "vkCmdCopyBufferToImage"
+  },
+  "engine/device/vulkan/light-points.cpp": {
+    "LightPointPass::LightPointPass": "ref.vkCreateSampler",
+    "LightPointPass::encode": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDispatch vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/lobes.cpp": {
+    "SceneCopy::Camera::Camera": "ref.vkCreateImageView",
+    "SceneCopy::Camera::encode": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDraw vkCmdEndRenderPass",
+    "SceneCopy::Camera::prepare": "vkUpdateDescriptorSets"
+  },
+  "engine/device/vulkan/material.cpp": {
+    "MaterialPass::bind": "pfn.setDepthWrite"
+  },
+  "engine/device/vulkan/occlusion.cpp": {
+    "Contacts::encode": "vkCmdPipelineBarrier",
+    "Occlusion::Occlusion": "ref.vkCreateSampler",
+    "beginDepth": "vkCmdBeginRenderPass vkCmdSetScissor vkCmdSetViewport",
+    "depthOnlyPass": "ref.vkCreateRenderPass",
+    "publish": "vkCmdPipelineBarrier",
+    "restoreDepth": "vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/open-sky.cpp": {
+    "OpenSkyPass::State::encode": "vkCmdFillBuffer*2",
+    "OpenSkyPass::draw": "vkCmdBindDescriptorSets vkCmdBindPipeline*2 vkCmdDraw*2",
+    "clear": "vkCmdClearColorImage vkCmdCopyBufferToImage",
+    "cubeView": "ref.vkCreateImageView",
+    "longitude": "ref.vkCreateSampler",
+    "moveImage": "vkCmdPipelineBarrier",
+    "share": "vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/outline.cpp": {
+    "OutlinePass::Screen::draw": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDraw",
+    "OutlinePass::Screen::encode": "vkCmdEndRenderPass",
+    "OutlinePass::begin": "vkCmdBeginRenderPass vkCmdBindDescriptorSets",
+    "OutlinePass::reserve": "ref.vkCreateImageView",
+    "markPass": "ref.vkCreateRenderPass",
+    "region": "vkCmdSetScissor vkCmdSetViewport"
+  },
+  "engine/device/vulkan/outline.hpp": {
+    "OutlinePass::encode": "vkCmdEndRenderPass vkCmdSetStencilReference"
+  },
+  "engine/device/vulkan/output.cpp": {
+    "OutputPass::map": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDraw",
+    "OutputPass::resolve": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDraw vkCmdEndRenderPass",
+    "orderCompute": "vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/pages.cpp": {
+    "Pages::State::State": "ref.vkCreateImageView*2 vkUpdateDescriptorSets",
+    "Pages::Worker::Slot": "ref.vkDestroyCommandPool",
+    "Pages::Worker::reserve": "ref.vkCreateCommandPool vkAllocateCommandBuffers",
+    "Pages::Worker::run": "vkBeginCommandBuffer vkEndCommandBuffer vkResetCommandPool",
+    "Pages::encode": "vkCmdBeginRenderPass vkCmdBindDescriptorSets vkCmdCopyImage vkCmdDrawIndexed vkCmdEndRenderPass vkCmdSetScissor vkCmdSetViewport",
+    "change": "vkCmdPipelineBarrier",
+    "depthPass": "ref.vkCreateRenderPass",
+    "shadowFilter": "ref.vkCreateSampler"
+  },
+  "engine/device/vulkan/particles.cpp": {
+    "ParticleBatch::draw": "vkCmdDrawIndirect",
+    "ParticleBatch::load": "vkCmdFillBuffer",
+    "ParticleBatch::run": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDispatch",
+    "copy": "vkCmdCopyBuffer",
+    "visible": "vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/pass-timing.cpp": {
+    "PassTimer::Queries::Slot": "ref.vkDestroyQueryPool",
+    "PassTimer::Queries::Slot::collect": "vkGetQueryPoolResults",
+    "PassTimer::create": "ref.vkCreateQueryPool vkGetPhysicalDeviceQueueFamilyProperties*2",
+    "PassTimer::mark": "vkCmdWriteTimestamp",
+    "PassTimer::start": "vkCmdResetQueryPool",
+    "PassTimer::submit": "vkCmdWriteTimestamp"
+  },
+  "engine/device/vulkan/pictures.cpp": {
+    "Pictures::upload": "vkCmdClearColorImage vkCmdCopyBufferToImage vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/pipeline-cache.cpp": {
+    "PipelineCache::open": "pfn.create",
+    "PipelineCache::save": "pfn.read*2",
+    "PipelineCache::~PipelineCache": "pfn.destroy"
+  },
+  "engine/device/vulkan/pipeline-cache.hpp": {
+    "PipelineCache": "ref.vkCreatePipelineCache ref.vkDestroyPipelineCache ref.vkGetPipelineCacheData",
+    "PipelineCache::Driver": "PFN_vkCreatePipelineCache PFN_vkDestroyPipelineCache PFN_vkGetPipelineCacheData"
+  },
+  "engine/device/vulkan/ray-device.cpp": {
+    "RayDevice::connect": "vkGetDeviceProcAddr",
+    "RayDevice::version": "PFN_vkEnumerateInstanceVersion pfn.enumerate vkGetInstanceProcAddr",
+    "RayRequest::enable": "vkEnumerateDeviceExtensionProperties*2 vkGetPhysicalDeviceFeatures2 vkGetPhysicalDeviceFormatProperties vkGetPhysicalDeviceProperties vkGetPhysicalDeviceProperties2"
+  },
+  "engine/device/vulkan/ray-device.hpp": {
+    "RayDevice": "PFN_vkCmdBuildAccelerationStructuresKHR PFN_vkCreateAccelerationStructureKHR PFN_vkDestroyAccelerationStructureKHR PFN_vkGetAccelerationStructureBuildSizesKHR PFN_vkGetAccelerationStructureDeviceAddressKHR PFN_vkGetBufferDeviceAddress"
+  },
+  "engine/device/vulkan/ray-scene.cpp": {
+    "Build::measure": "pfn.sizes",
+    "RayScene::State::State": "vkGetPhysicalDeviceMemoryProperties vkGetPhysicalDeviceProperties2",
+    "RayScene::bind": "vkUpdateDescriptorSets",
+    "RayScene::encode": "pfn.build*2",
+    "Tree::create": "pfn.create pfn.treeAddress",
+    "Tree::reset": "pfn.destroy",
+    "address": "pfn.address",
+    "order": "vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/ray-shadow-pass.cpp": {
+    "Masks::Masks": "ref.vkCreateDescriptorSetLayout",
+    "Masks::bind": "vkUpdateDescriptorSets",
+    "RayShadowPass::encode": "vkCmdBindDescriptorSets",
+    "cutoutObstacle": "vkGetDescriptorSetLayoutSupport",
+    "publish": "vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/ray-transport.cpp": {
+    "RayTransport::State::State": "ref.vkCreateDescriptorSetLayout",
+    "RayTransport::State::maps": "vkUpdateDescriptorSets",
+    "RayTransport::bind": "vkCmdBindDescriptorSets",
+    "obstacle": "vkGetDescriptorSetLayoutSupport"
+  },
+  "engine/device/vulkan/reflection.cpp": {
+    "ReflectionPass::Camera::beginMirror": "vkCmdSetScissor vkCmdSetViewport",
+    "ReflectionPass::Camera::encode": "vkCmdBindDescriptorSets*3 vkCmdBindPipeline*3 vkCmdDispatch*2 vkCmdDispatchIndirect vkCmdPipelineBarrier*3",
+    "ReflectionPass::Camera::prepare": "vkUpdateDescriptorSets",
+    "mip": "ref.vkCreateImageView",
+    "transition": "vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/resources.cpp": {
+    "Buffer::Buffer": "vkBindBufferMemory vkCreateBuffer vkFreeMemory vkGetBufferMemoryRequirements vkMapMemory*2",
+    "Buffer::read": "vkInvalidateMappedMemoryRanges",
+    "Buffer::write": "vkFlushMappedMemoryRanges",
+    "Buffer::~Buffer": "vkDestroyBuffer vkFreeMemory vkUnmapMemory",
+    "Image::Image": "vkGetImageMemoryRequirements",
+    "Image::Memory::~Memory": "vkFreeMemory",
+    "Image::bind": "vkBindImageMemory vkCreateImageView",
+    "Image::create": "vkCreateImage vkGetPhysicalDeviceImageFormatProperties",
+    "Image::~Image": "vkDestroyImage vkDestroyImageView",
+    "MemoryTypes::MemoryTypes": "vkGetPhysicalDeviceMemoryProperties vkGetPhysicalDeviceProperties2",
+    "MemoryTypes::allocate": "vkAllocateMemory",
+    "TextureSet::upload": "vkGetImageMemoryRequirements2",
+    "copyBufferRegions": "vkCmdCopyBuffer vkCmdPipelineBarrier",
+    "filterable": "vkGetPhysicalDeviceFormatProperties",
+    "hasPureDeviceLocal": "vkGetPhysicalDeviceMemoryProperties",
+    "transfer": "vkCmdCopyBufferToImage vkCmdPipelineBarrier*2"
+  },
+  "engine/device/vulkan/rhi.cpp": {
+    "Adapter::Impl::bufferBarrier": "vkCmdPipelineBarrier",
+    "Adapter::Impl::close": "vkDestroyCommandPool vkDestroyFence vkDeviceWaitIdle vkQueueWaitIdle vkWaitForFences",
+    "Adapter::Impl::open": "ref.vkCreateCommandPool ref.vkCreateFence vkAllocateCommandBuffers",
+    "Adapter::Impl::transition": "vkCmdPipelineBarrier",
+    "Adapter::abandon": "vkResetCommandPool",
+    "Adapter::begin": "vkBeginCommandBuffer vkResetCommandPool",
+    "Adapter::beginColor": "vkCmdBeginRenderPass vkCmdSetScissor vkCmdSetViewport",
+    "Adapter::bind": "vkCmdBindPipeline",
+    "Adapter::buffer": "ref.vkCreateBuffer vkBindBufferMemory vkGetBufferMemoryRequirements vkMapMemory",
+    "Adapter::copy": "vkCmdCopyImageToBuffer",
+    "Adapter::drawIndexed": "vkCmdDrawIndexed",
+    "Adapter::endColor": "vkCmdEndRenderPass",
+    "Adapter::graphics": "vkCreateGraphicsPipelines vkGetPhysicalDeviceFormatProperties",
+    "Adapter::indices": "vkCmdBindIndexBuffer",
+    "Adapter::poll": "vkGetFenceStatus vkInvalidateMappedMemoryRanges",
+    "Adapter::submit": "vkEndCommandBuffer vkQueueSubmit vkResetFences",
+    "Adapter::target": "ref.vkCreateFramebuffer ref.vkCreateImage ref.vkCreateImageView vkBindImageMemory vkGetImageMemoryRequirements",
+    "Adapter::upload": "vkFlushMappedMemoryRanges",
+    "Adapter::vertices": "vkCmdBindVertexBuffers",
+    "LogicalDevice::allocate": "ref.vkAllocateMemory",
+    "LogicalDevice::open": "ref.vkCreatePipelineLayout ref.vkCreateRenderPass vkCreateDevice vkCreateInstance vkGetDeviceQueue",
+    "LogicalDevice::select": "vkEnumeratePhysicalDevices*2 vkGetPhysicalDeviceImageFormatProperties vkGetPhysicalDeviceMemoryProperties vkGetPhysicalDeviceProperties vkGetPhysicalDeviceProperties2 vkGetPhysicalDeviceQueueFamilyProperties*2",
+    "LogicalDevice::~LogicalDevice": "vkDestroyDevice vkDestroyInstance vkDestroyPipelineLayout vkDestroyRenderPass",
+    "NativeBuffer::~NativeBuffer": "vkDestroyBuffer vkFreeMemory vkUnmapMemory",
+    "NativeGraphics::~NativeGraphics": "vkDestroyPipeline",
+    "NativeImage::~NativeImage": "vkDestroyFramebuffer vkDestroyImage vkDestroyImageView vkFreeMemory",
+    "Shader::Shader": "ref.vkCreateShaderModule",
+    "Shader::~Shader": "vkDestroyShaderModule"
+  },
+  "engine/device/vulkan/scatter.cpp": {
+    "ScatterPass::Camera::Camera": "ref.vkCreateImageView",
+    "ScatterPass::Camera::begin": "vkCmdBeginRenderPass",
+    "ScatterPass::Camera::finish": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDraw vkCmdEndRenderPass*2",
+    "bounds": "vkCmdSetScissor vkCmdSetViewport",
+    "surfacePass": "ref.vkCreateRenderPass"
+  },
+  "engine/device/vulkan/sky-graph.cpp": {
+    "Item::Item": "ref.vkCreateImageView",
+    "Item::change": "vkCmdPipelineBarrier",
+    "Item::clear": "vkCmdClearColorImage vkCmdFillBuffer",
+    "SkyGraph::State::copy": "vkCmdCopyBufferToImage vkCmdCopyImage",
+    "SkyGraph::State::prepare": "vkResetDescriptorPool",
+    "orderBuffers": "vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/studio-timer.hpp": {
+    "StudioTimer": "ref.vkDestroyQueryPool",
+    "StudioTimer::StudioTimer": "ref.vkCreateQueryPool vkGetPhysicalDeviceQueueFamilyProperties*2",
+    "StudioTimer::begin": "vkCmdResetQueryPool",
+    "StudioTimer::mark": "vkCmdWriteTimestamp",
+    "StudioTimer::sample": "vkGetQueryPoolResults"
+  },
+  "engine/device/vulkan/terrain.cpp": {
+    "TerrainLayers::bind": "vkUpdateDescriptorSets",
+    "TerrainLayers::upload": "vkCmdCopyBufferToImage"
+  },
+  "engine/device/vulkan/thin.cpp": {
+    "ThinForeground::prepare": "vkUpdateDescriptorSets",
+    "ThinPass::composite": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDraw"
+  },
+  "engine/device/vulkan/thin.hpp": {
+    "ThinGeometry::draw": "vkCmdBindIndexBuffer*2"
+  },
+  "engine/device/vulkan/transport-passes.cpp": {
+    "TransportPasses::State::Camera::pendingField": "ref.vkCreateImageView",
+    "TransportPasses::edit": "vkUpdateDescriptorSets",
+    "TransportPasses::present": "vkCmdEndRenderPass vkCmdNextSubpass",
+    "TransportPasses::render": "pfn.build vkCmdBindDescriptorSets*12 vkCmdBindPipeline*2 vkCmdDraw*2 vkCmdDrawIndexed vkCmdEndRenderPass*15 vkCmdNextSubpass*6 vkCmdPipelineBarrier*4",
+    "clearSampled": "vkCmdClearColorImage vkCmdPipelineBarrier*2",
+    "reactiveGas": "vkCmdClearAttachments"
+  },
+  "engine/device/vulkan/transport.cpp": {
+    "Pipeline::Impl::Impl": "vkGetPhysicalDeviceProperties2"
+  },
+  "engine/device/vulkan/upscale-air.cpp": {
+    "UpscaleAir::record": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDraw vkCmdEndRenderPass vkCmdPipelineBarrier*2"
+  },
+  "engine/device/vulkan/upscale-part.cpp": {
+    "MaskHistory::copy": "vkCmdPipelineBarrier*2",
+    "MaskHistory::draw": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDraw",
+    "UpscalePart::composite": "vkCmdEndRenderPass",
+    "UpscalePart::finish": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDraw",
+    "UpscalePart::masks": "vkCmdEndRenderPass",
+    "UpscalePart::save": "vkCmdEndRenderPass",
+    "coveragePass": "ref.vkCreateRenderPass"
+  },
+  "engine/device/vulkan/upscaling.cpp": {
+    "Fsr31::limits": "vkGetPhysicalDeviceProperties2",
+    "Fsr31::supported": "vkGetPhysicalDeviceFormatProperties",
+    "Programs::Programs": "ref.vkCreateSampler",
+    "Resources::begin": "vkCmdClearColorImage vkCmdPipelineBarrier vkCmdUpdateBuffer",
+    "Resources::encode": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDispatch",
+    "Resources::makeMips": "ref.vkCreateImageView",
+    "bindGeneral": "vkUpdateDescriptorSets",
+    "publish": "vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/visibility.cpp": {
+    "Visibility::draw": "vkCmdDrawIndexed vkCmdDrawIndexedIndirect",
+    "Visibility::encode": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDispatchIndirect vkCmdPipelineBarrier",
+    "barrier": "vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/volumes.cpp": {
+    "VolumePass::State::State": "vkGetPhysicalDeviceFormatProperties",
+    "VolumePass::draw": "vkCmdBindDescriptorSets vkCmdBindPipeline*5 vkCmdDraw*2 vkCmdEndRenderPass*4 vkCmdSetScissor*2",
+    "VolumePass::shine": "vkCmdCopyBuffer vkCmdPipelineBarrier*3",
+    "VolumePass::step": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdClearColorImage vkCmdCopyBufferToImage vkCmdDispatch vkCmdFillBuffer vkCmdPipelineBarrier*2",
+    "cell": "vkUpdateDescriptorSets",
+    "initialize": "vkCmdPipelineBarrier",
+    "publish": "vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/weather-air.hpp": {
+    "AirVolume::ambient": "vkCmdCopyBuffer vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/weather-drops.cpp": {
+    "WeatherDrops::encode": "vkCmdBindDescriptorSets vkCmdBindIndexBuffer vkCmdBindPipeline*2 vkCmdDraw vkCmdDrawIndexed vkCmdEndRenderPass",
+    "publish": "vkCmdPipelineBarrier",
+    "shells": "vkCmdPipelineBarrier"
+  },
+  "engine/device/vulkan/weather-pass.cpp": {
+    "AirVolume::begin": "vkCmdCopyBuffer vkCmdPipelineBarrier vkCmdUpdateBuffer",
+    "WeatherPass::State::draw": "vkCmdBeginRenderPass vkCmdBindDescriptorSets vkCmdDrawIndexed vkCmdEndRenderPass vkCmdFillBuffer vkCmdSetScissor vkCmdSetViewport vkCmdUpdateBuffer",
+    "WeatherPass::State::shadow": "vkCmdUpdateBuffer",
+    "WeatherPass::background": "vkCmdBindPipeline vkCmdDraw",
+    "WeatherPass::encode": "vkCmdCopyBuffer*2 vkCmdUpdateBuffer*3",
+    "publish": "vkCmdPipelineBarrier",
+    "shelterPass": "ref.vkCreateRenderPass"
+  },
+  "engine/device/webgpu/air.hpp": {
+    "AirVolume::begin": "Destroy GetSize WriteBuffer",
+    "AirVolume::bytes": "GetSize",
+    "AirVolume::make": "CreateBuffer"
+  },
+  "engine/device/webgpu/ambient-occlusion.hpp": {
+    "OcclusionPass::create": "CreateBindGroupLayout CreateBuffer*2 CreateComputePipeline*4 CreatePipelineLayout CreateSampler",
+    "OcclusionPass::encode": "CreateBindGroup DispatchWorkgroups End SetBindGroup SetPipeline WriteBuffer",
+    "OcclusionPass::prepare": "CreateBuffer GetSize"
+  },
+  "engine/device/webgpu/asked.hpp": {
+    "AskedBuffer::fits": "CreateBuffer PopErrorScope PushErrorScope",
+    "AskedBuffer::size": "GetSize"
+  },
+  "engine/device/webgpu/bend.cpp": {
+    "BendPass::encode": "CopyBufferToBuffer DispatchWorkgroups End GetSize SetBindGroup SetPipeline WriteBuffer"
+  },
+  "engine/device/webgpu/bend.hpp": {
+    "BendPass::create": "CreateBindGroup CreateBuffer CreateComputePipeline GetBindGroupLayout GetLimits WriteBuffer"
+  },
+  "engine/device/webgpu/bloom.hpp": {
+    "BloomPyramid::create": "CreateBindGroupLayout CreateComputePipeline*2 CreatePipelineLayout",
+    "BloomPyramid::encode": "DispatchWorkgroups End SetBindGroup SetPipeline",
+    "BloomPyramid::image": "CreateTexture CreateView",
+    "BloomPyramid::mirrored": "CreateSampler",
+    "BloomPyramid::pass": "CreateBindGroup WriteBuffer",
+    "BloomPyramid::prepare": "CreateBuffer",
+    "BloomPyramid::release": "Destroy*2"
+  },
+  "engine/device/webgpu/brief.hpp": {
+    "engine_gpu_brief": "GPUPipelineError ref.popErrorScope*2"
+  },
+  "engine/device/webgpu/clusters.hpp": {
+    "ClusterPass::begin": "WriteBuffer",
+    "ClusterPass::pick": "CopyBufferToBuffer*2 End",
+    "ClusterPass::pickAgain": "End",
+    "ClusterPass::record": "DispatchWorkgroupsIndirect SetBindGroup SetPipeline",
+    "ClusterPass::report": "CopyBufferToBuffer*2",
+    "ClusterPass::run": "DispatchWorkgroups SetBindGroup SetPipeline",
+    "ClusterPass::stock": "CopyBufferToBuffer CreateCommandEncoder Finish GetSize Submit",
+    "ClusterPass::upload": "WriteBuffer"
+  },
+  "engine/device/webgpu/compute.hpp": {
+    "ComputePrograms::add": "CreateComputePipeline CreateComputePipelineAsync CreateRenderPipeline CreateRenderPipelineAsync",
+    "ComputePrograms::group": "CreateBindGroup",
+    "ComputePrograms::kind": "CreateBindGroupLayout CreatePipelineLayout",
+    "Readback::submitted": "GetConstMappedRange GetMapState MapAsync Unmap"
+  },
+  "engine/device/webgpu/contact-shadows.hpp": {
+    "ContactPass::add": "CreateBindGroupLayout CreateBuffer CreateComputePipeline CreatePipelineLayout",
+    "ContactPass::encode": "CreateBindGroup DispatchWorkgroups End SetBindGroup SetPipeline WriteBuffer"
+  },
+  "engine/device/webgpu/cull.cpp": {
+    "CullPass::configure": "GetSize*4",
+    "CullPass::encode": "DispatchWorkgroups End SetBindGroup SetPipeline WriteBuffer*3"
+  },
+  "engine/device/webgpu/cull.hpp": {
+    "CullPass::enable": "CreateBindGroup CreateBuffer CreateComputePipeline GetBindGroupLayout GetLimits",
+    "CullPass::supported": "HasFeature"
+  },
+  "engine/device/webgpu/debug-draw.hpp": {
+    "DebugPass::create": "CreateBindGroupLayout CreateBuffer",
+    "DebugPass::encode": "CreateBindGroup CreateBuffer Draw End SetBindGroup SetPipeline WriteBuffer*2"
+  },
+  "engine/device/webgpu/depth-pyramid.hpp": {
+    "DepthPyramid::begin": "WriteBuffer",
+    "DepthPyramid::cover": "DispatchWorkgroups*2 End SetBindGroup*2 SetPipeline*2",
+    "DepthPyramid::reserve": "GetQueue WriteBuffer"
+  },
+  "engine/device/webgpu/device.cpp": {
+    "Device::Impl::Impl": "GetSize",
+    "Device::Impl::encode": "BeginRenderPass CreateCommandEncoder DrawIndexed DrawIndexedIndirect End GetSize*6 OnSubmittedWorkDone SetBindGroup*2 SetIndexBuffer SetPipeline SetVertexBuffer WriteBuffer",
+    "Device::Impl::present": "CreateCommandEncoder CreateView",
+    "Device::Impl::render": "CreateView",
+    "Device::Impl::setTargets": "BeginRenderPass CreateCommandEncoder CreateTexture CreateView*2 End GetLimits"
+  },
+  "engine/device/webgpu/field-copies.hpp": {
+    "FieldCopies::Slot::encode": "ClearBuffer CopyBufferToBuffer GetQueue WriteBuffer",
+    "FieldCopies::Slot::prepare": "CreateBuffer GetSize",
+    "FieldCopies::Slot::submitted": "MapAsync",
+    "FieldCopies::checkMarker": "ReadMappedRange Unmap",
+    "FieldCopies::poll": "ReadMappedRange Unmap"
+  },
+  "engine/device/webgpu/focus.hpp": {
+    "FocusPass::allocate": "CreateBuffer CreateTexture CreateView",
+    "FocusPass::bindGroups": "CreateBindGroup",
+    "FocusPass::composite": "CreateRenderPipeline",
+    "FocusPass::create": "CreateComputePipeline CreatePipelineLayout CreateSampler GetLimits",
+    "FocusPass::encode": "DispatchWorkgroups Draw End*2 SetBindGroup*2 SetPipeline*2 WriteBuffer",
+    "FocusPass::layout": "CreateBindGroupLayout",
+    "FocusPass::release": "Destroy*2"
+  },
+  "engine/device/webgpu/fog.hpp": {
+    "FogPass::background": "Draw SetPipeline",
+    "FogPass::create": "CreateBindGroupLayout CreateBuffer CreateComputePipeline*3 CreatePipelineLayout CreateRenderPipeline GetLimits",
+    "FogPass::encode": "CopyBufferToBuffer CreateBindGroup*3 CreateBuffer*2 Destroy*2 DispatchWorkgroups*3 End GetSize SetBindGroup*3 SetPipeline*3 WriteBuffer",
+    "FogPass::historyBytes": "GetSize",
+    "FogPass::release": "Destroy",
+    "FogPass::volumeBytes": "GetSize"
+  },
+  "engine/device/webgpu/hidden.hpp": {
+    "HiddenPass::begin": "WriteBuffer*3",
+    "HiddenPass::close": "WriteBuffer*3",
+    "HiddenPass::look": "CopyBufferToBuffer DispatchWorkgroups*2 DispatchWorkgroupsIndirect End SetBindGroup*3 SetPipeline*3"
+  },
+  "engine/device/webgpu/light-points.hpp": {
+    "LightPointPass::add": "CreateBindGroupLayout CreateBuffer CreateComputePipeline CreatePipelineLayout CreateSampler",
+    "LightPointPass::encode": "CreateBindGroup DispatchWorkgroups End SetBindGroup SetPipeline WriteBuffer"
+  },
+  "engine/device/webgpu/lobes.hpp": {
+    "SceneColour::encode": "Draw End SetBindGroup SetPipeline",
+    "SceneColour::measure": "Draw End SetBindGroup SetPipeline"
+  },
+  "engine/device/webgpu/open-sky.hpp": {
+    "OpenSkyPass::covers": "CreateBindGroupLayout*3 CreatePipelineLayout",
+    "OpenSkyPass::create": "CreateBindGroupLayout CreateBuffer CreatePipelineLayout CreateRenderPipeline*2 CreateSampler*2 CreateView*6 GetQueue WriteTexture",
+    "OpenSkyPass::draw": "Draw*3 SetBindGroup*2 SetPipeline*3",
+    "OpenSkyPass::encode": "CreateBuffer CreateView DispatchWorkgroups*2 End*2 SetBindGroup*2 SetPipeline*2 WriteBuffer*3",
+    "OpenSkyPass::farAir": "DispatchWorkgroups End SetBindGroup SetPipeline WriteBuffer",
+    "OpenSkyPass::flat": "CreateTexture CreateView",
+    "OpenSkyPass::layer": "CreateBindGroup",
+    "OpenSkyPass::over": "CreateBindGroup Draw*2 End GetQueue SetBindGroup*3 SetPipeline*2 SetViewport WriteBuffer",
+    "OpenSkyPass::seen": "CreateBindGroup",
+    "OpenSkyPass::texture": "CreateTexture"
+  },
+  "engine/device/webgpu/outline.hpp": {
+    "OutlinePass::create": "CreateBindGroupLayout CreateBuffer*2",
+    "OutlinePass::encode": "Draw End*2 SetBindGroup SetPipeline SetScissorRect*2 SetViewport*2 WriteBuffer*2",
+    "OutlinePass::group": "CreateBindGroup",
+    "OutlinePass::reserve": "CreateView*2"
+  },
+  "engine/device/webgpu/output.hpp": {
+    "OutputPass::create": "CreateBindGroupLayout*2 CreateBuffer*3 CreateComputePipeline*2 CreatePipelineLayout CreateTexture CreateView",
+    "OutputPass::encode": "CopyBufferToBuffer DispatchWorkgroups*2 Draw End*2 SetBindGroup*3 SetPipeline*3 WriteBuffer",
+    "OutputPass::group": "CreateBindGroup",
+    "OutputPass::prepare": "CreateTexture CreateView GetHeight GetWidth",
+    "OutputPass::release": "Destroy",
+    "OutputPass::show": "CreateRenderPipeline",
+    "OutputPass::submitted": "GetConstMappedRange GetMapState MapAsync Unmap",
+    "OutputPass::take": "CreateBuffer"
+  },
+  "engine/device/webgpu/overlay.hpp": {
+    "HudPass::bytes": "GetHeight GetSize GetWidth",
+    "HudPass::copyGlyphs": "CreateTexture CreateView WriteTexture",
+    "HudPass::create": "CreateBuffer CreatePipelineLayout CreateSampler CreateTexture CreateView WriteTexture",
+    "HudPass::encode": "CreateBuffer Draw End SetBindGroup*2 SetPipeline WriteBuffer*2",
+    "HudPass::makeGroup": "CreateBindGroup",
+    "HudPass::makeLayout": "CreateBindGroupLayout",
+    "HudPass::makeState": "CreateRenderPipeline"
+  },
+  "engine/device/webgpu/particles.mjs": {
+    "createParticleBatch": "beginComputePass createBindGroup createBindGroupLayout createBuffer createCommandEncoder createComputePipelineAsync createPipelineLayout createShaderModule destroy dispatchWorkgroups*2 drawIndirect end finish popErrorScope*2 pushErrorScope*2 setBindGroup*2 setPipeline*2 submit writeBuffer*7"
+  },
+  "engine/device/webgpu/pictures.hpp": {
+    "PictureSet::create": "CreateBindGroup CreateBindGroupLayout CreateTexture CreateView",
+    "PictureSet::paint": "WriteTexture"
+  },
+  "engine/device/webgpu/reflections.hpp": {
+    "ReflectionImages::destroy": "Destroy*7",
+    "ReflectionLevels::destroy": "Destroy*2",
+    "ReflectionPass::bindTrace": "CreateBindGroup*2 CreateView*5",
+    "ReflectionPass::create": "CreateBindGroupLayout*4 CreateBuffer CreateComputePipeline*6 CreatePipelineLayout*4 CreateSampler",
+    "ReflectionPass::filter": "DispatchWorkgroups SetBindGroup SetPipeline",
+    "ReflectionPass::history": "CreateBindGroup CreateView*2",
+    "ReflectionPass::images": "CreateBindGroup*2 CreateBuffer*2 CreateTexture*2 CreateView*2",
+    "ReflectionPass::prepare": "CreateBindGroup CreateTexture*2 CreateView*2",
+    "ReflectionPass::reflect": "DispatchWorkgroups*3 DispatchWorkgroupsIndirect End SetBindGroup*7 SetPipeline*4 WriteBuffer"
+  },
+  "engine/device/webgpu/retirement.js": {
+    "begin": "pushErrorScope",
+    "checkScopes": "popErrorScope",
+    "retire": "onSubmittedWorkDone"
+  },
+  "engine/device/webgpu/rhi.cpp": {
+    "Adapter::Adapter": "GetAdapterInfo GetLimits GetQueue",
+    "Adapter::Impl": "Acquire emscripten_webgpu_get_device",
+    "Adapter::begin": "CreateCommandEncoder",
+    "Adapter::beginColor": "BeginRenderPass",
+    "Adapter::bind": "SetPipeline",
+    "Adapter::buffer": "CreateBuffer",
+    "Adapter::copy": "CopyTextureToBuffer",
+    "Adapter::drawIndexed": "DrawIndexed",
+    "Adapter::endColor": "End",
+    "Adapter::graphics": "CreateRenderPipeline",
+    "Adapter::indices": "SetIndexBuffer",
+    "Adapter::poll": "GetConstMappedRange",
+    "Adapter::submit": "Finish MapAsync OnSubmittedWorkDone Submit",
+    "Adapter::target": "CreateTexture CreateView",
+    "Adapter::upload": "CopyBufferToBuffer*2 CreateBuffer CreateCommandEncoder Finish GetMappedRange Unmap",
+    "Adapter::vertices": "SetVertexBuffer",
+    "Batch::~Batch": "GetMapState Unmap",
+    "shader": "CreateShaderModule"
+  },
+  "engine/device/webgpu/scatter.hpp": {
+    "ScatterPass::create": "CreateBindGroupLayout CreateBuffer CreatePipelineLayout CreateRenderPipeline CreateSampler",
+    "ScatterPass::encode": "Draw End*2 SetBindGroup SetPipeline SetViewport*2 WriteBuffer",
+    "ScatterPass::group": "CreateBindGroup",
+    "ScatterPass::release": "Destroy",
+    "ScatterPass::reserve": "CreateView GetHeight GetMipLevelCount GetSampleCount GetWidth"
+  },
+  "engine/device/webgpu/scene-pass.cpp": {
+    "@file": "Acquire CreateInstance emscripten_webgpu_get_device",
+    "ScenePass::ScenePass": "CreateSampler CreateSurface GetLimits GetQueue",
+    "ScenePass::acquire": "GetCurrentTexture",
+    "ScenePass::bindCollected": "GetSize",
+    "ScenePass::buffer": "CreateBuffer WriteBuffer",
+    "ScenePass::configure": "GetSampleCount",
+    "ScenePass::draw": "DrawIndexedIndirect SetBindGroup*4 SetIndexBuffer SetPipeline",
+    "ScenePass::drawOwn": "DrawIndexed*2 DrawIndexedIndirect SetBindGroup*2 SetIndexBuffer*2 SetPipeline SetVertexBuffer*5",
+    "ScenePass::edit": "CopyBufferToBuffer CreateBuffer CreateCommandEncoder CreateView Destroy*4 Finish GetFormat GetHeight GetMipLevelCount GetSize*4 GetWidth Submit WriteBuffer*3",
+    "ScenePass::encodeSurface": "Configure",
+    "ScenePass::group": "CreateBindGroup",
+    "ScenePass::image": "CreateTexture CreateView",
+    "ScenePass::layout": "CreateBindGroupLayout",
+    "ScenePass::number": "GetSize",
+    "ScenePass::pipelineLayout": "CreatePipelineLayout*2",
+    "ScenePass::shaderModule": "CreateShaderModule",
+    "ScenePass::startCamera": "CreateShaderModule PopErrorScope PushErrorScope",
+    "ScenePass::submit": "Finish Submit",
+    "ScenePass::upload": "WriteTexture",
+    "ScenePass::uploadScene": "GetSize*3 WriteBuffer",
+    "ScenePass::writeFrame": "WriteBuffer*2",
+    "build": "CreateRenderPipeline CreateRenderPipelineAsync",
+    "compressionSupport": "Acquire emscripten_webgpu_get_device",
+    "engine_js_own_close": "end",
+    "engine_js_own_open": "destroy end onSubmittedWorkDone",
+    "engine_js_own_retire": "end",
+    "support": "HasFeature*3"
+  },
+  "engine/device/webgpu/scene-pass.hpp": {
+    "ScenePass::adapterName": "GetAdapterInfo"
+  },
+  "engine/device/webgpu/skinning.hpp": {
+    "SkinPass::create": "CreateComputePipeline GetLimits",
+    "SkinPass::encode": "CopyBufferToBuffer DispatchWorkgroups End GetSize SetBindGroup SetPipeline WriteBuffer*3",
+    "SkinPass::reserve": "CreateBindGroup CreateBuffer GetBindGroupLayout GetSize*5",
+    "SkinPass::sync": "WriteBuffer*3"
+  },
+  "engine/device/webgpu/sky-graph.hpp": {
+    "SkyGraph::begin": "CreateBuffer GetSize WriteBuffer",
+    "SkyGraph::create": "CreateSampler*2",
+    "SkyGraph::kind": "CreateBindGroupLayout CreatePipelineLayout",
+    "SkyGraph::make": "CreateBuffer CreateTexture CreateView*2 Destroy*2",
+    "SkyGraph::run": "CopyBufferToTexture*2 CopyTextureToTexture CreateBindGroup DispatchWorkgroups End*4 SetBindGroup SetPipeline"
+  },
+  "engine/device/webgpu/sky.hpp": {
+    "SkyPass::create": "CreateBindGroup CreateBindGroupLayout CreateTexture CreateView GetQueue WriteTexture",
+    "SkyPass::createPipeline": "CreatePipelineLayout CreateRenderPipeline",
+    "SkyPass::draw": "Draw SetBindGroup SetPipeline"
+  },
+  "engine/device/webgpu/submission-check.hpp": {
+    "SubmissionCheck::close": "PopErrorScope",
+    "SubmissionCheck::observe": "PushErrorScope"
+  },
+  "engine/device/webgpu/targets.hpp": {
+    "DisplayTarget::destroy": "Destroy*4",
+    "TemporalBuffers::destroy": "Destroy"
+  },
+  "engine/device/webgpu/terrain-layers.hpp": {
+    "TerrainLayerSet::bindings": "CreateBindGroup",
+    "TerrainLayerSet::create": "CreateBindGroupLayout",
+    "TerrainLayerSet::paint": "WriteTexture",
+    "TerrainLayerSet::placementBuffer": "CreateBuffer WriteBuffer",
+    "TerrainLayerSet::texture": "CreateTexture CreateView",
+    "TerrainLayerSet::weightMap": "WriteTexture",
+    "TerrainLayerSet::write": "WriteTexture"
+  },
+  "engine/device/webgpu/timing.hpp": {
+    "PassTimer": "HasFeature",
+    "PassTimer::Submission::seal": "ClearBuffer GetQueue WriteBuffer",
+    "PassTimer::collect": "ReadMappedRange Unmap",
+    "PassTimer::create": "CreateBuffer*2 CreateQuerySet",
+    "PassTimer::sent": "ClearBuffer CopyBufferToBuffer CreateCommandEncoder Finish GetQueue MapAsync ResolveQuerySet Submit",
+    "beginPass": "BeginComputePass BeginRenderPass"
+  },
+  "engine/device/webgpu/transport.cpp": {
+    "Pipeline::Impl::Impl": "CreateSampler*3 GetAdapterInfo GetLimits",
+    "Pipeline::Impl::allocatePages": "CreateView",
+    "Pipeline::Impl::bindDiffuse": "GetBindGroupLayout",
+    "Pipeline::Impl::bindPictures": "SetBindGroup",
+    "Pipeline::Impl::buildTargets": "CreateCommandEncoder CreateTexture CreateView*2 End Finish",
+    "Pipeline::Impl::configureTargets": "GetLimits",
+    "Pipeline::Impl::createUpscale": "HasFeature",
+    "Pipeline::Impl::encodeField": "ClearBuffer DispatchWorkgroups End GetSize SetBindGroup SetPipeline WriteBuffer*2",
+    "Pipeline::Impl::fillViewImages": "GetHeight GetSampleCount GetWidth",
+    "Pipeline::Impl::layered": "SetBindGroup",
+    "Pipeline::Impl::makeField": "CreateComputePipeline GetSize*3",
+    "Pipeline::Impl::prepareDiffusePrograms": "CreateComputePipeline",
+    "Pipeline::Impl::prepareRasterTargets": "PopErrorScope PushErrorScope Submit",
+    "Pipeline::Impl::presentTargets": "CreateCommandEncoder CreateView",
+    "Pipeline::Impl::rasterImageBytes": "GetHeight GetMipLevelCount GetSampleCount GetSize*3 GetWidth",
+    "Pipeline::Impl::record": "CopyBufferToBuffer*2 CreateCommandEncoder CreateView*4 Draw*2 End*6 Finish GetHeight GetSampleCount GetSize*5 GetWidth OnSubmittedWorkDone SetBindGroup*11 SetPipeline*2 SetStencilReference SetVertexBuffer*2 SetViewport*3 Submit WriteBuffer*9",
+    "Pipeline::Impl::reserveLight": "CopyBufferToBuffer CreateCommandEncoder GetSize*2",
+    "Pipeline::Impl::resize": "CreateBindGroup",
+    "Pipeline::Impl::resizePages": "Destroy*2",
+    "Pipeline::Impl::resolveSampler": "CreateSampler",
+    "Pipeline::Impl::retireUpscaleBytes": "OnSubmittedWorkDone",
+    "Pipeline::Impl::sceneColour": "CreateView",
+    "Pipeline::Impl::shadingGroup": "CreateView",
+    "Pipeline::Impl::solveDiffuse": "DispatchWorkgroups End SetBindGroup SetPipeline",
+    "Pipeline::Impl::stockBytes": "GetHeight GetWidth",
+    "Pipeline::Impl::updatePages": "CopyTextureToTexture End SetBindGroup SetViewport WriteBuffer*2",
+    "Pipeline::Impl::uploadAtlas": "WriteTexture",
+    "Pipeline::Impl::upscaleStock": "PopErrorScope PushErrorScope",
+    "passes::warn": "emscripten_log"
+  },
+  "engine/device/webgpu/upscale-async.hpp": {
+    "UpscaleAsync::onCompute": "Acquire wgpuComputePipelineRelease",
+    "UpscaleAsync::onRender": "Acquire wgpuRenderPipelineRelease",
+    "UpscaleAsync::push": "wgpuPipelineLayoutAddRef wgpuShaderModuleAddRef*2",
+    "UpscaleAsync::start": "wgpuDeviceCreateComputePipelineAsync wgpuDeviceCreateRenderPipelineAsync",
+    "UpscaleAsync::~UpscaleAsync": "wgpuPipelineLayoutRelease wgpuShaderModuleRelease*2"
+  },
+  "engine/device/webgpu/upscale-part.cpp": {
+    "BridgePrograms::initialize": "CreateBindGroupLayout CreatePipelineLayout CreateSampler*2",
+    "Charge::~Charge": "GetQueue OnSubmittedWorkDone",
+    "Scope::Scope": "PushErrorScope",
+    "Scope::~Scope": "PopErrorScope",
+    "UpscaleBridge::allocate": "CreateBuffer CreateTexture",
+    "UpscaleBridge::beginMasks": "End",
+    "UpscaleBridge::clouds": "DispatchWorkgroups Draw End*2 GetQueue SetBindGroup*2 SetPipeline*2 SetViewport WriteBuffer",
+    "UpscaleBridge::composite": "Draw End SetBindGroup SetPipeline SetViewport",
+    "UpscaleBridge::constants": "GetQueue WriteBuffer",
+    "UpscaleBridge::encode": "DispatchWorkgroups End SetBindGroup SetPipeline",
+    "UpscaleBridge::finish": "Draw End SetBindGroup*2 SetPipeline",
+    "UpscaleBridge::makeImages": "CreateView*5 GetHeight GetWidth",
+    "UpscaleBridge::makeSpatial": "CreateView*2 GetFormat*3 GetHeight*4 GetSampleCount*3 GetSize*2 GetWidth*4",
+    "UpscaleBridge::reactive": "Draw End SetBindGroup SetPipeline SetScissorRect SetViewport",
+    "UpscaleBridge::reflectionMask": "Draw End SetBindGroup SetPipeline SetViewport",
+    "UpscaleBridge::reflectionSnapshot": "Draw End SetBindGroup SetPipeline SetViewport",
+    "UpscaleBridge::snapshot": "DispatchWorkgroups End SetBindGroup SetPipeline",
+    "UpscaleBridge::spatial": "GetHeight GetWidth"
+  },
+  "engine/device/webgpu/upscaling.cpp": {
+    "ErrorScopes::ErrorScopes": "PushErrorScope",
+    "ErrorScopes::~ErrorScopes": "PopErrorScope",
+    "Fsr31::Impl::bindInputs": "CreateBindGroup CreateView*6 GetDepthOrArrayLayers GetFormat GetHeight*2 GetSampleCount GetSize GetUsage*2 GetWidth*2",
+    "Fsr31::Impl::encode": "BeginRenderPass CopyBufferToBuffer DispatchWorkgroups End*2 GetHeight GetQueue*2 GetWidth SetBindGroup SetPipeline WriteBuffer*2",
+    "Fsr31::Impl::prepare": "CreateView*3 GetLimits GetQueue*2 WriteBuffer WriteTexture",
+    "Fsr31::Programs::Programs": "CreateBindGroupLayout CreatePipelineLayout CreateSampler GetLimits HasFeature",
+    "ResourceAllocator::allocate": "CreateBuffer CreateTexture"
+  },
+  "engine/device/webgpu/visibility.mjs": {
+    "createVisibility": "beginComputePass copyBufferToBuffer createBindGroup createBindGroupLayout createBuffer createComputePipelineAsync createPipelineLayout createShaderModule destroy dispatchWorkgroups drawIndexedIndirect end getCompilationInfo setBindGroup setPipeline setVertexBuffer writeBuffer*3"
+  },
+  "engine/device/webgpu/volumes.hpp": {
+    "VolumePass::allocate": "CreateBuffer*3",
+    "VolumePass::around": "CopyBufferToBuffer",
+    "VolumePass::create": "CreateBindGroupLayout CreateBuffer*2 CreateComputePipeline CreatePipelineLayout*2 CreateRenderPipeline CreateSampler*2",
+    "VolumePass::draw": "Draw*2 End*4 SetBindGroup*5 SetPipeline*5 SetScissorRect*2 SetViewport",
+    "VolumePass::drop": "Destroy*2",
+    "VolumePass::group": "CreateBindGroup",
+    "VolumePass::image": "CreateTexture CreateView",
+    "VolumePass::paint": "Destroy WriteTexture",
+    "VolumePass::reserve": "PopErrorScope PushErrorScope",
+    "VolumePass::resize": "Destroy",
+    "VolumePass::shine": "CreateBindGroup DispatchWorkgroups End SetBindGroup SetPipeline",
+    "VolumePass::step": "DispatchWorkgroups End SetBindGroup SetPipeline",
+    "VolumePass::upload": "WriteBuffer*2"
+  },
+  "engine/device/webgpu/watch.hpp": {
+    "Watch::memory": "emscripten_get_heap_size",
+    "engine_gpu_lose": "destroy",
+    "engine_memory_watch": "ref.createBuffer*2 ref.createTexture*2 ref.destroy*2"
+  },
+  "engine/device/webgpu/weather.hpp": {
+    "WeatherPass::background": "Draw SetPipeline",
+    "WeatherPass::create": "CreateBindGroupLayout CreatePipelineLayout*2 CreateRenderPipeline*3 CreateSampler",
+    "WeatherPass::drops": "CopyBufferToBuffer CreateBindGroup CreateTexture CreateView DispatchWorkgroups*3 Draw*2 End*2 SetBindGroup*4 SetPipeline*5 WriteBuffer",
+    "WeatherPass::make": "CreateBuffer",
+    "WeatherPass::release": "GetSize",
+    "WeatherPass::shade": "DispatchWorkgroups End SetBindGroup SetPipeline WriteBuffer",
+    "WeatherPass::share": "CopyBufferToBuffer*2 WriteBuffer*3",
+    "WeatherPass::shelter": "CreateTexture CreateView DispatchWorkgroups End*2 SetBindGroup SetPipeline*3 WriteBuffer*2"
+  }
+}

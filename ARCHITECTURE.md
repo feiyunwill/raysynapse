@@ -61,6 +61,10 @@ Match D3D12, Vulkan and hardware WebGPU where a feature applies. Preserve the su
 
 Existing custom-host APIs can lend native handles for a declared operation. Specify entry and return states, ownership, queue, permitted calls, lifetime and restoration. For example, `LastPass::draw` borrows the active target and recording until return. It must leave the required pass open. Verify the following draw. Keep provider code, SDK types and platform-only dependencies out of shared policy and portable headers.
 
+The [native operation register](tools/architecture-native.json) identifies adapter work by source, enclosing symbol and operation. Adding a stock effect through existing commands needs no register edit. If the check reports `-Dispatch +Dispatch*2`, trace the extra dispatch to its shared owner. Remove duplicate scheduling. For a justified new primitive, review the capability, hazard and failure tests with its lowering. Update only the affected symbols, sorting the operations and deleting retired entries. The register cannot authorize a native call in shared code or replace an interop contract.
+
+Counts describe source occurrences, including conditional paths. `ref.` marks a function reference, `PFN_` a Vulkan pointer type, `pfn.` an indirect slot and `@file` file scope. The check follows literal local includes and JS imports. It recognizes API spellings, C++ adapter methods and known pointer slots. Review new indirection, generated sources, compiler dependencies and actual command traces separately. Source counts cannot establish how many commands a device executes.
+
 ### ARC-06 · Program and data contracts
 
 Keep shader inputs and host layouts consistent. Validate compiled target bindings, offsets, workgroup sizes, formats, outputs, stage selection and required feature bits. Preserve shader and asset signatures unless a versioned migration explicitly replaces them. Check DXIL, SPIR-V and WGSL on applicable paths. Verify default and optional programs, cold start, failed compilation and recovery. Base optimization decisions on emitted work and player measurements.

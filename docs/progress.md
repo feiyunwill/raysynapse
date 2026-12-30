@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Check native operation ownership
+
+31 December 2026. Rendering P3.3–P3.5. Run `node --test tools/architecture.test.mjs` to check the [native operation register](../tools/architecture-native.json). A moved command, extra call or missing declaration names its file, scope and operation. The integration control caught the Vulkan field descriptor update before its registration. Review the matching code and test before accepting a new operation. These source checks cannot establish runtime order, resource identity or timing. Use the hardware comparisons for those.
+
 ## Exercise the camera policy from a consumer
 
 31 December 2026. Rendering P1.4–P1.5, P2.2 and P3.3–P3.5. [Camera preparation](../engine/device/view.cpp) validates a view, plans the viewport and history, then builds and submits the packet around the caller's selection. Run `ctest -R engine-temporal-schedule-tests` for sampling and history boundaries. The [external example](../engine/device/tests/installed/main.cpp) links both window and target entry points with a move-only policy. Its CPU control throws during scene selection and checks the retry. The `upscale-air` profile compares a moving rainy view against the same view after a throwing host callback, with upscaling prepared in Off mode. The retry must match exactly and differ from a held camera. Check the moved SDK and rendered frames separately on each backend.

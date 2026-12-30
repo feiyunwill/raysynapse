@@ -13,7 +13,7 @@ export function sources() {
   const files = new Map();
   for (const raw of readdirSync(resolve(root, 'engine'), { recursive: true })) {
     const file = 'engine/' + raw.replaceAll('\\', '/');
-    if (/\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|inl|inc|def|ixx|cppm|[mc]?js|cmake)$|\/CMakeLists\.txt$/.test(file))
+    if (/\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|inl|inc|ipp|tpp|mm|def|ixx|cppm|[mc]?js|cmake)$|\/CMakeLists\.txt$/i.test(file))
       files.set(file, read(file));
   }
   return files;
@@ -83,10 +83,126 @@ function withoutBorrowedHandles(code) {
       .replace(/\b(?:ID3D12(?:Device|CommandQueue|GraphicsCommandList)|WGPU(?:Device|Queue|RenderPassEncoder)Impl)\*\s+\w+\s*=\s*nullptr;/g, ''));
 }
 
-const native = /\b(?:vk[A-Z]\w*|Vk[A-Z]\w*|VK_\w+|D3D12\w*|ID3D12\w+|(?:I?DXGI|WGPU)\w+|wgpu::|wgpu[A-Z]\w*|emscripten_\w+|EM_(?:ASM|JS))\b|(?:\.|->)\s*(?:Dispatch(?:Workgroups)?|Draw(?:Indexed)?Instanced|SetPipelineState|SetBindGroup|setBindGroup|dispatchWorkgroups|beginRenderPass|beginComputePass)\s*\(/;
+const native = /\b(?:Vk[A-Z]\w*|VK_\w+|D3D12\w*|ID3D12\w+|(?:I?DXGI|WGPU)\w+|wgpu|vk(?=\s*::)|EM_(?:ASM|JS))\b|(?:\.|->)\s*(?:setBindGroup|dispatchWorkgroups|beginRenderPass|beginComputePass)\s*\(/;
 const sdk = /^(?:vulkan\/|webgpu\/|emscripten\/|d3d12|dxgi|windows\.h)/i;
-const stripComments = text => text.replace(/"(?:\\.|[^"\\\n])*"|\/\/[^\n]*|\/\*[^]*?\*\//g,
-  token => token.startsWith('/') ? ' ' : token);
+const stripComments = text => text.replace(/\\\r?\n/g, '').replace(
+  /R"(\w*)\([^]*?\)\1"|"(?:\\.|[^"\\\n])*"|(?<!\w)'(?:\\.|[^'\\\n])*'|\x60(?:\\.|[^\\\x60])*\x60|\/\/[^\n]*|\/\*[^]*?\*\//g,
+  token => token.startsWith('/') || token.startsWith('R"') ? ' ' : token);
+
+// Keep native references even when taken by address or assigned to an alias.
+// C++ adapter APIs use PascalCase members, unlike portable commands. Include
+// the browser API in JS modules and embedded EM_JS functions.
+const browser = new Set([
+  'requestAdapter requestDevice configure unconfigure getCurrentTexture getPreferredCanvasFormat',
+  'createBuffer createTexture createView createSampler createBindGroup createBindGroupLayout createPipelineLayout',
+  'createShaderModule createComputePipeline createComputePipelineAsync createRenderPipeline createRenderPipelineAsync',
+  'createCommandEncoder createRenderBundleEncoder createQuerySet importExternalTexture pushErrorScope popErrorScope',
+  'getBindGroupLayout getCompilationInfo mapAsync getMappedRange unmap destroy submit onSubmittedWorkDone',
+  'writeBuffer writeTexture copyExternalImageToTexture beginRenderPass beginComputePass copyBufferToBuffer',
+  'copyTextureToTexture copyBufferToTexture copyTextureToBuffer clearBuffer resolveQuerySet writeTimestamp',
+  'setPipeline setBindGroup setVertexBuffer setIndexBuffer setViewport setScissorRect setBlendConstant setStencilReference',
+  'draw drawIndexed drawIndirect drawIndexedIndirect dispatchWorkgroups dispatchWorkgroupsIndirect executeBundles',
+  'beginOcclusionQuery endOcclusionQuery pushDebugGroup popDebugGroup insertDebugMarker finish end',
+].join(' ').split(' '));
+const script = /\.[mc]?js$/i;
+const tokens = new RegExp([
+  /#\s*(?:if(?:n?def)?|else|elif|endif)\b|[{};]/,
+  /\b(?:PFN_vk[A-Z]\w*|(?:vk|wgpu)[A-Z]\w*|D3D(?:12)?[A-Z]\w*|CreateDXGIFactory\w*|DxcCreateInstance\w*|emscripten_\w+)\b/,
+  /(?:\.|->|&\s*(?:\w+\s*::\s*)+)\s*(\w+)/,
+  /\b(\w+)\s*(?=\()/,
+].map(re => re.source).join('|'), 'g');
+
+// Pointer slots loaded with vkGet*ProcAddr. A new PFN_vk declaration or
+// lookup is independently visible even before we know its local spelling.
+function vulkanSlot(file, before, name) {
+  if (/^(bindVertices|setDepthWrite)$/.test(name)) return true;
+  if (file.endsWith('/diagnostics.cpp') && /^(lookup|create|label|destroy)$/.test(name)) return true;
+  if (file.endsWith('/ray-device.cpp') && name === 'enumerate') return true;
+  if (/\brays\s*$/.test(before)) return /^(address|sizes|create|destroy|treeAddress|build)$/.test(name);
+  return /\b(?:api|driver)\s*$/.test(before) && /^(create|read|destroy)$/.test(name);
+}
+
+// Approximate named scopes instead of binding a review to line numbers or
+// body hashes. Loops, initializers and nested lambdas stay with their owner.
+function enclosing(head, parent) {
+  if (parent.function) return parent;
+  const type = head.match(/\b(?:class|struct)\s+([\w:]+)\s*(?:final\s*)?(?::(?!:)[^()]*)?$/);
+  const name = type?.[1] ?? head.match(/\bEM_JS\s*\([^,]+,\s*(\w+)/)?.[1] ??
+    head.match(/\b(?:const|let|var|auto)\s+(\w+)\s*=[^;]*=>\s*$/)?.[1] ??
+    head.match(/(?<!\w)((?:\w+::)*~?\w+)\s*\(/)?.[1];
+  if (!name || /^(if|while|for|switch|catch|alignas|decltype|sizeof|return)$/.test(name)) return parent;
+  return { name: parent.name ? parent.name + '::' + name : name, function: !type, js: /\bEM_JS\b/.test(head) };
+}
+
+function nativeOperations(file, code) {
+  const js = script.test(file);
+  const vk = layer(file) === 'vulkan';
+  const gpu = layer(file) === 'webgpu';
+  const text = code.replace(/\[\s*['"](\w+)['"]\s*\]/g, '.$1')
+    .replace(/"(?:\\.|[^"\\\n])*"|(?<!\w)'(?:\\.|[^'\\\n])*'|\x60(?:\\.|[^\\\x60])*\x60/g, ' ')
+    .replace(/=\s*\{([^{};]*)\}(?=\s*[,)])/g, '= ($1)')
+    .replace(/(\bfunction\s+\w+\s*\([^{};]*)\{([^{};]*)\}(\s*\))/g, '$1 $2 $3')
+    .replace(/\b(?:const|let|var)\s*\{([^{};]*)\}\s*=/g, (_, fields) =>
+      fields.split(',').map(field => '.' + field.split(':')[0].trim() + '.bind()').join(' '));
+  const calls = new Map();
+  const branches = [];
+  let stack = [{ name: '' }];
+  let start = 0;
+  for (const match of text.matchAll(tokens)) {
+    const [token, member, call] = match;
+    // Both branches count. Restore the opening scope for an alternate
+    // signature so a conditional constructor cannot absorb later methods.
+    if (token.startsWith('#')) {
+      if (token.includes('endif')) branches.pop();
+      else if (token.includes('el')) stack = [...(branches.at(-1) ?? stack)];
+      else branches.push([...stack]);
+      start = match.index + token.length;
+      continue;
+    }
+    const scope = stack.at(-1);
+    if (token === '{' || token === '}' || token === ';') {
+      if (token === '{') stack.push(enclosing(text.slice(start, match.index), scope));
+      if (token === '}' && stack.length > 1) stack.pop();
+      start = match.index + 1;
+      continue;
+    }
+    let name = member ?? call ?? token;
+    const after = text.slice(match.index + token.length);
+    const invoked = call || /^\s*\(/.test(after);
+    if (member || call) {
+      const before = text.slice(Math.max(0, match.index - 48), match.index);
+      const method = member && /^[A-Z]/.test(member) && member !== 'Get' &&
+        (invoked || (token.startsWith('&') && /[a-z]/.test(member) && /(?:[=(,]|return)\s*$/.test(before)));
+      const web = (js || scope.js) && member && browser.has(name) &&
+        (invoked || name !== 'end' || /^\s*\.bind\b/.test(after));
+      const indirect = vk && invoked && vulkanSlot(file, before, name);
+      const acquire = gpu && call && /^(CreateInstance|Acquire)$/.test(call);
+      if (!method && !web && !indirect && !acquire) continue;
+      if (indirect) name = 'pfn.' + name;
+    }
+    if (!invoked && !name.startsWith('PFN_')) name = 'ref.' + name;
+    const owner = scope.name || '@file';
+    if (!calls.has(owner)) calls.set(owner, new Map());
+    const counts = calls.get(owner);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return Object.fromEntries([...calls].sort(([a], [b]) => a < b ? -1 : 1).map(([scope, ops]) => [scope,
+    [...ops].sort().map(([name, count]) => count === 1 ? name : name + '*' + count).join(' ')]));
+}
+
+function compareNative(file, current, registered, report) {
+  for (const scope of new Set([...Object.keys(registered), ...Object.keys(current)])) {
+    const expected = Object.hasOwn(registered, scope) ? registered[scope] : '';
+    const found = Object.hasOwn(current, scope) ? current[scope] : '';
+    if (expected === found && found) continue;
+    const old = String(expected).split(' ').filter(Boolean);
+    const now = found.split(' ').filter(Boolean);
+    const changes = [...old.filter(op => !now.includes(op)).map(op => '-' + op),
+      ...now.filter(op => !old.includes(op)).map(op => '+' + op)];
+    report('ARC-05', file, (found ? 'review' : 'remove stale') + ' native operations in ' + scope +
+      ' for tools/architecture-native.json (' + (changes.join(' ') || 'use sorted, unique operations') + ')');
+  }
+}
 
 // Resolve relative includes through the whole source tree. An intermediate
 // helper outside the protected layer cannot smuggle an API dependency into it.
@@ -94,13 +210,19 @@ function include(file, path, files) {
   const name = path.replaceAll('\\', '/');
   const local = posix.join(posix.dirname(file), name);
   if (files.has(local)) return local;
+  for (const root of ['engine/', device]) {
+    const target = posix.join(root, name);
+    if (files.has(target)) return target;
+  }
   if (name.startsWith('engine/')) return posix.normalize(name);
   if (name.startsWith('.')) return local;
   return undefined;
 }
 
-function sourceEdges(files, report, observe, passOwners) {
+function sourceEdges(files, report, observe, passOwners, inventory) {
   const edges = new Map();
+  const pending = new Set(Object.keys(inventory));
+  const helpers = new Map();
   for (const [file, text] of files) {
     if (tests.test(file) || /(?:\.cmake|CMakeLists\.txt)$/.test(file)) continue;
     const here = layer(file);
@@ -110,6 +232,12 @@ function sourceEdges(files, report, observe, passOwners) {
     const code = stripComments(text);
     const refs = [];
     edges.set(file, refs);
+    if (script.test(file)) {
+      for (const [, path] of code.matchAll(/\b(?:from|import|require)\s*\(?\s*['"]([^'"]+)['"]/g)) {
+        const target = include(file, path, files);
+        if (target) refs.push(target);
+      }
+    }
     for (const [, path] of code.matchAll(/^\s*#\s*include\s*[<"]([^>"]+)[>"]/gm)) {
       const target = include(file, path, files);
       if (target) refs.push(target);
@@ -118,7 +246,15 @@ function sourceEdges(files, report, observe, passOwners) {
         report('ARC-05', file, 'move the native include ' + path + ' to its adapter');
     }
     const api = backends.includes(here);
+    if (/^\s*#\s*include\s*\w/m.test(code)) {
+      if (api || allowed[here]) report('ARC-05', file, 'use a literal include for dependency review');
+      else helpers.set(file, 'use a literal include for dependency review');
+    }
     if (api) {
+      const current = nativeOperations(file, code);
+      const registered = inventory[file] ?? {};
+      if (Object.keys(registered).length) pending.delete(file);
+      compareNative(file, current, registered, report);
       if (/\bPipeline::submit\s*\(/.test(code) ||
           /\b(?:activeDiffuse(?:Bytes)?|activePoints|activeContact(?:Lamps)?|activeLayer|activeRays|activeSky|activeWeather|activeScatter|cloudsShown)(?:\s*\.\s*\w+)*\s*=(?!=)/.test(code))
         report('ARC-02', file, 'publish camera results only in the common submission path');
@@ -127,28 +263,33 @@ function sourceEdges(files, report, observe, passOwners) {
         const symbol = /\bclass\s+FocusPass\b/.test(code) ? 'FocusPass::' + method : method;
         observe('ARC-02', file, symbol, 'layered blur');
       }
-      for (const to of refs) if (backends.includes(layer(to)) && layer(to) !== here)
-        report('ARC-05', file, 'keep adapters independent of ' + to);
+      continue;
     }
-    if (!allowed[here]) continue;
     let body = code;
     if (file === device + 'last-pass.hpp' && /class\s+LastPass\b/.test(body) && /struct\s+Frame\b/.test(body)) {
       observe('ARC-05', file, 'LastPass::Frame', 'borrowed callback handles');
       body = withoutBorrowedHandles(body);
     }
-    const hit = native.exec(body.replace(/"(?:\\.|[^"\\\n])*"/g, ''));
-    if (hit) report('ARC-05', file, 'move ' + hit[0] + ' behind a native adapter');
+    const hit = native.exec(body.replace(/"(?:\\.|[^"\\\n])*"/g, ''))?.[0] ?? Object.values(nativeOperations(file, body))[0];
+    if (hit && allowed[here]) report('ARC-05', file, 'move ' + hit + ' behind a native adapter');
+    if (hit && !allowed[here]) helpers.set(file, hit);
   }
+  for (const file of pending) report('ARC-05', file, 'remove the stale native operation registration');
   for (const [start, refs] of edges) {
     const from = layer(start);
-    if (!allowed[from]) continue;
+    const api = backends.includes(from);
+    if (!api && !allowed[from]) continue;
     const seen = new Set([start]);
     function visit(next) {
       for (const to of next) {
         if (seen.has(to)) continue;
         seen.add(to);
         const dest = layer(to);
-        if (!allowed[from].includes(dest) || tests.test(to) ||
+        if (helpers.has(to) || (api && backends.includes(dest) && dest !== from)) {
+          report('ARC-05', start, 'remove the native dependency on ' + to + (helpers.has(to) ? ' (' + helpers.get(to) + ')' : ''));
+          continue;
+        }
+        if (!files.has(to) || (!api && !allowed[from].includes(dest)) || tests.test(to) ||
             (from === 'policy' && /\.(?:hpp|inl|def)$/.test(start) && layers.includes(dest))) {
           report('ARC-01', start, 'remove the dependency on ' + to);
           continue;
@@ -191,7 +332,8 @@ function buildEdges(files, report) {
 }
 
 const key = ({ rule, file, symbol, operation }) => [rule, file, symbol, operation].join(' ');
-export function violations(files, entries = exceptions, passOwners = owners) {
+export function violations(files, entries = exceptions, passOwners = owners,
+  inventory = JSON.parse(read('tools/architecture-native.json'))) {
   const problems = [];
   const report = (rule, file, issue) => problems.push(rule + ' ' + file + ': ' + issue);
   const pending = new Set(entries.map(key));
@@ -207,7 +349,7 @@ export function violations(files, entries = exceptions, passOwners = owners) {
     if (!pending.delete(key({rule, file, symbol, operation})))
       report(rule, file, 'unregistered ' + symbol + ' (' + operation + '), move it to its owning layer');
   }
-  sourceEdges(files, report, observe, passOwners);
+  sourceEdges(files, report, observe, passOwners, inventory);
   buildEdges(files, report);
   for (const name of pending) report('ARC-08', name, 'remove the stale exception');
   return problems;
