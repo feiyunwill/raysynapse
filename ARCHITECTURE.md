@@ -23,6 +23,8 @@ The [independent draw](tools/staging/hardware/indexed.cpp) creates typed handles
 
 Each handle identifies a device, epoch, slot and generation. Resolve all inputs and check the whole binding set before retaining it. Logical release invalidates the slot immediately. The recording holds the resolved objects until a matching completion or a safe queue teardown. Reject bad arguments before encoding. Discard a failed encoder. If submission may have reached the queue, retain the batch and refuse new work.
 
+The [marker recorder](engine/device/pass-markers.hpp) identifies a GPU measurement by the profiler ticket and the ordinal within its recording. The label is for people. Query indices and reusable frame slots belong to the adapter. Keep the CPU tests for [overflow and delayed completion](engine/device/tests/marker-tests.cpp) when adding scopes. Several graph nodes can share a zone, and a queue submission can carry many zones.
+
 The [graph compiler](engine/device/graph/plan.cpp) validates a batch against a snapshot supplied by the owner. Its output includes execution order, dependency edges and first and last uses. Keep all contributing stages when lowering a layout change. Combine edges for one transition into a single barrier covering those scopes. A handoff between reader stages can need synchronization even when the layout stays the same. A dependency between two external boundaries still matters when the batch leaves part of an import untouched. The owner pins the physical storage until native completion.
 
 The [standalone checks](tools/staging/hardware/README.md) show how to reproduce both paths. Neither one changes the public rendering API or the CPU core.

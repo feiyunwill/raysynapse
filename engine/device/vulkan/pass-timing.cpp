@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "pass-timing.hpp"
+#include "../pass-markers.hpp"
 #include "graphics.hpp"
 #include <algorithm>
 #include <array>
@@ -9,20 +10,20 @@
 
 namespace engine::gpu::vk {
 struct PassTimer::Queries {
-    static constexpr uint32_t capacity = 256;
+    static constexpr uint32_t capacity = gpu::detail::BoundaryMarkers::capacity;
     struct Slot {
         Owner<VkQueryPool, vkDestroyQueryPool> pool;
-        std::array<render::ProfileSpan, capacity> spans{};
-        uint64_t ticket{}, serial{};
+        std::array<render::ProfileSpan, gpu::detail::MarkerId::limit> spans{};
+        gpu::detail::BoundaryMarkers markers;
+        uint64_t serial{};
         int64_t sent{};
-        uint32_t count{};
         bool pending = false;
 
         void collect(VkDevice device, double period, uint64_t mask, render::Profiler& profiler) {
             // Context::beginSlot already waited for this slot's previous submission.
             // Never request a blocking read, and never publish a partial result.
-            std::array<uint64_t, capacity + 1> ticks;
-            const auto status = vkGetQueryPoolResults(device, pool, 0, count + 1, sizeof(ticks), ticks.data(),
+            std::array<uint64_t, capacity> ticks;
+            const auto status = vkGetQueryPoolResults(device, pool, 0, markers.queries(), sizeof(ticks), ticks.data(),
                                                       sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
             if (status == VK_NOT_READY)
                 return;
@@ -36,7 +37,7 @@ struct PassTimer::Queries {
             if (window <= 0 || window >= (double(mask) + 1) * period)
                 return; // Cannot distinguish more than one full counter period.
             int64_t begin = sent;
-            for (uint32_t i = 0; i < count; ++i) {
+            for (uint32_t i = 0; i < markers.count(); ++i) {
                 // Subtract before scaling to retain precision and handle a wrap.
                 const double elapsed = double((ticks[i + 1] - ticks[0]) & mask) * period;
                 if (elapsed > window + period || elapsed >= double(INT64_MAX) - double(sent))
@@ -49,7 +50,7 @@ struct PassTimer::Queries {
                 begin = end;
             }
             if (begin > sent)
-                profiler.addPasses(ticket, {spans.data(), count});
+                profiler.addPasses(markers.ticket(), {spans.data(), markers.count()});
         }
     };
     std::array<Slot, Context::maxFlights> slots;
@@ -76,7 +77,7 @@ void PassTimer::create() {
     next->mask = UINT64_MAX >> (64 - bits);
     VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
     info.queryType = VK_QUERY_TYPE_TIMESTAMP;
-    info.queryCount = Queries::capacity + 1;
+    info.queryCount = Queries::capacity;
     for (auto& slot : next->slots)
         slot.pool = decltype(slot.pool)::make(context.device, "Create Vulkan pass timestamps",
                                               vkCreateQueryPool, &info);
@@ -109,11 +110,10 @@ void PassTimer::start(VkCommandBuffer cmd, unsigned slot) {
         create();
     if (queries) {
         auto& q = queries->slots[slot];
-        q.ticket = profiler->ticket();
-        q.count = 0;
+        q.markers.reset(profiler->ticket());
         recording = cmd;
         // Reset outside every render pass. No host reset feature is needed.
-        vkCmdResetQueryPool(cmd, q.pool, 0, Queries::capacity + 1);
+        vkCmdResetQueryPool(cmd, q.pool, 0, Queries::capacity);
     }
 }
 
@@ -131,23 +131,24 @@ VkCommandBuffer PassTimer::beginSlot(unsigned slot) {
 
 void PassTimer::mark(const char* name) {
     auto& q = queries->slots[active];
-    if (q.count == Queries::capacity) {
+    const auto id = q.markers.append(name);
+    if (!id) {
         recording = VK_NULL_HANDLE; // Omit an oversized submission in full.
         return;
     }
     // Adjacent passes share a boundary. This measures the increment in
     // completion time and avoids charging overlapping work twice.
-    const auto stage = q.count ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-    vkCmdWriteTimestamp(recording, stage, q.pool, q.count);
-    q.spans[q.count++].name = name;
+    const auto stage = id.ordinal ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+    vkCmdWriteTimestamp(recording, stage, q.pool, id.ordinal);
+    q.spans[id.ordinal].name = id.label;
 }
 
 void PassTimer::submit(VkImage display, VkExtent2D extent) {
     const auto cmd = std::exchange(recording, VkCommandBuffer{});
     auto* q = queries ? &queries->slots[active] : nullptr;
-    const bool measured = cmd && q && q->count;
+    const bool measured = cmd && q && q->markers.queries();
     if (measured)
-        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, q->pool, q->count);
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, q->pool, q->markers.count());
     if (display)
         context.present(display, extent);
     if (measured)

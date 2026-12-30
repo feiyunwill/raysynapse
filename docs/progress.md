@@ -2,6 +2,12 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Keep GPU zones with their recording
+
+30 December 2026. Rendering P1.5, P3.3–P3.5. The [marker test](../engine/device/tests/marker-tests.cpp) exercises 255, 256 and 257 labels, delayed measurements and a profiler restart. Run `ctest --test-dir out/core -R engine-marker-tests --output-on-failure` after building the tests. At those boundaries the paired adapters use 510, 512 and 512 queries. The Vulkan adapter uses 256, 257 and zero. Another append after overflow cannot restore an invalid recording.
+
+A CPU command recorder checked the Vulkan offsets. A WebGPU test double exercised unsupported timestamps, delayed maps, map failure and teardown. These controls cover bookkeeping. Use [the profiler](profiler.md) on the real device to measure frame cost. The SDK includes the marker definitions for existing WebGPU header dependencies. Application code continues to use the profiler.
+
 ## Check an offscreen draw and resource lifetime
 
 30 December 2026. Rendering P1.5, P3.3, P3.4 and P3.5. The [offscreen check](../tools/staging/hardware/README.md) uses a private, single-flight device. It leaves the public renderer and its existing frame overlap unchanged.

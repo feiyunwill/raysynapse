@@ -28,6 +28,10 @@ In a [starter](agents.md) build, run the player with `--smoke 420 --warm 60 --si
 - `Choose clusters` and `Prepare cluster shadows` are work on the processor. The graphics card reports its own cluster and depth passes separately.
 - Expand `Prepare shadows`. `Fit shadow maps` includes `Gather casters`, which validates geometry and finds changes. `Schedule pages` decides what can stay. Use `ownMs` when adding work together. Parent durations already include children.
 
+A timestamp belongs to the recording that issued it. Results can arrive several frames later. The renderer discards results from an earlier recording after you restart the profiler. Keep it running until the frames of interest finish.
+
+D3D12 and WebGPU measure pairs of timestamps for up to 256 named zones per recording. Vulkan shares a timestamp between adjacent zones. A 257th zone invalidates the Vulkan sample because the final duration would include work outside its label. An absent sample gives no information about the cost of the missing work.
+
 A zone can be absent when its path is disabled. GPU times depend on timestamp support. For a CPU-only check, build `engine-shadow-pages-tests` with testing enabled and run it with `--profile-movers`. Compare its checksums on the same toolchain before comparing times. See [the controls and results](progress.md#profile-dense-animated-shadows).
 
 ### Name your own work

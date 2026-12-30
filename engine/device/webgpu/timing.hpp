@@ -1,6 +1,7 @@
 #pragma once
 
 #include "own.hpp"
+#include "../pass-markers.hpp"
 #include "../../render/profile.hpp"
 #include <webgpu/webgpu_cpp.h>
 #include <algorithm>
@@ -15,7 +16,7 @@ namespace engine::webgpu {
 // arrive some frames later and nothing waits for them. A browser rounds the clock, Chrome to 0.1 ms.
 class PassTimer {
   public:
-    static constexpr unsigned SLOTS = 4, PASSES = 256;
+    static constexpr unsigned SLOTS = 4, PASSES = gpu::detail::MarkerId::limit;
 
     explicit PassTimer(const Device& device) : gpu(device), able(device.HasFeature(wgpu::FeatureName::TimestampQuery)) {}
     PassTimer(const PassTimer&) = delete;
@@ -31,7 +32,7 @@ class PassTimer {
         }
         ~Submission() {
             if (timer.slot)
-                timer.slot->names.clear();
+                timer.slot->markers.reset(0);
             timer.slot = nullptr;
             current = nullptr;
         }
@@ -46,13 +47,15 @@ class PassTimer {
 
     // Null for a pass that is not timed.
     static const wgpu::PassTimestampWrites* next(wgpu::StringView label) {
-        if (passes.size() < PASSES)
-            passes.push_back(label.data ? label.data : "Pass");
-        if (!current || current->slot->names.size() >= PASSES)
+        const auto* name = label.data ? label.data : "Pass";
+        gpu::detail::PairedMarkers::remember(passes, name);
+        if (!current)
             return nullptr;
         auto& timer = *current;
-        const auto at = timer.slot->first + 2 * unsigned(timer.slot->names.size());
-        timer.slot->names.push_back(label.data ? label.data : "Pass");
+        const auto id = timer.slot->markers.append(name);
+        if (!id)
+            return nullptr;
+        const auto at = timer.slot->first + timer.slot->markers.first(id);
         timer.writes = {.querySet = timer.queries, .beginningOfPassWriteIndex = at, .endOfPassWriteIndex = at + 1};
         return &timer.writes;
     }
@@ -65,12 +68,11 @@ class PassTimer {
     struct Slot {
         wgpu::Buffer staging;
         std::shared_ptr<std::atomic<State>> state = std::make_shared<std::atomic<State>>(State::free);
-        std::vector<const char*> names; // Labels are literals.
+        gpu::detail::PairedMarkers markers;
         unsigned first = 0;
-        std::uint64_t ticket = 0;
         std::int64_t sent = 0;
     };
-    static constexpr unsigned QUERIES = 2 * PASSES;
+    static constexpr unsigned QUERIES = gpu::detail::PairedMarkers::capacity;
     static constexpr std::uint64_t BYTES = QUERIES * sizeof(std::uint64_t);
     static inline PassTimer* current = nullptr;
     static inline std::vector<const char*> passes;
@@ -91,8 +93,7 @@ class PassTimer {
         if (free == slots.end())
             return;
         slot = &*free;
-        slot->names.clear();
-        slot->ticket = profiler->ticket();
+        slot->markers.reset(profiler->ticket());
     }
     // One set for all, because some drivers have few of them.
     bool create() {
@@ -113,12 +114,12 @@ class PassTimer {
     }
     // In a submission of its own, because some drivers write the last times only when the first has ended.
     void sent() {
-        if (!slot || slot->names.empty())
+        if (!slot || !slot->markers.queries())
             return;
         auto& own = *std::exchange(slot, nullptr);
         current = nullptr;
         own.sent = render::detail::profileNow();
-        const auto count = 2 * unsigned(own.names.size());
+        const auto count = own.markers.queries();
         const auto offset = std::uint64_t(own.first) * sizeof(std::uint64_t);
         const auto encoder = gpu.CreateCommandEncoder();
         encoder.ResolveQuerySet(queries, own.first, count, resolved, offset);
@@ -139,19 +140,20 @@ class PassTimer {
         if (state == State::failed)
             return;
         std::array<std::uint64_t, QUERIES> times{};
-        const auto read = from.staging.ReadMappedRange(0, times.data(), 2 * from.names.size() * sizeof(std::uint64_t));
+        const auto read = from.staging.ReadMappedRange(0, times.data(), from.markers.queries() * sizeof(std::uint64_t));
         from.staging.Unmap();
         if (read != wgpu::Status::Success)
             return;
         spans.clear();
         std::int64_t first = INT64_MAX;
-        for (std::size_t i = 0; i < from.names.size(); ++i) {
-            const auto begin = std::int64_t(times[2 * i]), end = std::int64_t(times[2 * i + 1]);
+        from.markers.each([&](gpu::detail::MarkerId id) {
+            const auto i = from.markers.first(id);
+            const auto begin = std::int64_t(times[i]), end = std::int64_t(times[i + 1]);
             if (!begin || end < begin) // Not written, or a clock that started again.
-                continue;
+                return;
             first = (std::min)(first, begin);
-            spans.push_back({from.names[i], begin, end, 0, 0, render::ZoneKind::work});
-        }
+            spans.push_back({id.label, begin, end, 0, 0, render::ZoneKind::work});
+        });
         if (spans.empty())
             return;
         // WebGPU does not say how its clock relates to ours. Work never starts before it was sent, so
@@ -161,7 +163,7 @@ class PassTimer {
             offset = distance, known = true;
         for (auto& span : spans)
             span.begin -= offset, span.end -= offset;
-        profiler.addPasses(from.ticket, spans);
+        profiler.addPasses(from.markers.ticket(), spans);
     }
 
     Device gpu;

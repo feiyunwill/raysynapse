@@ -1,6 +1,7 @@
 #pragma once
 
 #include "context.hpp"
+#include "../pass-markers.hpp"
 #include "../../render/profile.hpp"
 #include <algorithm>
 #include <array>
@@ -14,7 +15,8 @@ namespace engine::gpu::d3d12 {
 // read when their submission has finished and nothing waits for them.
 class PassTimer {
   public:
-    static constexpr UINT SLOTS = 8, PASSES = 256;
+    static constexpr UINT SLOTS = 8, PASSES = gpu::detail::MarkerId::limit;
+    static_assert(PASSES == PassMarks::PASSES);
 
     PassTimer() = default;
     PassTimer(const PassTimer&) = delete;
@@ -38,13 +40,13 @@ class PassTimer {
         void close(List& list) {
             leave();
             current = nullptr;
-            if (const auto* const own = timer.slot; own && !own->names.empty())
-                list.ResolveQueryData(timer.queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, own->first, 2 * UINT(own->names.size()),
+            if (const auto* const own = timer.slot; own && own->markers.queries())
+                list.ResolveQueryData(timer.queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, own->first, own->markers.queries(),
                                       timer.readback.Get(), UINT64(own->first) * sizeof(UINT64));
         }
         // After the queue has the list.
         void sent(UINT64 serial) {
-            if (timer.slot && !timer.slot->names.empty())
+            if (timer.slot && timer.slot->markers.queries())
                 timer.slot->serial = serial;
             timer.slot = nullptr;
         }
@@ -63,12 +65,11 @@ class PassTimer {
   private:
     friend class TimedPass;
     friend class MarkedPart;
-    static constexpr UINT QUERIES = 2 * PASSES;
+    static constexpr UINT QUERIES = gpu::detail::PairedMarkers::capacity;
     struct Slot {
-        std::vector<const char*> names; // Literals.
+        gpu::detail::PairedMarkers markers;
         UINT first = 0;
         UINT64 serial = 0; // 0 is free.
-        std::uint64_t ticket = 0;
     };
     static inline PassTimer* current = nullptr;
     static inline PassMarks* marks = nullptr;
@@ -96,8 +97,7 @@ class PassTimer {
         if (free == slots.end())
             return;
         slot = &*free;
-        slot->names.clear();
-        slot->ticket = profiler->ticket();
+        slot->markers.reset(profiler->ticket());
     }
     void collect(Context& context, Slot& from, render::Profiler& profiler) {
         from.serial = 0;
@@ -109,7 +109,7 @@ class PassTimer {
             return;
         }
         std::array<UINT64, QUERIES> times{};
-        const auto begin = from.first * sizeof(UINT64), bytes = 2 * from.names.size() * sizeof(UINT64);
+        const auto begin = from.first * sizeof(UINT64), bytes = from.markers.queries() * sizeof(UINT64);
         {
             const Mapping mapped(*readback.Get(), {begin, begin + bytes});
             std::memcpy(times.data(), mapped.data() + begin, bytes);
@@ -121,10 +121,12 @@ class PassTimer {
             return now + std::int64_t(double(std::int64_t(time - card)) * 1e9 / double(context.frequency));
         };
         spans.clear();
-        for (std::size_t i = 0; i < from.names.size(); ++i)
-            if (times[2 * i] && times[2 * i + 1] >= times[2 * i])
-                spans.push_back({from.names[i], local(times[2 * i]), local(times[2 * i + 1]), 0, 0, render::ZoneKind::work});
-        profiler.addPasses(from.ticket, spans);
+        from.markers.each([&](gpu::detail::MarkerId id) {
+            const auto i = from.markers.first(id);
+            if (times[i] && times[i + 1] >= times[i])
+                spans.push_back({id.label, local(times[i]), local(times[i + 1]), 0, 0, render::ZoneKind::work});
+        });
+        profiler.addPasses(from.markers.ticket(), spans);
     }
 
     ComPtr<ID3D12QueryHeap> queries;
@@ -145,10 +147,12 @@ class [[nodiscard]] TimedPass {
         if (PassTimer::marks)
             marked = PassTimer::marks->begin(target, name);
         auto* const timer = PassTimer::current;
-        if (!timer || timer->slot->names.size() >= PassTimer::PASSES)
+        if (!timer)
             return;
-        query = timer->slot->first + 2 * UINT(timer->slot->names.size());
-        timer->slot->names.push_back(name);
+        const auto id = timer->slot->markers.append(name);
+        if (!id)
+            return;
+        query = timer->slot->first + timer->slot->markers.first(id);
         queries = timer->queries.Get();
         list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, query);
     }
