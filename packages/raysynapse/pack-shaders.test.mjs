@@ -9,7 +9,7 @@ import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
-test('the shader cache refuses a moving include and recovers from interrupted cache writes', async t => {
+async function shaderFixture(t) {
   const project = mkdtempSync(join(tmpdir(), 'shader cache '));
   t.after(() => rmSync(project, { recursive: true, force: true }));
   const cli = join(project, 'cli'), kit = join(cli, 'slang'), cache = join(project, 'node_modules/.cache/raysynapse/shaders');
@@ -21,24 +21,106 @@ test('the shader cache refuses a moving include and recovers from interrupted ca
   writeFileSync(join(project, 'dist/shaders/base.json'), '{}');
   writeFileSync(join(kit, 'names.json'), '{}');
   writeFileSync(join(kit, 'about.json'), '{"version":"1","id":"fixture"}');
-  const recipe = stage => writeFileSync(join(kit, 'recipes.txt'), `|material-own-scene-ps.wgsl|driver.mjs|psScene|${stage}|-target wgsl\n`);
+  const recipe = stage => writeFileSync(join(kit, 'recipes.txt'), `|material-own-scene-ps.wgsl|driver.mjs|psScene|${stage}|-target wgsl -I <own>\n`);
   recipe('fragment');
-  // Use Node as a deterministic compiler stand-in. The first job observes a
-  // save between the CLI reading its inputs and the compiler opening them.
+  // Follow the same host-material wrapper and literal includes as Slang.
+  // Simulate an editor changing the original, never the compiler's input path.
   writeFileSync(join(kit, 'toolchain.mjs'), 'export const fetchSlang = () => process.execPath;');
-  writeFileSync(join(kit, 'driver.mjs'), `
+  writeFileSync(join(kit, 'driver.mjs'), String.raw`
     import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-    if (existsSync('edit')) writeFileSync('../../color.slang', '0.5');
-    appendFileSync('calls', 'x');
+    import { dirname, join, resolve } from 'node:path';
+    const read = file => readFileSync(file, 'utf8');
+    function source(file) {
+      const text = read(file);
+      const include = text.match(/^#include ["<]([^">]+)[">]/m);
+      return include ? source(resolve(dirname(file), include[1])) : { text, file };
+    }
+    const edit = existsSync('edit') && read('edit');
+    if (edit !== false) writeFileSync('../../color.slang', '0.5');
+    const { text, file } = source(join(process.argv.at(-3), 'host-material.slang'));
+    if (edit === 'restore') writeFileSync('../../color.slang', '0.25');
+    appendFileSync('calls', text === 'broken' ? '!' : 'x');
+    if (text === 'broken') {
+      console.error('error: missing colour\n --> ' + file + ':7:3\n');
+      process.exit(1);
+    }
     if (process.argv.includes('vertex')) throw Error('wrong stage');
     writeFileSync(process.argv.at(-1), '@fragment fn psScene() -> @location(0) vec4<f32> { return vec4<f32>(' +
-      readFileSync('../../color.slang', 'utf8') + '); }');
+      text + '); }');
   `);
-  const { compile } = await import(pathToFileURL(join(cli, 'shaders.mjs')).href);
-  const build = () => compile([{ file, name: 'tint' }], { project });
-  const calls = () => readFileSync(join(kit, 'calls'), 'utf8').length;
+  const { compile, refresh } = await import(pathToFileURL(join(cli, 'shaders.mjs')).href);
+  const build = (...more) => compile([{ file, name: 'tint' }, ...more], { project });
+  const calls = () => readFileSync(join(kit, 'calls'), 'utf8');
   writeFileSync(file, '#include "color.slang"\n');
   writeFileSync(header, '0.25');
+  return { build, refresh: () => refresh(project), calls, recipe, kit, cache, file, header, project };
+}
+
+test('one broken shader preserves successful programs for retries and reports the original path', async t => {
+  const { build, calls, cache, project } = await shaderFixture(t);
+  const file = join(project, 'other.slang'), other = { file, name: 'other' };
+  writeFileSync(file, 'broken');
+  for (let i = 0; i < 2; ++i) await assert.rejects(build(other), /other\.slang:7:3: missing colour/);
+  assert.equal([...calls()].sort().join(''), '!!x');
+  assert.equal(readdirSync(cache).length, 1);
+  writeFileSync(file, '0.75');
+  const restored = await build(other);
+  assert.equal(restored.shaders.length, 2);
+  assert.deepEqual(await build(other), restored);
+  assert.equal(calls().length, 4);
+});
+
+test('an include edited and restored during compilation cannot poison the original cache key', async t => {
+  const { build, calls, cache, kit, file, project } = await shaderFixture(t);
+  const nested = join(project, 'nested', 'entry.slang');
+  mkdirSync(join(project, 'nested'));
+  writeFileSync(file, '#include "' + nested.replaceAll('\\', '/') + '"\n');
+  writeFileSync(nested, '#include "../color.slang"\n');
+  writeFileSync(join(kit, 'edit'), 'restore');
+  const first = await build();
+  const [entry] = readdirSync(cache);
+  assert.match(readFileSync(join(cache, entry), 'utf8'), /0\.25/);
+  rmSync(join(kit, 'edit'));
+  assert.deepEqual(await build(), first);
+  assert.equal(calls(), 'x');
+});
+
+test('refresh skips an unchanged pack and keeps the previous pack after a rejected edit', async t => {
+  const { build, refresh, calls, project, file, header } = await shaderFixture(t);
+  mkdirSync(join(project, 'public'));
+  const pack = join(project, 'public', 'shaders.json');
+  writeFileSync(file, '#include "color.slang"\nvoid materialSurface() {}\nfloat3 materialColor() {}');
+  const good = JSON.stringify({ ...await build(), from: ['tint.slang'] });
+  writeFileSync(pack, good);
+  assert.equal(await refresh(), null);
+  writeFileSync(header, 'broken');
+  await assert.rejects(refresh(), /color\.slang:7:3: missing colour/);
+  assert.equal(readFileSync(pack, 'utf8'), good);
+  writeFileSync(header, '0.75');
+  assert.match(await refresh(), /1 surface shader/);
+  assert.notEqual(readFileSync(pack, 'utf8'), good);
+  assert.equal(await refresh(), null);
+  assert.equal(calls(), 'x!x');
+});
+
+test('a lasting edit prevents publication but only the changed shader needs a retry', async t => {
+  const { build, calls, cache, kit, project } = await shaderFixture(t);
+  const other = { file: join(project, 'other.slang'), name: 'other' };
+  writeFileSync(other.file, '0.75');
+  writeFileSync(join(kit, 'edit'), '');
+  await assert.rejects(build(other), /changed during compilation/);
+  const entries = readdirSync(cache);
+  assert.equal(entries.length, 1);
+  assert.match(readFileSync(join(cache, entries[0]), 'utf8'), /0\.75/);
+  rmSync(join(kit, 'edit'));
+  const next = await build(other);
+  assert.deepEqual(await build(other), next);
+  assert.equal(calls().length, 3);
+});
+
+test('the shader cache refuses a moving include and recovers from interrupted cache writes', async t => {
+  const { build, calls: count, cache, kit, header, recipe } = await shaderFixture(t);
+  const calls = () => count().length;
   writeFileSync(join(kit, 'edit'), '');
   await assert.rejects(build(), /changed during compilation/);
   assert.deepEqual(readdirSync(cache), []);

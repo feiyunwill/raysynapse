@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism, homedir, tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { Trouble } from './browser.mjs';
 
@@ -20,6 +20,10 @@ const bare = (text) => text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/.*/g,
 const has = (text, words) => new RegExp(`(?<![A-Za-z0-9_])(?:${words})(?![A-Za-z0-9_])`).test(text);
 const defines = (text, type, name) => new RegExp(`${type}\\s+${name}\\s*\\(`).test(text);
 
+// Preserve offsets into the original text so only the include path changes.
+const includes = text => text.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, match => ' '.repeat(match.length))
+  .matchAll(/#[ \t]*include[ \t]*["<]([^">\n]+)[">]/g);
+
 /** A shader with every file that it includes. An include that is not beside it belongs to the engine. */
 export function gather(file) {
   const files = new Map(), queue = [resolve(file)];
@@ -28,13 +32,43 @@ export function gather(file) {
     if (files.has(at)) continue;
     const text = read(at);
     files.set(at, text);
-    for (const [, name] of bare(text).matchAll(/#[ \t]*include[ \t]*["<]([^">]+)[">]/g)) {
-      const near = isAbsolute(name) ? name : resolve(dirname(at), name);
+    for (const [, name] of includes(text)) {
+      const near = resolve(dirname(at), name);
       if (existsSync(near)) queue.push(near);
       else strange = true;
     }
   }
-  return { files: [...files.keys()], raw: [...files.values()].join('\n'), strange };
+  return { files: [...files.keys()], raw: [...files.values()].join('\n'), strange, contents: files };
+}
+
+// Separate file boundaries and invalidate entries produced by compiling live
+// paths. The engine sources and compiler recipes are already covered by id.
+function sourceKey(id, { files, contents }) {
+  const root = dirname(files[0]);
+  return hash('surface-snapshot-1', id, ...files.flatMap(file => [near(root, file), contents.get(file)]));
+}
+
+// Every program of this shader must read the same bytes used for its key and
+// capabilities, even if an editor saves and restores a file between checks.
+function snapshot(folder, { files, contents }) {
+  mkdirSync(folder);
+  const copies = new Map(files.map((file, i) => [file, join(folder, 'source-' + i + '.slang').replaceAll('\\', '/')]));
+  for (const [file, text] of contents) {
+    let output = '', start = 0;
+    for (const match of includes(text)) {
+      const copy = copies.get(resolve(dirname(file), match[1]));
+      if (!copy) continue; // Engine include, resolved from the kit as before.
+      const end = match.index + match[0].length;
+      output += text.slice(start, end - match[1].length - 2) + '"' + copy + '"';
+      start = end;
+    }
+    writeFileSync(copies.get(file), output + text.slice(start));
+  }
+  writeFileSync(join(folder, 'host-material.slang'), '#include "' + copies.get(files[0]) + '"\n');
+  return message => {
+    for (const [file, copy] of copies) message = message.replaceAll(copy, () => file).replaceAll(resolve(copy), () => file);
+    return message;
+  };
 }
 
 /** What a shader can do, read from its text as engine_stage_material of the C++ build does. */
@@ -158,47 +192,51 @@ export async function compile(all, { log = () => {}, project = projectAround() }
   const cache = existsSync(join(project, 'node_modules')) ? join(project, 'node_modules/.cache/raysynapse/shaders') : null, work = mkdtempSync(join(tmpdir(), 'raysynapse-shaders-'));
   try {
     const jobs = [], shaders = all.map(({ name, file }, i) => {
-      const source = gather(file), can = abilities(source), folder = join(work, String(i)), key = hash(id, source.raw);
+      const source = gather(file), can = abilities(source), folder = join(work, String(i)), key = sourceKey(id, source);
       if (can.pictures && can.lobes) throw new Trouble(`${shown(file)} reads a picture and keeps lobes.`, 'A shader can do one of the two. Remove the line // raysynapse: lobes, or give the material textures of its own.');
-      mkdirSync(folder);
-      writeFileSync(join(folder, 'host-material.slang'), `#include "${file.replaceAll('\\', '/')}"\n`);
       const programs = mixes.get(mixOf(can)).map(({ file: program, mark, ...recipe }) => ({ name: program.replace('material-own-', `material-${name}-`), lines: mark && [mark], ...recipe }));
       if (can.pictures) programs.push({ name: `material-${name}-pictures.txt`, lines: [String(can.pictures)] });
       const own = programs.filter(({ lines }) => !lines);
       own.forEach((job, n) => {
         const kept = cache && join(cache, `${hash(key, job.source, job.entry, job.stage, ...job.options).slice(0, 40)}.json`);
-        Object.assign(job, { folder, out: join(folder, `${n}.wgsl`), files: source.files, shader: i, kept });
+        Object.assign(job, { folder, out: join(folder, `${n}.wgsl`), shader: i, kept });
       });
       // The camera program first: it has all that somebody wrote, so a mistake shows before the others start.
       own.sort((a, b) => Number(b.entry === 'psScene') - Number(a.entry === 'psScene'));
       jobs.push(own);
-      return { name, file, can, key, programs };
+      return { name, file, can, key, programs, source };
     });
     const wrong = new Map(), fresh = [];
     const make = async (job) => {
       const cached = job.kept && cachedLines(job.kept);
       if (cached) { job.lines = cached; return; }
       if (wrong.has(job.shader)) return;
+      const shader = shaders[job.shader];
+      shader.restorePaths ??= snapshot(job.folder, shader.source);
       const { code, said } = await run(await slangc(log), [job.source, '-stage', job.stage, '-entry', job.entry, '-I', '.', ...job.options.map((option) => (option === '<own>' ? job.folder : option)), '-o', job.out]);
-      if (code !== 0 || !existsSync(job.out)) { wrong.set(job.shader, complaints(said, job.files).slice(0, 8).join('\n') || said.trim().slice(0, 2000) || `the compiler stopped with ${code}`); return; }
+      if (code !== 0 || !existsSync(job.out)) {
+        const message = shader.restorePaths(said);
+        wrong.set(job.shader, complaints(message, shader.source.files).slice(0, 8).join('\n') || message.trim().slice(0, 2000) || `the compiler stopped with ${code}`);
+        return;
+      }
       [, job.lines] = packer.cutProgram(job.name, withoutIndents(plainLoops(read(job.out))));
       if (job.kept) fresh.push(job);
     };
     const queue = [...jobs.map(([first]) => first), ...jobs.flatMap(([, ...rest]) => rest)];
     await Promise.all(Array.from({ length: Math.min(availableParallelism(), queue.length) }, async () => { for (let job; (job = queue.shift()); ) await make(job); }));
-    if (wrong.size) throw new Trouble(`${wrong.size === 1 ? 'A shader does' : `${wrong.size} shaders do`} not compile.\n${[...wrong.values()].join('\n')}`, 'Correct the lines above. npx raysynapse docs surface shader lists what a shader can read and change.');
 
-    // Slang opens the host files after we choose the recipes. An editor can
-    // save an include between jobs. Never cache those bytes under the old key.
-    for (const { file, key } of shaders) {
-      if (!existsSync(file) || hash(id, gather(file).raw) !== key)
-        throw new Trouble(`${shown(file)} or an include changed during compilation.`, 'Finish saving and run npx raysynapse shaders again.');
-    }
-    if (fresh.length) mkdirSync(cache, { recursive: true });
-    for (const { kept, lines } of fresh) {
+    // Keep successful work for retries, but publish only a complete pack
+    // matching the current sources. Never cache a shader that moved.
+    const changed = shaders.map(({ file, key }) => !existsSync(file) || sourceKey(id, gather(file)) !== key);
+    const stable = fresh.filter(job => !changed[job.shader]);
+    if (stable.length) mkdirSync(cache, { recursive: true });
+    for (const { kept, lines } of stable) {
       writeFileSync(`${kept}.${process.pid}`, JSON.stringify(lines));
       renameSync(`${kept}.${process.pid}`, kept);
     }
+    const moved = changed.indexOf(true);
+    if (moved !== -1) throw new Trouble(`${shown(shaders[moved].file)} or an include changed during compilation.`, 'Finish saving and run npx raysynapse shaders again.');
+    if (wrong.size) throw new Trouble(`${wrong.size === 1 ? 'A shader does' : `${wrong.size} shaders do`} not compile.\n${[...wrong.values()].join('\n')}`, 'Correct the lines above. npx raysynapse docs surface shader lists what a shader can read and change.');
     const programs = shaders.flatMap((shader) => shader.programs.map(({ name, lines }) => [name, lines]));
     const names = packer.shortNames([[...new Set(programs.flatMap(([, lines]) => lines))].join('\n')], new Map(Object.entries(JSON.parse(read(join(kit, 'names.json')))))), base = packer.linesOf(JSON.parse(read(join(kit, '../../dist/shaders/base.json'))));
     const packed = packer.packPrograms(programs, base, names);
@@ -221,7 +259,7 @@ export async function refresh(project, log) {
   try { before = JSON.parse(read(out)); } catch { return null; }
   if (!Array.isArray(before.from) || !Array.isArray(before.shaders)) return null; // Not made by this command.
   const { id } = JSON.parse(read(join(kit, 'about.json'))), from = before.from.map((path) => resolve(project, path)).filter((path) => existsSync(path)), { all } = surfaces(from);
-  if (!all.length || (before.id === id && all.length === before.shaders.length && all.every(({ name, file }) => before.shaders.some((one) => one.name === name && one.key === hash(id, gather(file).raw))))) return null;
+  if (!all.length || (before.id === id && all.length === before.shaders.length && all.every(({ name, file }) => before.shaders.some((one) => one.name === name && one.key === sourceKey(id, gather(file)))))) return null;
   const pack = await compile(all, { log, project });
   save(out, pack, project, from);
   return summary(pack, out);
