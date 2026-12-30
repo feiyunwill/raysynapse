@@ -48,6 +48,32 @@ Sampler resolveSampler(Context& ctx, ResolveSampler mode) {
                    aniso ? std::min(8.f, ctx.properties.limits.maxSamplerAnisotropy) : 1.f);
 }
 
+// Inspect and submit the same payload. This set persists across views, so
+// update binding 6 only after its last use and only after checking the plan.
+class FieldRead {
+    VkDescriptorBufferInfo info;
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+
+  public:
+    FieldRead(VkDescriptorSet target, unsigned slot, const Buffer& source)
+        : info{source.buffer, 0, source.size} {
+        write.dstSet = target;
+        write.dstBinding = slot;
+        write.descriptorCount = 1;
+        write.descriptorType = storage;
+        write.pBufferInfo = &info;
+    }
+    FieldRead(const FieldRead&) = delete;
+    FieldRead& operator=(const FieldRead&) = delete;
+
+    [[nodiscard]] fp::Resolve::Read descriptor() const {
+        const auto& source = *write.pBufferInfo;
+        return {std::bit_cast<uint64_t>(write.dstSet), std::bit_cast<uint64_t>(source.buffer),
+                write.dstBinding, {source.offset, source.range}};
+    }
+    void bind(VkDevice device) const { vkUpdateDescriptorSets(device, 1, &write, 0, nullptr); }
+};
+
 // State can be zeroed by transfer, stepped by compute, read by the next
 // dispatch or copied and shaded. Consecutive graph kernels may alias.
 void orderState(VkCommandBuffer cmd) {
@@ -84,6 +110,7 @@ struct HostResolve::Simulation {
     std::array<Step, FieldFrame::maxSteps> steps{};
     fp::Schedule schedule;
     fp::Kernel shaderBindings;
+    fp::Resolve::Read inputRead;
     fp::Compute commands;
     fp::Plan plan;
     uint64_t lastUse{};
@@ -143,7 +170,7 @@ struct HostResolve::Simulation {
         plan = std::move(work);
     }
 
-    void prepare(Context& ctx, const FieldFrame& frame, fp::Lease& lease) {
+    void prepare(Context& ctx, const FieldFrame& frame, VkDescriptorSet set, fp::Lease& lease) {
         schedule.check(plan, current());
         // A bypass still uses the shared resolve set. Other views may be in
         // flight even when this camera is idle.
@@ -153,11 +180,14 @@ struct HostResolve::Simulation {
         const auto memory = [](const Buffer& buffer) {
             return fp::Memory{std::bit_cast<uint64_t>(buffer.buffer), buffer.size};
         };
+        const FieldRead result(set, 6, states.at(plan.result));
+        const auto resolve = fp::Resolve::descriptors(std::bit_cast<uint64_t>(set), definition, inputRead, result.descriptor());
         const fp::Transfer pages{.parameters = memory(parameters),
                                  .snapshot = planned ? memory(planned->staging) : fp::Memory{},
-                                 .resolve = {memory(inputs).object, memory(states.at(plan.result)).object},
+                                 .resolve = resolve,
                                  .copySlot = planned ? std::optional{unsigned(planned - copies.data())} : std::nullopt};
         commands.prepare(schedule, plan, current(), shaderBindings, pages, lease);
+        result.bind(ctx.device);
         if (plan.upload)
             inputs.write(frame.inputs.data(), frame.inputs.size_bytes());
         for (size_t i = 0; i < plan.steps.size(); ++i)
@@ -246,8 +276,11 @@ HostResolve::HostResolve(Context& ctx, const Config& config, const Quality& qual
     constants = Buffer(ctx, sizeof(detail::Constants), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     bindBuffer(d, set, 0, uniform, constants);
     bindSampler(d, set, 4, samplers.front());
-    if (field)
-        bindBuffer(d, set, 5, storage, field->inputs);
+    if (field) {
+        const FieldRead input(set, 5, field->inputs);
+        input.bind(d);
+        field->inputRead = input.descriptor();
+    }
     for (unsigned i = 0; i < textures.size(); ++i)
         bindTexture(d, set, firstMap + i, textures[i].view);
     for (unsigned i = 1; i < samplers.size(); ++i)
@@ -283,10 +316,8 @@ bool HostResolve::prepare(const detail::Constants& frame, glm::vec3 ambient, con
     if (passes::output::resolve(bool(field), custom.enabled) == passes::output::Resolve::stock)
         return false;
     const auto d = context.device;
-    if (field) {
-        field->prepare(context, request, lease);
-        bindBuffer(d, set, 6, storage, field->states[field->plan.result]);
-    }
+    if (field)
+        field->prepare(context, request, set, lease);
     const auto copy = passes::output::resolveFrame(frame, ambient, custom, request,
                                                    field ? field->definition : FieldProgram{});
     constants.write(&copy, sizeof(copy));

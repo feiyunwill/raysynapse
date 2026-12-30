@@ -28,7 +28,7 @@ Use the pipeline for [volumetric fog](../../docs/fog.md) and [precipitation](../
 
 For [persistent fields](../../docs/fields.md), start with [the probe example](../../examples/fields/README.md). The [field schedule](passes/field.cpp) records state updates and a tagged snapshot. Poll submitted tags before reusing them. A fourth pending copy is refused. A WebGPU camera wait permits a retry with the same tag. A reported submission failure requires a fresh pipeline and a restored field. Rebuild against a clean SDK and use `Pipeline` for field work. The private D3D12 and Vulkan field implementations and the Vulkan output pass no longer ship as headers. Use the common field and display interfaces in the SDK.
 
-The field plan fixes the upload, reset, result buffer and exact snapshot range, tag and slot together. The resolve must read that result and the same inputs as the update. After replacing a binding, prepare the view again before recording. Run `ctest -R engine-field-schedule-tests --output-on-failure` in the test build for stale copies, graph ranges and retry controls.
+The field plan fixes the upload, reset, result buffer and exact snapshot range, tag and slot together. The resolve must read that result and the same inputs as the update. Vulkan validates the actual descriptor writes for fragment bindings 5 and 6, including the set and byte ranges. D3D12 binds the checked buffer pair directly to the pixel shader. After replacing a binding, prepare the view again before recording. Run `ctest -R engine-field-schedule-tests --output-on-failure` in the test build for stale copies, graph ranges and retry controls.
 
 | API | Supply each frame | Rendering |
 |---|---|---|

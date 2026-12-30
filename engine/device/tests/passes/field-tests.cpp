@@ -355,6 +355,25 @@ void compute(Policy mode) {
     wrong([](auto& transfer) { transfer.copySlot = 0; });
     wrong([](auto& transfer) { transfer.resolve.state = 4; });
     wrong([](auto& transfer) { transfer.resolve.inputs = 1; });
+    const fp::Resolve::Read input{17, 2, 5, {0, 16}}, result{17, 3, 6, {0, 257 * 16}};
+    const auto descriptor = [&](auto change) {
+        auto in = input, out = result;
+        change(in, out);
+        reject("Invalid field resolve descriptors", [&] { fp::Resolve::descriptors(17, program, in, out); });
+        require(!flight.size() && !calls, "Invalid descriptor admitted a field recording");
+    };
+    descriptor([](auto& in, auto&) { ++in.table; });
+    descriptor([](auto&, auto& out) { ++out.table; });
+    descriptor([](auto& in, auto&) { ++in.slot; });
+    descriptor([](auto&, auto& out) { --out.slot; });
+    descriptor([](auto& in, auto&) { ++in.range.offset; });
+    descriptor([](auto&, auto& out) { --out.range.size; });
+    wrong([&](auto& transfer) {
+        auto stale = result;
+        stale.object = pair.states[1];
+        transfer.resolve = fp::Resolve::descriptors(17, program, input, stale);
+    });
+    pages.resolve = fp::Resolve::descriptors(17, program, input, result);
     if (mode == Policy::implicitBeforeResolve) {
         reject("Invalid field readback allocation", [&] { commands->prepare(owner, pause, pair, kernel, pages, flight); });
         pages.snapshot.bytes += 4;

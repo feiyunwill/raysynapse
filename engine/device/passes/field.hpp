@@ -92,6 +92,23 @@ struct Memory {
 // A snapshot has its own independently reserved slot in the native ring.
 struct Resolve {
     std::uint64_t inputs{}, state{};
+
+    // Descriptor-based resolves use fragment storage bindings 5 and 6.
+    // Inspect the actual write payload, including the permanent input slot.
+    struct Read {
+        std::uint64_t table{}, object{};
+        unsigned slot{};
+        rhi::ByteRange range{};
+    };
+    static Resolve descriptors(std::uint64_t table, FieldProgram program, Read input, Read result) {
+        const auto whole = [table](Read read, unsigned slot, unsigned count) {
+            return table && read.table == table && read.slot == slot && read.object &&
+                   read.range == rhi::ByteRange{0, sizeof(glm::vec4) * count};
+        };
+        if (!whole(input, 5, program.inputs) || !whole(result, 6, program.states))
+            throw std::invalid_argument("Invalid field resolve descriptors");
+        return {input.object, result.object};
+    }
 };
 struct Transfer {
     Memory parameters{}, snapshot{};

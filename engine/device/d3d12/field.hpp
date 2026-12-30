@@ -27,6 +27,10 @@ class FieldPass {
         fp::Plan work;
         std::span<const glm::vec4> values;
         Snapshot* destination = nullptr;
+        // The field owns these committed buffers through queue completion.
+        // Validate the same pair that supplies the root SRVs and copy.
+        ID3D12Resource* input = nullptr;
+        ID3D12Resource* result = nullptr;
     };
 
     FieldPass(Context& context, const std::filesystem::path& directory, FieldProgram config)
@@ -83,6 +87,8 @@ class FieldPass {
         auto* slot = detail::fieldCopySlot(snapshots, frame.copy.tag);
         const auto index = slot ? std::optional<unsigned>(unsigned(slot - snapshots.data())) : std::nullopt;
         Plan plan{schedule.prepare(program, frame, fp::Policy::retainAfterResolve, bindings(), index), frame.inputs, slot};
+        plan.input = inputs.Get();
+        plan.result = state.at(plan.work.result).Get();
         const auto copy = plan.work.copy;
         if (!plan.destination)
             return plan;
@@ -113,7 +119,9 @@ class FieldPass {
                                 {state[0]->GetDesc().Width, program.graph ? 0 : state[1]->GetDesc().Width}};
         const fp::Transfer pages{memory(transfer.upload),
                                  plan.destination ? memory(plan.destination->buffer) : fp::Memory{},
-                                 program.graph ? graphOffset : 0, id(zeros), {id(inputs), id(state.at(work.result))},
+                                 program.graph ? graphOffset : 0, id(zeros),
+                                 {reinterpret_cast<std::uintptr_t>(plan.input),
+                                  reinterpret_cast<std::uintptr_t>(plan.result)},
                                  plan.destination ? std::optional{unsigned(plan.destination - snapshots.data())} : std::nullopt};
         commands.prepare(schedule, work, bindings(), shader, pages, lease);
         if (work.upload) {
@@ -169,8 +177,8 @@ class FieldPass {
     }
 
     void bind(List& list, const Plan& plan) const {
-        list.SetGraphicsRootShaderResourceView(2, inputs->GetGPUVirtualAddress());
-        list.SetGraphicsRootShaderResourceView(3, state[plan.work.result]->GetGPUVirtualAddress());
+        list.SetGraphicsRootShaderResourceView(2, plan.input->GetGPUVirtualAddress());
+        list.SetGraphicsRootShaderResourceView(3, plan.result->GetGPUVirtualAddress());
     }
     // The pixel shader has finished reading this result. The subsequent
     // direct-queue submission sees the state buffer decay back to COMMON.
@@ -178,7 +186,7 @@ class FieldPass {
         if (!plan.destination)
             return;
         const auto copy = plan.work.copy;
-        auto& source = *state[plan.work.result].Get();
+        auto& source = *plan.result;
         transition(list, source, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
         list.CopyBufferRegion(plan.destination->buffer.Get(), 0, &source, copy.first * sizeof(glm::vec4),
                               copy.count * sizeof(glm::vec4));
