@@ -1,6 +1,7 @@
 target_sources(engine-device PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/scene-pass.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/cull.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/bend.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/device.cpp)
 # emscan-deps cannot see the generated port headers. The backend has no C++ modules.
 set_property(TARGET engine-device PROPERTY CXX_SCAN_FOR_MODULES OFF)

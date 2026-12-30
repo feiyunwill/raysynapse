@@ -66,7 +66,7 @@ set(device "${prefix}/include/engine/device")
 foreach(private IN ITEMS rhi graph passes tests
                          d3d12/focus.hpp webgpu/focus.hpp vulkan/focus.hpp
                          d3d12/cull.hpp vulkan/cull.hpp vulkan/field.hpp vulkan/output.hpp
-                         d3d12/bend.hpp webgpu/bend.hpp d3d12/skinning.hpp webgpu/skinning.hpp webgpu/skin-storage.hpp
+                         d3d12/skinning.hpp webgpu/skinning.hpp webgpu/skin-storage.hpp
                          d3d12/field.hpp webgpu/submission-check.hpp
                          d3d12/open-sky.hpp webgpu/open-sky.hpp d3d12/volumes.hpp webgpu/volumes.hpp
                          d3d12/weather.hpp webgpu/weather.hpp d3d12/fog.hpp webgpu/fog.hpp
@@ -77,6 +77,11 @@ foreach(private IN ITEMS rhi graph passes tests
                          vulkan/hdr-tests.hpp vulkan/cluster-panel.hpp vulkan/reflection-scene.hpp)
     if(EXISTS "${device}/${private}")
         message(FATAL_ERROR "Private device input in the installed SDK: ${private}")
+    endif()
+endforeach()
+foreach(backend IN ITEMS d3d12 webgpu)
+    if(NOT EXISTS "${device}/${backend}/bend.hpp")
+        message(FATAL_ERROR "The installed ${backend} SDK needs BendPass")
     endif()
 endforeach()
 if(NOT EXISTS "${device}/webgpu/cull.hpp")
