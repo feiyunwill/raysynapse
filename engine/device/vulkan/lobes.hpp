@@ -43,6 +43,8 @@ class SceneCopy {
                      const Buffer& frame, VkDescriptorSet sceneSet);
         void encode(const SceneCopy&, VkCommandBuffer) const;
         [[nodiscard]] VkDescriptorSet set(bool glass, bool behind) const;
+        [[nodiscard]] const Image& snapshot() const { return opaque; }
+        [[nodiscard]] const Image& distances() const { return distance; }
 
       private:
         struct Level {

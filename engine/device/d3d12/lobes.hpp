@@ -171,49 +171,43 @@ struct SceneColour {
     // Copy the view's colour over the clear (averaging 4x samples), then build its levels.
     // `inputs` is the shader-visible pair of HDR and motion views. Both targets return to
     // RENDER_TARGET. The caller binds its targets, viewport and pipeline again.
+    template<class Pyramid>
     void record(List& list, ID3D12Resource& hdr, ID3D12Resource& motion, D3D12_GPU_DESCRIPTOR_HANDLE inputs, UINT samples,
-                UINT w, UINT h, const Descriptors& table, const Descriptors& rtvs, UINT materialRoot, UINT drawRoot,
+                const Pyramid& chain, const Descriptors& table, const Descriptors& rtvs, UINT materialRoot, UINT drawRoot,
                 ID3D12Resource* travel, D3D12_CPU_DESCRIPTOR_HANDLE destination) const {
-        constexpr auto READ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        constexpr auto DRAW = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        constexpr auto writing = D3D12_RESOURCE_STATE_RENDER_TARGET;
         const auto& made = programs[samples > 1 ? 1 : 0];
-        transition(list, hdr, DRAW, READ);
-        transition(list, motion, DRAW, READ);
+        transition(list, hdr, writing, sampled);
+        transition(list, motion, writing, sampled);
         // The shared colour copy can be larger than this view. In that case
         // draw the motion copy separately to keep target dimensions equal.
-        const bool shared = travel && width == w && height == h;
         if (travel) {
-            transition(list, *travel, READ, DRAW);
-            if (!shared) {
+            transition(list, *travel, sampled, writing);
+            if (!chain.paired) {
                 list.OMSetRenderTargets(1, &destination, FALSE, nullptr);
-                viewport(list, w, h);
+                viewport(list, chain.viewport.width, chain.viewport.height);
                 list.SetPipelineState(made.velocity.Get());
                 list.SetGraphicsRootDescriptorTable(materialRoot, inputs);
                 list.DrawInstanced(3, 1, 0, 0);
             }
         }
-        UINT sw = w, sh = h;
-        for (UINT i = 0; i < levels; ++i) {
-            const UINT dw = i ? std::min((sw + 1) / 2, std::max(1u, width >> i)) : w;
-            const UINT dh = i ? std::min((sh + 1) / 2, std::max(1u, height >> i)) : h;
-            barrier(list, *image.Get(), READ, DRAW, i);
+        chain.record([&](auto level) {
+            const auto i = level.index;
+            barrier(list, *image.Get(), sampled, writing, i);
             const D3D12_CPU_DESCRIPTOR_HANDLE targets[]{rtvs.cpu(rtv + i), destination};
-            list.OMSetRenderTargets(!i && shared ? 2 : 1, targets, FALSE, nullptr);
-            viewport(list, dw, dh);
-            list.SetPipelineState(i ? mip.Get() : shared ? made.pair.Get() : made.copy.Get());
+            list.OMSetRenderTargets(level.paired ? 2 : 1, targets, FALSE, nullptr);
+            viewport(list, level.extent.width, level.extent.height);
+            list.SetPipelineState(i ? mip.Get() : level.paired ? made.pair.Get() : made.copy.Get());
             list.SetGraphicsRootDescriptorTable(materialRoot, i ? table.gpu(srv + i) : inputs);
-            list.SetGraphicsRoot32BitConstant(drawRoot, (sw - 1) | ((sh - 1) << 16), 0);
+            list.SetGraphicsRoot32BitConstant(drawRoot, level.last, 0);
             list.DrawInstanced(3, 1, 0, 0);
-            barrier(list, *image.Get(), DRAW, READ, i);
-            if (i) {
-                sw = dw;
-                sh = dh;
-            }
-        }
+            barrier(list, *image.Get(), writing, sampled, i);
+        });
         if (travel)
-            transition(list, *travel, DRAW, READ);
-        transition(list, hdr, READ, DRAW);
-        transition(list, motion, READ, DRAW);
+            transition(list, *travel, writing, sampled);
+        transition(list, hdr, sampled, writing);
+        transition(list, motion, sampled, writing);
     }
 };
 } // namespace engine::gpu::d3d12

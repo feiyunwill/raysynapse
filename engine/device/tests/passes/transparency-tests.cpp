@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: MIT
+#include "../../passes/transparency.hpp"
+#include <iostream>
+
+namespace {
+using namespace engine::gpu;
+namespace tx = passes::transparency;
+namespace mx = passes::mixed;
+
+void require(bool ok, const char* message) {
+    if (!ok)
+        throw std::runtime_error(message);
+}
+
+template<class Error = std::invalid_argument, class Test>
+void reject(std::string_view reason, Test test) {
+    try {
+        test();
+    } catch (const Error& issue) {
+        if (issue.what() == reason)
+            return;
+        throw;
+    }
+    throw std::runtime_error("Expected a refused transmission pass");
+}
+
+struct Scene {
+    engine::render::Scene scene;
+    std::array<std::uint8_t, 2> seeing{1, 0}, lobes{1, 0};
+    detail::LobeRoute route{2, lobes};
+
+    Scene() {
+        scene.materials.resize(7);
+        scene.draws.resize(7);
+        for (unsigned i = 0; i < 7; ++i) {
+            scene.draws[i].material = i;
+            scene.materials[i].shader = -1;
+        }
+        scene.materials[1].shader = scene.materials[3].shader = 0;
+        scene.materials[4].shader = scene.materials[6].shader = 1;
+        for (auto id : {2, 3, 4})
+            scene.materials[id].lobes.transmission = 1;
+        scene.materials[5].lobes.scatter = scene.materials[6].lobes.scatter = 1;
+    }
+
+    mx::Copies work(tx::Draws opaque, tx::Draws blended = {}) const {
+        return mx::copies(scene, opaque, blended, seeing, route, true, true);
+    }
+};
+
+mx::Camera camera(unsigned slot = 0, unsigned samples = 1) {
+    return mx::Camera({.slot = slot, .samples = samples, .raster = {257, 129}, .output = {257, 129}},
+                      {1, 2, 3, {4, 5}}, nullptr, 0);
+}
+
+void routes() {
+    Scene s;
+    constexpr unsigned ids[]{0, 3, 1, 4, 5, 6, 2};
+    tx::Lists late;
+    late.begin();
+    std::vector<unsigned> solids;
+    const auto rest = late.partition(ids, solids, s.scene, s.route, s.seeing, true, true, true);
+    require(rest.data() == solids.data() && solids == std::vector<unsigned>{0, 4, 6}, "Unsupported host lobes");
+    require(late.glass == std::vector<unsigned>{3, 2} && late.readers == std::vector<unsigned>{1} &&
+                late.skin == std::vector<unsigned>{5}, "Readers that also transmit belong with glass");
+    tx::Lists runs;
+    runs.begin();
+    for (auto id : ids) {
+        const auto shader = s.route.program(s.scene.materials[id]);
+        const tx::Draws run(&id, 1);
+        if (!runs.holdReader(run, shader, s.scene, s.route, s.seeing) && s.route.lobed(shader))
+            detail::holdLobes(run, s.scene, &runs.glass, s.route.host(shader) < 0 ? &runs.skin : nullptr,
+                              [](auto) {});
+    }
+    require(runs.glass == late.glass && runs.readers == late.readers && runs.skin == late.skin, "Run and list routes diverged");
+    struct Layer { float distance; };
+    constexpr Layer jobs[]{{14}, {10}, {8}, {4}};
+    constexpr unsigned blend[]{0, 1};
+    const auto distance = [](unsigned id) { return id == 0 ? 1.f : id == 1 ? 8.f : 11.f; };
+    require(late.beforeCopy(s.work(ids, blend), std::span(jobs), blend, s.scene, s.seeing, distance) == 2,
+            "Smoke must precede the nearest reader, ties stay with the blended draws");
+    late.begin();
+    require(late.skin.empty() && late.readers.empty() && late.glass.empty(), "A retry kept previous draw IDs");
+    require(late.partition(ids, solids, s.scene, s.route, s.seeing, false, false, false).data() == ids,
+            "Disabled path copied the opaque list");
+    require(!late.beforeCopy({}, std::span(jobs), blend, s.scene, s.seeing, distance), "Smoke moved without readers");
+}
+
+void versions() {
+    Scene s;
+    constexpr unsigned ordinary[]{0, 4}, reader[]{1}, glass[]{2}, both[]{1, 2};
+    for (auto samples : {1u, 4u}) {
+        tx::Lists late;
+        const auto check = [&](tx::Draws opaque, tx::Draws blended, std::string_view expected) {
+            late.begin();
+            const auto copies = s.work(opaque, blended);
+            std::vector<unsigned> solids;
+            (void)late.partition(opaque, solids, s.scene, s.route, s.seeing, true, copies.first, false);
+            tx::Sequence sequence(copies, late);
+            const auto view = camera(1, samples);
+            std::string trace;
+            unsigned color = 11, snapshot = 0;
+            const auto current = [&] { return tx::Binding{1, 2, 6, copies.distance ? 7u : 0u}; };
+            sequence.record(view, current, [&](tx::Version version, bool distance) {
+                require((version == tx::Version::opaque) == (color == 11) && distance == copies.distance,
+                        "Wrong source or distance copy");
+                snapshot = color;
+                trace += 'C';
+            }, [&](tx::Draws ids, tx::Version version) {
+                require(ids.front() == 1 && snapshot == 11 && version == tx::Version::opaque, "Background saw itself");
+                color = 17;
+                trace += 'R';
+            }, [&](tx::Draws ids, tx::Version version) {
+                require(ids.front() == 2 && snapshot == color && (version == tx::Version::afterReaders) == (color == 17),
+                        "Glass read a stale snapshot");
+                trace += 'G';
+            });
+            if (copies.blendedDistance || copies.blendedGlass)
+                require(snapshot == color, "Blended reader needs the updated scene");
+            require(trace == expected && sequence.twice == (std::ranges::count(trace, 'C') == 2),
+                    "Unexpected transmission trace");
+        };
+        check(ordinary, ordinary, "");
+        check(reader, {}, "CR");
+        check(glass, {}, "CG");
+        check(both, {}, "CRCG");
+        check(reader, reader, "CRC");
+        check(reader, glass, "CRC");
+        check({}, reader, "C");
+        check({}, glass, "C");
+    }
+}
+
+void mips() {
+    using Size = rhi::Extent;
+    constexpr Size full{32, 18}, small{17, 9};
+    constexpr std::array<Size, 6> scaled{{small, {9, 5}, {5, 3}, {3, 2}, {2, 1}, {1, 1}}};
+    constexpr std::array<Size, 5> fitted{{small, {8, 4}, {4, 2}, {2, 1}, {1, 1}}};
+    unsigned steps = 0;
+    const auto check = [&](const tx::Pyramid& chain, std::span<const Size> sizes, bool paired) {
+        require(chain.paired == paired, "Motion pair uses incompatible destination size");
+        chain.record([&](tx::Level level) {
+            require(steps < sizes.size() && level.index == steps && level.extent == sizes[steps],
+                    "Wrong mip extent or write order");
+            const auto prior = sizes[steps ? steps - 1 : 0];
+            require(level.last == ((prior.width - 1) | ((prior.height - 1) << 16)), "Tap reached uninitialized texel");
+            require(level.paired == (paired && !steps), "Motion was downsampled or omitted");
+            ++steps;
+        });
+        require(steps == sizes.size(), "Missing mip");
+        steps = 0;
+    };
+    check(tx::Pyramid(full, small, scaled.size(), full), scaled, true);
+    check(tx::Pyramid(full, small, scaled.size(), small), scaled, false);
+    check(tx::Pyramid(small, small, fitted.size()), fitted, false);
+    constexpr std::array<Size, 1> single{{{1, 1}}};
+    check(tx::Pyramid({1, 1}, {1, 1}, 1, {1, 1}), single, true);
+    const auto attempt = [&](Size allocation, Size view, unsigned count, Size motion = {}) {
+        tx::Pyramid(allocation, view, count, motion).record([&](auto) { ++steps; });
+    };
+    constexpr auto dimensions = "Invalid scene copy viewport or mip chain";
+    reject(dimensions, [&] { attempt(full, {}, 6); });
+    reject(dimensions, [&] { attempt(small, full, 5); });
+    reject(dimensions, [&] { attempt(full, small, 5); });
+    reject(dimensions, [&] { attempt({65537, 1}, small, 17); });
+    reject("Mismatched transmission motion extent", [&] { attempt(full, small, 6, {15, 7}); });
+    require(!steps, "Rejected copy began rendering");
+}
+
+void refusals() {
+    Scene s;
+    constexpr unsigned ids[]{1, 2};
+    const auto copies = s.work(ids);
+    const auto view = camera();
+    tx::Lists late;
+    late.begin();
+    late.readers = {1};
+    late.glass = {2};
+    reject("Opaque readers require a scene snapshot", [&] { (void)tx::Sequence({}, late); });
+    unsigned commands = 0;
+    const auto draw = [&](auto, auto) { ++commands; };
+    const auto bind = [&](tx::Binding value) {
+        tx::Sequence(copies, late).record(view, [&] { return value; }, draw, draw, draw);
+    };
+    for (unsigned i = 0; i < 6; ++i)
+        reject("Snapshot overlaps a camera attachment", [&] { bind({0, 2, i, 7}); });
+    reject("Snapshot overlaps a camera attachment", [&] { bind({0, 2, 6, 6}); });
+    reject("Missing background distance image", [&] { bind({0, 2, 6, 0}); });
+    reject("Snapshot belongs to another camera", [&] { bind({1, 2, 6, 7}); });
+    reject("Snapshot belongs to another camera", [&] { bind({0, 9, 6, 7}); });
+    require(!commands, "Invalid bindings issued commands");
+
+    tx::Binding actual{0, 2, 6, 7};
+    const auto current = [&] { return actual; };
+    tx::Sequence first(copies, late);
+    reject<std::logic_error>("Transmission bindings changed during recording", [&] {
+        first.record(view, current, draw, [&](auto, auto) { ++commands; actual.color = 9; }, draw);
+    });
+    require(commands == 2, "Replaced image reached a second writer");
+    reject<std::logic_error>("Stale transmission attempt", [&] { first.record(view, current, draw, draw, draw); });
+    tx::Sequence aborted(copies, late);
+    late.begin();
+    reject<std::logic_error>("Stale transmission attempt", [&] { aborted.record(view, current, draw, draw, draw); });
+    require(commands == 2, "A failed attempt survived a retry");
+    late.readers = {1};
+    late.glass = {2};
+    tx::Sequence(copies, late).record(view, current, draw, draw, draw);
+    require(commands == 6, "Fresh attempt did not finish");
+}
+} // namespace
+
+int main() try {
+    routes();
+    versions();
+    mips();
+    refusals();
+    std::cout << "Material routes, smoke, snapshot versions, mip limits, refusal and retry checks passed\n";
+} catch (const std::exception& issue) {
+    std::cerr << issue.what() << '\n';
+    return 1;
+}

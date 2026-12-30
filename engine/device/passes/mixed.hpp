@@ -165,6 +165,18 @@ class Camera {
                 clear};
     }
 
+    // A snapshot samples this camera's attachments. It must not replace the
+    // scene, its depth or a history slot needed by the later resolve.
+    void checkSnapshot(unsigned slot, Image source, Image color, Image distance) const {
+        if (slot != view.slot || source != images.color)
+            throw std::invalid_argument("Snapshot belongs to another camera");
+        const auto reserved = [&](Image id) {
+            return aliasesScene(id) || id == images.history[0] || id == images.history[1];
+        };
+        if (!color || reserved(color) || (distance && (distance == color || reserved(distance))))
+            throw std::invalid_argument("Snapshot overlaps a camera attachment");
+    }
+
     // Resolve is a fullscreen shader read of 1x or 4x color and motion, not
     // a fixed-function MSAA resolve. It writes one history and one output.
     // Bind the late destination only after successful surface acquisition.

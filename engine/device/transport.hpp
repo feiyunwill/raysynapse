@@ -351,26 +351,6 @@ inline bool scatterShown(const Effects& effects) {
     return effects.scatterBlur && !effects.disableLobes && effects.measurement != Measurement::illuminance &&
            !effects.finish.inspectsSurface();
 }
-// Within a lobe run, emit the surfaces of the opaque pass and keep those of a later one, in their
-// original order: the transmissive ones for after the scene-colour copy, and the scattering ones for
-// the pass that keeps their light apart. Null keeps none.
-template <class Emit>
-void holdLobes(std::span<const unsigned> ids, const render::Scene& scene, std::vector<unsigned>* glass,
-               std::vector<unsigned>* skin, Emit&& emit) {
-    size_t first = 0;
-    for (size_t i = 0; i < ids.size(); ++i) {
-        const auto& lobes = scene.materials[scene.draws.at(ids[i]).material].lobes;
-        auto* const later = lobes.transmission > 0 ? glass : lobes.scatter > 0 ? skin : nullptr;
-        if (!later)
-            continue;
-        if (i > first)
-            emit(ids.subspan(first, i - first));
-        later->push_back(ids[i]);
-        first = i + 1;
-    }
-    if (first < ids.size())
-        emit(ids.subspan(first));
-}
 // Within a lobe run, tell glass from the rest, in order. What stands behind glass shows through it, so
 // glass never writes its depth first.
 template <class Emit>

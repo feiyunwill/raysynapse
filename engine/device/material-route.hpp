@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 namespace engine::gpu::detail {
 // Which program draws a material. -1 is the stock one and a host shader has its index in Quality::shaders. With
@@ -39,5 +40,26 @@ inline bool anySeeing(std::span<const unsigned> ids, const render::Scene& scene,
     return !seeing.empty() && std::ranges::any_of(ids, [&](unsigned id) {
         return seesBehind(seeing, scene.materials[scene.draws.at(id).material].shader);
     });
+}
+
+// Within a lobe run, emit the surfaces of the opaque pass and keep those of a later one, in their
+// original order: the transmissive ones for after the scene-colour copy, and the scattering ones for
+// the pass that keeps their light apart. Null keeps none.
+template <class Emit>
+void holdLobes(std::span<const unsigned> ids, const render::Scene& scene, std::vector<unsigned>* glass,
+               std::vector<unsigned>* skin, Emit&& emit) {
+    size_t first = 0;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        const auto& lobes = scene.materials[scene.draws.at(ids[i]).material].lobes;
+        auto* const later = lobes.transmission > 0 ? glass : lobes.scatter > 0 ? skin : nullptr;
+        if (!later)
+            continue;
+        if (i > first)
+            emit(ids.subspan(first, i - first));
+        later->push_back(ids[i]);
+        first = i + 1;
+    }
+    if (first < ids.size())
+        emit(ids.subspan(first));
 }
 } // namespace engine::gpu::detail

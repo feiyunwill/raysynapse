@@ -3,6 +3,7 @@
 #include "../passes/stream.hpp"
 #include "../passes/pages.hpp"
 #include "../passes/lighting.hpp"
+#include "../passes/transparency.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
 #include <cstring>
@@ -51,6 +52,7 @@
 
 namespace engine::gpu {
 namespace mx = passes::mixed;
+namespace tx = passes::transparency;
 namespace d3d12 {
 namespace {
 struct PipelineVendors final : VendorSession {
@@ -1167,9 +1169,7 @@ struct Pipeline::Impl {
     d3d12::Resource widths, splitIndices;
     D3D12_INDEX_BUFFER_VIEW splitView{};
     D3D12_VERTEX_BUFFER_VIEW widthView{};
-    std::vector<unsigned> held; // Transmissive draws waiting for the copy.
-    std::vector<unsigned> heldSkin; // Scattering draws waiting for their own pass.
-    std::vector<unsigned> heldSeeing; // Draws of shaders that call behind, waiting for the copy.
+    tx::Lists late;
     detail::ReceiverDraws receivers; // Of the reflection pass.
     std::array<d3d12::Resource, d3d12::FRAME_COUNT> localUpload;
     d3d12::Resource shadowDepth;
@@ -2908,7 +2908,7 @@ struct Pipeline::Impl {
         // Glass shows a copy of the solid scene, and so do the surfaces of host shaders that look behind them.
         const auto copies = mx::copies(scene, packet.opaque, packet.transparent, seeing, route,
                                        !effects.disableLobes, lobeProgram >= 0);
-        const bool sees = copies.distance;
+        late.begin();
         const bool needColour = copies.first;
         if (needColour)
             growColour(viewWidth, viewHeight);
@@ -4029,22 +4029,19 @@ struct Pipeline::Impl {
         auto* const transparentStats = stats ? &stats->transparent : nullptr;
         TimedPass solids(list, "Opaque");
         detail::splitShaders(opaqueDraws, scene, custom, route, [&](auto run, int shader) {
-            if (detail::seesBehind(seeing, route.host(shader))) { // What is glass too goes with the glass.
-                detail::holdLobes(run, scene, route.lobed(shader) ? &held : nullptr, nullptr,
-                                  [&](auto ids) { heldSeeing.insert(heldSeeing.end(), ids.begin(), ids.end()); });
+            if (late.holdReader(run, shader, scene, route, seeing))
                 return;
-            }
             if (shader >= 0) {
                 const auto& host = states.hosts[size_t(shader)];
                 const auto& chosen = host.colour(reflecting, inspect, false);
                 const bool lobed = route.lobed(shader);
-                auto* const skin = blurs && route.host(shader) < 0 ? &heldSkin : nullptr;
+                auto* const skin = blurs && route.host(shader) < 0 ? &late.skin : nullptr;
                 if (lobed && !inspect)
-                    detail::holdLobes(run, scene, needColour ? &held : nullptr, skin, [&](auto ids) {
+                    detail::holdLobes(run, scene, needColour ? &late.glass : nullptr, skin, [&](auto ids) {
                         hostDraws(ids, shader, chosen, host.behindDepth(reflecting), whole, opaqueStats);
                     });
                 else if (lobed && (needColour || blurs))
-                    detail::holdLobes(run, scene, needColour ? &held : nullptr, skin,
+                    detail::holdLobes(run, scene, needColour ? &late.glass : nullptr, skin,
                                       [&](auto ids) { draw(ids, chosen, opaqueStats); });
                 else if (inspect)
                     layered(list, active, run, shader, [&](auto part) { draw(part, chosen, opaqueStats); });
@@ -4109,10 +4106,10 @@ struct Pipeline::Impl {
                            [&] {
                                // With light points every one of these has written its depth first.
                                setPoints(pointsDrawn ? 1u : 0u);
-                               draw(heldSkin, *states.scattering, opaqueStats);
+                               draw(late.skin, *states.scattering, opaqueStats);
                                setPoints(0u);
                            });
-            heldSkin.clear();
+            late.skin.clear();
             const auto first = rtv(HDR);
             list.OMSetRenderTargets(2, &first, TRUE, &z);
             list.SetGraphicsRootConstantBufferView(FRAME, base);
@@ -4168,22 +4165,11 @@ struct Pipeline::Impl {
                       offscreen ? offscreen->images[TargetView::DEPTH].Get() : raster->window.depth.Get(), rtv(HDR),
                       air.lit() ? air.address() : 0, {packet.temporal.width, packet.temporal.height}};
             volumes.open(context, smoke, gas, behind);
-            if (needColour && (!held.empty() || sees)) {
-                // Fire behind glass must be in the picture that the glass bends.
-                float nearest = std::numeric_limits<float>::max();
-                const auto reach = [&](unsigned id) {
-                    nearest = std::min(nearest, detail::drawDistance(scene, packet.instances, packet.camera, id));
-                };
-                std::ranges::for_each(held, reach);
-                std::ranges::for_each(heldSeeing, reach);
-                for (const auto id : packet.transparent)
-                    if (detail::anySeeing(std::span(&id, 1), scene, seeing))
-                        reach(id);
-                while (gasDrawn < smoke.jobs.size() && smoke.jobs[gasDrawn].distance > nearest)
-                    ++gasDrawn;
-                if (gasDrawn)
-                    drawGas(0, gasDrawn);
-            }
+            gasDrawn = late.beforeCopy(copies, smoke.jobs, packet.transparent, scene, seeing, [&](unsigned id) {
+                return detail::drawDistance(scene, packet.instances, packet.camera, id);
+            });
+            if (gasDrawn)
+                drawGas(0, gasDrawn);
         }
         if (copies.first) {
             // Transmissive surfaces see the opaque scene. Then blended surfaces draw over them.
@@ -4191,13 +4177,21 @@ struct Pipeline::Impl {
             const bool sharpMotion = fsr && reflecting && lobeProgram >= 0;
             if (sharpMotion)
                 transition(list, *upPart->result(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, READ);
-            const auto copyScene = [&] {
-                const bool travels = reflecting && lobeProgram >= 0;
+            const auto currentCopy = [&] {
+                return tx::Binding{outputSlot, sceneImage(HDR), reinterpret_cast<std::uintptr_t>(colour->image.Get()),
+                                   reinterpret_cast<std::uintptr_t>(colour->distance.Get())};
+            };
+            auto* const travel = reflecting && lobeProgram >= 0
+                                     ? (fsr ? upPart->result() : surface(*raster, HISTORY0 + historyWrite, offscreen).Get())
+                                     : nullptr;
+            const rhi::Extent size{viewWidth, viewHeight};
+            const tx::Pyramid chain({colour->width, colour->height}, size, colour->levels,
+                                    travel ? size : rhi::Extent{});
+            const auto copyScene = [&](tx::Version, bool distance) {
                 colour->record(list, *surface(*raster, HDR, offscreen).Get(), *surface(*raster, MOTION, offscreen).Get(),
-                               active.gpu(raster->srv + HDR), samples, viewWidth, viewHeight, active, rtvs, MATERIAL, DRAW,
-                               travels ? (fsr ? upPart->result() : surface(*raster, HISTORY0 + historyWrite, offscreen).Get()) : nullptr,
-                               fsr ? upPart->resultView() : rtv(HISTORY0 + historyWrite));
-                if (sees)
+                               active.gpu(raster->srv + HDR), samples, chain, active, rtvs, MATERIAL, DRAW,
+                               travel, fsr ? upPart->resultView() : rtv(HISTORY0 + historyWrite));
+                if (distance)
                     colour->measure(list, depth, active.gpu(colour->depthSlot(raster == &primary ? 0 : 1)), samples, viewWidth,
                                     viewHeight, rtvs, MATERIAL);
                 const auto first = rtv(HDR);
@@ -4205,32 +4199,26 @@ struct Pipeline::Impl {
                 list.OMSetRenderTargets(2, &first, TRUE, &z);
                 viewport(list, packet.temporal.width, packet.temporal.height);
             };
-            copyScene();
-            const bool twice = copies.again(!heldSeeing.empty(), !held.empty());
             const auto measure = [&](bool on) {
                 measured = on;
                 list.SetGraphicsRootDescriptorTable(states.reflectTable + 1, secondTable(reflecting));
             };
-            if (!heldSeeing.empty()) {
+            const auto readers = [&](tx::Draws ids, tx::Version) {
                 measure(true);
-                detail::splitShaders(heldSeeing, scene, custom, route, [&](auto run, int shader) {
+                detail::splitShaders(ids, scene, custom, route, [&](auto run, int shader) {
                     layered(list, active, run, shader, [&](auto part) {
                         draw(part, states.hosts[size_t(shader)].colour(reflecting, inspect, false), opaqueStats);
                     });
                 });
                 measure(false);
-                heldSeeing.clear();
-                // Glass and blended surfaces that look behind them see these too, in a second copy.
-                if (twice)
-                    copyScene();
-            }
-            if (!held.empty()) {
+            };
+            const auto glass = [&](tx::Draws ids, tx::Version) {
                 // Held glass traces the opaque copy. The resolve writes this
                 // feedback image later, and reads only the opposite slot.
                 if (reflecting)
                     list.SetGraphicsRootDescriptorTable(
                         states.reflectTable, active.gpu(raster->srv + POST_INPUTS + 3 * (1 - historyWrite) + 2));
-                detail::splitShaders(held, scene, custom, route, [&](auto run, int shader) {
+                detail::splitShaders(ids, scene, custom, route, [&](auto run, int shader) {
                     const auto& host = states.hosts[size_t(shader)];
                     if (const bool own = detail::seesBehind(seeing, route.host(shader)); own != measured)
                         measure(own);
@@ -4238,8 +4226,8 @@ struct Pipeline::Impl {
                 });
                 if (reflecting)
                     list.SetGraphicsRootDescriptorTable(states.reflectTable, active.gpu(reflectBase));
-                held.clear();
-            }
+            };
+            tx::Sequence(copies, late).record(mixed, currentCopy, copyScene, readers, glass);
             if (copies.blendedDistance != measured)
                 measure(copies.blendedDistance);
             if (sharpMotion)

@@ -6,6 +6,10 @@
 
 30 December 2026. Rendering P1.4–P1.6 and P2.3. The [camera pass](../engine/device/passes/mixed.hpp) checks depth, colour and history identity before recording contact shadows and opaque work. It chooses the contact dispatches, depth operations and whether the picture feeds another camera or the window. Run `ctest -R engine-mixed-schedule-tests` in the build tree. CPU checks include reversed depth, two views, multisampling, overlapping inputs, missing outputs and retry. Next compare the receiver and contact views, including a refused presentation, on each adapter.
 
+## Order transparent readers and copies
+
+30 December 2026. Rendering P1.5–P1.7, P2.5 and P4.2. The [transparent pass](../engine/device/passes/transparency.hpp) separates material readers, checks scene and copy identity, and keeps motion aligned through the mip chain. A new attempt starts with empty draw lists, including after a rejected recording. Run `ctest -R engine-transparency-schedule-tests` for zero, one and two copies, wrong-group access and retry. Compare overlapping glass, smoke and moving edges in the three players before qualifying the result.
+
 ## Choose ray queries before recording the camera
 
 30 December 2026. Rendering P4.1 and P3.5. The [ray plan](../engine/device/passes/rays.hpp) selects queries or raster, admits geometry and checks scratch regions and dispatch grids. If no eligible lamp remains, the raster view can still use contact shadows. WebGPU refuses a required ray camera before it opens a surface. Run `ctest -R engine-rays-schedule-tests` and the kit's browser options check. Compare actual rays, active shadow counts and raster fallback on hardware before sign-off.

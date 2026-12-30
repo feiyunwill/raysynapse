@@ -29,6 +29,7 @@
 #include "../passes/visibility.hpp"
 #include "../fog.hpp"
 #include "../passes/stream.hpp"
+#include "../passes/transparency.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
 
@@ -42,6 +43,7 @@
 
 namespace engine::gpu::vk {
 namespace mx = passes::mixed;
+namespace tx = passes::transparency;
 namespace {
 constexpr VkImageUsageFlags sampledTarget = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
 constexpr auto sampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -181,7 +183,8 @@ struct TransportPasses::State {
     std::unique_ptr<ScatterPass> scatter;
     ScatterMode scattering = ScatterMode::none;
     MaterialPass scatterSurface;
-    std::vector<unsigned> solidDraws, heldGlass, heldBehind, heldSkin;
+    std::vector<unsigned> solidDraws;
+    tx::Lists late;
     std::unique_ptr<LightSurfaces> sun;
     Pool pool;
     std::array<VkDescriptorSet, flights> lightSets{}, sceneSets{};
@@ -1621,24 +1624,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                                 detail::anyScattering(packet.transparent, source, route)))
                        ? ScatterMode::edge
                        : ScatterMode::none;
-    p.heldSkin.clear();
-    p.heldGlass.clear();
-    p.heldBehind.clear();
-    if (copy || blur) {
-        p.solidDraws.clear();
-        for (auto id : opaque) {
-            const auto& m = source.materials.at(source.draws.at(id).material);
-            if (glass(m))
-                p.heldGlass.push_back(id);
-            else if (behind(m))
-                p.heldBehind.push_back(id);
-            else if (blur && m.shader < 0 && m.lobes.scatter > 0)
-                p.heldSkin.push_back(id);
-            else
-                p.solidDraws.push_back(id);
-        }
-        opaque = p.solidDraws;
-    }
+    p.late.begin();
+    opaque = p.late.partition(opaque, p.solidDraws, source, route, p.seeing, lobes, copy, blur);
     const bool foreground = (temporal || fsr) && !p.thin.draws.features.empty();
     const detail::Holes cutOut(packet.instances, frame);
     const auto limit = p.context.properties.limits.maxStorageBufferRange;
@@ -2198,7 +2185,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             camera.scatter->begin(*p.scatter, cmd);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.lobeLayout, 0, 1, &sceneSet, 0,
                                     nullptr);
-            draw(p.heldSkin, p.lobeLayout, fsr ? p.scaled->scatter : p.scatterSurface,
+            draw(p.late.skin, p.lobeLayout, fsr ? p.scaled->scatter : p.scatterSurface,
                  stats ? &stats->opaque : nullptr);
             camera.scatter->finish(*p.scatter, cmd);
         }
@@ -2218,27 +2205,29 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                                     nullptr);
         };
         if (copies.first) {
-            p.timing.pass("Opaque copy");
-            camera.copy->encode(*p.copy, cmd);
-            copied = true;
-        }
-        if (!fsr || copy) {
-            resume();
-            if (!p.heldBehind.empty() || !p.heldGlass.empty()) {
-                p.timing.pass("Transmission");
-                const auto& cameraSolids = fsr ? p.scaled->solids : p.solids;
-                draw(p.heldBehind, p.sceneLayout, cameraSolids, stats ? &stats->opaque : nullptr);
-                // Later readers must also see opaque host surfaces which
-                // themselves used the first view of the wall behind them.
-                if (copies.again(!p.heldBehind.empty(), !p.heldGlass.empty())) {
+            const auto currentCopy = [&] {
+                return tx::Binding{view, imageId(camera.scene.a), imageId(camera.copy->snapshot()),
+                                   imageId(camera.copy->distances())};
+            };
+            const auto copyScene = [&](tx::Version version, bool) {
+                if (version == tx::Version::opaque)
+                    p.timing.pass("Opaque copy");
+                else
                     vkCmdEndRenderPass(cmd);
-                    camera.copy->encode(*p.copy, cmd);
-                    resume();
-                }
-                draw(p.heldGlass, p.sceneLayout, cameraSolids, stats ? &stats->opaque : nullptr);
-            }
+                camera.copy->encode(*p.copy, cmd);
+                copied = true;
+                resume();
+                if (version == tx::Version::opaque && (!p.late.readers.empty() || !p.late.glass.empty()))
+                    p.timing.pass("Transmission");
+            };
+            const auto transmit = [&](tx::Draws ids, tx::Version) {
+                draw(ids, p.sceneLayout, fsr ? p.scaled->solids : p.solids, stats ? &stats->opaque : nullptr);
+            };
+            tx::Sequence(copies, p.late).record(mixed, currentCopy, copyScene, transmit, transmit);
             if (fsr)
                 vkCmdEndRenderPass(cmd);
+        } else if (!fsr) {
+            resume();
         }
     }
     if (fsr) {

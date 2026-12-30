@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "lobes.hpp"
+#include "../passes/transparency.hpp"
 #include "../lobe-packing.hpp"
 #include "../../render/bindings.hpp"
 #include <bit>
@@ -259,11 +260,13 @@ SceneCopy::Camera::Camera(Context& ctx, const SceneCopy& pass, const Image& colo
 
 void SceneCopy::Camera::prepare(const SceneCopy& pass, VkExtent2D viewport, unsigned write, bool reflecting,
                                 const Buffer& frame, VkDescriptorSet sceneSet) {
-    if (write >= 2 || !viewport.width || !viewport.height || viewport.width > opaque.extent.width ||
-        viewport.height > opaque.extent.height)
-        throw std::invalid_argument("Invalid Vulkan scene copy viewport or history index");
+    if (write >= 2)
+        throw std::invalid_argument("Invalid Vulkan scene copy history index");
+    const rhi::Extent storageSize{opaque.extent.width, opaque.extent.height};
+    const passes::transparency::Pyramid chain(storageSize, {viewport.width, viewport.height}, levels.size(),
+                                              reflecting && pass.pair ? storageSize : rhi::Extent{});
     index = write;
-    paired = reflecting && pass.pair;
+    paired = chain.paired;
     bindBuffer(pass.device, levels.front().set, 0, uniform, frame);
     if (measure)
         bindBuffer(pass.device, measure, 0, uniform, frame);
@@ -278,15 +281,15 @@ void SceneCopy::Camera::prepare(const SceneCopy& pass, VkExtent2D viewport, unsi
     // tap to that valid area, including at the odd edges of a reduction.
     if (levels.front().extent.width == viewport.width && levels.front().extent.height == viewport.height)
         return;
-    auto prior = viewport;
-    for (unsigned i = 1; i < levels.size(); ++i) {
-        const auto full = mipExtent(opaque.extent, i);
-        const std::array<uint32_t, 4> data{(prior.width - 1) | ((prior.height - 1) << 16)};
-        limits.write(data.data(), sizeof(data), size_t((i - 1) * stride));
-        prior = {(std::min)(full.width, (prior.width + 1) / 2),
-                 (std::min)(full.height, (prior.height + 1) / 2)};
-        levels[i].extent = prior;
-    }
+    chain.record([&](passes::transparency::Level level) {
+        const auto i = level.index;
+        if (i) {
+            levels[i].extent = {level.extent.width, level.extent.height};
+            const std::array<uint32_t, 4> data{level.last};
+            limits.write(data.data(), sizeof(data), size_t((i - 1) * stride));
+        }
+    });
+    // Publish the cache key only after every limit write succeeds.
     levels.front().extent = viewport;
 }
 

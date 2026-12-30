@@ -7,6 +7,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <stdexcept>
 #include <vector>
 
 namespace engine::webgpu {
@@ -46,21 +47,25 @@ struct SceneColour {
         pass.End();
     }
     // Copy the view over the clear colour and downsample after the opaque pass.
+    template<class Pyramid>
     void encode(const wgpu::CommandEncoder& encoder, const wgpu::RenderPipeline& copy,
-                const wgpu::RenderPipeline& mip, const wgpu::TextureView& destination) const {
-        for (unsigned i = 0; i < levels.size(); ++i) {
+                const wgpu::RenderPipeline& mip, const wgpu::TextureView& destination, const Pyramid& chain) const {
+        if (steps.size() != levels.size() || chain.paired != bool(destination))
+            throw std::logic_error("Stale transmission copy bindings");
+        chain.record([&](auto level) {
+            const auto i = level.index;
             std::array targets{attachment(levels[i]), wgpu::RenderPassColorAttachment{}};
-            if (!i && destination)
+            if (level.paired)
                 targets[1] = attachment(destination);
             const wgpu::RenderPassDescriptor desc{.label = "Transmission scene colour",
-                                                  .colorAttachmentCount = !i && destination ? 2u : 1u,
+                                                  .colorAttachmentCount = level.paired ? 2u : 1u,
                                                   .colorAttachments = targets.data()};
             auto pass = beginPass(encoder, desc);
             pass.SetPipeline(i ? mip : copy);
             pass.SetBindGroup(0, steps[i]);
             pass.Draw(3);
             pass.End();
-        }
+        });
     }
 };
 } // namespace engine::webgpu
