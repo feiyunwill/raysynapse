@@ -370,24 +370,17 @@ class RayScene {
 
     // Trees of animated draws follow the pose. A tree that only follows gets slower, so one a frame is built again. So is
     // every tree that takes another version.
-    bool pose(List& list, const Geometry& geometry) {
-        std::vector<unsigned> some;
-        for (const auto i : bodies)
-            if (meshes[i].tree && (meshes[i].behind || meshes[i].renew))
-                some.push_back(i);
-        if (some.empty())
-            return false;
+    void pose(List& list, const Geometry& geometry, UINT count) {
         ++turn;
-        order(list, nullptr); // The frame before may still trace them.
         UINT64 at = refits->GetGPUVirtualAddress();
-        for (std::size_t i = 0; i < some.size(); ++i) {
-            auto& mesh = meshes[some[i]];
+        for (std::size_t i = 0; i < count; ++i) {
+            auto& mesh = meshes[bodies[i]];
             const auto triangles = shape(geometry, mesh);
             D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc{};
             desc.Inputs = inputs(mesh, triangles);
             desc.DestAccelerationStructureData = mesh.tree;
             desc.ScratchAccelerationStructureData = at;
-            if (i != turn % some.size() && !mesh.renew) {
+            if (i != turn % count && !mesh.renew) {
                 desc.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
                 desc.SourceAccelerationStructureData = mesh.tree;
             }
@@ -395,8 +388,6 @@ class RayScene {
             at += mesh.refit;
             mesh.behind = mesh.renew = false;
         }
-        order(list, nullptr);
-        return true;
     }
 
   public:
@@ -499,9 +490,7 @@ class RayScene {
             holes |= cut;
             auto& o = objects.emplace_back();
             o = {};
-            for (int row = 0; row < 3; ++row)
-                for (int column = 0; column < 4; ++column)
-                    o.Transform[row][column] = inst.world[column][row];
+            passes::rays::transform(o.Transform, inst.world);
             o.InstanceID = id;
             o.InstanceMask = 1;
             // Rays tell the two sides of a triangle apart only where they start inside a body. ray-shadows.slang, blocked.
@@ -529,6 +518,9 @@ class RayScene {
 
     // Into the open frame, after look() and once the pose lies in the vertex buffer.
     void update(List& list, const Geometry& geometry, bool traces) {
+        if (traces && (!top || !scratch || next >= sheets.size() || !sheets[next].memory ||
+                       objects.size() > room || owners.size() != objects.size() || cuts.size() != objects.size()))
+            throw std::logic_error("Missing or incomplete DXR shadow scene reservation");
         sent = false;
         settle(list);
         build(list, plan.still);
@@ -536,27 +528,50 @@ class RayScene {
         plan = {};
         if (!traces)
             return;
-        const bool follows = pose(list, geometry);
+        // Only the old trees can still be behind the current pose. Reuse
+        // this view's selection storage instead of allocating a second list.
+        std::erase_if(bodies, [&](unsigned i) {
+            const auto& mesh = meshes[i];
+            return !mesh.tree || (!mesh.behind && !mesh.renew);
+        });
         for (std::size_t i = 0; i < objects.size(); ++i)
             objects[i].AccelerationStructure = meshes[owners[i]].tree;
-        if (!passes::rays::rebuild(fresh || follows || cuts != heldCuts, objects, held))
+        const bool changed = passes::rays::rebuild(fresh || !bodies.empty() || cuts != heldCuts, objects, held);
+        const passes::rays::Builds builds(bodies.size(), changed, passes::rays::Reader::compute);
+        if (!builds.pending())
             return;
+
         cursor = next;
+        auto& sheet = *sheets[cursor].memory.Get();
+        const auto start = sheet.GetGPUVirtualAddress();
+        if (passes::rays::bind(start, sheet.GetDesc().Width, room * (sizeof(objects.front()) + sizeof(Cut)),
+                              D3D12_RAYTRACING_INSTANCE_DESCS_BYTE_ALIGNMENT) != start)
+            throw std::invalid_argument("Misaligned DXR shadow instances");
         if (!objects.empty()) {
-            const Mapping map(*sheets[cursor].memory.Get());
+            const Mapping map(sheet);
             std::memcpy(map.data(), objects.data(), objects.size() * sizeof(objects.front()));
             std::memcpy(map.data() + room * sizeof(objects.front()), cuts.data(), cuts.size() * sizeof(Cut));
         }
-        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc{};
-        desc.Inputs = over();
-        desc.Inputs.NumDescs = UINT(objects.size());
-        desc.Inputs.InstanceDescs = sheets[cursor].memory->GetGPUVirtualAddress();
-        desc.DestAccelerationStructureData = top->GetGPUVirtualAddress();
-        desc.ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress();
-        order(list, top.Get());
-        order(list, scratch.Get());
-        list.BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
-        order(list, top.Get());
+        const auto barrier = [&](passes::rays::Dependency edge, passes::rays::Reader) {
+            using enum passes::rays::Dependency;
+            if (edge == sceneToQueries)
+                order(list, top.Get());
+            else if (!bodies.empty())
+                order(list, nullptr); // Posed trees may share several earlier batches.
+            else {
+                order(list, top.Get());
+                order(list, scratch.Get());
+            }
+        };
+        builds.record(barrier, [&](UINT count) { pose(list, geometry, count); }, [&] {
+            D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc{};
+            desc.Inputs = over();
+            desc.Inputs.NumDescs = UINT(objects.size());
+            desc.Inputs.InstanceDescs = start;
+            desc.DestAccelerationStructureData = top->GetGPUVirtualAddress();
+            desc.ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress();
+            list.BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
+        });
         held = objects, heldCuts = cuts;
         wrote = true, fresh = false;
     }
@@ -634,6 +649,9 @@ class RayShadowPass {
     void record(Context& context, List& list, UINT slot, UINT flight, ID3D12Resource& depth, ID3D12Resource& light,
                 const Geometry& geometry, const Descriptors& maps, const passes::rays::Shadows& batch,
                 const detail::RayFrame& frame) {
+        if (slot >= SLOTS || flight >= FRAME_COUNT || !work || work.Get() == &light)
+            throw std::invalid_argument("Invalid DXR ray shadow slot or storage");
+        batch.check(depth.GetDesc().SampleDesc.Count, work->GetDesc().Width, light.GetDesc().Width);
         const UINT samples = batch.samples;
         const UINT at = slot * FRAME_COUNT + flight;
         D3D12_SHADER_RESOURCE_VIEW_DESC z{};

@@ -247,7 +247,12 @@ VkDeviceSize RayShadowPass::prepare(const Geometry& geometry, std::span<const re
 }
 
 void RayShadowPass::bind(const Image& depth, const Buffer& lights, std::span<const VkDescriptorSet> materials) {
+    if (!prepared || !last.drawn)
+        throw std::logic_error("Vulkan ray shadows are not ready for this view");
     auto& p = *state;
+    p.batch.check(unsigned(depth.sampleCount), p.work.size, lights.size);
+    if (!depth.view || !lights.buffer || !p.work.buffer || p.work.buffer == lights.buffer)
+        throw std::invalid_argument("Invalid Vulkan ray shadow resources");
     const auto d = p.context.device;
     bindTexture(d, p.set, 1, depth.view);
     bindBuffer(d, p.set, 2, storage, p.work);

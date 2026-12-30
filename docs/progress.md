@@ -32,7 +32,7 @@
 
 ## Choose ray queries before recording the camera
 
-30 December 2026. Rendering P4.1 and P3.5. The [ray plan](../engine/device/passes/rays.hpp) selects queries or raster, admits geometry and checks scratch regions and dispatch grids. If no eligible lamp remains, the raster view can still use contact shadows. WebGPU refuses a required ray camera before it opens a surface. Run `ctest -R engine-rays-schedule-tests` and the kit's browser options check. Compare actual rays, active shadow counts and raster fallback on hardware before sign-off.
+30 December 2026. Rendering P4.1 and P3.5. The [ray plan](../engine/device/passes/rays.hpp) selects queries or raster, admits geometry and checks scratch regions and dispatch grids. The same schedule orders mesh builds, the scene hierarchy and query readers. A failed D3D12 instance upload used to consume a transform change. A repeated update now rebuilds the scene from that change before allowing queries. If no eligible lamp remains, the raster view can still use contact shadows. WebGPU refuses a required ray camera before it opens a surface. Run `ctest -R engine-rays-schedule-tests` and the kit's browser options check. Compare actual rays, active shadow counts and raster fallback on hardware before sign-off.
 
 ## Order shadow pages and diffuse work
 

@@ -164,7 +164,8 @@ struct RayScene::State {
     std::vector<VkAccelerationStructureBuildGeometryInfoKHR> commands;
     std::vector<const VkAccelerationStructureBuildRangeInfoKHR*> ranges;
     unsigned wait{};
-    bool trace{}, rebuild{}, full{};
+    passes::rays::Builds plan;
+    bool trace{}, full{}, encoded{};
     uint64_t resident{}, triangles{}, frame{};
     VkDeviceSize allocationLimit{}, budget{}, incoming{};
 
@@ -188,7 +189,8 @@ struct RayScene::State {
         visible.clear();
         cuts.clear();
         owners.clear();
-        trace = rebuild = false;
+        plan = {};
+        trace = encoded = false;
         std::erase_if(trees, [](const auto& entry) { return !entry.second.ready; });
         if (!scene.ready)
             scene.reset();
@@ -209,7 +211,8 @@ struct RayScene::State {
         instances = {};
         resident = triangles = incoming = wait = 0;
         full = false;
-        trace = rebuild = false;
+        plan = {};
+        trace = encoded = false;
     }
 
     Build mesh(Tree& tree, VkDeviceAddress vertices, VkDeviceAddress indices, uint32_t maximum,
@@ -242,8 +245,10 @@ struct RayScene::State {
     void objects() {
         for (size_t i = 0; i < visible.size(); ++i)
             visible[i].accelerationStructureReference = owners[i]->location;
-        rebuild = passes::rays::rebuild(!scene.ready || !builds.empty(), visible, previous);
-        if (!rebuild)
+        const auto reader = full ? passes::rays::Reader::fragment : passes::rays::Reader::compute;
+        const bool changed = passes::rays::rebuild(!scene.ready || !builds.empty(), visible, previous);
+        plan = passes::rays::Builds(builds.size(), changed, reader);
+        if (!plan.rebuildsScene())
             return;
         scene.ready = false;
         const VkDeviceSize size = visible.size() * sizeof(Object);
@@ -252,7 +257,7 @@ struct RayScene::State {
             instances = Buffer(context, size + 15, inputUsage);
         }
         const auto start = address(context, instances);
-        const auto base = aligned(start, 16);
+        const auto base = passes::rays::bind(start, instances.size, size, 16);
         instances.write(visible.data(), size_t(size), size_t(base - start));
         auto& job = builds.emplace_back();
         job.tree = &scene;
@@ -289,7 +294,8 @@ struct RayScene::State {
             require(needed);
             scratch = Buffer(context, needed, scratchUsage, Buffer::Placement::local);
         }
-        const auto base = aligned(address(context, scratch), alignment);
+        const auto base = passes::rays::bind(address(context, scratch), scratch.size,
+                                             (std::max)(layout.peak(), std::uint64_t(1)), alignment);
         commands.reserve(builds.size());
         ranges.reserve(builds.size());
         for (const auto& job : builds) {
@@ -407,9 +413,7 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
         p.owners.push_back(&it->second);
         auto& object = p.visible.emplace_back();
         object = {};
-        for (unsigned row = 0; row < 3; ++row)
-            for (unsigned column = 0; column < 4; ++column)
-                object.transform.matrix[row][column] = instance.world[column][row];
+        passes::rays::transform(object.transform.matrix, instance.world);
         object.instanceCustomIndex = id & 0x00ffffffu;
         object.mask = 1;
         // A shared mesh may be opaque in one instance and masked in another.
@@ -431,6 +435,7 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
         p.allocateMeshes(bytes);
     if (partial) {
         std::erase_if(p.builds, [](const Build& job) { return job.update; });
+        p.plan = passes::rays::Builds(p.builds.size(), false, passes::rays::Reader::none);
         result.reason = "Building Vulkan ray-query trees";
     } else {
         p.objects();
@@ -487,6 +492,7 @@ void RayScene::prepareHits(std::span<const render::Instance> instances, std::spa
     p.commands.clear();
     p.ranges.clear();
     p.builds.clear();
+    p.encoded = false;
     for (auto job : p.shapes) {
         if (job.tree->ready) {
             job.update = true;
@@ -501,9 +507,7 @@ void RayScene::prepareHits(std::span<const render::Instance> instances, std::spa
         const float determinant = glm::determinant(glm::mat3(world));
         const bool placed = masks[i] && std::isfinite(determinant) && determinant != 0;
         object = {};
-        for (unsigned row = 0; row < 3; ++row)
-            for (unsigned column = 0; column < 4; ++column)
-                object.transform.matrix[row][column] = placed ? world[column][row] : float(row == column);
+        passes::rays::transform(object.transform.matrix, placed ? world : glm::mat4(1));
         object.instanceCustomIndex = uint32_t(i) & 0x00ffffffu;
         object.mask = placed ? masks[i] : uint8_t(0);
         object.flags = VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
@@ -529,30 +533,44 @@ void RayScene::bind(VkDescriptorSet set, unsigned binding) const {
 }
 
 bool RayScene::pending() const noexcept {
-    return !state->commands.empty();
+    return state->plan.pending();
 }
 
 void RayScene::encode(VkCommandBuffer cmd) const {
-    const auto& p = *state;
+    auto& p = *state;
     if (!pending())
         return;
-    const auto reader = p.full ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-    order(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT | buildStage,
-          VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT | writeTree, buildStage | reader,
-          VK_ACCESS_SHADER_READ_BIT | readTree | writeTree);
-    const auto count = uint32_t(p.commands.size() - unsigned(p.rebuild));
-    if (count)
-        p.context.rays.build(cmd, count, p.commands.data(), p.ranges.data());
-    if (p.rebuild) {
-        if (count)
+    if (p.encoded || p.plan.size() != p.commands.size() || p.ranges.size() != p.commands.size())
+        throw std::logic_error("Invalid or already encoded Vulkan ray builds");
+    const auto barrier = [&](passes::rays::Dependency edge, passes::rays::Reader consumer) {
+        using enum passes::rays::Dependency;
+        const auto reader = consumer == passes::rays::Reader::fragment
+                                ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                                : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        switch (edge) {
+        case previousUse:
+            order(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT | buildStage | reader,
+                  VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT | readTree | writeTree,
+                  buildStage | reader, VK_ACCESS_SHADER_READ_BIT | readTree | writeTree);
+            break;
+        case meshesToScene:
             order(cmd, buildStage, readTree | writeTree, buildStage, readTree | writeTree);
-        p.context.rays.build(cmd, 1, &p.commands.back(), &p.ranges.back());
-        order(cmd, buildStage, writeTree, reader, readTree);
-    }
+            break;
+        case sceneToQueries:
+            order(cmd, buildStage, writeTree, reader, readTree);
+            break;
+        }
+    };
+    p.plan.record(barrier,
+                  [&](uint32_t count) { p.context.rays.build(cmd, count, p.commands.data(), p.ranges.data()); },
+                  [&] { p.context.rays.build(cmd, 1, &p.commands.back(), &p.ranges.back()); });
+    p.encoded = true;
 }
 
 void RayScene::submitted() noexcept {
     auto& p = *state;
+    if (!p.encoded)
+        return;
     for (const auto& job : p.builds) {
         if (!job.update && job.tree != &p.scene) {
             p.triangles += job.range.primitiveCount;
@@ -560,13 +578,15 @@ void RayScene::submitted() noexcept {
         }
         job.tree->ready = true;
     }
-    if (p.rebuild)
+    if (p.plan.rebuildsScene())
         p.previous.swap(p.visible);
     if (p.full && p.incoming)
         std::erase_if(p.shapes, [](const auto& job) {
             return !(job.flags & VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR);
         });
     p.incoming = 0;
+    p.encoded = false;
+    p.plan = {};
     p.commands.clear();
     p.builds.clear();
 }

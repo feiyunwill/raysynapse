@@ -64,6 +64,79 @@ void hierarchy() {
     require(large.place(1024, true) == 0 && large.peak() == 1024, "Larger top-level peak");
 }
 
+void builds() {
+    using rays::Builds;
+    using rays::Dependency;
+    using rays::Reader;
+
+    glm::mat4 world(1);
+    world[3] = {42, 3, -7, 1};
+    world[1][2] = .25f;
+    float matrix[3][4]{};
+    const bool changed = rays::transform(matrix, world);
+    require(changed && matrix[0][3] == 42 && matrix[1][3] == 3 && matrix[2][3] == -7 &&
+                matrix[2][1] == .25f && matrix[1][2] == 0, "Ray instance translation or transpose");
+    require(rays::transform(matrix, world, changed) && !rays::transform(matrix, world),
+            "An upload retry must retain its pending change until accepted");
+    require(rays::transform(matrix, glm::mat4(1)) && matrix[0][3] == 0 && matrix[2][2] == 1,
+            "Hidden instance did not reset its transform");
+
+    require(rays::bind(0x1001, 127, 64, 64) == 0x1040, "Absolute scratch alignment");
+    refuse<std::invalid_argument>([] { (void)rays::bind(0x1001, 126, 64, 64); });
+    refuse<std::invalid_argument>([] { (void)rays::bind(0x1000, 64, 0, 16); });
+    refuse<std::invalid_argument>([] { (void)rays::bind(UINT64_MAX - 8, 64, 1, 16); });
+    refuse<std::invalid_argument>([] { (void)rays::bind(0, 64, 32, 16); });
+    refuse<std::invalid_argument>([] { (void)rays::bind(16, 64, 32, 12); });
+    refuse<std::invalid_argument>([] { (void)Builds(2, true, Reader::none); });
+    refuse<std::invalid_argument>([] { (void)Builds(2, true, Reader(255)); });
+    if constexpr (sizeof(std::size_t) > 4)
+        refuse<std::invalid_argument>([] { (void)Builds(std::size_t(UINT32_MAX) + 1, false, Reader::compute); });
+
+    enum Event { prior, meshes, join, scene, visible };
+    std::vector<Event> log;
+    const auto run = [&](const Builds& batch, Reader expected, bool interrupt = false) {
+        log.clear();
+        const auto order = [&](Dependency step, Reader reader) {
+            require(reader == expected, "Wrong query stage");
+            switch (step) {
+            case Dependency::previousUse: log.push_back(prior); break;
+            case Dependency::meshesToScene: log.push_back(join); break;
+            case Dependency::sceneToQueries: log.push_back(visible); break;
+            }
+        };
+        batch.record(order, [&](unsigned count) {
+            require(count == 2, "Top level included in concurrent mesh batch");
+            log.push_back(meshes);
+        }, [&] {
+            if (interrupt)
+                throw std::runtime_error("Abandoned TLAS");
+            log.push_back(scene);
+        });
+    };
+    const Builds warm(2, false, Reader::none);
+    run(warm, Reader::none);
+    require(warm.pending() && warm.size() == 2 && !warm.rebuildsScene() && log == std::vector{prior, meshes},
+            "Incremental work exposed incomplete trees");
+    for (auto reader : {Reader::compute, Reader::fragment, Reader::anyShader}) {
+        run(Builds(0, false, reader), reader);
+        require(log.empty(), "Unchanged queryable hierarchy emitted writes");
+        run(Builds(0, true, reader), reader);
+        require(log == std::vector{prior, scene, visible}, "Instance-only change");
+        const Builds refit(2, false, reader);
+        require(refit.size() == 3 && refit.rebuildsScene(), "Refit needs one top-level build");
+        log.clear();
+        refuse<std::runtime_error>([&] {
+            refit.record([](Dependency, Reader) { throw std::runtime_error("Previous use still pending"); },
+                         [&](unsigned) { log.push_back(meshes); }, [&] { log.push_back(scene); });
+        });
+        require(log.empty(), "Refusal before recording emitted partial work");
+        refuse<std::runtime_error>([&] { run(refit, reader, true); });
+        require(log == std::vector{prior, meshes, join}, "Abandoned scene became queryable");
+        run(refit, reader);
+        require(log == std::vector{prior, meshes, join, scene, visible}, "Refit retry omitted a dependency");
+    }
+}
+
 void shadows() {
     const auto off = rays::shadows(false, "not reserved", false, 0);
     require(!off.drawn && off.reason.empty() && !rays::contact(false, off), "Off result");
@@ -80,6 +153,11 @@ void shadows() {
         const auto batch = rays::layout(257, 129, samples, 2048, 12 * pixels);
         require(batch && batch->coverage == rhi::ByteRange{2048, 8 * pixels} && batch->scratch == 12 * pixels,
                 "Shadow sample allocation");
+        const auto end = batch->coverage.offset + batch->coverage.size;
+        batch->check(samples, batch->scratch, end);
+        refuse<std::invalid_argument>([&] { batch->check(samples, batch->scratch - 1, end); });
+        refuse<std::invalid_argument>([&] { batch->check(samples, batch->scratch, end - 1); });
+        refuse<std::invalid_argument>([&] { batch->check(samples == 1 ? 4 : 1, batch->scratch, end); });
         for (auto cuts : {false, true}) {
             const std::array<std::string_view, 4> names{
                 samples == 4 ? "ray-depth4" : "ray-depth",
@@ -107,6 +185,7 @@ void shadows() {
 int main() try {
     transport();
     hierarchy();
+    builds();
     shadows();
     std::cout << "Ray route, hierarchy, fallback and native shadow dispatch checks passed\n";
 } catch (const std::exception& e) {

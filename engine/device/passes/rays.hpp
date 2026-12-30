@@ -3,6 +3,7 @@
 
 #include "../ray-shadows.hpp"
 #include "../rhi/types.hpp"
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstring>
@@ -44,6 +45,61 @@ inline constexpr unsigned retryDelay = 300;
     return !used || (used < triangleBudget && triangles <= triangleBudget - used);
 }
 
+// Shader and acceleration structure addresses are device addresses, not
+// offsets from the allocation. Align the first byte before checking space.
+[[nodiscard]] inline std::uint64_t bind(std::uint64_t address, std::uint64_t capacity,
+                                        std::uint64_t bytes, std::uint64_t alignment) {
+    if (!address || !std::has_single_bit(alignment))
+        throw std::invalid_argument("Invalid ray buffer address or alignment");
+    const auto skip = (0ull - address) & (alignment - 1);
+    if (!rhi::ByteRange{skip, bytes}.fits(capacity) || skip + bytes - 1 > UINT64_MAX - address)
+        throw std::invalid_argument("Ray buffer range exceeds the bound allocation");
+    return address + skip;
+}
+
+// A mesh batch can warm the shadow cache without producing a queryable
+// scene. Otherwise every mesh build or refit also changes the top level,
+// even if no instance bytes changed. Transform-only changes start there.
+enum class Reader : std::uint8_t { none, compute, fragment, anyShader };
+enum class Dependency { previousUse, meshesToScene, sceneToQueries };
+
+class Builds {
+  public:
+    Builds() = default;
+    Builds(std::size_t count, bool changed, Reader reader) : consumer(reader) {
+        if (count > UINT32_MAX || reader > Reader::anyShader || (reader == Reader::none && changed))
+            throw std::invalid_argument("Invalid ray hierarchy build batch");
+        meshes = std::uint32_t(count);
+        scene = reader != Reader::none && (meshes || changed);
+    }
+
+    [[nodiscard]] bool rebuildsScene() const { return scene; }
+    [[nodiscard]] bool pending() const { return meshes || scene; }
+    [[nodiscard]] std::uint64_t size() const { return std::uint64_t(meshes) + scene; }
+
+    // The meshes may run together on disjoint scratch. Only after the
+    // join can the top level read them and reuse that same memory.
+    template<class Order, class Bottom, class Top>
+    void record(Order order, Bottom bottom, Top top) const {
+        if (!pending())
+            return;
+        order(Dependency::previousUse, consumer);
+        if (meshes)
+            bottom(meshes);
+        if (!scene)
+            return;
+        if (meshes)
+            order(Dependency::meshesToScene, consumer);
+        top();
+        order(Dependency::sceneToQueries, consumer);
+    }
+
+  private:
+    Reader consumer = Reader::none;
+    std::uint32_t meshes = 0;
+    bool scene = false;
+};
+
 // Scratch for independent bottom-level builds cannot overlap. The top-level
 // build may start at zero only after a build-to-build visibility barrier.
 class Scratch {
@@ -70,6 +126,19 @@ class Scratch {
     std::uint64_t mask, end = 0;
     bool sealed = false;
 };
+
+// Both native instance layouts take three rows of the affine transform.
+// Preserve a pending change across retries, even when writing identical
+// bytes the second time. Masked Vulkan instances use an identity transform.
+inline bool transform(float (&target)[3][4], const glm::mat4& world, bool dirty = false) {
+    for (int row = 0; row < 3; ++row)
+        for (int column = 0; column < 4; ++column) {
+            const auto value = world[column][row];
+            dirty |= target[row][column] != value;
+            target[row][column] = value;
+        }
+    return dirty;
+}
 
 // Compare fully populated native instance records, including masks and
 // acceleration addresses. A refit can change bounds at an unchanged address.
@@ -128,6 +197,11 @@ struct Shadows {
     std::uint64_t scratch;
     rhi::Extent groups;
     unsigned samples;
+
+    void check(unsigned depthSamples, std::uint64_t workBytes, std::uint64_t lightBytes) const {
+        if (depthSamples != samples || !scratch || scratch > workBytes || !coverage.fits(lightBytes))
+            throw std::invalid_argument("Ray shadow depth, scratch or light storage does not match the view");
+    }
 
     template<class Emit>
     void record(bool cuts, Emit&& emit) const {

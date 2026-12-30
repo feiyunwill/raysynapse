@@ -229,14 +229,42 @@ bool Rays::update(List& list, std::span<const render::Instance> instances, ID3D1
                   bool deformed) {
     // Included draws are built in ascending ID order. Validate the whole
     // span once, outside both the per-instance and refit loops.
+    const auto upload = staging.GetDesc();
     if (!sceneTree || descriptors.empty() || descriptors.back().InstanceID >= instances.size() ||
-        staging.GetDesc().Width < stagingBytes())
-        throw std::invalid_argument("DXR update requires all instances and sufficient staging space");
-    bool dirty = !initialized || masksChanged;
-    if (deformed && !refits.empty()) {
-        orderWrites(list, meshes.Get());
-        orderWrites(list, refitScratch.Get());
-        for (const auto& refit : refits) {
+        upload.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
+        throw std::invalid_argument("DXR update requires all instances and a staging buffer");
+    const auto base = staging.GetGPUVirtualAddress();
+    const auto start = passes::rays::bind(base, upload.Width, stagingBytes(),
+                                          D3D12_RAYTRACING_INSTANCE_DESCS_BYTE_ALIGNMENT);
+    for (auto& desc : descriptors)
+        masksChanged = passes::rays::transform(desc.Transform, instances[desc.InstanceID].world, masksChanged);
+    const passes::rays::Builds builds(deformed ? refits.size() : 0, !initialized || masksChanged,
+                                      passes::rays::Reader::anyShader);
+    if (!builds.pending())
+        return false;
+
+    // The CPU copy has already changed. A failed map must leave an identical
+    // retry dirty, and must not append a partial refit to the caller's list.
+    masksChanged = true;
+    const Mapping map(staging);
+    std::memcpy(map.data() + (start - base), descriptors.data(), stagingBytes());
+
+    const auto barrier = [&](passes::rays::Dependency edge, passes::rays::Reader) {
+        using enum passes::rays::Dependency;
+        if (edge == previousUse) {
+            if (deformed && !refits.empty()) {
+                orderWrites(list, meshes.Get());
+                orderWrites(list, refitScratch.Get());
+            }
+            if (initialized) {
+                orderWrites(list, sceneTree.Get());
+                orderWrites(list, scratch.Get());
+            }
+        } else
+            orderWrites(list, edge == meshesToScene ? meshes.Get() : sceneTree.Get());
+    };
+    const auto bottom = [&](UINT count) {
+        for (const auto& refit : std::span(refits).first(count)) {
             D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC work{};
             work.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
             work.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE |
@@ -249,36 +277,15 @@ bool Rays::update(List& list, std::span<const render::Instance> instances, ID3D1
             work.ScratchAccelerationStructureData = refitScratch->GetGPUVirtualAddress() + refit.offset;
             list.BuildRaytracingAccelerationStructure(&work, 0, nullptr);
         }
-        orderWrites(list, meshes.Get());
-        dirty = true;
-    }
-    for (auto& desc : descriptors) {
-        const auto& transform = instances[desc.InstanceID].world;
-        for (int row = 0; row < 3; ++row) {
-            for (int column = 0; column < 4; ++column) {
-                auto& cell = desc.Transform[row][column];
-                const auto value = transform[column][row];
-                dirty |= cell != value;
-                cell = value;
-            }
-        }
-    }
-    if (!dirty)
-        return false;
-    const Mapping map(staging);
-    std::memcpy(map.data(), descriptors.data(), stagingBytes());
-    if (initialized) {
-        // The preceding frame may still be tracing the old scene from the pixel shader.
-        orderWrites(list, sceneTree.Get());
-        orderWrites(list, scratch.Get());
-    }
-    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc{};
-    desc.Inputs = top;
-    desc.Inputs.InstanceDescs = staging.GetGPUVirtualAddress();
-    desc.DestAccelerationStructureData = sceneTree->GetGPUVirtualAddress();
-    desc.ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress();
-    list.BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
-    orderWrites(list, sceneTree.Get());
+    };
+    builds.record(barrier, bottom, [&] {
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc{};
+        desc.Inputs = top;
+        desc.Inputs.InstanceDescs = start;
+        desc.DestAccelerationStructureData = sceneTree->GetGPUVirtualAddress();
+        desc.ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress();
+        list.BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
+    });
     initialized = true;
     masksChanged = false;
     return true;
