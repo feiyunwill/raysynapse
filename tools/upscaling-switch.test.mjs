@@ -128,6 +128,18 @@ test('spatial output after live FSR uses the scene, even after both stock histor
   assert.throws(() => validate(transport.replace(/spatial\s*\?\s*images\.hdr\.view\s*:/, '')), assert.AssertionError);
 });
 
+test('reopened WebGPU glass and blend passes restore the same reduced viewport as opaque draws', () => {
+  const check = source => {
+    assert.match(body(source, 'const auto viewport ='), /TemporalScale::off \|\| fsr \|\| spatial\)\s*cmds\.SetViewport/);
+    const late = source.slice(source.indexOf('"Transmissive and transparent"'));
+    assert.match(late, /cmds = beginPass\(encoder, desc\);\s*viewport\(cmds\);\s*cmds\.SetBindGroup/);
+  };
+  const transport = clean(read('engine/device/webgpu/transport.cpp'));
+  check(transport);
+  assert.throws(() => check(transport.replace('|| fsr || spatial)', '|| fsr)')), assert.AssertionError);
+  assert.throws(() => check(transport.replaceAll('viewport(cmds);', '')), assert.AssertionError);
+});
+
 test('refused browser upscaling programs name the program in their diagnostic', () => {
   const fsr = clean(read('engine/device/webgpu/upscaling.cpp'));
   const part = clean(read('engine/device/webgpu/upscale-part.cpp'));

@@ -1045,6 +1045,8 @@ Guide: [Hair and straps that swing](../swinging-parts.md).
 
 ## Skinning
 
+**Morph targets.** `writePose` refuses active morph targets, and `Skinning::reshape` sends them as new rest vertices. The change of shape counts as motion. For one frame only the joints count where the last frame posed nothing: when the tail outgrows its buffer, after a failed frame, or when a body's first change of shape comes as more of it is drawn.
+
 Guide: [GPU skeletal skinning](../skinning.md).
 
 **Fixed setup on Direct3D 12.** Fixed casts reserve the exact vertex and joint counts on both devices. Above 262,144 vertices the [skin pass](../../engine/device/d3d12/skinning.hpp) uploads the buffers before the first frame. All three weight formats use this threshold so packing never increases reserved capacity. A dedicated command list copies both streams in batches through one upload buffer. The queue fence protects each refill. Completed buffers return to the common state between submissions and promote to shader reads on first use. A failed initialization releases the local buffers. A later abandoned frame only invalidates uploads made in that frame. Edits continue to record copies in their own frame slot.
@@ -2758,6 +2760,8 @@ The earlier fog trials did not exercise HDR output, animated shadow casters or a
 - **Exposure.** Fog in front of the sky raises the meter, which changes automatic exposure as it should.
 
 ## Ambient occlusion on visible surfaces
+
+The [occlusion pass](../../engine/device/passes/occlusion.hpp) advances the field only when the queue accepts the camera. Retrying a rejected recording at the same size reads the previous field. A failed resize allocation retains the previous pair of buffers. A late WebGPU failure invalidates the pipeline because a later view may already have sampled the rejected result.
 
 Read the [ambient occlusion guide](../ambient-occlusion.md) for setup, the [method comparison](measurements.md#ambient-occlusion-74) for the alternative filters and the [occlusion tests](measurements.md#ambient-occlusion-113) for controls.
 

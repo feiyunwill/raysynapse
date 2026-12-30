@@ -3802,8 +3802,7 @@ fn gone(p: vec3<f32>) -> f32 {
                                                       .colorAttachments = colors.data(),
                                                       .depthStencilAttachment = &depthTarget};
                 cmds = beginPass(encoder, desc);
-                if (packet.temporal.scale != TemporalScale::off || fsr)
-                    cmds.SetViewport(0, 0, float(packet.temporal.width), float(packet.temporal.height), 0, 1);
+                viewport(cmds);
                 cmds.SetBindGroup(0, bindings);
             };
             const auto pause = [&] {

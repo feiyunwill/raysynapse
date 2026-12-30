@@ -59,13 +59,11 @@ To combine reflections with occlusion in the [starter](../examples/starter/templ
 
 ### How it works
 
-The renderer draws the depth of the view first. It looks for nearby objects at a few **light points** of the picture and spreads the shade over every pixel. The shade belongs to the frame on screen, so nothing trails and a cut shows it at once. `pipeline.lightPoints().occlusion` tells whether the last view did so.
+After a depth prepass, **light points** spread nearby shade across the picture. Check `pipeline.lightPoints().occlusion` after drawing. Direct3D 12 [shares samples between neighbours](progress.md#share-light-points-within-a-group). WebGPU reads them directly. Both keep your ray count.
 
-On Direct3D 12, [neighbouring points share their samples](progress.md#share-light-points-within-a-group) when smoothing the result. WebGPU reads them directly. Neither path changes how many rays you request.
+Set `fx.lightPoints = engine::gpu::LightPoints::everyPixel;` to compare [one-frame-late](#limits) filtering. Traced light points also retain a field. After a cut, a full depth prepass lets the renderer refresh it immediately.
 
-Some views look at every pixel instead. They filter the camera depth for the next draw, so the shade is [one frame late](#limits). Traced light points also keep a filtered field. On a cut, a view with a complete depth prepass can trace a fresh field before drawing the camera. Set `fx.lightPoints = engine::gpu::LightPoints::everyPixel;` to compare. The [engineering record](engineering/how-it-works.md#ambient-occlusion-on-visible-surfaces) explains both.
-
-The field advances when the queue accepts the camera. Retrying a rejected recording at the same size reads the previous field. A failed resize allocation leaves the old pair available. If WebGPU reports a late allocation or submission error, recreate the pipeline and restore the scene before drawing again.
+The [field](engineering/how-it-works.md#ambient-occlusion-on-visible-surfaces) survives rejected draws and failed resize allocations. After a late WebGPU allocation or submission error, recreate the pipeline and restore the scene.
 
 ## Cost
 

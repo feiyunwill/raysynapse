@@ -239,7 +239,7 @@ For palette playback, `animation::Player::bindPose(rig)` keeps joints and clip s
 - **Sizes.** Up to eight influences per vertex, 65535 × 128 tail vertices and 65536 joints across actors.
 - **WebGPU** also needs four storage buffers per shader stage, each skinning buffer within `maxStorageBufferBindingSize` and at most `maxComputeWorkgroupsPerDimension` × 128 tail vertices.
 - **Direct output** requires fixed actors. WebGPU uses separate output if the tail's byte offset violates `minStorageBufferOffsetAlignment`. Check `pipeline.directSkinning()` after each device creation.
-- **Morph targets.** `writePose` refuses active morph targets, and `Skinning::reshape` sends them as new rest vertices. The change of shape counts as motion. For one frame only the joints count where the last frame posed nothing: when the tail outgrows its buffer, after a failed frame, or when a body's first change of shape comes as more of it is drawn.
+- **Morph targets.** Use `Skinning::reshape` for active targets. See [motion after growth or a failed frame](engineering/how-it-works.md#skinning).
 - **Borrowing.** A new device reads the current scene tail. The setup checks its location, count and deformation revision. It cannot detect direct writes that change bytes without publishing a revision. Use the default copy when another system can write those vertices.
 - **Results stay on the GPU.** Use the `Player` pose or CPU skinning for collisions and picking. With packed motion, COLOR loses alpha and higher colour precision.
 - **Not combined.** `Quality::computeBend` cannot be combined with skinning, because both own the tail.
@@ -247,7 +247,7 @@ For palette playback, `animation::Player::bindPose(rig)` keeps joints and clip s
 
 ## When it fails
 
-- **WebGPU cannot grow the skinning buffers.** If the allocation or binding call throws immediately, the renderer keeps the previous buffers and groups together. Release unused resources and retry the draw with matching scene and pose data. If a later device error reports `Unconfirmed WebGPU skinning allocation`, recreate the pipeline from that data before drawing again.
+- **WebGPU skinning allocation.** An immediate failure preserves the old buffers and groups. Free memory and retry with matching scene and pose data. After `Unconfirmed WebGPU skinning allocation`, recreate the pipeline first.
 - **The setup throws `std::invalid_argument`.** It names non-finite rest data, positive weights on out-of-range joints (zero-weight slots need no valid joint), negative or non-finite weights, sums outside 1 ± 0.001, gaps, overlaps, a missing tail, more than 65535 × 128 vertices or more than 65536 joints. `add` throws the same way and leaves the setup as it was.
 - **Borrowed rest vertices differ.** Construction rejects even a colour or tangent difference. Match the bytes or omit `Rest::scene`. If the tail or its revision changed later, restore the original scene or create a new setup from the matching data. Give `reference` a separate output buffer.
 - **`writePose` returns `GpuPose::invalid`.** A wrong rig, even of the same size, an unbound player or a non-finite pose. Reject the frame and fix the input.
