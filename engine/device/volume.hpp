@@ -305,8 +305,8 @@ struct VolumeFrame {
 // `distance` gives the one of a surface, `surfaces` takes a run of `ids` and `volumes` the first and the last job.
 template <class Distance, class Surfaces, class Volumes>
 void interleave(std::span<const unsigned> ids, const VolumeFrame& frame, std::size_t first, Distance&& distance,
-                Surfaces&& surfaces, Volumes&& volumes) {
-    const auto& jobs = frame.jobs;
+                Surfaces&& surfaces, Volumes&& volumes, std::size_t limit = std::dynamic_extent) {
+    const auto jobs = std::span(frame.jobs).first(std::min(limit, frame.jobs.size()));
     std::size_t at = 0;
     for (std::size_t j = first; j < jobs.size();) {
         if (!jobs[j].visible) {

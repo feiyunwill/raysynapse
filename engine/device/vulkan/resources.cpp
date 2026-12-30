@@ -405,6 +405,7 @@ void Image::create(Context& context, VkExtent2D dimensions, VkFormat fmt, VkImag
     device = context.device;
     extent = dimensions;
     format = fmt;
+    sampleCount = samples;
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     info.flags = flags;
     info.imageType = imageType;
@@ -448,6 +449,7 @@ void Image::swap(Image& other) noexcept {
     std::swap(view, other.view);
     std::swap(extent, other.extent);
     std::swap(format, other.format);
+    std::swap(sampleCount, other.sampleCount);
     std::swap(device, other.device);
     std::swap(memory, other.memory);
 }

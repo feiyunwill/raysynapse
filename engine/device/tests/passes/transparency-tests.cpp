@@ -55,7 +55,7 @@ mx::Camera camera(unsigned slot = 0, unsigned samples = 1) {
 
 void routes() {
     Scene s;
-    constexpr unsigned ids[]{0, 3, 1, 4, 5, 6, 2};
+    static constexpr unsigned ids[]{0, 3, 1, 4, 5, 6, 2};
     tx::Lists late;
     late.begin();
     std::vector<unsigned> solids;
@@ -73,17 +73,42 @@ void routes() {
                               [](auto) {});
     }
     require(runs.glass == late.glass && runs.readers == late.readers && runs.skin == late.skin, "Run and list routes diverged");
-    struct Layer { float distance; };
-    constexpr Layer jobs[]{{14}, {10}, {8}, {4}};
-    constexpr unsigned blend[]{0, 1};
-    const auto distance = [](unsigned id) { return id == 0 ? 1.f : id == 1 ? 8.f : 11.f; };
-    require(late.beforeCopy(s.work(ids, blend), std::span(jobs), blend, s.scene, s.seeing, distance) == 2,
-            "Smoke must precede the nearest reader, ties stay with the blended draws");
+    std::array<engine::render::Instance, 7> instances{};
+    for (auto& instance : instances)
+        instance.world = glm::mat4(1);
+    const tx::Projection view{s.scene, instances, glm::mat4(1), {100, 100}};
+    detail::VolumeFrame gas;
+    for (const float d : {40.f, 20.f, 10.f, 4.f})
+        gas.jobs.push_back({.visible = true, .rect = {{40, 40}, {60, 60}}, .distance = d});
+    static constexpr unsigned blend[]{0, 1};
+    const auto distance = [](unsigned id) { return id == 0 ? 30.f : id == 1 ? 8.f : id == 3 ? 25.f : 10.f; };
+    const auto order = [&] { return late.beforeCopy(s.work(ids, blend), gas, blend, view, s.seeing, s.route, distance); };
+    require(order().jobs == 1, "A nearer pane pulled smoke in front of a far pane into its snapshot");
+    instances[3].world[3].x = -.75f; // The far pane no longer covers the smoke.
+    const auto prefix = order();
+    require(prefix.jobs == 2 && prefix.surfaces == 1, "A disjoint pane still blocked smoke or its background");
+    std::vector<unsigned> calls;
+    const auto draw = [&](auto run) { for (auto id : run) calls.push_back(id); };
+    const auto smoke = [&](auto first, auto end) {
+        for (auto i = first; i < end; ++i)
+            calls.push_back(unsigned(i + 10));
+    };
+    prefix.draw(blend, gas, distance, draw, smoke);
+    calls.push_back(99); // Opaque copy and pane.
+    prefix.finish(blend, gas, distance, draw, smoke);
+    require(calls == std::vector<unsigned>{10, 0, 11, 99, 12, 1, 13},
+            "Smoke and blended surfaces must each draw once in distance order across the split");
     late.begin();
     require(late.skin.empty() && late.readers.empty() && late.glass.empty(), "A retry kept previous draw IDs");
     require(late.partition(ids, solids, s.scene, s.route, s.seeing, false, false, false).data() == ids,
             "Disabled path copied the opaque list");
-    require(!late.beforeCopy({}, std::span(jobs), blend, s.scene, s.seeing, distance), "Smoke moved without readers");
+    require(!late.beforeCopy({}, gas, blend, view, s.seeing, s.route, distance).jobs, "Smoke moved without readers");
+    constexpr unsigned pane[]{2};
+    const auto blended = late.beforeCopy(s.work({}, pane), gas, pane, view, s.seeing, s.route, distance);
+    require(blended.jobs == 2 && !blended.surfaces, "Blended glass must see smoke behind it, not at its own depth");
+    instances[2].world[3].x = .75f;
+    require(!late.beforeCopy(s.work({}, pane), gas, pane, view, s.seeing, s.route, distance).jobs,
+            "An unrelated blended pane moved a volume to the snapshot");
 }
 
 void versions() {

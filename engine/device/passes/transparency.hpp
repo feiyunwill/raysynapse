@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mixed.hpp"
+#include "../volume.hpp"
 #include <bit>
 #include <limits>
 #include <utility>
@@ -10,6 +11,50 @@
 namespace engine::gpu::passes::transparency {
 
 using Draws = std::span<const unsigned>;
+
+// Only a single split is possible with one snapshot. Keep the two sorted
+// streams together, including ordinary surfaces farther than the last plume.
+struct Prefix {
+    std::size_t jobs = 0, surfaces = 0;
+
+    template<class Distance, class Blend, class Smoke>
+    void draw(Draws ids, const detail::VolumeFrame& frame, Distance distance, Blend blend, Smoke smoke) const {
+        if (jobs)
+            detail::interleave(ids.first(surfaces), frame, 0, distance, blend, smoke, jobs);
+    }
+
+    template<class Distance, class Blend, class Smoke>
+    void finish(Draws ids, const detail::VolumeFrame& frame, Distance distance, Blend blend, Smoke smoke) const {
+        detail::interleave(ids.subspan(surfaces), frame, jobs, distance, blend, smoke);
+    }
+};
+
+// A pane on the other side of the screen must not pull a plume in front of
+// a distant window into that window's snapshot. Project the deformed draw
+// bounds using the scene's actual viewport and jittered camera matrix.
+struct Projection {
+    const render::Scene& scene;
+    std::span<const render::Instance> instances;
+    glm::mat4 vp;
+    glm::uvec2 size;
+
+    [[nodiscard]] bool overlaps(unsigned id, detail::VolumeRect box) const {
+        const auto& bounds = scene.draws.at(id);
+        const auto clip = vp * instances[id].world;
+        glm::vec2 low(size), high(0);
+        for (unsigned k = 0; k < 8; ++k) {
+            const auto corner = glm::mix(bounds.minimum, bounds.maximum, glm::bvec3(k & 1, k & 2, k & 4));
+            const auto p = clip * glm::vec4(corner, 1);
+            if (p.w <= 0)
+                return true; // A box crossing the eye can span the view.
+            const auto pixel = glm::vec2(size) * (glm::vec2(.5f) + glm::vec2(.5f, -.5f) * glm::vec2(p) / p.w);
+            low = glm::min(low, pixel);
+            high = glm::max(high, pixel);
+        }
+        return glm::all(glm::lessThan(low, glm::vec2(box.high))) &&
+               glm::all(glm::greaterThanEqual(high, glm::vec2(box.low)));
+    }
+};
 
 // Scratch capacity survives a retry. The contents belong to exactly one view,
 // even if recording that view throws before the last transparent draw.
@@ -61,26 +106,53 @@ struct Lists {
         return solids;
     }
 
-    // Jobs are sorted far to near. Keep intervening smoke with the blended
-    // draws. Only smoke behind every reader belongs in the opaque snapshot.
-    template<class Jobs, class Distance>
-    [[nodiscard]] std::size_t beforeCopy(mixed::Copies copies, const Jobs& jobs, Draws blended,
-                                         const render::Scene& scene, std::span<const std::uint8_t> seeing,
-                                         Distance distance) const {
-        if (!copies.first || (glass.empty() && !copies.distance))
-            return 0;
-        float nearest = std::numeric_limits<float>::max();
-        const auto reach = [&](unsigned id) { nearest = (std::min)(nearest, distance(id)); };
-        std::ranges::for_each(glass, reach);
-        std::ranges::for_each(readers, reach);
-        if (copies.blendedDistance)
-            for (const auto id : blended)
-                if (detail::seesBehind(seeing, scene.materials.at(scene.draws.at(id).material).shader))
-                    reach(id);
-        std::size_t count = 0;
-        while (count < jobs.size() && jobs[count].distance > nearest)
-            ++count;
-        return count;
+    // A copy cannot depend on a surface that samples that copy. Stop at
+    // the first intervening blended reader or overlapping opaque pane.
+    // Ties remain in the late stream and use the pane's refreshed depth.
+    template<class Distance>
+    [[nodiscard]] Prefix beforeCopy(mixed::Copies copies, const detail::VolumeFrame& frame, Draws blended,
+                                    const Projection& view, std::span<const std::uint8_t> seeing,
+                                    const detail::LobeRoute& route, Distance distance) const {
+        Prefix prefix;
+        if (!copies.first)
+            return prefix;
+        const auto samplesCopy = [&](unsigned id) {
+            const auto& material = view.scene.materials.at(view.scene.draws.at(id).material);
+            return (copies.blendedDistance && detail::seesBehind(seeing, material.shader)) ||
+                   (copies.blendedGlass && detail::transmissive(material, route));
+        };
+        std::size_t at = 0;
+        for (std::size_t i = 0; i < frame.jobs.size(); ++i) {
+            const auto& job = frame.jobs[i];
+            if (!job.visible)
+                continue;
+            while (at < blended.size() && distance(blended[at]) > job.distance) {
+                if (samplesCopy(blended[at]))
+                    return prefix;
+                ++at;
+            }
+            bool behind = false;
+            const auto blocked = [&](unsigned id) {
+                if (!view.overlaps(id, job.rect))
+                    return false;
+                if (distance(id) >= job.distance)
+                    return true;
+                behind = true;
+                return false;
+            };
+            if (std::ranges::any_of(glass, blocked) || std::ranges::any_of(readers, blocked))
+                break;
+            if (!behind && (copies.blendedDistance || copies.blendedGlass)) {
+                for (auto id : blended.subspan(at))
+                    if (samplesCopy(id) && distance(id) < job.distance && view.overlaps(id, job.rect)) {
+                        behind = true;
+                        break;
+                    }
+            }
+            if (behind)
+                prefix = {i + 1, at};
+        }
+        return prefix;
     }
 };
 

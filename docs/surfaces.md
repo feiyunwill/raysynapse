@@ -70,7 +70,7 @@ It draws with lamps, the sun, the environment and [screen reflections](reflectio
 
 ## Cost
 
-When a pane blurs the scene behind it, the renderer blends the two nearest image levels explicitly. This costs a second texture sample at fractional levels. Smoke behind the pane is present in the copied image. Smoke in front uses the pane's depth.
+When a pane blurs the scene behind it, the renderer blends the two nearest image levels explicitly. This costs a second texture sample at fractional levels. The copy includes smoke and ordinary blended surfaces sorted behind it. Drawing the remaining smoke uses the pane's updated depth when the pane writes depth.
 
 - **Lobes keep a scene copy** of `8 × width × height × 4/3` bytes, about 10.7 bytes per pixel and 16 MiB at 1672 × 941, whether or not a surface is transmissive. Direct3D 12 shares one between views and WebGPU keeps one per view and display target. The copy runs only in frames that draw a transmissive surface. Sheen, specular and anisotropy cost no measurable time.
 - **A clear coat** adds one highlight per light and one environment lookup, only on the materials that have one.
@@ -80,7 +80,7 @@ When a pane blurs the scene behind it, the renderer blends the two nearest image
 ## Limits
 
 - **Lobes draw only in a photometric raster Pipeline.** Elsewhere, and with `Effects::disableLobes`, the stock surface draws: brushed metal keeps its stretched highlight, glass is opaque with a full shadow, and sheen and specular are ignored. Ray tracing does not see the lobes.
-- **Glass sees only the opaque scene** behind it, so smoke behind a window disappears. It bends the view by one screen offset of at most an eighth of the view (`lobes::maxScreenOffset`).
+- **Glass shares a scene copy.** It cannot show another layer of refraction. Smoke boxes sort by their centres, so a box straddling a pane may lose the part behind the pane. A box between overlapping panes uses the farther pane's depth and can be missing from the nearer pane's copy. It bends the view by one screen offset of at most an eighth of the view (`lobes::maxScreenOffset`).
 - **Glass casts a full shadow or none.** Its strength is `1 − transmission × (1 − metallic)`. Below 0.5 it casts none. Shadows ignore colour, attenuation and maps. For a window that shadows its frame but not its pane, give the frame and the glass two materials.
 
 ![Shadow pages (left) and sun cascades (right), 3× crops at the kit-check yard camera, about 10 m away. Top: the removed partial shadow of two casters of strength 0.5. Bottom: the binary rule, a caster of strength 0.55 (left) casts a full shadow and one of 0.45 (right) none](lobe-shadows.png)

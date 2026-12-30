@@ -87,6 +87,9 @@ void composition(const VolumeFrame& frame) {
     check(layers.all.empty() && layers.haze && layers.first == 2 && layers.speaker == 2, "heat in front of glass");
     const auto copy = layers.behind(layers.here.at(0), {80, 100});
     check(copy.low == glm::ivec2(0, 14) && copy.high == glm::ivec2(80, 100), "heat margin clipped to scene");
+    layers.prepare(frame, 2, 3, false);
+    check(layers.all.size() == 1 && layers.all.front().low == frame.jobs[2].rect.low,
+          "The refreshed depth layer still included a finished plume");
     layers.prepare(frame, 1, 2, true);
     check(layers.here.empty() && !layers.haze && !layers.sparks, "offscreen run");
     try {

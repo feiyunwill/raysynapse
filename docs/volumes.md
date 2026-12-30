@@ -96,6 +96,8 @@ The [volume schedule](../engine/device/passes/volume.hpp) separates simulation f
 
 ### Which features work together
 
+For glass, sort each volume by the centre of its box. A plume behind a pane can reach the pane through the scene copy. A plume in front uses fresh depth. Separate the boxes on either side of a window if both parts of a flame must show. The shared copy cannot represent every interval between overlapping windows. See the [glass limits](surfaces.md#limits).
+
 Use photometric raster with one or four scene samples. Fire works with [bloom](finish.md), [automatic exposure](exposure.md), [temporal scaling](lighting-motion.md), [fog](fog.md), many lamps, shadow pages, sun cascades, blended surfaces before and behind it, [glass](surfaces.md), terrain, contact shade, indirect light, orthographic cameras and render targets. The camera may stand inside the box. Ray tracing, the planetary atmosphere, live material maps and a second raster profile are refused by name.
 
 ## When it fails

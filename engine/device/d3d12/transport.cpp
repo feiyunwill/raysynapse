@@ -4148,17 +4148,64 @@ struct Pipeline::Impl {
             list.OMSetRenderTargets(2, &first, TRUE, &z);
             viewport(list, packet.temporal.width, packet.temporal.height);
         };
-        std::size_t gasDrawn = 0;
+        const auto blendedDraws = [&](std::span<const unsigned> ids) {
+            detail::splitShaders(ids, scene, custom, route, [&](auto run, int shader) {
+                if (shader >= 0) {
+                    const auto& host = states.hosts[size_t(shader)];
+                    layered(list, active, run, shader, [&](auto part) {
+                        draw(part, host.colour(reflecting, inspect, true), transparentStats);
+                    });
+                } else {
+#ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
+                    // This stock blend has no prepass cutout. The second draw word is unused here.
+                    // Leave the points word zero so ordinary shader variants retain the full lookup.
+                    bool fitView = passes::temporal::Feedback::recoversEdges(frame.finishBloom.w);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+                    // Native by request. A reduced view can also rasterize at full size on restart.
+                    fitView |= profile.temporalScale == TemporalScale::native && packet.temporal.scale == TemporalScale::native &&
+                               packet.temporal.width == viewWidth && packet.temporal.height == viewHeight;
+#endif
+                    const bool allowFit = pointsDrawn && !inspect && samples == 1 && !reflecting && fitView;
+                    if (allowFit)
+                        list.SetGraphicsRoot32BitConstant(DRAW, 4u, 1);
+#endif
+                    draw(run, inspect ? solid : states.blended, transparentStats);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
+                    if (allowFit)
+                        list.SetGraphicsRoot32BitConstant(DRAW, 0u, 1);
+#endif
+                }
+            });
+        };
+        const auto blendedSurfaces = [&](std::span<const unsigned> some) {
+            if (some.empty())
+                return;
+            const TimedPass pass(list, "Transparent");
+            if (fsr) {
+                const std::array targets{rtv(HDR), rtv(MOTION), upPart->maskView()};
+                const auto z = offscreen ? offscreen->dsv.cpu(0) : dsv.cpu(raster->dsv);
+                list.OMSetRenderTargets(UINT(targets.size()), targets.data(), FALSE, &z);
+            }
+            if (states.emitters && !inspect)
+                detail::splitEmitters(some, std::span(std::as_const(packet.instances)), [&](auto ids, bool emitter) {
+                    if (emitter)
+                        draw(ids, *states.emitters, transparentStats);
+                    else
+                        blendedDraws(ids);
+                });
+            else
+                blendedDraws(some);
+        };
+        tx::Prefix prefix;
+        const auto depthOf = [&](unsigned id) { return detail::drawDistance(scene, packet.instances, packet.camera, id); };
         if (smoke.any()) {
             behind = {surface(*raster, HDR, offscreen).Get(),
                       offscreen ? offscreen->images[TargetView::DEPTH].Get() : raster->window.depth.Get(), rtv(HDR),
                       air.lit() ? air.address() : 0, {packet.temporal.width, packet.temporal.height}};
             volumes.open(context, smoke, gas, behind);
-            gasDrawn = late.beforeCopy(copies, smoke.jobs, packet.transparent, scene, seeing, [&](unsigned id) {
-                return detail::drawDistance(scene, packet.instances, packet.camera, id);
-            });
-            if (gasDrawn)
-                drawGas(0, gasDrawn);
+            prefix = late.beforeCopy(copies, smoke, packet.transparent,
+                {scene, packet.instances, frame.vp, {packet.temporal.width, packet.temporal.height}}, seeing, route, depthOf);
+            prefix.draw(packet.transparent, smoke, depthOf, blendedSurfaces, drawGas);
         }
         if (copies.first) {
             // Transmissive surfaces see the opaque scene. Then blended surfaces draw over them.
@@ -4217,65 +4264,15 @@ struct Pipeline::Impl {
                     list.SetGraphicsRootDescriptorTable(states.reflectTable, active.gpu(reflectBase));
             };
             tx::Sequence(copies, late).record(mixed, currentCopy, copyScene, readers, glass);
-            if (gasDrawn && late.writesDepth())
+            if (prefix.jobs && late.writesDepth())
                 volumes.depthChanged();
             if (copies.blendedDistance != measured)
                 measure(copies.blendedDistance);
             if (sharpMotion)
                 transition(list, *upPart->result(), READ, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
-        const auto blendedDraws = [&](std::span<const unsigned> ids) {
-            detail::splitShaders(ids, scene, custom, route, [&](auto run, int shader) {
-                if (shader >= 0) {
-                    const auto& host = states.hosts[size_t(shader)];
-                    layered(list, active, run, shader, [&](auto part) {
-                        draw(part, host.colour(reflecting, inspect, true), transparentStats);
-                    });
-                } else {
-#ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
-                    // This stock blend has no prepass cutout. The second draw word is unused here.
-                    // Leave the points word zero so ordinary shader variants retain the full lookup.
-                    bool fitView = passes::temporal::Feedback::recoversEdges(frame.finishBloom.w);
-#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
-                    // Native by request. A reduced view can also rasterize at full size on restart.
-                    fitView |= profile.temporalScale == TemporalScale::native && packet.temporal.scale == TemporalScale::native &&
-                               packet.temporal.width == viewWidth && packet.temporal.height == viewHeight;
-#endif
-                    const bool allowFit = pointsDrawn && !inspect && samples == 1 && !reflecting && fitView;
-                    if (allowFit)
-                        list.SetGraphicsRoot32BitConstant(DRAW, 4u, 1);
-#endif
-                    draw(run, inspect ? solid : states.blended, transparentStats);
-#ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
-                    if (allowFit)
-                        list.SetGraphicsRoot32BitConstant(DRAW, 0u, 1);
-#endif
-                }
-            });
-        };
-        const auto blendedSurfaces = [&](std::span<const unsigned> some) {
-            if (some.empty())
-                return;
-            const TimedPass pass(list, "Transparent");
-            if (fsr) {
-                const std::array targets{rtv(HDR), rtv(MOTION), upPart->maskView()};
-                const auto z = offscreen ? offscreen->dsv.cpu(0) : dsv.cpu(raster->dsv);
-                list.OMSetRenderTargets(UINT(targets.size()), targets.data(), FALSE, &z);
-            }
-            if (states.emitters && !inspect)
-                detail::splitEmitters(some, std::span(std::as_const(packet.instances)), [&](auto ids, bool emitter) {
-                    if (emitter)
-                        draw(ids, *states.emitters, transparentStats);
-                    else
-                        blendedDraws(ids);
-                });
-            else
-                blendedDraws(some);
-        };
         if (smoke.any())
-            detail::interleave(packet.transparent, smoke, gasDrawn,
-                               [&](unsigned id) { return detail::drawDistance(scene, packet.instances, packet.camera, id); },
-                               blendedSurfaces, drawGas);
+            prefix.finish(packet.transparent, smoke, depthOf, blendedSurfaces, drawGas);
         else
             blendedSurfaces(packet.transparent);
         if (states.alternate)

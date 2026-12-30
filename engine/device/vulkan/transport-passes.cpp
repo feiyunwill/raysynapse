@@ -1681,7 +1681,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         if (!contactBytes) return {};
         const auto& z = camera.scene.depth;
         return {imageId(z), std::bit_cast<std::uint64_t>(z.view), {z.extent.width, z.extent.height},
-                unsigned(p.samples), std::bit_cast<std::uint64_t>(lights->buffer), lights->size, shadow, frame.contact};
+                unsigned(z.sampleCount), std::bit_cast<std::uint64_t>(lights->buffer), lights->size, shadow, frame.contact};
     };
     const mx::Camera mixed(
         {.slot = view, .samples = unsigned(p.samples), .raster = {viewport.width, viewport.height},
@@ -2185,7 +2185,28 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         p.timing.pass("Smoke over the scene");
         p.volumes->draw(cmd, from, to);
     };
-    size_t gasDrawn = 0;
+    const auto transparent = [&](std::span<const unsigned> ids) {
+        if (ids.empty())
+            return;
+        p.timing.pass("Transparent");
+        DrawBindings blendBound;
+        const auto emitBlend = [&](std::span<const unsigned> part, const State::Sides& pair) {
+            draw(part, p.sceneLayout, pair, stats ? &stats->transparent : nullptr, {}, &blendBound);
+        };
+        if (!p.split && p.invalidated) {
+            detail::splitEmitters(ids, std::span(packet.instances), [&](auto part, bool emitter) {
+                if (fsr)
+                    emitBlend(part, emitter ? p.scaled->emitters : p.scaled->blends);
+                else
+                    emitBlend(part, emitter ? *p.invalidated : p.blends);
+            });
+        } else {
+            emitBlend(ids, p.blends);
+            if (p.alternate)
+                emitBlend(ids, *p.alternate);
+        }
+    };
+    tx::Prefix prefix;
     const auto maskPlan = passes::bridge::masks(fsr, bool(copy), cloudy, smoke, reflecting);
     const auto reflected = reflecting ? camera.reflection->reflected() : VK_NULL_HANDLE;
     if (fsr || blur || copy || cloudy) {
@@ -2230,10 +2251,22 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                     // Both snapshots inherit this prefix. A second copy adds
                     // the opaque readers, never another layer of the same gas.
                     if (smoke) {
-                        gasDrawn = p.late.beforeCopy(copies, p.volumes->frame().jobs, packet.transparent,
-                                                     source, p.seeing, distance);
-                        if (gasDrawn)
-                            drawGas(0, gasDrawn);
+                        const auto& gas = p.volumes->frame();
+                        prefix = p.late.beforeCopy(copies, gas, packet.transparent,
+                            {source, packet.instances, frame.vp, {viewport.width, viewport.height}}, p.seeing, route, distance);
+                        prefix.draw(packet.transparent, gas, distance,
+                            [&](auto ids) {
+                                if (fsr) {
+                                    upscale->beginMasks(cmd, true);
+                                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sceneLayout,
+                                                            0, 1, &sceneSet, 0, nullptr);
+                                } else {
+                                    resume();
+                                }
+                                transparent(ids);
+                                vkCmdEndRenderPass(cmd);
+                            },
+                            drawGas);
                     }
                     p.timing.pass("Opaque copy");
                 } else {
@@ -2249,7 +2282,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                 draw(ids, p.sceneLayout, fsr ? p.scaled->solids : p.solids, stats ? &stats->opaque : nullptr);
             };
             tx::Sequence(copies, p.late).record(mixed, currentCopy, copyScene, transmit, transmit);
-            if (gasDrawn && p.late.writesDepth())
+            if (prefix.jobs && p.late.writesDepth())
                 p.volumes->depthChanged();
             if (fsr)
                 vkCmdEndRenderPass(cmd);
@@ -2264,33 +2297,12 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sceneLayout, 0, 1, &sceneSet, 0,
                                 nullptr);
     }
-    const auto transparent = [&](std::span<const unsigned> ids) {
-        if (ids.empty())
-            return;
-        p.timing.pass("Transparent");
-        DrawBindings blendBound;
-        const auto emitBlend = [&](std::span<const unsigned> part, const State::Sides& pair) {
-            draw(part, p.sceneLayout, pair, stats ? &stats->transparent : nullptr, {}, &blendBound);
-        };
-        if (!p.split && p.invalidated) {
-            detail::splitEmitters(ids, std::span(packet.instances), [&](auto part, bool emitter) {
-                if (fsr)
-                    emitBlend(part, emitter ? p.scaled->emitters : p.scaled->blends);
-                else
-                    emitBlend(part, emitter ? *p.invalidated : p.blends);
-            });
-        } else {
-            emitBlend(ids, p.blends);
-            if (p.alternate)
-                emitBlend(ids, *p.alternate);
-        }
-    };
     bool inside = true;
     if (smoke) {
         // Smoke must sample opaque depth. End the scene pass for each layer,
         // then reload the scene only when another blended surface follows.
-        detail::interleave(
-            packet.transparent, p.volumes->frame(), gasDrawn, distance,
+        prefix.finish(
+            packet.transparent, p.volumes->frame(), distance,
             [&](auto ids) {
                 if (!inside) {
                     if (fsr)

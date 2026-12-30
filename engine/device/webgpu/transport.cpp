@@ -3795,16 +3795,14 @@ fn gone(p: vec3<f32>) -> f32 {
         if (cloudy) // Glass, blended surfaces and smoke come after it, in front of all clouds.
             openSky->over(encoder, shading, images.hdr.view, images.motion.view, images.depth.view, viewSize, camera.samples, reverse);
         webgpu::VolumePass::Scene behind;
-        std::size_t gasDrawn = 0;
+        tx::Prefix prefix;
+        const auto depthOf = [&](unsigned id) { return detail::drawDistance(scene, packet.instances, packet.camera, id); };
         if (smoky) {
             behind = {images.hdr.view, images.depth.view, air.lit() ? air.buffer() : wgpu::Buffer{},
                       {packet.temporal.width, packet.temporal.height}};
             volumes.open(smoke, behind);
-            gasDrawn = late.beforeCopy(copies, smoke.jobs, packet.transparent, scene, seeing, [&](unsigned id) {
-                return detail::drawDistance(scene, packet.instances, packet.camera, id);
-            });
-            if (gasDrawn)
-                volumes.draw(encoder, smoke, 0, gasDrawn, gas, behind);
+            prefix = late.beforeCopy(copies, smoke, packet.transparent,
+                {scene, packet.instances, uniforms.vp, {packet.temporal.width, packet.temporal.height}}, seeing, route, depthOf);
         }
         if (needColour || smoky || ((blurs || cloudy || fsr) && !packet.transparent.empty())) {
             // Transmissive surfaces see the copied opaque scene. Then blended surfaces draw over them.
@@ -3840,7 +3838,16 @@ fn gone(p: vec3<f32>) -> f32 {
                     cmds.End();
                 cmds = nullptr;
             };
+            const auto blendRun = [&](tx::Draws ids) {
+                resume(true);
+                blendedSurfaces(cmds, ids);
+            };
+            const auto smokeRun = [&](std::size_t from, std::size_t to) {
+                pause();
+                volumes.draw(encoder, smoke, from, to, gas, behind);
+            };
             if (needColour) {
+                prefix.draw(packet.transparent, smoke, depthOf, blendRun, smokeRun);
                 // The copy is a scene input. Keep the same AO read field as the opaque pass.
                 if (!images.colour)
                     throw std::logic_error("Missing scene copy for a background reader");
@@ -3889,7 +3896,7 @@ fn gone(p: vec3<f32>) -> f32 {
                     });
                 };
                 transmission.record(mixed, currentCopy, copyScene, readers, glass);
-                if (gasDrawn && late.writesDepth())
+                if (prefix.jobs && late.writesDepth())
                     volumes.depthChanged();
                 if (!packet.transparent.empty())
                     bindings = sees          ? seeingGroup()
@@ -3899,16 +3906,7 @@ fn gone(p: vec3<f32>) -> f32 {
                     cmds.SetBindGroup(0, bindings);
             }
             if (smoky) {
-                detail::interleave(packet.transparent, smoke, gasDrawn,
-                                   [&](unsigned id) { return detail::drawDistance(scene, packet.instances, packet.camera, id); },
-                                   [&](std::span<const unsigned> some) {
-                                       resume(true);
-                                       blendedSurfaces(cmds, some);
-                                   },
-                                   [&](std::size_t from, std::size_t to) {
-                                       pause();
-                                       volumes.draw(encoder, smoke, from, to, gas, behind);
-                                   });
+                prefix.finish(packet.transparent, smoke, depthOf, blendRun, smokeRun);
             } else {
                 resume(true);
                 transparentDraws(cmds);

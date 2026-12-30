@@ -180,7 +180,7 @@ struct Composition {
             const auto& job = frame.jobs[j];
             if (!job.visible)
                 continue;
-            if (!layered)
+            if (!layered && j >= begin)
                 all.push_back(job.rect);
             if (j < begin || j >= end)
                 continue;

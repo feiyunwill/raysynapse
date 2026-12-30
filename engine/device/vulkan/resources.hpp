@@ -113,6 +113,7 @@ struct Image {
     VkImageView view{};
     VkExtent2D extent{};
     VkFormat format{};
+    VkSampleCountFlagBits sampleCount{};
 
     Image() = default;
     Image(Context&, VkExtent2D, VkFormat, VkImageUsageFlags,
