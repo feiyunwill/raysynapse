@@ -158,7 +158,9 @@ float skySupport(Place place,float3 axis) {
 // The probe may see the receiver and a skylight separately while a
 // ceiling blocks the path between them. The ceiling can be off screen.
 // Use the shared software tree even when probe capture uses inline queries.
-float pointSkyTransmission(uint base,Place place,float3 axis,float mean,float narrow,float reach,float contrast) {
+float pointSkyTransmission(uint base,Place place,float3 axis,float mean,float narrow,float reach,float contrast,
+                           out float blocked) {
+    blocked=0.;
     float3 p=place.p+occlusion.eye.xyz,n=place.n;
     float size=length(axis);
     float3 d=axis/max(size,1.e-9);
@@ -167,17 +169,32 @@ float pointSkyTransmission(uint base,Place place,float3 axis,float mean,float na
     float spacing=fieldSpacing(base,0u);
     float rim=fieldSkyRim(tilt,width,narrow,reach,spacing);
     float aperture=fieldAperture(tilt,width,mean,narrow,reach,spacing);
-    [branch] if(aperture>=.001) aperture*=skySupport(place,d);
-    if(max(rim,aperture)<.001 || reach<=.02) return 1.;
+    float gap=0.;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    // At a lobe's RMS angular boundary both ramps can vanish. Check a short extension
+    // only where we can carry its result separately. Do not turn a miss into a shadow.
+    [branch] if(occlusion.temporal.z>0. && rim<.001 && tilt>=width && tilt<width+.125 && pointData[base+3u]==0u) {
+        float disk=fieldAperture(width+.125,width,mean,narrow,reach,spacing);
+        gap=max(0.,disk*smoothstep(0.,.25,tilt)-aperture);
+    }
+#endif
+    [branch] if(max(aperture,gap)>=.001) {
+        float support=skySupport(place,d);
+        aperture*=support;
+        gap*=support;
+    }
+    bool regular=max(rim,aperture)>=.001;
+    bool query=max(aperture,gap)>=.001;
+    if((!regular && !query) || reach<=.02) return 1.;
     // A supported small aperture can be visible from just one probe.
     // Prefer the square-root blend there. A confirmed closer blocker
     // may still reduce it, without charging the same loss twice.
     float fallback=1.-aperture*contrast;
-    float distance=reach*(aperture>=.001?fieldSkyCorner:.5);
+    float distance=reach*(query?fieldSkyCorner:.5);
     // A light change can discard the history that covered camera jitter.
     // Aim the aperture query from the unjittered pixel on this same plane.
     // Leave grazing faces, parallel views and all rim rays at their sample.
-    [branch] if(aperture>=.001 && !parallelView()) {
+    [branch] if(query && !parallelView()) {
         float3 v=place.p,f=occlusion.forward.xyz;
         float3 centre=mul(occlusion.unproject,float4(0.,0.,.5,1.)).xyz;
         float3 delta=dot(v,f)*(f-centre/max(dot(centre,f),1.e-6));
@@ -190,14 +207,22 @@ float pointSkyTransmission(uint base,Place place,float3 axis,float mean,float na
     // A close-enough hit suffices for the aperture. Keep nearest hits for the rim.
     float3 unused;
     bool ignored;
-    uint id=pointTrace(base,miss,p+.006*n,d,distance,aperture>=.001?256u:192u,
-                       false,false,unused,ignored,aperture>=.001?reach:0.);
+    uint id=pointTrace(base,miss,p+.006*n,d,distance,query?256u:192u,
+                       false,false,unused,ignored,query?reach:0.);
     // The closest hit found so far is an upper bound on the true distance.
     // A missed closer hit can only attenuate more. An unconfirmed query
     // keeps the interpolation estimate and contributes no ray shadow.
-    if(id>=miss-1u && !(aperture>=.001 && distance<reach*fieldSkyCorner)) return fallback;
+    if(id>=miss-1u && !(query && distance<reach*fieldSkyCorner)) return regular?fallback:1.;
     float ratio=distance/reach;
-    return min(fallback,min(fieldRimTransmission(rim,ratio),fieldApertureTransmission(aperture,ratio,mean)));
+    float prior=min(fallback,fieldRimTransmission(rim,ratio));
+    float original=regular?min(prior,fieldApertureTransmission(aperture,ratio,mean)):1.;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    if(id<miss-1u && gap>0. && original>0.) {
+        float tighter=min(prior,fieldApertureTransmission(min(1.,aperture+gap),ratio,mean));
+        blocked=saturate(1.-tighter/original);
+    }
+#endif
+    return original;
 }
 // A nearby hit could itself be the source of the reflection. Check only
 // the visible depth along the mean direction and take at most half away.
@@ -239,7 +264,8 @@ void pointPass(uint3 group:SV_DispatchThreadID) {
     float3 lobe=float3(dot(point.x.rgb,fieldGrey),dot(point.y.rgb,fieldGrey),dot(point.z.rgb,fieldGrey));
     float trust=fieldReflectionTrust(pointData[base+10u]);
     float bounce=pointBounceTransmission(place.p,place.n,float2(place.pixel)+.5,lobe,point.shape.x,point.reach,trust);
-    float sky=pointSkyTransmission(base,place,float3(point.x.w,point.y.w,point.z.w),point.mean.w,point.shape.y,point.reach,point.skyContrast);
+    float blocked;
+    float sky=pointSkyTransmission(base,place,float3(point.x.w,point.y.w,point.z.w),point.mean.w,point.shape.y,point.reach,point.skyContrast,blocked);
     // As with the range fit, fade the single direction out for sampled lamps.
     float4 mask=float4(lerp(bounce,1.,smoothstep(0.,.0625,point.shape.z)).xxx,sky);
     float4 rows[4]={point.mean*mask,point.x*mask,point.y*mask,point.z*mask};
@@ -257,6 +283,10 @@ void pointPass(uint3 group:SV_DispatchThreadID) {
     [branch] if(gatherShade(p)) panels=shadePanels(base,p,place.n);
     float4 hue=float4(light.lamp/max(max(light.lamp.x,max(light.lamp.y,light.lamp.z)),1.e-9),panels);
     uint4 code=uint4(round(255.*sqrt(saturate(hue))));
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    // No emitters means black lamp RGB. Retain the high byte for body visibility.
+    if(blocked>0. && all(code.xyz==0u)) code.x=f32tof16(blocked);
+#endif
     pointData[at+11u]=code.x|(code.y<<8u)|(code.z<<16u)|(code.w<<24u);
 }
 #endif

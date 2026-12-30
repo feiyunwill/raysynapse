@@ -12,6 +12,7 @@
 #include "timing.hpp"
 #include <cstring>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace engine::gpu::d3d12 {
@@ -46,6 +47,29 @@ class OutputPass {
         desc.NumRenderTargets = 1;
         desc.RTVFormats[0] = OUTPUT_FORMAT;
         sdr = build(context, desc);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE
+        if (std::string_view(program) == "output-ps.dxil") {
+            const Shader adaptivePs(directory / "adaptive-ps.dxil");
+            auto sparse = desc;
+            sparse.PS = adaptivePs.code();
+            boundedDisplay = build(context, sparse);
+            const D3D12_DESCRIPTOR_RANGE inputRange{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0, 0};
+            const D3D12_DESCRIPTOR_RANGE resolved{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 3, 0, 0};
+            const std::array bindings{descriptor(D3D12_ROOT_PARAMETER_TYPE_CBV, 0), table(inputRange), table(resolved),
+                                      descriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 0)};
+            boundedRoot = signature(*context.gpu.Get(), bindings, samplers);
+            const auto createPass = [&](const char* name) {
+                const Shader shader(directory / name);
+                D3D12_COMPUTE_PIPELINE_STATE_DESC step{};
+                step.pRootSignature = boundedRoot.Get();
+                step.CS = shader.code();
+                return build(context, step, name);
+            };
+            scoreTiles = createPass("adaptive-scoreTiles.dxil");
+            selectTiles = createPass("adaptive-selectTiles.dxil");
+            sampleTiles = createPass("adaptive-sampleTiles.dxil");
+        }
+#endif
         desc.RTVFormats[0] = HDR_FORMAT;
         hdr = build(context, desc);
         const auto uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -87,11 +111,22 @@ class OutputPass {
                 noGlow(slot);
             }
         }
+#ifdef RAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE
+        Resource scratch;
+        const UINT64 count = UINT64((width + 7) / 8) * ((height + 7) / 8);
+        if (acceptsTiles(width, height))
+            scratch = context.buffer(4 * (count + 65 * (count / 50)), D3D12_RESOURCE_STATE_COMMON,
+                                     D3D12_HEAP_TYPE_DEFAULT, L"Adaptive display tiles",
+                                     D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+#endif
         D3D12_CLEAR_VALUE clear{};
         clear.Format = HDR_FORMAT;
         image = context.create(imageDesc(width, height, HDR_FORMAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET),
                                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_HEAP_TYPE_DEFAULT,
                                L"Linear display", &clear);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE
+        tileLists.at(slot) = std::move(scratch);
+#endif
         context.gpu->CreateRenderTargetView(image.Get(), nullptr, rtvs.cpu(slot));
         context.gpu->CreateShaderResourceView(image.Get(), nullptr, heap.cpu(slot));
         return rtvs.cpu(slot);
@@ -99,6 +134,9 @@ class OutputPass {
     // Only while no submitted list can read the image.
     void release(UINT slot) {
         images.at(slot).Reset();
+#ifdef RAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE
+        tileLists.at(slot).Reset();
+#endif
         if (bloom.ready()) {
             bloom.release(slot);
             noGlow(slot);
@@ -110,15 +148,68 @@ class OutputPass {
         if (!images.at(slot))
             return 0;
         const auto desc = images[slot]->GetDesc();
-        return context.gpu->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+        auto bytes = context.gpu->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE
+        if (tileLists.at(slot)) {
+            const auto tiles = tileLists.at(slot)->GetDesc();
+            bytes += context.gpu->GetResourceAllocationInfo(0, 1, &tiles).SizeInBytes;
+        }
+#endif
+        return bytes;
     }
 
+#ifdef RAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE
+    [[nodiscard]] bool acceptsTiles(UINT width, UINT height) const {
+        const UINT64 count = UINT64((width + 7) / 8) * ((height + 7) / 8);
+        return boundedRoot && count >= 50 && count <= 65535;
+    }
+
+    // The camera heap is still bound. Borrow only this view's resolve inputs and output.
+    // The caller consumes the list immediately in record(), on the same command list.
+    bool revisit(List& list, const detail::OutputFrame& frame, D3D12_GPU_VIRTUAL_ADDRESS camera,
+                 D3D12_GPU_DESCRIPTOR_HANDLE inputs, D3D12_GPU_DESCRIPTOR_HANDLE resolved,
+                 const std::array<ID3D12Resource*, 4>& imagesIn) {
+        auto& store = tileLists.at(frame.view.x);
+        if (!store || !boundedRoot || frame.display.w <= 0 || frame.display.x > 0 || frame.exposure.y > 0 ||
+            frame.view.w || frame.frame.z || frame.frame.w)
+            return false;
+        for (auto* image : imagesIn)
+            if (!image)
+                return false;
+        const TimedPass pass(list, "Adaptive sampling");
+        constexpr auto read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        constexpr auto both = read | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        constexpr auto writing = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        for (auto* image : imagesIn)
+            transition(list, *image, read, both);
+        transition(list, *store.Get(), D3D12_RESOURCE_STATE_COMMON, writing);
+        list.SetComputeRootSignature(boundedRoot.Get());
+        list.SetComputeRootConstantBufferView(0, camera);
+        list.SetComputeRootDescriptorTable(1, inputs);
+        list.SetComputeRootDescriptorTable(2, resolved);
+        list.SetComputeRootUnorderedAccessView(3, store->GetGPUVirtualAddress());
+        const UINT x = (frame.view.y + 7) / 8, y = (frame.view.z + 7) / 8;
+        list.SetPipelineState(scoreTiles.Get());
+        list.Dispatch(x, y, 1);
+        uavBarrier(list, *store.Get());
+        list.SetPipelineState(selectTiles.Get());
+        list.Dispatch(1, 1, 1);
+        uavBarrier(list, *store.Get());
+        list.SetPipelineState(sampleTiles.Get());
+        list.Dispatch(x * y / 50, 1, 1);
+        transition(list, *store.Get(), writing, read);
+        for (auto* image : imagesIn)
+            transition(list, *image, both, read);
+        return true;
+    }
+
+#endif
     // After the resolve: the linear image is in the render target state and the
     // output target is bound for drawing. Leaves the linear image readable.
     // generation stamps the reading so a slot given to another view drops it.
     // A frame with bloom levels (view.w) builds the pyramid first: call prepareBloom before.
     void record(List& list, const detail::OutputFrame& frame, D3D12_CPU_DESCRIPTOR_HANDLE output, bool hdrOutput,
-                std::uint32_t generation) {
+                std::uint32_t generation, [[maybe_unused]] bool bounded = false) {
         const UINT slot = frame.view.x;
         auto& linear = *images.at(slot).Get();
         constexpr auto shaderRead =
@@ -163,12 +254,25 @@ class OutputPass {
         list.SetGraphicsRootSignature(root.Get());
         list.SetGraphicsRoot32BitConstants(0, words, &frame, 0);
         list.SetGraphicsRootDescriptorTable(1, heap.gpu(slot));
-        list.SetGraphicsRootShaderResourceView(4, state.GetGPUVirtualAddress());
         list.SetGraphicsRootDescriptorTable(5, heap.gpu(SLOTS + slot));
-        list.SetPipelineState(hdrOutput ? hdr.Get() : sdr.Get());
+#ifdef RAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE
+        if (bounded) {
+            list.SetGraphicsRootShaderResourceView(4, tileLists.at(slot)->GetGPUVirtualAddress());
+            list.SetPipelineState(boundedDisplay.Get());
+        } else
+#endif
+        {
+            list.SetGraphicsRootShaderResourceView(4, state.GetGPUVirtualAddress());
+            list.SetPipelineState(hdrOutput ? hdr.Get() : sdr.Get());
+        }
         list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         list.OMSetRenderTargets(1, &output, FALSE, nullptr);
         list.DrawInstanced(3, 1, 0, 0);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE
+        if (bounded)
+            transition(list, *tileLists.at(slot).Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                       D3D12_RESOURCE_STATE_COMMON);
+#endif
         transition(list, linear, shaderRead, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
 
@@ -253,6 +357,11 @@ class OutputPass {
                                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_COPY_SOURCE;
     ComPtr<ID3D12RootSignature> root;
     Pipeline meter, adapt, sdr, hdr;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE
+    ComPtr<ID3D12RootSignature> boundedRoot;
+    Pipeline scoreTiles, selectTiles, sampleTiles, boundedDisplay;
+    std::array<Resource, SLOTS> tileLists{};
+#endif
     Resource bins, states, readback;
     Descriptors heap, rtvs;
     std::vector<Resource> images;

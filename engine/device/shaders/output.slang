@@ -143,7 +143,11 @@ void adaptExposure(uint index:SV_GroupIndex) {
 
 #ifdef DISPLAY
 [[vk::binding(1,0)]] Texture2D<float4> scene : register(t0);
+#ifdef ADAPTIVE_RESOLVE
+StructuredBuffer<uint> tiles : register(t1);
+#else
 [[vk::binding(4,0)]] StructuredBuffer<float4> states : register(t1);
+#endif
 // Level 0 of the bloom pyramid (bloom.slang), the sum of every level. Read only when view.w > 0.
 [[vk::binding(5,0)]] Texture2D<float4> bloomSum : register(t2);
 [[vk::binding(6,0)]] SamplerState bloomEdges : register(s0);
@@ -207,6 +211,14 @@ float4 psOutput(float4 position:SV_Position):SV_Target0 {
         return float4(lin*output.display.z,1);
 #endif
     }
+#ifdef ADAPTIVE_RESOLVE
+    // Manual SDR only. Apply after tone mapping and keep this out of both histories.
+    uint2 p=uint2(position.xy);
+    uint address=tiles[(p.y/8)*((output.view.y+7)/8)+p.x/8];
+    float shift=0.;
+    [branch] if(address>=256u) shift=asfloat(tiles[address-256u+(p.y%8)*8+p.x%8]);
+    return float4(saturate(toFinishedDisplay(max(0.,c.rgb),output.tone)+shift/255.),1.);
+#else
     float gain=output.exposure.y>0. ? states[output.view.x*STATE_STRIDE].y : output.exposure.x;
     float scale=gain/output.exposure.x, sharpen=asfloat(output.frame.z);
     // Sharpen the scene, then let the glow lie over it.
@@ -220,6 +232,7 @@ float4 psOutput(float4 position:SV_Position):SV_Target0 {
         return float4(hideSteps(toDisplay(exposed),position.xy),1);
     }
     return float4(encodeHdr(toOutputDisplay(exposed,output.tone,output.display.y)),1);
+#endif
 }
 #endif
 #endif

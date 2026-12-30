@@ -194,6 +194,13 @@ function(engine_shader output directory name source entry stage)
     endif()
     cmake_path(GET file PARENT_PATH place) # A name can begin with a folder.
     set(options -target "${shaderTarget}" -matrix-layout-column-major -O2 ${flags} ${ARGN})
+    # These three stages share one private encoding. Leave other formats and four-sample paths alone.
+    if(RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY AND shaderTarget STREQUAL "dxil" AND
+       NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND
+       (name STREQUAL "point-probes" OR name MATCHES "^(bare-)?grid-physical(-occlusion)?-(scene|center-pages)-ps$" OR
+        name MATCHES "^physical-temporal(-linear)?-resolve-ps$"))
+        list(APPEND options -DRAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY=1)
+    endif()
     if(RAYSYNAPSE_EXPERIMENTAL_SUN_FILTER AND source MATCHES "/transport[.]slang$" AND
        "-DDIFFUSE_GRID=1" IN_LIST ARGN AND "-DPHOTOMETRIC=1" IN_LIST ARGN AND entry STREQUAL "psScene")
         list(APPEND options -DRAYSYNAPSE_EXPERIMENTAL_SUN_FILTER=1)
