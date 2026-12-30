@@ -1687,7 +1687,7 @@ class Pipeline final {
         render::ShadowView sun;
         TemporalScale requested = TemporalScale::off, scale = TemporalScale::off;
         bool reflecting = false, diffuse = false;
-        bool stockMirror = false, hostCut = false, startNative = false, integrate = false;
+        bool stockMirror = false, weatherCut = false, hostCut = false, startNative = false, integrate = false;
     };
     void validateView(ViewRequest&);
     bool prepareProvider(ViewRequest&);

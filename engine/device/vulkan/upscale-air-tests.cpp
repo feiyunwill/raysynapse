@@ -14,6 +14,61 @@ namespace render = engine::render;
 namespace fs = std::filesystem;
 constexpr gpu::Upscale request{gpu::UpscaleMode::quality, gpu::UpscaleTechnique::fsr};
 
+// Even a prepared but disabled upscaler has history to reset on
+// abandonment. Its retry must keep the rain shutter of the previous view.
+void retryRain(const gpu::Config& config, const fs::path& output, render::Scene& scene,
+               gpu::Quality quality, const std::string& prefix) {
+    struct Refused {};
+    struct Panel final : gpu::LastPass {
+        bool refuse = false;
+        void draw(const Frame&) override {
+            if (refuse)
+                throw Refused{};
+        }
+    } panel;
+    quality.upscale = gpu::Upscale{};
+    for (bool reject : {false, true}) {
+        gpu::Pipeline pipeline(scene, config, quality);
+        auto view = gpu::test::camera(config);
+        view.shot = 7;
+        view.jitter = false;
+        const gpu::Lighting light{.clear = {.003f, .01f, .026f, 1}, .ambient = glm::vec3(.25f),
+                                  .direction = {.45f, 1, .2f}, .radiance = glm::vec3(2)};
+        gpu::Effects effects{.extent = 8, .indirect = 0, .reflections = 0, .shadows = false};
+        effects.lastPass = &panel;
+        effects.weather = {.precipitation = 28, .wind = {2, .3f}, .gustiness = 0, .seconds = 2};
+        effects.weatherLook = {.brightness = 3, .veil = 3, .shutter = 1.f / 60, .detail = .5f, .splashes = false};
+        auto draw = [&](unsigned tick) {
+            view.cut = tick == 0;
+            effects.weather.seconds = 2 + tick / 60.;
+            view.time = float(effects.weather.seconds);
+            gpu::FrameStats::Totals submitted{};
+            pipeline.draw(view, light, effects, render::ScenePolicy{}, nullptr, &submitted);
+            if (submitted.views != 1 || !pipeline.weatherState().drops)
+                throw std::runtime_error("Rain view did not reach the output");
+        };
+        for (unsigned tick = 0; tick < 3; ++tick)
+            draw(tick);
+        view.camera.eye.x = .135f;
+        view.camera.forward = glm::normalize(glm::vec3(.04f, 0, -1));
+        if (reject) {
+            panel.refuse = true;
+            try {
+                draw(3);
+                throw std::runtime_error("Expected a refused rain view");
+            } catch (const Refused&) {
+                panel.refuse = false;
+            }
+        }
+        draw(3);
+        pipeline.capture(output / (prefix + (reject ? "rain-retry.png" : "rain-direct.png")));
+        if (!reject) {
+            draw(3);
+            pipeline.capture(output / (prefix + "rain-still.png"));
+        }
+    }
+}
+
 struct Shot {
     const fs::path& output;
     std::string prefix;
@@ -141,6 +196,7 @@ void check(const gpu::Config& config, const fs::path& output, const render::atmo
         scene.nodes[1].visible = false;
         scene.materials[0].base = {.23f, .23f, .23f, 1};
         scene.updateWorld();
+        retryRain(config, output, scene, quality, prefix);
         gpu::Pipeline pipeline(scene, config, quality);
         Shot shot{output, prefix, pipeline, camera};
         shot.light = {.clear = {.003f, .01f, .026f, 1},

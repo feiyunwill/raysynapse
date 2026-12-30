@@ -212,8 +212,7 @@ void Pipeline::planHistory(ViewRequest& view, ViewPlan& plan, const render::Pers
     const bool sameSky = lighting.direction == compared.direction && lighting.radiance == compared.radiance && lighting.ambient == compared.ambient;
     if (effects.openSky.enabled() && history.effects.openSky.enabled())
         detail::followSky(compared, lighting, view.given.ambient == history.ambient);
-    plan.hostCut = detail::hostCut(input.cut, history.exposureFresh, history.size, view.size,
-                                         history.effects.exposure.mode, effects.exposure.mode);
+    plan.hostCut = plan.weatherCut || input.cut;
     // Manual and automatic exposure store history at different pre-exposures and the
     // stock resolve cannot rescale it, so a change of mode starts history again.
     input.cut |= history.stockMirror != plan.stockMirror;
@@ -282,6 +281,11 @@ std::optional<Pipeline::ViewPlan> Pipeline::prepareView(ViewRequest& view, Envir
     output.collectMirror = plan.reflecting && !planes.empty() &&
                            effects.screenReflections.quality != ReflectionQuality::low && mirrorAvailable(target);
 
+    // A provider can discard its own history on refusal. Rain still
+    // measures motion from the last accepted camera, even in Off mode.
+    const auto& history = view.history;
+    plan.weatherCut = detail::hostCut(view.input.cut, history.exposureFresh, history.size, view.size,
+                                      history.effects.exposure.mode, effects.exposure.mode);
     if (!prepareProvider(view))
         return std::nullopt;
     planViewport(view, plan);
@@ -357,7 +361,7 @@ void Pipeline::preparePacket(const ViewRequest& view, const ViewPlan& plan, Envi
         output.plainSpots = reconstructedList && shadowOptions.lights.empty() && !automaticPages;
     }
     if (weatherReserved)
-        prepareWeather(output, effects, view.target, view.size, plan.hostCut, report);
+        prepareWeather(output, effects, view.target, view.size, plan.weatherCut, report);
     if (shadowSet) {
         const bool tiled = prepareShadows(output, lighting, effects, input.camera, view.target);
         if (!detail::needsSunMap(output.shadowWords, effects, output.diffuseOffset))
@@ -478,8 +482,8 @@ void Pipeline::discardView(const ViewRequest& view, FrameStats::Totals* stats) {
     view.active.reset();
 }
 
-// Keep the comparison inputs even for an unavailable surface. A rejected
-// configuration or throwing callback does not reach this point.
+// A skipped surface must preserve shot, size and exposure changes until
+// the first accepted picture. Otherwise a retry can hide a real cut.
 void Pipeline::rememberView(const ViewRequest& view, const ViewPlan& plan, float struck) {
     auto& history = view.history;
     lastBypass = view.field.inputs.empty();
@@ -536,7 +540,8 @@ bool Pipeline::submitView(const ViewRequest& view, const ViewPlan& plan, Environ
         discardView(view, stats);
         throw;
     }
-    rememberView(view, plan, struck);
+    if (drew)
+        rememberView(view, plan, struck);
     return drew;
 }
 
