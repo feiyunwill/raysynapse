@@ -19,6 +19,16 @@
 #include <string_view>
 #include <vector>
 
+#ifdef ENGINE_VULKAN
+static_assert(ENGINE_VULKAN == 1, "ENGINE_VULKAN must be exported as 1");
+#ifndef ENGINE_EXPERIMENTAL_VULKAN
+#error "ENGINE_EXPERIMENTAL_VULKAN compatibility macro must remain exported alongside ENGINE_VULKAN"
+#endif
+static_assert(ENGINE_EXPERIMENTAL_VULKAN == 1, "ENGINE_EXPERIMENTAL_VULKAN must be exported as 1");
+#elif defined(ENGINE_EXPERIMENTAL_VULKAN)
+#error "ENGINE_VULKAN must be exported whenever ENGINE_EXPERIMENTAL_VULKAN is exported"
+#endif
+
 namespace {
 // Exercise the shader's scalar functions here. The hardware checks cover the
 // vector operations, texture sampling, history buffers and display encoding.
@@ -1271,7 +1281,7 @@ void cameraVersions() {
                 "Missing baked cluster shader must be refused upfront");
         std::ofstream(dir / "baked-cluster-scene-vs.wgsl") << "";
         require(engine::gpu::detail::geometryObstacle(q, empty, dir) == nullptr, "Staged baked cluster shaders pass");
-#elif defined(ENGINE_EXPERIMENTAL_VULKAN)
+#elif defined(ENGINE_VULKAN)
         for (const char* name : {"cluster-records", "cluster-groups", "cluster-later", "cluster-step",
                                  "cluster-plan", "cluster-again", "cluster-retry", "cluster-bins",
                                  "cluster-indices", "cluster-draws", "cluster-scene-vs", "cluster-page-vs",

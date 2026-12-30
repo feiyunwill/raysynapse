@@ -37,7 +37,7 @@ endforeach()
       const time = name => statSync(file(name), {bigint: true}).mtimeNs;
       const build = () => run('--build', format, '-j', '2');
       writeFileSync(join(root, 'red.slang'), 'static const float r = .5;\n');
-      run('-S', '.', '-B', format, '-G', 'Ninja', '-DENGINE_EXPERIMENTAL_VULKAN=' +
+      run('-S', '.', '-B', format, '-G', 'Ninja', '-DENGINE_VULKAN=' +
         (format === 'spv' ? 'ON' : 'OFF'));
       build();
       const constant = time('constant'), first = readFileSync(file('included'));
@@ -87,7 +87,7 @@ add_custom_target(shaders ALL DEPENDS "\${cOut}" "\${iOut}")
       const file = name => join(root, format, 'shaders', name + '.' + format);
       const time = name => statSync(file(name), {bigint: true}).mtimeNs;
       const cfg = (ver, flag = '-DSCALE=1.0') => ['-S', '.', '-B', format, '-G', 'Ninja',
-        '-DENGINE_EXPERIMENTAL_VULKAN=' + (format === 'spv' ? 'ON' : 'OFF'),
+        '-DENGINE_VULKAN=' + (format === 'spv' ? 'ON' : 'OFF'),
         '-DENGINE_STABLE_SHADER_INPUTS=ON',
         '-DENGINE_ROOT=' + ver.replaceAll('\\', '/'), '-DSHADER_FLAG=' + flag];
       const build = () => run('--build', format, '-j', '2');

@@ -121,6 +121,82 @@ node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/relight-dark" --r
 
 The paired check requires a dimmer second walk, TAA, all pictures and an ordinary baseline. It compares recorded settings, sampling and history, checks the stills and saved frames through 192 for exact equality, then requires a visible RGB response in each mode. Inspect `relight.modes["contact.png"].differences` at 193, 194, 197 and 224. These values measure absolute differences in the displayed images. To measure indirect energy, inspect linear light before reconstruction and separate direct sunlight from bounce. If the check fails, compare the named frames and their history counts, confirm both runs used the same pack and build, and recapture without `--last-only`.
 
+### Check the sky above the arch
+
+Use the pack, standard timestamp build and `$pair` from [the paired walk](#isolate-sunlight-during-recovery). On Windows, build the D3D12 sky history experiment in a different directory. Keep the executable beside its own shaders.
+
+```powershell
+cmake -S examples/sponza-gi -B "$d/sky" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSPONZA_TIMESTAMPS=ON -DRAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY=ON
+cmake --build "$d/sky" --target sponza-gi --parallel 2
+$sky = "$d/sky/sponza-gi.exe"
+& $sky "$d/sponza.pack" "$d/sky-day" @pair
+& $sky "$d/sponza.pack" "$d/sky-dark" @pair --relight-energy 1e-8
+node examples/sponza-gi/check.mjs $sky "$d/sponza.pack" "$d/sky-dark" --relight-baseline "$d/sky-day"
+```
+
+Compare the two builds at the same tick and sun setting. At 960 × 540 inspect the stone over the arch around (450, 130) in `contact-192.png`, then check ticks 193, 194 and 197 as the light returns. A small part of the gallery should darken. Watch for a new dark flash or lost detail beside an opening. The paired checker tests the light change within a build. It cannot certify the shadow. The `off-192.png` pictures should match across builds. To restore ordinary rendering, use the standard build. [Results and remaining errors](../../docs/progress.md#keep-sky-visibility-out-of-colour-rejection).
+
+### Inspect moving bright edges
+
+Keep the sky experiment and `$pair` above. Add the separate D3D12 adaptive resolve switch to a new build on Windows. The example requests the output pass when you supply `--recover-edges`. Use the same pack and camera in both builds.
+
+```powershell
+cmake -S examples/sponza-gi -B "$d/tiles" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSPONZA_TIMESTAMPS=ON -DRAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY=ON -DRAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE=ON
+cmake --build "$d/tiles" --target sponza-gi --parallel 2
+$tiles = "$d/tiles/sponza-gi.exe"
+& $tiles "$d/sponza.pack" "$d/tiles-day" @pair
+& $tiles "$d/sponza.pack" "$d/tiles-dark" @pair --relight-energy 1e-8
+node examples/sponza-gi/check.mjs $tiles "$d/sponza.pack" "$d/tiles-dark" --relight-baseline "$d/tiles-day"
+```
+
+Alternate `contact-111.png` through `contact-113.png` in `sky-day` and `tiles-day`. Inspect the blue curtain at the right edge. A few oscillations get worse even when the average improves. This adjustment also affects the GI-off control. The first two native frames after a reset should still match. If shaders are missing, build the target again and keep its shader directory with the executable. Use the sky build to remove the adaptive pass or the ordinary build to disable both trials. [Costs and remaining flashes](../../docs/progress.md#revisit-moving-edges-with-a-fixed-tile-budget).
+
+Check the bright red folds near the top of `contact-096.png` at rest. The extra display contrast can affect any stable tile. To isolate reuse in traced contact, leave the tile build unchanged and create another build. Keep the camera, exposure, route and render percentage fixed.
+
+```powershell
+cmake -S examples/sponza-gi -B "$d/reuse" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSPONZA_TIMESTAMPS=ON -DRAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY=ON -DRAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE=ON -DRAYSYNAPSE_EXPERIMENTAL_CONTACT_REUSE=ON
+cmake --build "$d/reuse" --target sponza-gi --parallel 2
+$reuse = "$d/reuse/sponza-gi.exe"
+& $reuse "$d/sponza.pack" "$d/reuse-day" @pair
+& $reuse "$d/sponza.pack" "$d/reuse-dark" @pair --relight-energy 1e-8
+node examples/sponza-gi/check.mjs $reuse "$d/sponza.pack" "$d/reuse-dark" --relight-baseline "$d/reuse-day"
+```
+
+Compare `tiles-day` and `reuse-day`. Off and probe images should match. Look for changes in traced contact around the shaded gallery and openings, including after the light switch. Check the report for hardware probes, traced occlusion and light points. The packed directional fit is approximate. Use the tile build to remove reuse. [Time the walk](#time-the-walk-without-intermediate-image-copies) separately with each player. Both options remain experimental.
+
+### Check transparent lighting and shadow work
+
+Use the same PowerShell session, pack and `@pair` settings as [the contact comparison](#inspect-moving-bright-edges). Build into an empty directory on Windows. The blend option and the shadow switch default off. Run the two switches separately before combining them.
+
+```powershell
+cmake -S examples/sponza-gi -B "$d/blends" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSPONZA_TIMESTAMPS=ON -DRAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY=ON -DRAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE=ON -DRAYSYNAPSE_EXPERIMENTAL_CONTACT_REUSE=ON -DRAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS=ON
+cmake --build "$d/blends" --target sponza-gi --parallel 2
+$blends = "$d/blends/sponza-gi.exe"
+& $blends "$d/sponza.pack" "$d/blend-only" @pair
+& $blends "$d/sponza.pack" "$d/trim-day" @pair --trim-sun
+& $blends "$d/sponza.pack" "$d/trim-dark" @pair --trim-sun --relight-energy 1e-8
+node examples/sponza-gi/check.mjs $blends "$d/sponza.pack" "$d/trim-dark" --relight-baseline "$d/trim-day"
+```
+
+Compare `reuse-day` to `blend-only` for nearby overlays. Check the stone ledge and curtain seams in motion. Compare `blend-only` to `trim-day` for [static caster trimming](../../docs/sun-shadows.md#trim-static-casters). Expect matching images and `trimSun: true` only with the flag. Keep `--group-sun` off. If shadows change, remove `--trim-sun` and preserve both reports. Return to the reuse build to remove the blend approximation. [Measure separately](#time-the-walk-without-intermediate-image-copies) with the same settings. See [measurements and remaining limits](../../docs/progress.md#trim-shadow-work-and-check-lighting-on-blends).
+
+### Time a native grid camera
+
+Use the same pack and PowerShell session as above. Keep the scene size and temporal technique fixed. Repeat the following build in a second directory with the scheduling option off for the control. Use separate output paths for every run.
+
+```powershell
+cmake -S examples/sponza-gi -B "$d/scheduled" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSPONZA_TIMESTAMPS=ON -DRAYSYNAPSE_EXPERIMENTAL_SKY_RIM=ON -DRAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS=ON -DRAYSYNAPSE_EXPERIMENTAL_CONTACT_REUSE=ON -DRAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY=ON -DRAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE=ON -DRAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE=ON
+cmake --build "$d/scheduled" --target sponza-gi --parallel 2
+$native = '--eye 5.85 1.52 .1 --target -6.75 2.98 0 --sun .165 1 .34 --ambient 3.6 --energy 42 --width 1920 --height 1080 --warmup 128 --timings 1 --contact --texture-mips --filter-normals --dxr --luminance-shoulder --contrast 1.25 --taa --render-percent 100 --route --last-only --trim-sun'.Split(' ')
+& "$d/scheduled/sponza-gi.exe" "$d/sponza.pack" "$d/scheduled-run" @native
+```
+
+Check for hardware probes, traced contact and the same `sampling` value on each capture in `report.json`. Remove `--last-only` for motion review. Inspect thin overlays and highlights on the curtains. The blend fit can borrow light through a small gap. Turn off `RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS` to isolate the sun and point changes. Scheduling defaults off. For a fallback check, copy the scheduled player with all its shaders into a scratch directory, then rename only `shaders/points-grid-physical-occlusion-center-pages-ps.dxil` in the copy. Run the same view to a fresh output directory. Expect the ordinary bare shader on eligible opaque draws with unchanged lighting and temporal modes. Keep both versions for comparison. See the [walk measurements](../../docs/progress.md#schedule-grid-shading-at-native-resolution).
+
+For a separate leakage comparison, repeat that configure command in a fresh build directory with `-DRAYSYNAPSE_EXPERIMENTAL_SKY_RIM=ON` added. Rebuild and repeat both relight runs with the new executable and fresh output directories. Compare the upper arch of `contact-192.png` with `contact-193.png` and `contact-194.png` as sunlight returns. Compare open surfaces and the floor as well. A small dip remains in the arch at 193. Return to the blend build to remove the second visibility check.
+
+
+
 ### Check a lossless change
 
 Repeat the command in a second build with the same settings, naming the new directory `scaled-new`. Compare the two runs before interpreting timings.
@@ -130,6 +206,48 @@ node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/scaled-new" --ide
 ```
 
 Expect `identicalImages` to equal three with contact, 105 with the full walk or six with `--last-only` and contact. The checker compares recorded settings, sampling, poses and decoded RGBA values. Actual times and byte counts can differ. Use two different directories, the same source pack and the same capture options, including the timing count. If a frame differs, compare the named PNGs and their neighbours. Omit `--identical` for intentional changes of lighting or resolution.
+
+### Compare a stationary view against a path tracer
+
+Use Node 24 and the dependencies from the setup above. Replay the native grid camera without the walk. Supply four opaque RGB8 or RGBA8 PNGs from the same view. Keep the original framing and display output. The example uses a separate real-time renderer as the peer. The remaining images come from an independent path tracer at the same resolution. Save one halfway through accumulation, one at the end and a separate repeat after sampling stops. Each capture must have its own file.
+
+```powershell
+$still = @($native | Where-Object { $_ -notin '--route','--last-only' })
+$still[[array]::IndexOf($still,'--timings') + 1] = '128'
+& "$d/scheduled/sponza-gi.exe" "$d/sponza.pack" "$d/stationary" @still
+node examples/sponza-gi/reference.mjs "$d/stationary" "$d/peer.png" "$d/half.png" "$d/final.png" "$d/repeat.png" --json
+node --test examples/sponza-gi/reference.test.mjs
+```
+
+Record the source asset hashes, pack, active lighting passes, camera, sample counters and exposure separately. The [four-view study](../../docs/progress.md#compare-stationary-light-against-path-tracing) gives the settings. Keep the [scene credits](CREDITS.md) with the captures. The peer and path tracer are external inputs. The checker uses only the CPU and never starts another renderer.
+
+Read the signed mean, mean absolute error and nearest-rank P95 across individual red, green and blue codes. Positive signed error means a brighter result. Off still includes the specified constant ambient. The contact image has both probes and traced occlusion. JSON includes file hashes, render dimensions and active modes. Omit `--json` for tables.
+
+Exit 1 means missing or malformed inputs. Exit 2 flags suspect comparisons. Recheck the camera if the strongest edge correlation within three pixels moves by more than one or falls below 0.65 for the peer or halfway image, 0.5 for lit captures or 0.25 for off. For this test use a half-to-final mean absolute change up to one code and P95 up to three. Increase samples if either fails. Exact final and repeat RGB must match. Verify provenance if the peer or half frame is identical to final. Even a passing check cannot establish identical light settings, convergence or physical accuracy. Colour curves, surface shading and reflections contribute to these numbers. Keep motion and GPU timing runs separate.
+
+#### Find the brightness range that contributes the most error
+
+The same command reports `byReferenceLuma`. Group pixels by **final reference** display luma (0.2126 R + 0.7152 G + 0.0722 B) with inclusive upper limits of 8, 32, 128 and 255. Empty groups are omitted. Each image keeps the same pixels in each group, even if a shadow becomes bright. Inspect `pixels`, `meanAbsolute` per RGB channel and `lumaBias` (positive means too bright). A small bias can hide opposing errors.
+
+Each `contactGap` is the contact mean absolute error minus the peer error in that group, weighted by its fraction of the image. Sum these contributions to recover the full-frame difference. A negative value favours contact. Contributions remain meaningful when the two total errors tie. Inspect the half-sample error before interpreting small differences. The groups describe displayed brightness. They cannot establish which pixels see the sky.
+
+### Check the frame after a reset
+
+On Windows, use the same build and pack as [the native grid camera](#time-a-native-grid-camera). Add `--recovery-frames` to `--route --taa --contact` to keep the third frame after startup, sun off, sun on, cut and turn. This adds ticks 2, 163, 195, 227 and 260 in each mode. Omit the option for the original 34 snapshots. Keep these readbacks out of timing runs.
+
+```powershell
+$player = "$d/scheduled/sponza-gi.exe"
+$walk = '--eye 5.85 1.52 .1 --target -6.75 2.98 0 --sun .165 1 .34 --ambient 3.6 --energy 42 --width 960 --height 540 --warmup 32 --timings 1 --contact --texture-mips --filter-normals --dxr --luminance-shoulder --contrast 1.25 --taa --route --trim-sun --recovery-frames'.Split(' ')
+& $player "$d/sponza.pack" "$d/native" @walk --render-percent 100
+& $player "$d/sponza.pack" "$d/baseline" @walk --render-percent 67 --output-history --recover-edges
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/baseline"
+node examples/sponza-gi/recovery.mjs "$d/baseline" "$d/baseline" "$d/native" --json
+node --test examples/sponza-gi/recovery.test.mjs
+```
+
+The self-comparison should give zero changes. Repeat the 67% run with the candidate build and a new directory. Pass that directory as the second argument. Keep the pack hash, exposure, draw sequence and lighting fixed. Confirm the active backend with `check.mjs` on all three runs. Native requires supersampled history. If native history or traced contact is unavailable, the ordinary walk remains usable but cannot certify this comparison. Remove `--last-only` for image checks.
+
+The CPU checker compares contact luma at the same display pixel in four windows and at startup. It counts reversals over 16 codes with a native reversal of at most four. The next frame can still be wrong. Look at `stillWrongNext` for residual errors above 16 and `delayed` for newly abrupt drops or rises after an apparent repair. Exit 2 flags new reversals, steps over 16 where native changes by at most four, or newly large or substantially increased endpoint error. Exit 1 indicates bad inputs. Look at the reported pixel and both following frames. [Why the third frame matters](../../docs/progress.md#check-for-delayed-jumps-after-a-reset).
 
 ## Compare nearby reflections
 

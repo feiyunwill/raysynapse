@@ -695,7 +695,7 @@ int main(int argc, char** argv) try {
     const bool captureLast = argc == 15 && std::string_view(argv[14]) == "--capture-last";
     if (argc < 12 || argc > (captureLast ? 15 : 14))
         throw std::invalid_argument(
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#ifdef ENGINE_VULKAN
             "meter OUT vulkan-raster|vulkan-ray|vulkan-legacy capture|timing W H PACK|blocker|aperture|- IBL|- SAMPLES "
 #else
             "meter OUT raster|dxr|legacy capture|timing W H PACK|blocker|aperture|- IBL|- SAMPLES "
@@ -706,7 +706,7 @@ int main(int argc, char** argv) try {
     const bool timing = mode == "timing";
     if (captureLast && !timing)
         throw std::invalid_argument("Final-frame verification requires timing mode");
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#ifdef ENGINE_VULKAN
     const bool rays = api == "vulkan-ray", legacy = api == "vulkan-legacy";
     if (!rays && !legacy && api != "vulkan-raster")
         throw std::invalid_argument("Use vulkan-raster, vulkan-ray or vulkan-legacy with the Vulkan meter");
@@ -738,7 +738,7 @@ int main(int argc, char** argv) try {
     const auto init = Ms(Clock::now() - start).count();
     if (lab.pipe->tracing() != rays)
         throw std::runtime_error("Meter did not activate the requested tracing mode");
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#ifdef ENGINE_VULKAN
     std::cout << "Backend Vulkan\nTechnique " << api << '\n';
 #endif
     std::cout << "Adapter " << lab.pipe->adapter() << "\nTracing " << lab.pipe->tracing() << "\nSetup "

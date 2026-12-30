@@ -199,7 +199,7 @@ if (loads.poll() == assets::LoadStatus::ready)
 ## Cost
 
 - **Moving copies.** Thousands of moving copies cost about a millisecond of main-thread time a frame.
-- **Small changes.** Experimental Vulkan can queue 4 MiB of edits in order across views. See the [device edit contract](../engine/device/README.md#edit-a-scene-under-its-pipeline).
+- **Small changes.** Native Vulkan can queue 4 MiB of edits in order across views. See the [device edit contract](../engine/device/README.md#edit-a-scene-under-its-pipeline).
 - **Growing and replacements.** Old buffers stay alive until GPU work finishes. Vulkan waits on growth and binding changes. Large vertex buffers can use device-local memory with 16 MiB transfers.
 - **One sync per batch.** Many blocks in one frame take longer.
 - **GPU posing.** Each joint uses 48 bytes, or 96 with packed motion. GPU skinning lowers crowd CPU work and reserves GPU memory. Check `skinning` bytes after edits.
@@ -217,7 +217,7 @@ if (loads.poll() == assets::LoadStatus::ready)
 - **A model keeps the shape of its file.** Parts move separately only if the file animates them.
 - **GPU posing** poses at most 8,388,480 vertices at once. `stage.scene().vertices` keeps the rest pose. Use `stage.pick(ray)` for hit tests, or `stage.pick(ray, among)` to skip copies. [GPU skinning](skinning.md) is experimental and has not passed [qualification](qualification.md).
 - **Device buffers.** All vertices share one buffer. `pipeline.limits()` gives its largest size, 4 GB on Direct3D 12. In a browser the starter's [support.js](../examples/starter/template/host/web/support.js) asks for up to 1 GB. A page that asks for nothing gets 256 MB, about 4 million vertices.
-- **HUD textures.** On D3D12 a HUD sprite shows a scene texture present at first HUD use. WebGPU and experimental Vulkan bind current textures on the next frame.
+- **HUD textures.** On D3D12 a HUD sprite shows a scene texture present at first HUD use. WebGPU and native Vulkan bind current textures on the next frame.
 - **No lights, cameras, sound or physics.** A [level](levels.md) brings lights and cameras.
 - **`pick` reads every triangle** of a copy whose box the ray crosses. Call it for a click or a shot, not hundreds of times a frame.
 - **Release the scene only after device work has retired.**

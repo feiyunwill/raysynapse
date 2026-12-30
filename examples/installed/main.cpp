@@ -89,8 +89,8 @@ int main(int argc, char** argv) {
         const char* output = argc > 1 ? argv[1] : "frame.png";
         app.draw();
         app.device.capture(output);
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
-        constexpr auto backend = "Experimental Vulkan";
+#ifdef ENGINE_VULKAN
+        constexpr auto backend = "Vulkan";
 #else
         constexpr auto backend = "D3D12";
 #endif

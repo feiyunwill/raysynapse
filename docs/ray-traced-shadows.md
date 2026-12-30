@@ -1,6 +1,6 @@
 # Ray-traced shadows
 
-Ray-traced shadows follow the exact shape of what throws them. A foot meets the ground, rough stone gets every small shadow, and edges grow softer with distance. The sun and up to four lamps can use them on Direct3D 12 and [experimental Vulkan](../engine/device/README.md#try-experimental-vulkan). Every other device draws the same scene with shadow maps and contact shadows.
+Ray-traced shadows follow the exact shape of what throws them. A foot meets the ground, rough stone gets every small shadow, and edges grow softer with distance. The sun and up to four lamps can use them on Direct3D 12 and [native Vulkan](../engine/device/README.md#try-vulkan). Every other device draws the same scene with shadow maps and contact shadows.
 
 ## Turn it on
 

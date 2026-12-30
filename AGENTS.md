@@ -23,12 +23,12 @@ This does not reopen the WebGPU-only decision. A browser fallback is always anot
 
 ## Develop on all three backends
 
-**Owner decision · 29 December 2026.** Develop, test and document each renderer feature in parallel for Windows D3D12, browser WebGPU and native Vulkan. Vulkan remains an [experimental alpha](engine/device/README.md#try-experimental-vulkan) in a separate native build with `-DENGINE_EXPERIMENTAL_VULKAN=ON`. Keep it off by default.
+**Owner decision · 30 December 2026.** Develop, test and document each renderer feature in parallel for Windows D3D12, browser WebGPU and native Vulkan. Select [native Vulkan](engine/device/README.md#try-vulkan) in a separate build with `-DENGINE_VULKAN=ON` (legacy alias `-DENGINE_EXPERIMENTAL_VULKAN=ON`). Windows defaults to Direct3D 12 and browsers stay WebGPU-only.
 
 - **Design one public call.** Carry changes to scene data, bindings, shaders, staging and resource lifetime through all three implementations in the same change. Check DXIL, WGSL and SPIR-V when the shared shader changes.
 - **Plan for device limits.** Name the capability an enhancement needs. Test automatic selection, the fallback and recovery. If a caller explicitly requires an unavailable capability, report the reason and the supported alternative.
-- **Check the same result.** Add matching regression tests and an off control. Run the relevant [Vulkan checks](docs/progress.md#bring-up-native-vulkan) alongside the D3D12 and hardware WebGPU checks. Record the adapter, active technique and outcome on each. A skipped device check stays open.
-- **Document each backend.** In the feature guide describe activation, cost, limits and fallback on all three. Link the runnable example and record the actual tested scope in the [test log](docs/progress.md). Keep experimental coverage separate from [production qualification](docs/qualification.md).
+- **Check the same result.** Add matching regression tests and an off control. Always test all applicable backends, running the relevant [Vulkan checks](docs/progress.md#bring-up-native-vulkan) alongside the D3D12 and hardware WebGPU checks. Record the adapter, active technique and outcome on each. A skipped device check stays open.
+- **Document each backend.** In the feature guide describe activation, cost, limits and fallback on all three. Link the runnable example and record the actual tested scope in the [test log](docs/progress.md). Keep platform coverage and unverified hardware separate from [production qualification](docs/qualification.md).
 
 ## What we are building
 

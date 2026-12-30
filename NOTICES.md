@@ -8,7 +8,7 @@ This inventory is a technical reference only. It is not legal advice and does no
 
 ## Optional Vulkan source build
 
-The experimental native device uses the host Vulkan loader and [Khronos Vulkan Headers](https://github.com/KhronosGroup/Vulkan-Headers/blob/v1.4.328/LICENSE.md) (Apache-2.0 OR MIT). The [windowed example](examples/vulkan/README.md) uses [SDL3](https://github.com/libsdl-org/SDL/blob/release-3.2.28/LICENSE.txt) under the zlib licence. Supply these dependencies separately. Retain the applicable notices when distributing an application that includes them. The example uses the existing Pocket Cosmos geometry.
+The native Vulkan device uses the host Vulkan loader and [Khronos Vulkan Headers](https://github.com/KhronosGroup/Vulkan-Headers/blob/v1.4.328/LICENSE.md) (Apache-2.0 OR MIT). The [windowed example](examples/vulkan/README.md) uses [SDL3](https://github.com/libsdl-org/SDL/blob/release-3.2.28/LICENSE.txt) under the zlib licence. Supply these dependencies separately. Retain the applicable notices when distributing an application that includes them. The example uses the existing Pocket Cosmos geometry.
 
 ## Optional Windows test dependency
 

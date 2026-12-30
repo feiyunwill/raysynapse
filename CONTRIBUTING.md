@@ -8,7 +8,7 @@ Start with the game action that should look better or become easier. A useful re
 
 For an API change, show the call in a game loop, name the owner of the data and demonstrate what happens after a failed edit. Prefer one simple path with an explicit way to take control of cost. The [API guide](docs/game-api.md) lists the available paths. Check the [current priorities](docs/roadmap.md#work-order) before starting a large change and use the [review checklist](AGENTS.md#keep-one-way-to-start).
 
-Develop each renderer feature for [all three backends](AGENTS.md#develop-on-all-three-backends) in the same change. Include the implementation, tests and guide for Windows D3D12, browser WebGPU and experimental native Vulkan. Keep one public setting and explain which technique draws when a capability is missing.
+Develop each renderer feature for [all three backends](AGENTS.md#develop-on-all-three-backends) in the same change. Include the implementation, tests and guide for Windows D3D12, browser WebGPU and native Vulkan. Keep one public setting and explain which technique draws when a capability is missing.
 
 ## Get help or share an idea
 
@@ -37,6 +37,6 @@ For a quick check with Node 24, run `pnpm lint` or `node tools/lint.mjs`. No pac
 | Code or examples | Run `make check` for the CPU core, first frame and viewer tests. Look for `Opaque draws: 1`. |
 | Assets, animation or materials | Also run `make portable` for the optional CPU modules. |
 | Guides or site | Follow [site setup](website/README.md), run `make site` and preview the page with `make docs`. |
-| Rendering | Check D3D12 and hardware WebGPU with the [viewer](examples/model-viewer/README.md) or an example that exercises your change. Build the matching [Vulkan test](docs/progress.md#bring-up-native-vulkan) separately with `-DENGINE_EXPERIMENTAL_VULKAN=ON`. Run `node tests/vulkan-run.mjs --help` to list profiles. For a custom flight shader, use `make docs`. |
+| Rendering | Test all applicable backends. Check D3D12 and hardware WebGPU with the [viewer](examples/model-viewer/README.md) or an example that exercises your change. Build the matching [Vulkan test](docs/progress.md#bring-up-native-vulkan) separately with `-DENGINE_VULKAN=ON` (legacy alias `-DENGINE_EXPERIMENTAL_VULKAN=ON`). Run `node tests/vulkan-run.mjs --help` to list profiles. For a custom flight shader, use `make docs`. |
 
 For visual changes, compare the same view in motion before and after the change. Use actual captures and identify custom shaders. For each backend, include the GPU, settings, active technique and [fallback](AGENTS.md#build-once-run-everywhere-scale-up). If you lack the hardware, list the untested cases and the commands another contributor can run.

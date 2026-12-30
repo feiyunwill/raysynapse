@@ -81,6 +81,7 @@ Note: Internal shadow scheduler types (`Set`, `State`, `Update`) remain in `engi
 - `float sunSplit = .75f` — Where fitted cascades split: 0 uniform, 1 logarithmic, between them a blend.
 - `float sunReach = 0` — Two more maps beyond the cascades, for shadows out to this many metres around the camera. The first reaches as many times farther than sunDistance as the second reaches farther than the first. Zero is none.
 - `bool groupSunTexels = false` — Experimental. Move each view's fitted sun pages in groups of whole texels to reuse more depths in motion.
+- `bool trimSunCasters = false` — Trim contiguous runs of invisible static triangles from busy fitted pages.
 - `static Options sun(uint32_t count, float distance, float reach = 0)` — Sun shadows out to `distance` metres in `count` cascades fitted to each view, with wide maps out to `reach` metres unless it is zero, and nothing else.
 
 ### `engine::render::shadows::Slice` — Smallest sphere around the part of the view between two view depths.

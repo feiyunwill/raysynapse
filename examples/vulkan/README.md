@@ -1,8 +1,8 @@
 # A native Vulkan frame
 
-This experimental [host](main.cpp) draws [Pocket Cosmos](../model-viewer/orrery.hpp). Look for a blue globe in a brass ring on a stand. The default forward check uses the fixed camera from the [first-frame check](../first-frame/planet.cpp) and exits after 120 draws. Enable the [photometric viewer](#photometric-viewer) for orbit, free flight and shadows.
+This native Vulkan [host](main.cpp) draws [Pocket Cosmos](../model-viewer/orrery.hpp). Look for a blue globe in a brass ring on a stand. The default forward check uses the fixed camera from the [first-frame check](../first-frame/planet.cpp) and exits after 120 draws. Enable the [photometric viewer](#photometric-viewer) for orbit, free flight and shadows.
 
-The [example build](CMakeLists.txt) sets `ENGINE_EXPERIMENTAL_VULKAN=ON` for you. In your own C++ project [opt in explicitly](../../engine/device/README.md#try-experimental-vulkan). Windows hardware checks used an RTX 4090. Linux checks used an offscreen software adapter. Android packaging and phone runs still need verification. See [device coverage](../../docs/devices.md#where-it-runs).
+The [example build](CMakeLists.txt) sets `ENGINE_VULKAN=ON` for you (legacy alias `ENGINE_EXPERIMENTAL_VULKAN=ON` stays compatible). In your own C++ project [select Vulkan](../../engine/device/README.md#try-vulkan) in a separate native build directory. Windows hardware checks used an RTX 4090 for SDR presentation and offscreen runs. Linux checks used an offscreen software adapter under WSL (Mesa llvmpipe). Physical Linux GPUs, physical HDR displays, Android APK builds and phone runs still need verification. See [device coverage](../../docs/devices.md#where-it-runs).
 
 ## Desktop
 
@@ -67,7 +67,7 @@ out/vk-photo/vulkan-frame --low 1 out/vk-photo/low.png
 
 This is a debug APK recipe for arm64-v8a with [Android 10 or later and a Vulkan 1.1 GPU](https://developer.android.com/games/develop/vulkan/native-engine-support). The renderer also checks the physical device at startup. Use a local [SDL 3.2.28 source tree](https://github.com/libsdl-org/SDL/tree/release-3.2.28/android-project), its matching Java activity, JDK 17, Android SDK 35, [NDK r29](https://github.com/android/ndk/releases/tag/r29) and platform tools. Put host CMake 3.28–3.31, Ninja and `slangc` on PATH and set `ANDROID_HOME` to the SDK.
 
-Use the [pinned Gradle setup](android.gradle) with NDK `29.0.14206865`. The console uses floating-point `std::from_chars`, which requires a [recent libc++](https://libcxx.llvm.org/Status/Cxx17.html). Thermal status is optional on API 29. Test on a physical phone before relying on this experimental setup.
+Use the [pinned Gradle setup](android.gradle) with NDK `29.0.14206865`. The console uses floating-point `std::from_chars`, which requires a [recent libc++](https://libcxx.llvm.org/Status/Cxx17.html). Thermal status is optional on API 29. No Android toolchain is exercised in the main test host, so verify the APK build and runtime on a physical phone before relying on this Android recipe.
 
 In a POSIX shell at the checkout root, [prepare a fresh copy](android.cmake) of the [SDL Android project](https://wiki.libsdl.org/SDL3/README-android). Only the copy gets the example's [Gradle file](android.gradle) and a manifest requiring Vulkan 1.1. Use a new empty directory each time.
 
@@ -103,7 +103,7 @@ unzip -l "$apk" | grep 'assets/shaders/'
 
 Expect six SPIR-V files for the light, scene and resolve passes. The example pairs the pipeline's stock vertex programs with the matching physical fragment programs. To include optional groups, stage them on `main` in [CMakeLists.txt](CMakeLists.txt). For example, `engine_stage_hud(main)` adds two programs. Enabling a feature at runtime still requires its normal C++ settings.
 
-For experimental Vulkan targets, `engine_stage_shaders` sets the target property `ENGINE_SHADER_MANIFEST` to a generated build file with one absolute input path per line. This includes deferred camera variants and material markers such as `-solid.txt`. Keep that file private. The [APK copier](copy-shaders.cmake) uses those paths in staging order, so the last copy of a name wins. It packages only the files and a list of their names. Reserve the generated Android assets directory for this step. If an input is missing, rebuild the shader group named by its path, then rerun the Gradle build.
+For Vulkan targets, `engine_stage_shaders` sets the target property `ENGINE_SHADER_MANIFEST` to a generated build file with one absolute input path per line. This includes deferred camera variants and material markers such as `-solid.txt`. Keep that file private. The [APK copier](copy-shaders.cmake) uses those paths in staging order, so the last copy of a name wins. It packages only the files and a list of their names. Reserve the generated Android assets directory for this step. If an input is missing, rebuild the shader group named by its path, then rerun the Gradle build.
 
 On API 30 and newer, the [host](thermal.hpp) checks the [Android thermal status](https://developer.android.com/ndk/reference/group/thermal) once per second while drawing. Moderate throttling or worse limits the interactive viewer to low. After 30 seconds reporting no throttling it restores the requested profile. If the manager is unavailable, the selected profile stays active. An unknown reading during a limit delays recovery. Verify transitions and sustained frame pacing on a phone before relying on these settings.
 
@@ -122,6 +122,6 @@ out/vulkan-frame/vulkan-lifecycle-tests
 
 When Android rotates an identity swapchain, a repeated `VK_SUBOPTIMAL_KHR` triggers a surface check before acquiring the next image. An unchanged rotation and extent can reuse the swapchain while identity and transfer support remain available. Out-of-date images still force recreation. Check both portrait and landscape on a phone.
 
-A PNG records the source image before presentation. Check the physical display separately, including resize, rotation and a trip to the home screen. Linux window systems, Android packaging, phone lifecycle and sustained performance still need real-device checks. See the [device guide](../../engine/device/README.md) for the experimental Vulkan limits.
+A PNG records the source image before presentation. Check the physical display separately, including resize, rotation and a trip to the home screen. Physical Linux GPUs, Linux window systems, physical HDR displays, Android packaging, phone lifecycle and sustained performance still need real-device checks. See the [device guide](../../engine/device/README.md#try-vulkan) for native Vulkan limits and fallbacks.
 
 If SDL cannot create a surface, verify the video driver and Vulkan window support. A GPU must support a graphics and compute queue and the window must accept an RGBA8 or BGRA8 blit. For a missing shader, rebuild the target and check the matching files beside the executable or inside the APK. If the driver repeatedly loses the surface, relaunch the check and record the log.

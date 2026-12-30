@@ -82,9 +82,19 @@ It works for the pages of the sun and of [shadowed lamps](display.md#cast-spotli
 
 **The starter uses soft pages.** Hard edges and remaining receiver specks make the other filters a choice for your scene. In `raster.hpp` add `q.pageFilter = engine::gpu::PageFilter::compact;` in `prepared` before returning q. Add `engine_stage_page_filters(game)`. In your loop reserve pages with `q.shadowPages = 4;` before creating the Pipeline. There is no Effects selector. Use `engine::gpu::PageFilter::soft` to restore the default. Keep the compact filter separate from lobes, occlusion, reflections, atmosphere and directional refinement.
 
+### Trim static casters
+
+[Compare CPU and GPU cost](../examples/sponza-gi/README.md#check-transparent-lighting-and-shadow-work). Disable if coverage changes.
+
+```cpp
+auto options = render::shadows::Options::sun(4, 48);
+options.trimSunCasters = true;
+pipeline.setShadowPages(options);
+```
+
 ### Group fitted updates
 
-Try this experiment between batches with four sun pages and no local shadows.
+Try four sun pages between batches without local shadows.
 
 ```cpp
 auto options = render::shadows::Options::sun(4, 48);

@@ -24,6 +24,9 @@ endfunction()
 # <build>/<target>-shaders, preloaded as /shaders. That folder is emptied when the target links,
 # so a program the host stops staging, or stages under a new name, is not preloaded. Keep no
 # files of your own there.
+if(NOT COMMAND _engine_is_vulkan)
+    include("${CMAKE_CURRENT_LIST_DIR}/compile.cmake")
+endif()
 function(engine_stage_shaders target shaders)
     if(TARGET RaySynapse::${shaders})
         set(shaders RaySynapse::${shaders})
@@ -47,7 +50,8 @@ function(engine_stage_shaders target shaders)
             endif()
         endforeach()
     endforeach()
-    if(ENGINE_EXPERIMENTAL_VULKAN)
+    _engine_is_vulkan(_vulkan)
+    if(_vulkan)
         # One source path per line, in copy order. Keep the final property lookup
         # at generation time so deferred camera variants join the same list.
         set_property(TARGET ${target} APPEND PROPERTY ENGINE_STAGED_SHADER_FILES ${files})
@@ -264,7 +268,8 @@ function(_engine_upscale_programs target)
             target_link_options(${target} PRIVATE "-Wl,--undefined=raysynapse_upscaling")
         endif()
     endif()
-    if(ENGINE_EXPERIMENTAL_VULKAN)
+    _engine_is_vulkan(_vulkan)
+    if(_vulkan)
         # Android packages the generated manifest, independently of TARGET_FILE_DIR.
         set_property(TARGET ${target} APPEND PROPERTY ENGINE_STAGED_SHADER_FILES "${notice}")
         set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${notice}")
@@ -556,8 +561,9 @@ endfunction()
 # Keep the original camera arithmetic for Direct3D materials when no
 # reflection, local atlas or indirect surface is requested.
 function(_engine_material_camera output directory name source)
+    _engine_is_vulkan(_vulkan)
     engine_shader(camera "${directory}" "${name}" "${source}" psScene fragment ${ARGN})
-    if(NOT EMSCRIPTEN AND NOT ENGINE_EXPERIMENTAL_VULKAN)
+    if(NOT EMSCRIPTEN AND NOT _vulkan)
         engine_shader(plain "${directory}" "plain-${name}" "${source}" psScene fragment ${ARGN} -DPLAIN_MATERIAL=1)
         list(APPEND camera "${plain}")
     endif()
@@ -696,7 +702,8 @@ function(engine_stage_material target)
         add_custom_target(${target}-${stem}-no-behind ALL COMMAND "${CMAKE_COMMAND}" -E rm -f
             "$<TARGET_FILE_DIR:${target}>/shaders/${stem}-behind.txt" VERBATIM)
     endif()
-    if(NOT EMSCRIPTEN AND NOT ENGINE_EXPERIMENTAL_VULKAN)
+    _engine_is_vulkan(_vulkan)
+    if(NOT EMSCRIPTEN AND NOT _vulkan)
         if(discards)
             # The Pipeline draws depth first where it finds this program. Remove one from an earlier build.
             add_custom_target(${target}-${stem}-no-depth ALL COMMAND "${CMAKE_COMMAND}" -E rm -f
@@ -718,12 +725,12 @@ function(engine_stage_material target)
         if(NOT discards)
             set(cut "${dir}/${stem}-solid.txt")
             file(CONFIGURE OUTPUT "${cut}" CONTENT "This surface shader never discards.\n")
-        elseif(ENGINE_EXPERIMENTAL_VULKAN)
+        elseif(_vulkan)
             add_custom_target(${target}-${stem}-no-solid ALL COMMAND "${CMAKE_COMMAND}" -E rm -f
                 "$<TARGET_FILE_DIR:${target}>/shaders/${stem}-solid.txt" VERBATIM)
         endif()
     endif()
-    if(ENGINE_EXPERIMENTAL_VULKAN AND NOT behind)
+    if(_vulkan AND NOT behind)
         engine_shader(depth "${dir}" ${stem}-cut-depth-ps "${shaders}/transport.slang" psCutDepth fragment
                       ${options} ${pages} -DCUT_DEPTH=1)
         list(APPEND cut "${depth}")
@@ -778,12 +785,12 @@ function(engine_stage_material target)
         set(lobes ${camera} -DLOBES=1 -DOCCLUSION=1)
         list(REMOVE_ITEM lobes -DEARLY_DEPTH=1)
         set(sets "lobes-")
-        if(EMSCRIPTEN OR ENGINE_EXPERIMENTAL_VULKAN)
+        if(EMSCRIPTEN OR _vulkan)
             list(APPEND sets "lobes-packed-")
         endif()
         foreach(prefix IN LISTS sets)
             set(maps "")
-            if(EMSCRIPTEN OR ENGINE_EXPERIMENTAL_VULKAN)
+            if(EMSCRIPTEN OR _vulkan)
                 set(maps -DLOBE_NO_COAT=1)
                 if(prefix STREQUAL "lobes-packed-")
                     set(maps -DLOBE_PACKED=1)
@@ -794,7 +801,7 @@ function(engine_stage_material target)
                           ${lobes} ${pages} ${maps})
             list(APPEND files "${scene}" "${center}")
         endforeach()
-    elseif(NOT EMSCRIPTEN AND NOT ENGINE_EXPERIMENTAL_VULKAN)
+    elseif(NOT EMSCRIPTEN AND NOT _vulkan)
         # The Pipeline draws the lobes where it finds these programs. Remove those from an earlier build.
         add_custom_target(${target}-${stem}-no-lobes ALL COMMAND "${CMAKE_COMMAND}" -E rm -f
             "$<TARGET_FILE_DIR:${target}>/shaders/${stem}-lobes-scene-ps.dxil"
@@ -837,6 +844,7 @@ endfunction()
 # programs an earlier build staged beside a Windows player on every build, so the Pipeline
 # does not use them.
 function(engine_material_vertex list target dir stem source include vertex)
+    _engine_is_vulkan(_vulkan)
     set(shaders "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/shaders")
     file(READ "${source}" text)
     set(defines FALSE)
@@ -847,7 +855,7 @@ function(engine_material_vertex list target dir stem source include vertex)
         if(defines)
             message(WARNING "${source} defines materialVertex. Add VERTEX to engine_stage_material to run it")
         endif()
-        if(ENGINE_EXPERIMENTAL_VULKAN)
+        if(_vulkan)
             add_custom_target(${target}-${stem}-no-vertex ALL COMMAND "${CMAKE_COMMAND}" -E rm -f
                 "$<TARGET_FILE_DIR:${target}>/shaders/${stem}-scene-vs.spv"
                 "$<TARGET_FILE_DIR:${target}>/shaders/${stem}-light-vs.spv"
@@ -871,7 +879,7 @@ function(engine_material_vertex list target dir stem source include vertex)
     endif()
     set(options -DPHOTOMETRIC=1 -DMATERIAL=1 -DMATERIAL_VERTEX=1 -I "${include}")
     set(camera ${options})
-    if(NOT EMSCRIPTEN AND NOT ENGINE_EXPERIMENTAL_VULKAN)
+    if(NOT EMSCRIPTEN AND NOT _vulkan)
         list(APPEND camera -DPRECISE_CAMERA=1) # Matches physical-scene-vs.
     endif()
     engine_shader(scene "${dir}" ${stem}-scene-vs "${shaders}/transport.slang" vsScene vertex ${camera})
@@ -881,7 +889,7 @@ function(engine_material_vertex list target dir stem source include vertex)
     # The same for Quality::virtualGeometry.
     engine_shader(clusterScene "${dir}" ${stem}-cluster-scene-vs "${shaders}/transport.slang" vsScene vertex
                   ${camera} -DCLUSTERS=1)
-    if(NOT EMSCRIPTEN AND NOT ENGINE_EXPERIMENTAL_VULKAN)
+    if(NOT EMSCRIPTEN AND NOT _vulkan)
         engine_shader(clusterLayer "${dir}" ${stem}-cluster-layer-vs "${shaders}/transport.slang" vsScene vertex
                       ${camera} -DCLUSTERS=1 -DCLUSTER_LAYER=1)
         list(APPEND clusterScene "${clusterLayer}")
@@ -905,8 +913,9 @@ endfunction()
 
 # Standalone vk::ParticleBatch, with optional collision and event support.
 function(engine_stage_particles target)
-    if(NOT ENGINE_EXPERIMENTAL_VULKAN)
-        message(FATAL_ERROR "engine_stage_particles requires ENGINE_EXPERIMENTAL_VULKAN")
+    _engine_is_vulkan(_vulkan)
+    if(NOT _vulkan)
+        message(FATAL_ERROR "engine_stage_particles requires ENGINE_VULKAN or a Vulkan RaySynapse SDK")
     endif()
     if(ARGC GREATER 1 AND (NOT ARGC EQUAL 2 OR NOT ARGV1 STREQUAL "INTERACTIONS"))
         message(FATAL_ERROR "Expected engine_stage_particles(target [INTERACTIONS])")

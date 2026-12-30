@@ -4,7 +4,7 @@ For an existing project, [install RaySynapse with vcpkg, Conan 2 or CMake](distr
 
 [Open the hosted viewer](https://raysynapse.com/viewer/) for a quick look. Download the [release and checksums](https://github.com/georgevibing/raysynapse/releases/tag/v0.1.0-alpha.13) to work locally.
 
-For [experimental native Vulkan](../examples/vulkan/README.md), use this checkout and a separate CMake build with `-DENGINE_EXPERIMENTAL_VULKAN=ON`. Follow the [desktop](../examples/vulkan/README.md#desktop) or [Android](../examples/vulkan/README.md#android) steps. Check [device coverage](devices.md#where-it-runs) before shipping.
+For [native Vulkan](../examples/vulkan/README.md), use this checkout and a separate CMake build with `-DENGINE_VULKAN=ON` (legacy alias `-DENGINE_EXPERIMENTAL_VULKAN=ON`). Windows defaults to Direct3D 12 and browsers stay WebGPU-only. Follow the [desktop](../examples/vulkan/README.md#desktop) or [Android](../examples/vulkan/README.md#android) steps and check [device coverage](devices.md#where-it-runs) before shipping.
 
 ## Try the viewer
 
@@ -120,7 +120,7 @@ A game that never sets `ReadOptions::deriveThinFeatures` can leave out its code 
 
 ## Qualification and limitations
 
-- Hardware runs are confirmed only on an NVIDIA GeForce RTX 4090 under Windows Direct3D 12 and desktop Chromium WebGPU. Integrated GPUs, other discrete GPU architectures, non-Chromium browsers and mobile devices are not qualified.
-- Direct3D 12 targets Windows x64 (feature level 12.0, Shader Model 6.5, optional inline DXR 1.1). WebGPU runs the raster path only. Linux and macOS builds cover the portable CPU libraries and tests only.
+- Hardware runs are confirmed only on an NVIDIA GeForce RTX 4090 under Windows Direct3D 12, Windows Vulkan and desktop Chromium WebGPU. Integrated GPUs, other discrete GPU architectures, physical Linux GPUs, non-Chromium browsers, physical Android phones and HDR displays on Vulkan remain unverified.
+- Direct3D 12 targets Windows x64 (feature level 12.0, Shader Model 6.5, optional inline DXR 1.1). Native Vulkan is a selectable C++ backend enabled with `-DENGINE_VULKAN=ON` (legacy alias `-DENGINE_EXPERIMENTAL_VULKAN=ON`) and is exercised on Windows RTX 4090 hardware plus offscreen Linux software (WSL llvmpipe). WebGPU runs the raster path only in browsers. macOS builds cover the portable CPU libraries and tests only.
 - Photometric lighting, physical sky, shadow page caching, normal and joint filtering, live material map replacement (`ENGINE_MATERIAL_MAPS`), GPU visibility culling and Streamline reconstruction are experimental opt-ins disabled by default. APIs, shader layouts and `SCENE001` pack formats may change during alpha.
 - This preview makes no claims of production readiness, cross-GPU stability or visual parity between Direct3D 12 and WebGPU.

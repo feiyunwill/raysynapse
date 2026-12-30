@@ -61,7 +61,7 @@ void check(gpu::Pipeline& pipeline, render::Scene& scene, const gpu::Config& con
         pipeline.renderTo(0, monitor, light, effects);
         state(monitor, age, "feed");
     };
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#ifdef ENGINE_VULKAN
     // Idle targets retain their stock images. Neither the declaration nor a
     // profile switch may allocate a pair before this target asks for one.
     const auto stock = uint64_t(monitor.width) * monitor.height * 40;
@@ -76,7 +76,7 @@ void check(gpu::Pipeline& pipeline, render::Scene& scene, const gpu::Config& con
     std::printf("%s: %ux%u scene, %ux%u output, %llu history bytes\n", profile.c_str(), start.width,
                 start.height, view.width, view.height, static_cast<unsigned long long>(start.historyBytes));
     feed(0);
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#ifdef ENGINE_VULKAN
     if (pipeline.targetStorage(0) != stock + reserved || pipeline.rasterStorage().targets != stock + reserved)
         throw std::runtime_error(profile + " missing or duplicate target history pair");
 #endif

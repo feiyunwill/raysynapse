@@ -32,7 +32,7 @@ const groups = [
 const files = ['index.html', 'engine-studio.js', 'engine-studio.wasm', 'engine-studio.data'];
 const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 const cache = path => readFileSync(join(path, 'CMakeCache.txt'), 'utf8');
-assert.match(cache(nativeBuild), /^ENGINE_EXPERIMENTAL_VULKAN:BOOL=ON\r?$/m);
+assert.match(cache(nativeBuild), /^ENGINE_(?:EXPERIMENTAL_)?VULKAN:BOOL=ON\r?$/m, 'Build native studio with ENGINE_VULKAN=ON');
 assert.match(cache(webBuild), /^EMSCRIPTEN:INTERNAL=1\r?$/m);
 for (const path of [nativeBuild, webBuild]) assert.match(cache(path), /^ENGINE_MATERIAL_MAPS:BOOL=ON\r?$/m);
 

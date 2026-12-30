@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>A C++23 renderer for real-time 3D games.</b><br>
-  Ship on Windows with Direct3D 12 and in the browser with WebGPU. Try experimental Vulkan on Windows, Linux and Android.
+  Ship on Windows with Direct3D 12 and in the browser with WebGPU. Select native Vulkan on Windows, Linux and Android.
 </p>
 
 <p align="center">
@@ -12,8 +12,8 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-39826e" alt="MIT licence"></a>
   <a href="docs/build.md"><img src="https://img.shields.io/badge/Windows-Direct3D_12-0078d4" alt="Windows · Direct3D 12"></a>
   <a href="docs/devices.md"><img src="https://img.shields.io/badge/Browser-WebGPU-1a73e8" alt="Browser · WebGPU"></a>
-  <a href="examples/vulkan/README.md#desktop"><img src="https://img.shields.io/badge/Windows_%C2%B7_Linux-Vulkan_experimental-995123" alt="Windows and Linux · Vulkan experimental"></a>
-  <a href="examples/vulkan/README.md#android"><img src="https://img.shields.io/badge/Android-Vulkan_experimental-995123" alt="Android · Vulkan experimental"></a>
+  <a href="examples/vulkan/README.md#desktop"><img src="https://img.shields.io/badge/Windows_%C2%B7_Linux-Vulkan-ac162c" alt="Windows and Linux · Vulkan"></a>
+  <a href="examples/vulkan/README.md#android"><img src="https://img.shields.io/badge/Android-Vulkan-ac162c" alt="Android · Vulkan"></a>
 </p>
 
 <p align="center">
@@ -113,9 +113,9 @@ Stock-pipeline examples use only what a new game gets. The worlds add their own 
 
 | Player | Graphics API | Status |
 |---|---|---|
-| Windows 10 and 11 | Direct3D 12 | Supported |
+| Windows 10 and 11 | Direct3D 12 | Supported (Windows default) |
 | Desktop Chromium browsers | WebGPU | Supported |
-| [Windows and Linux](examples/vulkan/README.md#desktop), [Android](examples/vulkan/README.md#android) | Native Vulkan | Experimental · [Device coverage](docs/devices.md#where-it-runs) |
+| [Windows and Linux](examples/vulkan/README.md#desktop), [Android](examples/vulkan/README.md#android) | Native Vulkan | Supported (selectable native build). Hardware exercised on Windows, software checked on Linux, physical Linux and Android runs pending · [Device coverage](docs/devices.md#where-it-runs) |
 | Phones and other WebGPU browsers | WebGPU | Runs where the browser provides WebGPU. Test your device. |
 
 Browser rendering is WebGPU only. A browser without it gets clear guidance before any game data downloads. There is no console backend or visual editor. [Read the limits](docs/fit.md#limits) before you commit.

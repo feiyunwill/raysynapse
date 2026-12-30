@@ -2,7 +2,7 @@
 // Compile this same offscreen check against the native reference and Vulkan.
 #include "../../render/renderer.hpp"
 #include "test-scene.hpp"
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#ifdef ENGINE_VULKAN
 #include "cache.hpp"
 #include <cinttypes>
 #endif
@@ -153,7 +153,7 @@ void check(gpu::Config config, const fs::path& output) {
 int main(int argc, char** argv) try {
     auto config = engine::gpu::test::captureConfig(argc, argv);
     check(config, argv[2]);
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#ifdef ENGINE_VULKAN
     const auto cache = engine::gpu::vk::cache::stats();
     if (cache != engine::gpu::vk::cache::Stats{})
         std::printf("Vulkan caches %" PRIu64 " loaded %" PRIu64 " pipelines %" PRIu64 " stores %" PRIu64

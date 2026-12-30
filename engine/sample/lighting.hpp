@@ -64,7 +64,7 @@ class LightingStudio {
         quality.tracing = tracing;
         quality.computeBend = compute;
         pipe = std::make_unique<gpu::Pipeline>(scene, config, quality);
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#ifdef ENGINE_VULKAN
         constexpr auto rays = "Vulkan ray queries";
 #else
         constexpr auto rays = "DXR 1.1";

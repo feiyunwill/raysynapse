@@ -1,6 +1,6 @@
 # Keep native pipelines between runs
 
-Direct3D 12 and [experimental Vulkan](../engine/device/README.md#try-experimental-vulkan) can save pipeline data between runs. This can reduce startup work. WebGPU ignores the setting. Use a private, writable directory for each application. Only load data created locally by the driver.
+Direct3D 12 and [native Vulkan](../engine/device/README.md#try-vulkan) can save pipeline data between runs. This can reduce startup work. WebGPU ignores the setting. Use a private, writable directory for each application. Only load data created locally by the driver.
 
 ## Turn it on
 
@@ -15,7 +15,8 @@ Remove-Item Env:RAYSYNAPSE_PSO_CACHE
 
 Remove the variable to return to normal compilation. D3D12 writes a `.pso` file per distinct supported pipeline. Vulkan uses a separate `vulkan/` subdirectory.
 
-### Experimental Vulkan
+<a id="experimental-vulkan"></a>
+### Vulkan
 
 Set the same variable before creating a device. On Linux, try the [forward check](../engine/device/vulkan/tests.cpp) twice from a Vulkan build's `device` directory. Choose fresh capture folders.
 
@@ -107,7 +108,7 @@ The native loader checks the fixed header and file size before allocating the pa
 
 ## When it fails
 
-For Vulkan, [check the device counters](#experimental-vulkan). On D3D12 a cache problem never prevents rendering. A pipeline that fails to compile still throws as it does without the cache. The first failure prints one line to standard error.
+For Vulkan, [check the device counters](#vulkan). On D3D12 a cache problem never prevents rendering. A pipeline that fails to compile still throws as it does without the cache. The first failure prints one line to standard error.
 
 | Problem | What happens and what to do |
 |---|---|

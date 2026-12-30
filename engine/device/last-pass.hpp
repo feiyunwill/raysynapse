@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-#if defined(ENGINE_EXPERIMENTAL_VULKAN)
+#if defined(ENGINE_VULKAN) || defined(ENGINE_EXPERIMENTAL_VULKAN)
 #include <vulkan/vulkan_core.h>
 #elif defined(_WIN32)
 struct ID3D12Device;
@@ -27,7 +27,7 @@ class LastPass {
         // native scRGB and sRGB for the browser canvas.
         bool hdr = false;
         float white = 1;
-#if defined(ENGINE_EXPERIMENTAL_VULKAN)
+#if defined(ENGINE_VULKAN) || defined(ENGINE_EXPERIMENTAL_VULKAN)
         // Record inline in subpass zero. Leave the pass and command buffer
         // open. The renderer submits them after draw returns.
         VkInstance instance = VK_NULL_HANDLE;

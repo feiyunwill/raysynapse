@@ -15,7 +15,7 @@ Conventions: right-handed +Y up, metres, radians, linear RGB radiance, W moves t
 | [device](device.md) | `engine::device` | 162 | Direct forward Device, Lighting, Config, TextureStats, UASTC pre-transcoding, Hud composition, HostPicture, RenderTarget and FrameStats. |
 | [render](render.md) | `engine::render` | 344 | Perspective/orthographic camera, ray picking, Scene, Material, ViewInput, Texture Format/CompressionSupport, MeshBuilder and raycast. |
 | [cameras](cameras.md) | `engine::render` | 159 | Follow, orbit and free-flight cameras, lenses, and a `Director` that blends, cuts, shakes and keeps out of walls, and film shots. |
-| [lights](lights.md) | `engine::render + engine::materials` | 111 | Point/spot lights, camera-fitted sun shadow cascades, shadow page options and baked IBL Environment. |
+| [lights](lights.md) | `engine::render + engine::materials` | 112 | Point/spot lights, camera-fitted sun shadow cascades, shadow page options and baked IBL Environment. |
 | [animation](animation.md) | `engine::animation` | 246 | Rig, clip Player, blend-space animation Graph and Animator (IK, look-at, events, root motion), and joint attachment(). |
 | [text](text.md) | `engine::text` | 48 | TrueType/OpenType font loading, fallback chains, wrapping layout and HUD text drawing. engine::shaping adds joined letters and both directions. |
 | [input](input.md) | `engine::input` | 221 | Actions of a player from keyboard, mouse, gamepads and touch: presses, holds, sticks, camera turns, sets, prompts, rumble and the devices behind them. |

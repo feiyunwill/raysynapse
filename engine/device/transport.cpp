@@ -360,7 +360,7 @@ const char* detail::geometryObstacle(const Quality& quality, const render::Scene
         return "Its shaders are not staged. Call engine_stage_virtual_geometry";
     if (quality.bakedLight && !std::filesystem::exists(shaders / "baked-cluster-scene-vs.wgsl"))
         return "Its shaders for Quality::bakedLight are not staged. Call engine_stage_baked_light after engine_stage_virtual_geometry";
-#elif defined(ENGINE_EXPERIMENTAL_VULKAN)
+#elif defined(ENGINE_VULKAN)
     for (const char* name : {"cluster-records", "cluster-groups", "cluster-later", "cluster-step",
                              "cluster-plan", "cluster-again", "cluster-retry", "cluster-bins",
                              "cluster-indices", "cluster-draws", "cluster-scene-vs", "cluster-page-vs",
@@ -398,7 +398,7 @@ const char* detail::cullingObstacle(const Quality& quality, const render::Scene&
             return name;
 #ifdef __EMSCRIPTEN__
     const char* const program = "hidden-draws.wgsl";
-#elif defined(ENGINE_EXPERIMENTAL_VULKAN)
+#elif defined(ENGINE_VULKAN)
     const char* const program = "hidden-draws.spv";
 #else
     const char* const program = "hidden-draws.dxil";

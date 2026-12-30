@@ -8,9 +8,10 @@ Draw a smaller scene and rebuild it at the screen’s size to save drawing work.
 
 In your game’s `CMakeLists.txt`, change `GAME_UPSCALING` from `OFF` to `ON`. Run `./dev --web --clean` for the browser or `./dev --clean` on Windows. The clean build applies the changed setting. The menu gains a mode and technique, starting at Off. See [the starter](../examples/starter/README.md).
 
-### Experimental Vulkan
+<a id="experimental-vulkan"></a>
+### Vulkan
 
-Follow the [native build](../engine/device/README.md#try-experimental-vulkan) and [paired example](../engine/device/vulkan/upscale-tests.cpp). Start with single-sample photometric raster. Check `upscaleState(target)` for each feed. Ship the staged FSR notice.
+Follow the [native build](../engine/device/README.md#try-vulkan) and [paired example](../engine/device/vulkan/upscale-tests.cpp). Start with single-sample photometric raster. Check `upscaleState(target)` for each feed. Ship the staged FSR notice.
 
 | Vulkan path | What to expect |
 | --- | --- |

@@ -39,7 +39,7 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 ### `engine::gpu::Config`
 - `unsigned width` — Initial drawable size in pixels. In a browser the canvas takes this size, also when a second Pipeline starts on it.
 - `unsigned height`
-- `std::filesystem::path shaderDirectory` — Directory containing staged .dxil (Windows) or .wgsl (Web) or .spv (experimental Vulkan) shaders.
+- `std::filesystem::path shaderDirectory` — Directory containing staged .dxil (Windows), .wgsl (Web) or .spv (Vulkan) shaders.
 - `void* window = nullptr` — A borrowed HWND on Windows. Null selects offscreen rendering.
 - `std::string canvas = "#view"` — CSS selector for the WebGPU canvas on the web.
 - `bool debug = false` — Enable the Khronos validation layer on Vulkan or Windows Graphics Tools on D3D12.
@@ -55,7 +55,7 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 - `bool forceUncompressedTextures = false` — Transcode universal UASTC textures to uncompressed RGBA8/sRGB8 even when the device supports block compression. Default false (off means off).
 - `bool repeatable = false` — Pipeline on the web only, for tools that compare frames bit by bit. Compile each program when a frame first needs it, so that no pixel depends on timing. Leave it off in a game: a shader that the graphics driver refuses on the spot takes the graphics card away.
 - `VendorUpscaling vendorUpscaling{}`
-- `const VulkanSurface* vulkanSurface = nullptr` — Experimental Vulkan source builds only (ENGINE_EXPERIMENTAL_VULKAN). Borrowed during construction. Leave empty for offscreen or a Windows HWND. Keep the host window alive through device teardown.
+- `const VulkanSurface* vulkanSurface = nullptr` — Native Vulkan builds only (ENGINE_VULKAN). Borrowed during construction. Leave empty for offscreen or a Windows HWND. Keep the host window alive through device teardown.
 
 ### `engine::gpu::ProgramState` — How the programs that draw the scene came out.
 - `unsigned compiling = 0` — Pipeline::compiling.

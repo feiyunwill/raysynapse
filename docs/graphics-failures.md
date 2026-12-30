@@ -35,7 +35,8 @@ Set `config.debug = true`, or start a Windows build with `--debug`. Windows then
 
 A browser always checks. Its errors go to the same log.
 
-### Experimental Vulkan
+<a id="experimental-vulkan"></a>
+### Vulkan
 
 A capture, resize, resource upload or readback can be the first call to report a stopped device. Catch `DeviceLost` around the render loop and its resource changes. The first report stays available through `Pipeline::lost()` until you destroy the pipeline. Later GPU operations on it throw the same report. Recreate the pipeline and its resources to continue. A lost window surface raises `VulkanSurfaceLost` separately. Recreate the surface and renderer on a live window.
 

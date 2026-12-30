@@ -298,6 +298,9 @@ struct TransportStates {
         Sides opaque, shaded; // shaded follows a depth draw and writes none.
     };
     std::optional<Camera> paged, bare; // bare: only the sun casts a shadow and no body shades.
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+    std::optional<Sides> frontPoints; // Stock, uncoated, lit by the sun and the grid alone.
+#endif
     std::optional<Camera> records;     // The reflection pass: ends with the surface, before the light.
     Pipeline resolve;
     Pipeline composite, compositeLinear;
@@ -568,6 +571,9 @@ struct TransportStates {
                 maskedLayers.emplace();
         }
         std::optional<Shader> cut, few, recording;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+        std::optional<Shader> front;
+#endif
         if (early) {
             cut.emplace(dir / "cut-depth-ps.dxil"), cutDepth.emplace();
             if (upscaleCameras) upscaleCameras->source(*cut, dir / "cut-depth-ps.dxil");
@@ -575,6 +581,16 @@ struct TransportStates {
             paged.emplace();
             if (const auto file = dir / seen.name(ordinary + passName + "-ps.dxil", true); std::filesystem::exists(file)) {
                 few.emplace(file), bare.emplace();
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+                // The optional program has no upscaling variant. A missing file keeps the regular camera.
+                if (samples == 1 && !upscaleCameras && file.filename() == "bare-grid-physical-occlusion-center-pages-ps.dxil") {
+                    const auto path = dir / "points-grid-physical-occlusion-center-pages-ps.dxil";
+                    if (std::filesystem::exists(path)) {
+                        front.emplace(path);
+                        frontPoints.emplace();
+                    }
+                }
+#endif
                 if (upscaleCameras) upscaleCameras->source(*few, file);
             }
             if (const auto file = dir / detail::CameraVariant{seen.air}.name("surface-ps.dxil"); quality.screenReflections && std::filesystem::exists(file))
@@ -606,6 +622,12 @@ struct TransportStates {
                 paged->opaque[side] = opaque[side];
                 paged->shaded[side] = build(ctx, shade);
                 if (few) {
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+                    if (front) {
+                        shade.PS = front->code();
+                        (*frontPoints)[side] = build(ctx, shade);
+                    }
+#endif
                     shade.PS = few->code();
                     bare->shaded[side] = build(ctx, shade);
                     shade.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
@@ -2816,7 +2838,6 @@ struct Pipeline::Impl {
         const bool pyramid = detail::pyramidBloom(effects.finish); // Validated: needs the output pass.
         const bool defocused = focus.ready() && detail::defocuses(effects); // It requires the output pass.
         const bool raining = falling.ready() && packet.weather.drops.count > 0;
-        const bool linear = mapping.ready() && (raining || automatic || (!offscreen && hdrActive) || pyramid || defocused || detail::sharpens(effects.finish));
         const UINT outputSlot = offscreen ? 1 + packet.target : 0;
         auto* const upscale = packet.upscalePrepared && outputSlot < upscales.size() ? &upscales[outputSlot] : nullptr;
         if (upscale) { upscale->lastVendorError = UpscaleReason::none; upscale->lastVendorDetail.clear(); }
@@ -2830,6 +2851,21 @@ struct Pipeline::Impl {
             states.upscaleCameras->begin(fsr);
             if (fsr && states.upscaleCameras->waiting()) return false;
         }
+#ifdef RAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE
+        const auto& tone = effects.finish;
+        const bool revisit = mapping.acceptsTiles(viewWidth, viewHeight) && packet.recoverEdges && !detailPair.enhanced &&
+                             raster->profile.sceneSamples == 1 && packet.temporal.width < viewWidth &&
+                             packet.temporal.height < viewHeight && !fsr && !spatial && !field &&
+                             !automatic && !defocused && !raining && !pyramid && (offscreen || !hdrActive) &&
+                             !(reflect.ready() && profile.screenReflections && effects.reflections > 0) &&
+                             !effects.openSky.enabled() && effects.measurement == Measurement::none &&
+                             detail::finishEnabled(tone) && tone.debug == 0 && tone.layer == PictureLayer::finished &&
+                             tone.bloom == 0 && tone.sharpen == 0 && tone.defocus == 0 && tone.shutter == 0;
+#else
+        constexpr bool revisit = false;
+#endif
+        const bool linear = mapping.ready() && (revisit || raining || automatic || (!offscreen && hdrActive) || pyramid ||
+                                                defocused || detail::sharpens(effects.finish));
         // Which program draws a surface, with and without its lobes.
         const detail::LobeRoute route = effects.disableLobes ? detail::LobeRoute{} : detail::LobeRoute{lobeProgram, lobedHosts};
         // Glass shows a copy of the solid scene, and so do the surfaces of host shaders that look behind them.
@@ -3902,11 +3938,16 @@ struct Pipeline::Impl {
 #endif
         if (points) {
             const TimedPass pass(list, "Light points");
-            lightPoints.record(context, list, outputSlot, flightIndex, samples, depth,
-                               *localData.Get(),
-                               detail::pointFrame(frame.vp, glm::vec3(frame.eyeTime), packet.temporal.width,
-                                                  packet.temporal.height, reverse, atPoints.probes ? packet.diffuseBegin() / 4 : 0,
-                                                  unsigned(pointsBegin / 4), occlude, packet.shadeOffset),
+            auto constants = detail::pointFrame(frame.vp, glm::vec3(frame.eyeTime), packet.temporal.width, packet.temporal.height,
+                                                reverse, atPoints.probes ? packet.diffuseBegin() / 4 : 0,
+                                                unsigned(pointsBegin / 4), occlude, packet.shadeOffset);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+            // Point frames have no occlusion history. Reserve its unused valid bit for this view only.
+            if (atPoints.probes && samples == 1 && frame.finishBloom.w >= 8 && frame.finishBloom.w < 12 &&
+                frame.reserved[0].w == 0 && !reflecting)
+                constants.view.temporal.z = 1;
+#endif
+            lightPoints.record(context, list, outputSlot, flightIndex, samples, depth, *localData.Get(), constants,
                                {.probes = atPoints.probes, .occlusion = shadeAtPoints});
         }
         const auto drawOcclusion = [&] {
@@ -3919,6 +3960,14 @@ struct Pipeline::Impl {
                 lens.depth.w = -frame.bounce.w; // The grid, as the camera pass finds it.
                 if (raysAtPoints)
                     lens.eye.w = float(pointsBegin / 4);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_CONTACT_REUSE
+                // Only a completed probe pass fills the directional point rows. Traced contact
+                // never needs the horizon slice count. Reserve a negative value for this draw.
+                if (queryContact && atPoints.probes && samples == 1 && !reflecting && lens.temporal.z > 0 &&
+                    frame.temporal.x > 0 && frame.finishBloom.w >= 8 && frame.finishBloom.w < 12 &&
+                    packet.temporal.width < viewWidth && packet.temporal.height < viewHeight)
+                    lens.control.x = -1.f;
+#endif
             }
             const TimedPass pass(list, "Ambient occlusion");
             occlusion.record(context, list, outputSlot, UINT(offscreen ? offscreen->cursor : cursor), depth,
@@ -3973,6 +4022,18 @@ struct Pipeline::Impl {
                                    // Only the surfaces in front have points. All others look for probes themselves.
                                    const bool front = pointsDrawn && statesForPart[0] == stock->shaded[0];
                                    setPoints(front ? 1u : 0u);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+                                   // Test the final instance values, including edits and emitter metadata.
+                                   if (front && states.frontPoints && states.bare && stock == &*states.bare &&
+                                       !reflecting && !inspect && frame.reserved[0].x <= 0 &&
+                                       glm::all(glm::lessThanEqual(glm::vec3(frame.pointIntensity), glm::vec3(0))) &&
+                                       std::ranges::all_of(ids, [&](unsigned id) {
+                                           return glm::vec3(packet.instances[id].detail) == glm::vec3(0);
+                                       })) {
+                                       draw(ids, *states.frontPoints, opaqueStats);
+                                       return;
+                                   }
+#endif
                                    draw(ids, statesForPart, opaqueStats);
                                },
                                effects.jointFiltering ? &states.integrated.value() : nullptr,
@@ -4154,7 +4215,24 @@ struct Pipeline::Impl {
                         draw(part, host.colour(reflecting, inspect, true), transparentStats);
                     });
                 } else {
+#ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
+                    // This stock blend has no prepass cutout. The second draw word is unused here.
+                    // Leave the points word zero so ordinary shader variants retain the full lookup.
+                    bool fitView = frame.finishBloom.w >= 8 && frame.finishBloom.w < 12;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+                    // Native by request. A reduced view can also rasterize at full size on restart.
+                    fitView |= profile.temporalScale == TemporalScale::native && packet.temporal.scale == TemporalScale::native &&
+                               packet.temporal.width == viewWidth && packet.temporal.height == viewHeight;
+#endif
+                    const bool allowFit = pointsDrawn && !inspect && samples == 1 && !reflecting && fitView;
+                    if (allowFit)
+                        list.SetGraphicsRoot32BitConstant(DRAW, 4u, 1);
+#endif
                     draw(run, inspect ? solid : states.blended, transparentStats);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
+                    if (allowFit)
+                        list.SetGraphicsRoot32BitConstant(DRAW, 0u, 1);
+#endif
                 }
             });
         };
@@ -4425,8 +4503,19 @@ struct Pipeline::Impl {
                                             effects.finish.maxBlurPixels),
                          linearTarget);
         }
-        if (linear)
-            mapping.record(list, finalPass, shown, !offscreen && hdrActive, track.generation(outputSlot));
+        if (linear) {
+            bool bounded = false;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE
+            if (revisit && frame.finishBloom.w >= 8 && frame.finishBloom.w < 12 && frame.temporal.x > 0) {
+                list.SetDescriptorHeaps(1, heaps);
+                bounded = mapping.revisit(list, finalPass, base, active.gpu(raster->srv + POST_INPUTS + 3 * historyWrite),
+                                          active.gpu(raster->srv + POST_INPUTS + 3 * (1 - historyWrite) + 2),
+                                          {surface(*raster, HDR, offscreen).Get(), surface(*raster, MOTION, offscreen).Get(),
+                                           surface(*raster, HISTORY0 + 1 - historyWrite, offscreen).Get(), &feedback});
+            }
+#endif
+            mapping.record(list, finalPass, shown, !offscreen && hdrActive, track.generation(outputSlot), bounded);
+        }
         if (packet.outline.active()) {
             const TimedPass pass(list, "Outlines");
             list.SetDescriptorHeaps(1, heaps);

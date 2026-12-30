@@ -313,7 +313,7 @@ struct Quality {
     std::vector<HostPicture> hostPictures{};
     // No material will change its shader, blend or doubleSided, and no edit will bring a new
     // combination of them. WebGPU compiles only the camera programs the scene draws.
-    // Experimental Vulkan keeps shared shader modules and creates material pipelines at
+    // Vulkan keeps shared shader modules and creates material pipelines at
     // first use. A new combination still draws but can stall that frame. Direct3D 12
     // ignores this hint. See docs/shaders.md.
     bool fixedMaterials = false;

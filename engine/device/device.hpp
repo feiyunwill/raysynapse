@@ -51,7 +51,7 @@ struct VendorUpscaling {
     std::filesystem::path nvidiaRuntime, amdRuntime; // Absolute folders with upscale-runtime.json.
 };
 
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#if defined(ENGINE_VULKAN) || defined(ENGINE_EXPERIMENTAL_VULKAN)
 struct VulkanSurface;
 #endif
 
@@ -59,7 +59,7 @@ struct Config {
     // Initial drawable size in pixels. In a browser the canvas takes this size, also when a second
     // Pipeline starts on it. Pass its current size there, or a page that watches it sees a new window.
     unsigned width, height;
-    std::filesystem::path shaderDirectory;  // Directory containing staged .dxil (Windows) or .wgsl (Web) or .spv (experimental Vulkan) shaders.
+    std::filesystem::path shaderDirectory;  // Directory containing staged .dxil (Windows), .wgsl (Web) or .spv (Vulkan) shaders.
     void* window = nullptr; // A borrowed HWND on Windows. Null selects offscreen rendering.
     std::string canvas = "#view";           // CSS selector for the WebGPU canvas on the web.
     // Enable the Khronos validation layer on Vulkan or Windows Graphics Tools on D3D12.
@@ -98,8 +98,8 @@ struct Config {
     // Leave it off in a game: a shader that the graphics driver refuses on the spot takes the graphics card away.
     bool repeatable = false;
     VendorUpscaling vendorUpscaling{};
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
-    // Experimental Vulkan source builds only (ENGINE_EXPERIMENTAL_VULKAN). Borrowed during construction.
+#if defined(ENGINE_VULKAN) || defined(ENGINE_EXPERIMENTAL_VULKAN)
+    // Native Vulkan builds only (ENGINE_VULKAN). Borrowed during construction.
     // Leave empty for offscreen or a Windows HWND. Keep the host window alive through device teardown.
     const VulkanSurface* vulkanSurface = nullptr;
 #endif

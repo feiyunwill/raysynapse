@@ -9,9 +9,9 @@ The browser player needs WebGPU, and the page checks for it before it downloads 
 | Where | Result |
 |---|---|
 | Windows Direct3D 12 | Supported. Default native Windows build |
-| [Windows Vulkan](../examples/vulkan/README.md#desktop) | Experimental. RTX 4090 studio, offscreen and presentation checks. [Image comparisons and frame time limits](progress.md#vulkan-native-integration-checks) |
-| [Linux Vulkan](../examples/vulkan/README.md#desktop) | Experimental. Offscreen Ubuntu under WSL with Mesa llvmpipe and Vulkan validation. Hardware and window presentation pending |
-| [Android Vulkan](../examples/vulkan/README.md#android) | Experimental. ARM64 build instructions, shader packaging and simulated lifecycle checks. APK and phone runs pending |
+| [Windows Vulkan](../examples/vulkan/README.md#desktop) | Studio, offscreen rendering and SDR presentation tested on an RTX 4090. Physical HDR monitor runs pending. [Image comparisons and frame time limits](progress.md#vulkan-depth-reuse-and-cloud-shadows) |
+| [Linux Vulkan](../examples/vulkan/README.md#desktop) | Offscreen Ubuntu tested under WSL with Mesa llvmpipe and Vulkan validation. Physical Linux GPU and window presentation pending |
+| [Android Vulkan](../examples/vulkan/README.md#android) | ARM64 build instructions, shader packaging and simulated lifecycle checks. Local Android toolchain, APK build and physical phone runs pending |
 | Chromium and Edge on Windows | The starter plays and starts at high. [District](../examples/district/README.md#check-it) plays in Chromium |
 | Firefox on Windows, in a window | The starter plays. It starts at medium, because Firefox does not name the graphics card |
 | Firefox without a window | Stops before the download with "no graphics adapter is available" |

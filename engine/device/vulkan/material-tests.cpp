@@ -120,12 +120,12 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples) 
     scene.nodes[3].visible = true;
     draw("culled");
     scene.materials[1].doubleSided = true;
-#ifndef ENGINE_EXPERIMENTAL_VULKAN
+#ifndef ENGINE_VULKAN
     pipeline.edit({});
 #endif
     draw("two-sided");
     scene.materials[1].doubleSided = false;
-#ifndef ENGINE_EXPERIMENTAL_VULKAN
+#ifndef ENGINE_VULKAN
     pipeline.edit({});
 #endif
     draw("one-sided");

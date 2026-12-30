@@ -210,14 +210,14 @@ int main(int argc, char** argv) try {
         return argc > 2 && std::find(argv + 2, argv + argc, name) != argv + argc;
     };
     const bool software = flag("--software");
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#ifdef ENGINE_VULKAN
     if (flag("--benchmark") && (std::string_view(argv[2]) != "--benchmark" || software))
         throw std::invalid_argument("Put --benchmark immediately after OUT and omit --software");
 #endif
     if (argc > 2 && std::string_view(argv[2]) == "--benchmark") {
 #ifdef ENGINE_STUDIO_BENCHMARK
         if (argc != 5)
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#ifdef ENGINE_VULKAN
             throw std::invalid_argument("Expected --benchmark vulkan-raster|vulkan-ray capture|control|timing");
 #else
             throw std::invalid_argument("Expected --benchmark raster|dxr capture|control|timing");

@@ -1,6 +1,6 @@
 # Standalone photometric meter
 
-For experimental Vulkan use the [native commands](#measure-a-vulkan-frame) below.
+For native Vulkan use the [native commands](#measure-a-vulkan-frame) below.
 
 Follow [Build the studio](../device/README.md#build-the-studio) and set
 `ENGINE_STUDIO_BENCHMARK=ON` to build the optional `engine-meter` target.

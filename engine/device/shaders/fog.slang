@@ -25,14 +25,32 @@ uint2 fogPack(float4 v) {
 float4 fogUnpack(uint2 v) {
     return float4(f16tof32(v.x),f16tof32(v.x>>16),f16tof32(v.y),f16tof32(v.y>>16));
 }
+// csCloudSky averages light through many shadow texels. DXIL f32tof16 can truncate,
+// systematically lowering their optical depth. Match the packed halves on the other
+// backends by rounding the clamped nonnegative values to nearest, ties to even.
+#ifdef WEB
+#define cloudHalf f32tof16
+#else
+uint cloudHalf(float value) {
+    // For half subnormals the step is 2^-24, the spacing of floats at 0.5.
+    if(value<1./16384.) return asuint(.5+value)-0x3f000000u;
+    // Drop 13 fraction bits, rounding up a tie only if the retained bit is odd.
+    // Subtract the difference between the exponent biases, (127-15)<<10.
+    uint bits=asuint(value);
+    return ((bits+0xfffu+((bits>>13u)&1u))>>13u)-0x1c000u;
+}
+#endif
 // A texel of the map of cloud shadow. low: kilometres above the sea where the shadow of the low clouds begins, mean
 // extinction from there on, all of it, and what they leave of the light. high: what the thin high clouds leave. Those
 // two shares are roots in eight bits.
 uint2 cloudPack(float4 low,float high) {
     low.xyz=clamp(low.xyz,0.,65000.);
     uint2 left=uint2(sqrt(saturate(float2(low.w,high)))*255.+.5);
-    return uint2(f32tof16(low.x)|(f32tof16(low.y)<<16),f32tof16(low.z)|(left.x<<16)|(left.y<<24));
+    return uint2(cloudHalf(low.x)|(cloudHalf(low.y)<<16),cloudHalf(low.z)|(left.x<<16)|(left.y<<24));
 }
+#ifdef WEB
+#undef cloudHalf
+#endif
 float4 shadeLow(uint2 v) {
     float left=float((v.y>>16)&255u)/255.;
     return float4(f16tof32(v.x),f16tof32(v.x>>16),f16tof32(v.y),left*left);

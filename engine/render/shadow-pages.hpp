@@ -72,6 +72,8 @@ struct Options {
     // Experimental. Move each view's fitted sun pages in groups of whole texels to reuse
     // more depths in motion. Only 512 and 1024 pages. The cascade blend moves in larger steps.
     bool groupSunTexels = false;
+    // Trim contiguous runs of invisible static triangles from busy fitted pages.
+    bool trimSunCasters = false;
     bool operator==(const Options&) const = default;
 
     // Sun shadows out to `distance` metres in `count` cascades fitted to each view, with wide maps
@@ -219,7 +221,7 @@ struct Update {
     Still still = Still::none;   // Only a Set(true) asks for more.
     std::vector<unsigned> movers{};
     // The triangles of this page's draws, by draw ID. Only the entries of `draws` and `movers` are set.
-    // Empty when no caster of the scene has State::levels. Valid until the next build or reset.
+    // Empty without State::levels or range trimming. Valid until the next build or reset.
     std::span<const Draw> ranges{};
     uint64_t key{}; // Which page of which light this is. A slot that is given to another page gets another one.
     [[nodiscard]] bool clears() const { return still == Still::none || still == Still::draw; }
@@ -325,6 +327,7 @@ struct Object {
     // Along each axis of the draw the longest side of a triangle, in its own units, so that a move changes nothing.
     // Negative until a map asks.
     glm::vec3 longest{-1};
+    std::vector<Bounds> pieces{}; // World bounds of static index ranges, only with trimSunCasters.
     uint64_t detailKey{}; // Cluster mesh and allowed error of the caster in the tile cache.
 };
 // The simplest version whose error stays below the caster's limit in texels of this page. It depends on
@@ -346,6 +349,42 @@ inline Draw version(Draw draw, const Object& object, const ErrorScale& texels) {
         draw.indexCount = level.indexCount;
     }
     return draw;
+}
+// Leave vertex overrides, externally supplied and deformed geometry to their original path.
+// A piece always consists of complete triangles and keeps its original index order.
+inline bool finite(glm::vec3 v);
+inline constexpr uint32_t PIECE = 1024 * 3;
+inline void partition(const Scene& scene, Draw draw, Object& object) {
+    auto& pieces = object.pieces;
+    const auto& stamp = object.stamp;
+    if (stamp.chosenCount)
+        draw.firstIndex = stamp.chosenIndex, draw.indexCount = stamp.chosenCount;
+    if (!pieces.empty() || draw.indexCount <= PIECE || draw.indexCount % 3 || stamp.shader >= 0 ||
+        draw.firstIndex > scene.indices.size() || draw.indexCount > scene.indices.size() - draw.firstIndex ||
+        draw.indexCount > UINT32_MAX - draw.firstIndex)
+        return;
+    const auto end = draw.firstIndex + draw.indexCount;
+    pieces.reserve(1 + (draw.indexCount - 1) / PIECE);
+    for (auto i = draw.firstIndex; i < end;) {
+        const auto limit = i + std::min(end - i, PIECE);
+        auto lo = glm::vec3(std::numeric_limits<float>::max()), hi = -lo;
+        for (; i < limit; ++i) {
+            const auto v = scene.indices[i];
+            if (v >= scene.vertices.size() || !finite(scene.vertices[v].position)) {
+                pieces.clear();
+                return;
+            }
+            lo = glm::min(lo, scene.vertices[v].position);
+            hi = glm::max(hi, scene.vertices[v].position);
+        }
+        auto box = worldBounds(lo, hi, stamp.world);
+        box.half += 32 * std::numeric_limits<float>::epsilon() * (glm::abs(box.center) + box.half + 1.f);
+        if (!finite(box.center) || !finite(box.half)) {
+            pieces.clear();
+            return;
+        }
+        pieces.push_back(box);
+    }
 }
 // Infinite for triangles that the scene does not hold.
 inline glm::vec3 longest(const Scene& scene, const Draw& draw) {
@@ -499,10 +538,10 @@ struct Selection {
     std::array<glm::vec3, MAX_FITTED> absRight{}, absUp{};
     std::array<float, MAX_FITTED> radius{}, margin{}; // Half width and filter reach in metres.
 
-    [[nodiscard]] bool wants(uint32_t cascade, const Bounds& box, bool wide) const {
+    [[nodiscard]] bool wants(uint32_t cascade, const Bounds& box, bool wide, float guard = 1.f) const {
         if (!active)
             return true;
-        const float reach = margin[cascade] * (wide ? 2.f : 1.f), own = OWN - (wide ? .05f : 0.f);
+        const float reach = margin[cascade] * (wide ? 2.f : guard), own = OWN - (wide ? .05f : 0.f);
         const glm::vec4 c(box.center, 1);
         // Every point this caster can shade reads a finer cascade alone.
         for (uint32_t i = 0; i < cascade; ++i) {
@@ -550,6 +589,36 @@ struct Slot {
     bool wide = false;  // A map of Options::sunReach: no caster that moves is in it.
     glm::vec3 center{}; // Of that map.
     std::vector<Draw> ranges{}; // See Update::ranges.
+    std::vector<Bounds> omitted{}; // Partial static draws to reconsider if readers move.
+    bool trimmed{};
+
+    void trim(Draw& range, const Object& object, const PageFrustum& page, const Selection& selection,
+              uint32_t cascade) {
+        const auto& pieces = object.pieces;
+        if (pieces.empty())
+            return;
+        const auto skip = [&](const Bounds& box) {
+            if (!page.intersects(box))
+                return true; // Needs a different page matrix, which already invalidates.
+            if (selection.wants(cascade, box, true))
+                return false;
+            omitted.push_back(box);
+            return true;
+        };
+        uint32_t begin = 0, end = uint32_t(pieces.size());
+        while (begin < end && skip(pieces[begin]))
+            ++begin;
+        while (begin < end && skip(pieces[end - 1]))
+            --end;
+        if (begin == end)
+            range.indexCount = 0;
+        else {
+            if (end < pieces.size())
+                range.indexCount = end * PIECE;
+            range.firstIndex += begin * PIECE;
+            range.indexCount -= begin * PIECE;
+        }
+    }
 
     [[nodiscard]] bool holds(uint32_t id) const {
         return drawn.empty() || (id / 64 < drawn.size() && (drawn[id / 64] >> (id % 64) & 1));
@@ -606,6 +675,7 @@ class Set {
     uint32_t size{};
     const Scene* owner{};
     bool apart = false;
+    bool trimSunCasters = false;
     bool detailed = false; // Some caster has State::levels.
     uint32_t wideFace = UINT32_MAX; // The first of the sun's faces that Options::sunReach asks for.
 
@@ -879,6 +949,7 @@ inline void Set::gather(const Scene& scene, std::span<const Instance> instances,
             }
         detailed |= levelled;
         const bool rests = !state.moves && !dynamic, moves = apart && !rests;
+        const bool other = levelled || dynamic || state.padding > 0 || state.otherTriangles;
         const bool receiver = state.visible && (dynamic || camera.intersects(box));
         const bool caster = state.visible && state.castsShadow;
         if (!fresh) {
@@ -886,6 +957,7 @@ inline void Set::gather(const Scene& scene, std::span<const Instance> instances,
                                  dynamic != object.dynamic;
             const bool updateReceiver = resized || object.receiver != receiver;
             const bool updateCaster = resized || dynamic || object.caster != caster || !same || object.moves != moves ||
+                                      (trimSunCasters && (object.rests != rests || object.other != other)) ||
                                       (wideFace != UINT32_MAX && object.rests != rests);
             if ((updateReceiver && object.receiver) || (updateCaster && object.caster)) {
                 const bool rec = updateReceiver && object.receiver;
@@ -907,6 +979,7 @@ inline void Set::gather(const Scene& scene, std::span<const Instance> instances,
             }
         }
         if (!same) {
+            object.pieces.clear();
             if (!stamp.sameTriangles(object.stamp))
                 object.longest = glm::vec3(-1);
             object.stamp = stamp, object.stretch = levelled ? float(ErrorScale::stretch(inst.world)) : 0;
@@ -917,8 +990,10 @@ inline void Set::gather(const Scene& scene, std::span<const Instance> instances,
         object.dynamic = dynamic;
         object.moves = moves;
         object.shown = state.visible;
-        object.other = levelled || dynamic || state.padding > 0 || state.otherTriangles;
+        object.other = other;
         object.rests = rests;
+        if (trimSunCasters && rests && caster && !object.other)
+            detail::partition(scene, d, object);
         if (receiver)
             ++(dynamic ? dynamicReceiverCount : staticReceiverCount);
         sunCandidateCount += size_t(caster || receiver || (wideFace != UINT32_MAX && state.visible && rests));
@@ -1259,6 +1334,17 @@ inline void Set::schedule(bool cache, bool all, bool keep) {
                     selection.wants(cascade, object, false))
                     (object.moves ? moved : changed) = true;
             }
+        // The fit can stay identical while a camera, floor or finer cascade changes.
+        if (!changed && slot.trimmed) {
+            changed = !trimSunCasters || !selection.active || all;
+            // A sqrt(2)-guard expansion on all axes reaches sqrt(6) guards along a diagonal.
+            // margin already includes two guards. Allow 2.5 when rechecking omitted pieces.
+            for (const auto& box : slot.omitted)
+                if (changed || selection.wants(cascade, box, false, 1.25f)) {
+                    changed = true;
+                    break;
+                }
+        }
         if (!changed && !moved) {
             slot.history <<= 1;
             ++info.hits;
@@ -1289,7 +1375,12 @@ inline void Set::schedule(bool cache, bool all, bool keep) {
         else if (!slot.drawn.empty())
             slot.drawn.resize(objects.size() / 64 + 1, 0);
         bool movers = false;
-        if (detailed)
+        if (still) {
+            slot.trimmed = trimSunCasters && partial;
+            slot.omitted.clear();
+        }
+        const bool ranged = detailed || (still && slot.trimmed);
+        if (ranged)
             slot.ranges.resize(objects.size());
         const ErrorScale texels = detailed ? ErrorScale(page.matrix, glm::vec2(float(size))) : ErrorScale{};
         const auto& vol = getVolume();
@@ -1330,8 +1421,17 @@ inline void Set::schedule(bool cache, bool all, bool keep) {
                     slot.drawn[id / 64] |= uint64_t(1) << (id % 64);
                 }
                 movers |= object.moves;
-                if (detailed)
-                    slot.ranges[id] = detail::version(owner->draws[id], object, texels);
+                if (ranged) {
+                    auto& range = slot.ranges[id];
+                    range = detail::version(owner->draws[id], object, texels);
+                    if (slot.trimmed && object.rests && !object.other) {
+                        slot.trim(range, object, vol, selection, cascade);
+                        if (!range.indexCount && !object.pieces.empty()) {
+                            ++info.skipped;
+                            continue;
+                        }
+                    }
+                }
                 (split && object.moves ? update.movers : update.draws).push_back(id);
             }
         }
@@ -1344,7 +1444,7 @@ inline void Set::schedule(bool cache, bool all, bool keep) {
             slot.still = Layer::second;
             ++info.kept;
         }
-        if (detailed)
+        if (ranged)
             update.ranges = slot.ranges;
         info.draws += uint32_t(update.draws.size() + update.movers.size());
     }
@@ -1421,6 +1521,7 @@ inline void Set::prepare(uint32_t count, uint32_t pageSize, const Options& optio
     }
     // An orthographic view has one cascade, and the wide maps come after it.
     wideFace = !fittedSun || !(options.sunReach > 0) ? UINT32_MAX : camera && camera->orthographic() ? 1u : options.cascades;
+    trimSunCasters = fittedSun && options.trimSunCasters && readers != Readers::anywhere;
     gather(scene, instances, states, view);
     slots.resize(count);
     if (!options.cache || divisions == 1)

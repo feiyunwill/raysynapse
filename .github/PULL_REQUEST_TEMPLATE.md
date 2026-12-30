@@ -5,7 +5,7 @@
 ## How can we check it?
 
 <!-- Give the steps, expected result, tests you ran and anything untested.
-For renderer features, cover D3D12, browser WebGPU and experimental native Vulkan.
+For renderer features, test all applicable backends across D3D12, browser WebGPU and native Vulkan.
 For each backend give the adapter, active technique or fallback, commands and results.
 Link matching views or motion. List missing checks and how to repeat them.
 For behavior changes, point to the updated example, guide and test. -->

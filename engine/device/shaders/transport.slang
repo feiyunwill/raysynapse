@@ -949,7 +949,10 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
 #if defined(MATERIAL) && defined(LOBES)
     hostLobes(a);
 #endif
-#ifdef WEB
+#ifdef RAYSYNAPSE_GRID_FRONT
+    // Selected only for stock opaque draws with no coat, grain or local lights.
+    a.detail.xyz=0.;
+#elif defined(WEB)
     if(!holds(PART_COATS)) a.detail.xyz=0.;
 #endif
     // Estimate the triangle plane while derivatives are still uniform.
@@ -1129,7 +1132,14 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
     [branch] if(holds(PART_AIR)) cloudLeft=airSunShare(i.position);
     key*=cloudLeft;
 #endif
+#if defined(SUN_ROWS) && defined(PHOTOMETRIC) && defined(RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE)
+#define DEFER_GRID_SUN
+    // The visibility test below selects one directional integral. Do not
+    // evaluate the centre BRDF as well on lit or fully shadowed surfaces.
+    float3 direct=0.;
+#else
     float3 direct=key*litSurface(s,a,v,frame.direction.xyz);
+#endif
 #ifdef LOBES
     float3 directBack=key*scatterBack, localBack=0;
     float2 directEntry=irisEntry, localEntry=0;
@@ -1211,6 +1221,7 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
 #else
     float3 local=0;
 #endif
+#ifndef RAYSYNAPSE_GRID_FRONT
     [branch] if(holds(PART_RARE) && any(frame.pointIntensity.rgb>0))
     {
         local=frame.pointIntensity.rgb*litSurface(s,a,v,unit(d))/max(.001,dot(d,d));
@@ -1222,6 +1233,7 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
         localLit=frame.pointIntensity.rgb*scatterLit/max(.001,dot(d,d));
 #endif
     }
+#endif
 #ifdef SHADOW_PAGES
     pageContact=bends(a)
 #ifdef LOBES
@@ -1230,6 +1242,9 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
                 ? 1. : 0.;
 #endif
     float3 diffuse=frame.ambientExposure.rgb*s.ao;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    float blockedSky=0.;
+#endif
 #ifdef BAKED_LIGHT
     diffuse*=baked.sky;
 #endif
@@ -1239,14 +1254,27 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
     FieldLight field;
     field.bounce=0.;
     field.sky=1.;
-#ifdef WEB
+#ifdef RAYSYNAPSE_GRID_FRONT
+    bool search=false; // This variant always has points from the same view.
+#elif defined(WEB)
     bool search=holds(PART_PROBES);
 #else
     bool search=command.points==0;
 #endif
     [branch] if(useField) {
+#ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
+        uint base=uint(-frame.bounce.w);
+        bool testPlane=search && command.cutDone==4u && a.surface.w<0. && a.detail.w==0. && lightSet[base+3u]==0u;
+        [branch] if(!search || testPlane) {
+            bool backed;
+            field=fieldPoints(base,pointView,matteNormal(s),testPlane,backed);
+            if(backed) search=false;
+        }
+        [branch] if(search) field=fieldLight(base,i.position,matteNormal(s),v);
+#else
         [branch] if(search) field=fieldLight(uint(-frame.bounce.w),i.position,matteNormal(s),v);
         else field=fieldPoints(uint(-frame.bounce.w),pointView,matteNormal(s));
+#endif
     }
     diffuse*=field.sky;
 #endif
@@ -1271,6 +1299,7 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
     bool nearBody=false;
     [branch] if(frame.direction.w>0. && a.detail.w==0 && !meter) nearBody=gatherShade(i.position);
     float3 extra=0;
+#ifndef RAYSYNAPSE_GRID_FRONT
     [branch] if(frame.reserved[0].x>0) {
         float contact=0.;
 #ifdef REFLECT
@@ -1343,6 +1372,7 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
                           unit(i.normal)*(front?1:-1),false,contact);
 #endif
     }
+#endif
     float3 exposedBounce=0;
     if(a.detail.w==0&&!meter) {
 #else
@@ -1447,7 +1477,9 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
 #if defined(SHADOW_PAGES) && !defined(BARE_CAMERA)
         if(any(local>0)) local*=pageVisibility(PAGE_POINT,i.position,plane,unit(d));
 #endif
+#ifndef DEFER_GRID_SUN
         direct*=open;
+#endif
 #ifdef FILTER_VISIBLE_SUN
         sunShare=open;
 #endif
@@ -1492,6 +1524,10 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
 #endif
             direct=key*keyFootprint(s,a,i.normal,i.tangent,i.uv,du,dv,front,v,frame.direction.xyz)*sunShare;
     }
+#ifdef DEFER_GRID_SUN
+    else [branch] if(sunShare!=0.)
+        direct=key*litSurface(s,a,v,frame.direction.xyz)*sunShare;
+#endif
 #undef FILTER_VISIBLE_SUN
 #endif
 #ifdef BAKED_LIGHT
@@ -1634,6 +1670,12 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
 #ifdef DIFFUSE_GRID
     [branch] if(useField) {
         field.bounce*=frame.bounce.x*s.ao*(split?float3(1.):occluded);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+        // This estimate covers diffuse ambient only. Keep the scene colour intact for history rejection.
+        if(!search && frame.reserved[0].w==0. && !meter && a.detail.w==0.)
+            blockedSky=field.blockedSky*dot(float3(.2126,.7152,.0722),frame.ambientExposure.rgb*s.ao*
+                       occluded*s.base.rgb*(1.-s.metal))*frame.reserved[1].x;
+#endif
         occluded*=field.sky;
         nearBody=true;
     }
@@ -2037,6 +2079,15 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
         // one-pixel support. Keep the same attachment layout.
         o.motion.zw=float2(o.motion.w,o.hdr.a);
     }
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    // A negative tag in the unused opaque alpha. Preserve both coverage bands, mirrors and cutouts.
+    if(blockedSky>0. && !widened && a.surface.w==0. && frame.finishBloom.w>=8. && frame.finishBloom.w<12. &&
+#ifdef REFLECT
+       !currentReflection &&
+#endif
+       frame.occlusion.y!=-2. && o.motion.z!=-2. && o.motion.z!=0. && o.motion.w>0. && o.hdr.a>=.999)
+        o.hdr.a=-min(blockedSky,65000.);
+#endif
     // The main opaque draw is also the input pass for the temporal resolve.
     // Store a positive normal half in the otherwise unused coverage lane.
     // The provoking vertex works on both APIs, including indexed WebGPU.

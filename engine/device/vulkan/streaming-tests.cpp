@@ -152,7 +152,7 @@ void check(const gpu::Config& config, const fs::path& output) {
     scene.materials[0].albedo = 1;
     const auto rebound = pipeline.edit({});
     require(!rebound.uploaded && rebound.reserved == growth.reserved, "Unexpected upload on material rebind");
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#ifdef ENGINE_VULKAN
     require(!rebound.grew, "Unexpected growth on material rebind");
 #endif
     draw("rebound");
@@ -198,7 +198,7 @@ void check(const gpu::Config& config, const fs::path& output) {
     require(afterGrow.grew && afterGrow.reserved > growth.reserved, "Expected growth after deferred edit");
     draw("deferred-grow");
 
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#ifdef ENGINE_VULKAN
     // Validate bounds on changed and appended index rows without rescanning unchanged indices.
     const auto savedIndex = scene.indices[5];
     scene.indices[5] = std::uint32_t(scene.vertices.size());

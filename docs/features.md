@@ -2,16 +2,16 @@
 
 Use the [starter](../examples/starter/README.md) to play, then [choose your features](choose.md) to change the picture. The [game API](game-api.md) lists the exact staging, lifetime and rejection rules. The library's bare Quality and Effects structs use different defaults.
 
-The starter matrix covers Windows D3D12 and browser WebGPU. [Native Vulkan](../examples/vulkan/README.md) is an experimental C++ opt-in on Windows, Linux and Android. See [device coverage](devices.md#where-it-runs), [checks by feature](progress.md#bring-up-native-vulkan) and [frame time limits](progress.md#vulkan-native-integration-checks).
+The starter matrix covers Windows D3D12 and browser WebGPU. For C++, select [native Vulkan](../examples/vulkan/README.md) with `-DENGINE_VULKAN=ON` (legacy alias `-DENGINE_EXPERIMENTAL_VULKAN=ON`). Windows defaults to D3D12 and browsers stay WebGPU-only. See [device coverage](devices.md#where-it-runs), [checks by feature](progress.md#bring-up-native-vulkan) and [frame time limits](progress.md#vulkan-depth-reuse-and-cloud-shadows).
 
-| Experimental Vulkan | Checked path | Fallback or limit |
+| Native Vulkan | Checked path | Fallback or limit |
 |---|---|---|
 | [Scene and lighting](progress.md#vulkan-camera-and-lighting-checks) | Forward and photometric raster, live edits and temporal history | Check the device limits for the chosen samples and depth |
 | [Ray queries](progress.md#vulkan-clusters-and-ray-queries) | Opaque and [stock cutout shadows](ray-traced-shadows.md) and full transport on RTX 4090 | Cutouts need indexed maps. Maps and raster when optional. Required transport reports an error |
-| [Reconstruction](upscaling.md#experimental-vulkan) | Built-in FSR 3.1, temporal and spatial scaling | Inspect `upscaleState()` for the active size and reason. Vendor providers are unavailable |
-| [Sky, weather and materials](progress.md#vulkan-studio-and-reconstructed-effects) | Shared cameras with effects and masks | [Small FSR differences remain open](progress.md#vulkan-sky-filtering). [Skin scattering passed the Windows comparison](progress.md#vulkan-diffusion-and-exposure) |
-| [Pipeline cache](pipeline-cache.md#experimental-vulkan) | Opt-in graphics and compute cache | Disable it by unsetting `RAYSYNAPSE_PSO_CACHE`. Drivers may ignore cached data |
-| [Display](progress.md#vulkan-hdr-and-installed-devices) | Windows SDR presentation and offscreen HDR | Automatic HDR needs an active HDR monitor signal. External surfaces default to SDR |
+| [Reconstruction](upscaling.md#vulkan) | Built-in FSR 3.1, temporal and spatial scaling | Inspect `upscaleState()` for the active size and reason. Vendor providers are unavailable |
+| [Sky, weather and materials](progress.md#vulkan-studio-and-reconstructed-effects) | Shared cameras with effects and masks | [Clouds with FSR passed on Windows](progress.md#vulkan-depth-reuse-and-cloud-shadows). [Skin scattering passed the Windows comparison](progress.md#vulkan-diffusion-and-exposure) |
+| [Pipeline cache](pipeline-cache.md#vulkan) | Opt-in graphics and compute cache | Disable it by unsetting `RAYSYNAPSE_PSO_CACHE`. Drivers may ignore cached data |
+| [Display](progress.md#vulkan-hdr-and-installed-devices) | Windows SDR presentation and offscreen HDR | Automatic HDR needs an active HDR monitor signal, and physical HDR monitor runs remain pending. External surfaces default to SDR |
 
 ## Starter tiers
 

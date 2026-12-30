@@ -5,7 +5,7 @@ option(VULKAN_OFFSCREEN "Desktop smoke test without a window or SDL" OFF)
 option(VULKAN_PHYSICAL "Use the model viewer camera and photometric raster pipeline" OFF)
 set(VULKAN_SDL_ROOT "" CACHE PATH "Optional SDL3 source directory instead of an installed SDL3 package")
 set(VULKAN_ANDROID_ASSETS "" CACHE PATH "Generated assets directory read by the Android app")
-set(ENGINE_EXPERIMENTAL_VULKAN ON)
+set(ENGINE_VULKAN ON)
 set(BUILD_TESTING OFF)
 add_subdirectory("../../engine" renderer)
 

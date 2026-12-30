@@ -3,7 +3,7 @@ target_sources(engine-device PRIVATE upscaling/plan.cpp)
 if(EMSCRIPTEN)
     # Separate archive objects keep the implementation out of an unprepared game.
     target_sources(engine-device PRIVATE webgpu/upscaling.cpp webgpu/upscale-part.cpp webgpu/upscale-load.cpp)
-elseif(ENGINE_EXPERIMENTAL_VULKAN)
+elseif(ENGINE_VULKAN)
     target_sources(engine-device PRIVATE vulkan/upscaling.cpp vulkan/upscale-part.cpp vulkan/upscale-air.cpp)
 else()
     # Native programs use the same staged Slang sources, compiled to DXIL.
@@ -44,7 +44,7 @@ foreach(recipe IN ITEMS "upscale-bridge-vs|upscale-finish|vsBridge|vertex" "upsc
     engine_shader(program "${upscalingFolder}" "${name}" "${upscalingSource}/${source}.slang" "${entry}" "${stage}" ${flags})
     list(APPEND upscalingPrograms "${program}")
 endforeach()
-if(NOT EMSCRIPTEN AND NOT ENGINE_EXPERIMENTAL_VULKAN)
+if(NOT EMSCRIPTEN AND NOT ENGINE_VULKAN)
     foreach(entry IN ITEMS masks exposure)
         engine_shader(program "${upscalingFolder}" "upscale-vendor-${entry}" "${upscalingSource}/upscale-vendor.slang" "${entry}" compute)
         list(APPEND upscalingPrograms "${program}")

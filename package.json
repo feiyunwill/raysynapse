@@ -2,7 +2,7 @@
   "name": "raysynapse",
   "private": true,
   "version": "0.1.0-alpha.13",
-  "description": "A modular C++23 renderer for Direct3D 12 and WebGPU",
+  "description": "A modular C++23 renderer for Direct3D 12, Vulkan and WebGPU",
   "homepage": "https://raysynapse.com/",
   "repository": "github:georgevibing/raysynapse",
   "bugs": "https://github.com/georgevibing/raysynapse/issues",

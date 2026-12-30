@@ -175,7 +175,7 @@ Explicit D3D12 mip blending added 0.013 ms per [forced diffuse refresh](progress
 | `medium` | Worked out for each view, at a quarter of its pixels across and down | 4 to 5 ms more | 1 and 1.6 ms more | 99 MB, 103 with a storm, up to 160 during a change of weather and for a minute after it |
 | `high` | More pixels, more steps, every ray in every frame. For a fast graphics card | 17 to 23 ms more | 2 and 4 ms more | 175 MB, 182 with a storm, up to 298 during a change of weather and for a minute after it |
 
-[Experimental Vulkan](progress.md#vulkan-sky-continuity) retains sky lighting across sample changes. Allow temporary space for replacement images.
+[Native Vulkan](progress.md#vulkan-sky-continuity) retains sky lighting across sample changes. Allow temporary space for replacement images. Direct3D now [rounds cloud-shadow depths to match Vulkan](progress.md#vulkan-depth-reuse-and-cloud-shadows).
 
 New clouds appear in about a second, up to two after a jump. A [camera cut](cameras.md) shows them immediately in one longer frame.
 

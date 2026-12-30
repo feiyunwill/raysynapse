@@ -17,7 +17,7 @@ struct CaptureAnswer {
     explicit operator bool() const noexcept { return tool != CaptureTool::none; }
 };
 
-#if defined(_WIN32) || defined(ENGINE_EXPERIMENTAL_VULKAN)
+#if defined(_WIN32) || defined(ENGINE_VULKAN) || defined(ENGINE_EXPERIMENTAL_VULKAN)
 // Direct3D can start PIX before the first Pipeline or Device. For RenderDoc,
 // launch the game through the tool. Vulkan only uses an existing RenderDoc session.
 CaptureTool prepareCapture();

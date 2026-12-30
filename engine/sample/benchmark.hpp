@@ -28,7 +28,7 @@ void benchmark(const std::filesystem::path& directory, const std::filesystem::pa
     using namespace engine;
     using Clock = std::chrono::steady_clock;
     using Milliseconds = std::chrono::duration<double, std::milli>;
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#ifdef ENGINE_VULKAN
     const bool rays = backend == "vulkan-ray";
     if (!rays && backend != "vulkan-raster")
         throw std::invalid_argument("Use vulkan-raster or vulkan-ray with the Vulkan studio benchmark");
@@ -61,7 +61,7 @@ void benchmark(const std::filesystem::path& directory, const std::filesystem::pa
     const auto setup = Milliseconds(Clock::now() - start).count();
     if (room.tracing() != rays)
         throw std::runtime_error("Studio benchmark did not activate the requested tracing mode");
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#ifdef ENGINE_VULKAN
     std::cout << "Backend Vulkan\nTechnique " << backend << "\nAdapter " << room.pipeline().adapter()
               << "\nTracing " << room.tracing() << '\n';
 #endif

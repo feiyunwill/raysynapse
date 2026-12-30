@@ -30,7 +30,7 @@ void checkReading(const std::optional<gpu::ExposureReading>& reading, float expe
                 reading->gain, static_cast<unsigned long long>(reading->frame));
 }
 
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#ifdef ENGINE_VULKAN
 // Draw over a black HUD rectangle with a host command. The first draw
 // exercises ordinary SDR resolve and the second uses the FP16 output pass.
 void checkLastPass(gpu::Pipeline& pipeline, const gpu::Config& config, const fs::path& output) {
@@ -175,7 +175,7 @@ void check(const gpu::Config& config, const fs::path& output) {
     if (pipeline.focusBlur() != gpu::FocusTechnique::none)
         throw std::runtime_error("Failed to disable focus");
     gpu::test::checkHdr(pipeline, config, output);
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
+#ifdef ENGINE_VULKAN
     checkLastPass(pipeline, config, output);
 #endif
 }

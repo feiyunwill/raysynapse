@@ -6,7 +6,8 @@ Give the batch particles or a point source, a camera and your render pipeline. I
 
 [Particle Lab](../examples/particle-lab/README.md) runs the batch in the browser.
 
-### Experimental Vulkan
+<a id="experimental-vulkan"></a>
+### Vulkan
 
 Stage the [Vulkan batch](../engine/device/vulkan/particles.hpp) with `engine_stage_particles(game)`. Add `INTERACTIONS` for contacts. Keep its context alive through submission.
 

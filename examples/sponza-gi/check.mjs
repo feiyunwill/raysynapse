@@ -56,6 +56,11 @@ function gradeRoute(dir, report, shot) {
   const { eye, target } = report;
   const ticks = [0, 1, 32, 47, 48, 49, 64, 96, 111, 112, 113, 128, 160,
     161, 162, 165, 192, 193, 194, 197, 224, 225, 226, 229, 257, 258, 259, 261, 265, 273, 281, 289, 321, 353];
+  if (report.recoveryFrames) {
+    assert(!report.lastOnly && report.taa, 'Recovery needs a captured temporal route');
+    ticks.push(2, 163, 195, 227, 260);
+    ticks.sort((a, b) => a - b);
+  }
   const sun = report.sun.map(v => v / Math.hypot(...report.sun));
   const [x, y, z] = sun;
   const turned = Math.abs(Math.fround(y)) > Math.fround(0.98) ? [x, -z, y] : [-x, y, -z];
@@ -233,6 +238,13 @@ function check(args) {
   invoke([pack, dir, '--sun', '0', '0', '0'], /nonzero --sun/);
   invoke([pack, dir, '--eye', '1', '0', '1', '--target', '1', '3', '1'], /--eye and --target/);
 
+  if (report.recoveryFrames !== undefined) {
+    assert.equal(report.recoveryFrames, true);
+    assert.equal(report.routeHz, 30);
+    assert(report.captures.some(c => c.file === 'contact.png'));
+    invoke([pack, dir, '--recovery-frames'], /--recovery-frames requires/);
+    invoke([pack, dir, '--route', '--taa', '--contact', '--last-only', '--recovery-frames'], /--recovery-frames requires/);
+  }
   if (report.lastOnly !== undefined) {
     assert.equal(report.lastOnly, true);
     assert(report.timings && report.routeHz, 'Expected a timed walk with --last-only');
