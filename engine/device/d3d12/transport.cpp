@@ -4184,8 +4184,13 @@ struct Pipeline::Impl {
 #ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
                     // This stock blend has no prepass cutout. The second draw word is unused here.
                     // Leave the points word zero so ordinary shader variants retain the full lookup.
-                    const bool allowFit = pointsDrawn && !inspect && samples == 1 && !reflecting &&
-                                          frame.finishBloom.w >= 8 && frame.finishBloom.w < 12;
+                    bool fitView = frame.finishBloom.w >= 8 && frame.finishBloom.w < 12;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+                    // Native by request. A reduced view can also rasterize at full size on restart.
+                    fitView |= profile.temporalScale == TemporalScale::native && packet.temporal.scale == TemporalScale::native &&
+                               packet.temporal.width == viewWidth && packet.temporal.height == viewHeight;
+#endif
+                    const bool allowFit = pointsDrawn && !inspect && samples == 1 && !reflecting && fitView;
                     if (allowFit)
                         list.SetGraphicsRoot32BitConstant(DRAW, 4u, 1);
 #endif

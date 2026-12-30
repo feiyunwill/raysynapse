@@ -194,6 +194,10 @@ function(engine_shader output directory name source entry stage)
     endif()
     cmake_path(GET file PARENT_PATH place) # A name can begin with a folder.
     set(options -target "${shaderTarget}" -matrix-layout-column-major -O2 ${flags} ${ARGN})
+    if(RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE AND shaderTarget STREQUAL "dxil" AND
+       NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND name MATCHES "^(bare-)?grid-physical(-occlusion)?-center-pages-ps$")
+        list(APPEND options -DRAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE=1)
+    endif()
     if(RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS AND shaderTarget STREQUAL "dxil" AND
        NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND name MATCHES "^grid-physical(-occlusion)?-center-pages-ps$")
         list(APPEND options -DRAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS=1)

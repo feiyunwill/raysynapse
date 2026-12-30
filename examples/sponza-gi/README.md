@@ -180,6 +180,19 @@ node examples/sponza-gi/check.mjs $blends "$d/sponza.pack" "$d/trim-dark" --reli
 
 Compare `reuse-day` to `blend-only` for nearby overlays. Check the stone ledge and curtain seams in motion. Compare `blend-only` to `trim-day` for [static caster trimming](../../docs/sun-shadows.md#trim-static-casters). Expect matching images and `trimSun: true` only with the flag. Keep `--group-sun` off. If shadows change, remove `--trim-sun` and preserve both reports. Return to the reuse build to remove the blend approximation. [Measure separately](#time-the-walk-without-intermediate-image-copies) with the same settings. See [measurements and remaining limits](../../docs/progress.md#trim-shadow-work-and-check-lighting-on-blends).
 
+### Time a native grid camera
+
+Use the same pack and PowerShell session as above. Keep the scene size and temporal technique fixed. Repeat the following build in a second directory with the scheduling option off for the control. Use separate output paths for every run.
+
+```powershell
+cmake -S examples/sponza-gi -B "$d/scheduled" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSPONZA_TIMESTAMPS=ON -DRAYSYNAPSE_EXPERIMENTAL_SKY_RIM=ON -DRAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS=ON -DRAYSYNAPSE_EXPERIMENTAL_CONTACT_REUSE=ON -DRAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY=ON -DRAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE=ON -DRAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE=ON
+cmake --build "$d/scheduled" --target sponza-gi --parallel 2
+$native = '--eye 5.85 1.52 .1 --target -6.75 2.98 0 --sun .165 1 .34 --ambient 3.6 --energy 42 --width 1920 --height 1080 --warmup 128 --timings 1 --contact --texture-mips --filter-normals --dxr --luminance-shoulder --contrast 1.25 --taa --render-percent 100 --route --last-only --trim-sun'.Split(' ')
+& "$d/scheduled/sponza-gi.exe" "$d/sponza.pack" "$d/scheduled-run" @native
+```
+
+Check for hardware probes, traced contact and the same `sampling` value on each capture in `report.json`. Remove `--last-only` for motion review. Inspect thin overlays and highlights on the curtains. The blend fit can borrow light through a small gap. Turn off `RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS` to isolate the sun and point changes. Scheduling defaults off. See the [walk measurements](../../docs/progress.md#schedule-grid-shading-at-native-resolution).
+
 For a separate leakage comparison, repeat that configure command in a fresh build directory with `-DRAYSYNAPSE_EXPERIMENTAL_SKY_RIM=ON` added. Rebuild and repeat both relight runs with the new executable and fresh output directories. Compare the upper arch of `contact-192.png` with `contact-193.png` and `contact-194.png` as sunlight returns. Compare open surfaces and the floor as well. A small dip remains in the arch at 193. Return to the blend build to remove the second visibility check.
 
 

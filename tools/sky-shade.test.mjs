@@ -189,7 +189,8 @@ test('light-point reuse requires a nearby backing surface and the stock D3D12 bl
   assert.match(read('CMakeLists.txt'), /option\(RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS "[^"]+" OFF\)/);
   assert.match(read('compile.cmake'), /EXPERIMENTAL_BLEND_POINTS AND shaderTarget STREQUAL "dxil" AND\s+NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND name MATCHES "\^grid-physical/);
   const host = read('d3d12/transport.cpp');
-  assert.match(host, /allowFit = pointsDrawn && !inspect && samples == 1 && !reflecting &&\s+frame.finishBloom.w >= 8 && frame.finishBloom.w < 12/);
+  assert.match(host, /bool fitView = frame.finishBloom.w >= 8 && frame.finishBloom.w < 12;/);
+  assert.match(host, /allowFit = pointsDrawn && !inspect && samples == 1 && !reflecting && fitView;/);
   assert.match(host, /SetGraphicsRoot32BitConstant\(DRAW, 4u, 1\);[^{}]*draw\(run, inspect \? solid : states.blended, transparentStats\);[^{}]*SetGraphicsRoot32BitConstant\(DRAW, 0u, 1\);/);
   assert.match(read('shaders/transport.slang'), /command.cutDone==4u && a.surface.w<0. && a.detail.w==0. && lightSet\[base\+3u\]==0u/);
   assert.match(read('shaders/transport.slang'), /if\(backed\) search=false;\s+\}\s+\[branch\] if\(search\) field=fieldLight/);
@@ -239,4 +240,17 @@ test('the narrow sky rim trial needs two witnessed hits in the sky-history pass'
       const second = (tilt + width * Math.sqrt(1 - tilt * tilt)) / Math.sqrt(1 + width * width);
       assert.ok(second > tilt && second <= 1);
     }
+});
+
+test('Native grid scheduling preserves the shadow fallback, both point layers and the view request', () => {
+  const read = path => readFileSync(new URL('../' + path, folder), 'utf8');
+  assert.match(read('CMakeLists.txt'), /option\(RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE "[^"]+" OFF\)/);
+  assert.match(read('compile.cmake'), /EXPERIMENTAL_GRID_SCHEDULE AND shaderTarget STREQUAL "dxil" AND\s+NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND name MATCHES "\^\(bare-\)\?grid-physical\(-occlusion\)\?-center-pages-ps\$"/);
+  const host = read('d3d12/transport.cpp');
+  assert.match(host, /#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE[^#]+fitView \|= profile.temporalScale == TemporalScale::native && packet.temporal.scale == TemporalScale::native &&\s+packet.temporal.width == viewWidth && packet.temporal.height == viewHeight;/);
+  const path = read('shaders/transport.slang');
+  assert.match(path, /defined\(SUN_ROWS\) && defined\(PHOTOMETRIC\) && defined\(RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE\)\s+#define DEFER_GRID_SUN/);
+  assert.match(path, /#ifndef DEFER_GRID_SUN\s+direct\*=open;/);
+  assert.match(path, /#ifdef DEFER_GRID_SUN\s+else \[branch\] if\(sunShare!=0\.\)\s+direct=key\*litSurface\(s,a,v,frame.direction.xyz\)\*sunShare;/);
+  assert.match(read('shaders/diffuse-grid.slang'), /defined\(RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE\) && defined\(BARE_CAMERA\)[^#]+group<8u;group\+=2u\)[^#]+col<2u;\+\+col\) \{\s+uint k=group\+col;/);
 });

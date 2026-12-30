@@ -438,6 +438,22 @@ node tests/vulkan-run.mjs out/vk/device out/vk-proof/overlap-hidden --d3d12 out/
 
 **Decision.** Keep Vulkan experimental. Alternating the worker within one replay reduced camera command recording time, including the wait for the worker. The matched end-to-end comparison still missed the ten percent median limit. The performance gap varied with CPU animation time and long GPU waits. The temporal resolve draw dominated the slow output samples. Investigate temporal history traffic and GPU scheduling at that draw before changing shading or budgets.
 
+## Schedule grid shading at native resolution
+
+30 December 2026 · P1.4 and P4.1 · Reference `44fd92a4` · [Earlier blend and shadow trial](#trim-shadow-work-and-check-lighting-on-blends) · [Run the comparison](../examples/sponza-gi/README.md#time-a-native-grid-camera)
+
+**Experimental, off by default.** The stock D3D12 grid pass evaluated central sunlight before learning that a 25-sample integral would replace it or the shadow would erase it. Choose once after visibility. The bare shader reads two adjacent points together and still sums eight in order. With both scheduling and blend reuse enabled, single-sample native temporal views can borrow backed light on stock blends. Preserve the existing reduced recovery path. No new bindings, rays, memory, neural inference or change of resolution.
+
+[Risks of hoisting across branches](https://developer.nvidia.com/blog/advanced-api-performance-shaders/) and [occupancy limits](https://gpuopen.com/learn/occupancy-explained/) motivated screens at two, four and eight records. [Burns and Hunt](https://jcgt.org/published/0002/02/04/) separate visibility from expensive shading. Here the visibility result already exists in the same shader. [Yang et al.](https://research.nvidia.com/labs/rtr/publication/yang2020survey/) distinguish accumulation from history validation. Keep the four child histories on the native comparison. These references informed tests. No external shader code or weights are included.
+
+**Rejection checks.** Keep the same native technique, sampling, visibility, exposure and history. Require a repeatable reduction beyond the baseline spread. Count new luma reversals over 16 codes with a reference reversal at most four. Inspect any previously quiet location. Record the worst differences even when the average improves. The target stays below 3 ms whole-frame P95. Desktop Windows, RTX 4090, driver 616.92, Release, Slang 2026.24, 420 draws and 5,744,328 triangles. Serial GPU timestamps include scheduling interruptions and exclude presentation, compilation and loading.
+
+**Screens.** On the 1920 × 1080 walk through tick 76, deferring the sun reduced median opaque time from 1.256 to 1.165 ms. The last image changed at 18 pixels by one code. The centre, filtered and shadowed CPU tests agreed on 65,536 samples. In isolation paired lookup measured 1.224 ms against 1.258. Four measured 1.233 and full unrolling 1.268. Backed blends separately reduced transparent work from 0.483 to 0.301 ms. Check the combined cost separately.
+
+**Rejected.** Reusing the packed receiver for native contact caused 78 luma deviations over 16 codes in 177 frames at 960 × 540 and four additional severe reversals, two on previously calm pixels. At tick 219 a fold dropped from 64 to 7. The blend change alone introduced no new severe reversals. Switching to output-only history saved about 0.31 ms at native size, but changes the reconstruction technique. A run with 11.06 ms median against 4.27 showed light points, contact and opaque slowing together. The median sampled core clock was 2775 MHz on both. Keep these outliers and avoid attribution to a single pass.
+
+**Limits.** The release timing matrix, independent motion review, second workload, hardware browser and other backend checks remain open.
+
 ## Trim shadow work and check lighting on blends
 
 30 December 2026 · Rendering P1.4, P4.1 and sun shadows · Reference `41c866cd` · [Previous measurements](#reuse-receiver-light-and-check-stationary-detail) · [Run the comparisons](../examples/sponza-gi/README.md#check-transparent-lighting-and-shadow-work)

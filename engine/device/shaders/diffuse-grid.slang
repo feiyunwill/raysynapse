@@ -683,7 +683,13 @@ FieldLight fieldPoints(uint base,PointView view,float3 n
 #ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
     float4 removed=0.;
 #endif
+#if defined(RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE) && defined(BARE_CAMERA)
+    // Issue adjacent records together. Preserve both layers and accumulation order.
+    [loop] for(uint group=0u;group<8u;group+=2u) [ForceUnroll] for(uint col=0;col<2u;++col) {
+        uint k=group+col;
+#else
     [loop] for(uint k=0u;k<8u;++k) {
+#endif
         float near;
         uint at;
 #ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS

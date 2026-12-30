@@ -1129,7 +1129,14 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
     [branch] if(holds(PART_AIR)) cloudLeft=airSunShare(i.position);
     key*=cloudLeft;
 #endif
+#if defined(SUN_ROWS) && defined(PHOTOMETRIC) && defined(RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE)
+#define DEFER_GRID_SUN
+    // The visibility test below selects one directional integral. Do not
+    // evaluate the centre BRDF as well on lit or fully shadowed surfaces.
+    float3 direct=0.;
+#else
     float3 direct=key*litSurface(s,a,v,frame.direction.xyz);
+#endif
 #ifdef LOBES
     float3 directBack=key*scatterBack, localBack=0;
     float2 directEntry=irisEntry, localEntry=0;
@@ -1461,7 +1468,9 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
 #if defined(SHADOW_PAGES) && !defined(BARE_CAMERA)
         if(any(local>0)) local*=pageVisibility(PAGE_POINT,i.position,plane,unit(d));
 #endif
+#ifndef DEFER_GRID_SUN
         direct*=open;
+#endif
 #ifdef FILTER_VISIBLE_SUN
         sunShare=open;
 #endif
@@ -1506,6 +1515,10 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
 #endif
             direct=key*keyFootprint(s,a,i.normal,i.tangent,i.uv,du,dv,front,v,frame.direction.xyz)*sunShare;
     }
+#ifdef DEFER_GRID_SUN
+    else [branch] if(sunShare!=0.)
+        direct=key*litSurface(s,a,v,frame.direction.xyz)*sunShare;
+#endif
 #undef FILTER_VISIBLE_SUN
 #endif
 #ifdef BAKED_LIGHT
