@@ -645,6 +645,7 @@ function mixedTransmission(get) {
   const overlay = get('left-overlay'), overlayFire = get('left-overlay-fire');
   const rightOnly = get('right-only'), reader = get('left-reader');
   const open = get('two-open'), window = get('two-window');
+  checkPixel(open, 300, 60, [0, 0, sdr(.15), 255], 'blue wall with the right window removed');
   same(open, window, 0, 192, 0, 256);
   compare(open, get('two-recovered'), 0);
   same(rightOnly, window, 192, 384, 0, 256);

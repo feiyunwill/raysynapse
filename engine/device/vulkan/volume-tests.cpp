@@ -316,6 +316,7 @@ void mixedTransmission(const gpu::Config& config, const fs::path& output, unsign
     // Left fire, green blend, right fire, right window in depth order.
     // Switching the right window on must keep the blend in front of its fire.
     scene.nodes[4].visible = false;
+    scene.nodes[2].visible = false;
     overlay.visible = true;
     auto back = burners.front();
     back.a.z = back.b.z = .3f;
