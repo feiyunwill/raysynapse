@@ -272,11 +272,37 @@ float3 roundNormal(int2 px,float3 p,float3 n,float2 noise) {
     }
     return normalize(sum);
 }
+#ifdef RAYSYNAPSE_EXPERIMENTAL_CONTACT_REUSE
+// Evaluate this frame's light-point fit at the rounded contact normal. The fit includes
+// receiver transmission and half precision packing. It approximates the unmasked probe
+// field, particularly near occluders. Only valid without a separate emitter component.
+FieldLight fromPoint(uint at,float3 n) {
+    float4 coeffs[4];
+    [unroll] for(uint j=0;j<4;++j)
+        coeffs[j]=float4(fieldHalf(lightSet[at+2u+2u*j]),fieldHalf(lightSet[at+3u+2u*j]));
+    uint form=lightSet[at+12u];
+    float3 shape=float3(float2(form&2047u,(form>>11u)&2047u)*(1.5/2047.)-.5,float(form>>22u)/1023.);
+    float4 value=fieldBend(coeffs[0],coeffs[1],coeffs[2],coeffs[3],shape.xxxy,shape.z,n);
+    FieldLight result=(FieldLight)0;
+    result.bounce=value.rgb;
+    result.sky=saturate(value.w);
+    result.rest=bright(value.rgb);
+    result.far=float4(bright(coeffs[0].rgb),bright(coeffs[1].rgb),bright(coeffs[2].rgb),bright(coeffs[3].rgb));
+    result.open=float4(coeffs[0].w,coeffs[1].w,coeffs[2].w,coeffs[3].w);
+    return result;
+}
+#endif
 // P lies on the surface, where the camera asks the probes. From starts the rays.
-float relight(float3 p,float3 from,float3 n,float3 v,float2 noise) {
+float relight(float3 p,float3 from,float3 n,float3 v,float2 noise,uint index) {
     uint base=uint(occlusion.depth.w),info=lightSet[base+23u];
     float4 sun=gridVector(info+20u),power=gridVector(info+24u); // Ambient, environment and bounce strength.
-    FieldLight field=fieldLight(base,p,n,v,1.e9);
+    FieldLight field;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_CONTACT_REUSE
+    [branch] if(occlusion.control.x<0. && lightSet[base+3u]==0u)
+        field=fromPoint(pointStart()+pointStride*index,n);
+    else
+#endif
+        field=fieldLight(base,p,n,v,1.e9);
     float sky=power.x+power.y*max(0.,bright(gridRGB(info+4u)+gridRGB(info+8u)*n.x+gridRGB(info+12u)*n.y+gridRGB(info+16u)*n.z));
     float whole=power.z*bright(field.bounce)+field.sky*sky;
     if(!(whole>1.e-7)) return 1.;
@@ -356,7 +382,8 @@ void horizonPass(uint3 id:SV_DispatchThreadID) {
         return;
     }
 #endif
-    raw[pointIndex(point)]=f32tof16(.25*relight(at,at+n*(.004+.0015*depth),round,toEye(place.p),noise));
+    uint index=pointIndex(point);
+    raw[index]=f32tof16(.25*relight(at,at+n*(.004+.0015*depth),round,toEye(place.p),noise,index));
 #else
     int2 px=int2(id.xy);
     if(any(px>=extent())) return;
@@ -375,7 +402,7 @@ void horizonPass(uint3 id:SV_DispatchThreadID) {
     float depth=dot(p,f);
     float2 noise=noiseAt(px);
     float3 at=p+occlusion.eye.xyz,round=parallelView()?n:roundNormal(px,p,n,frac(noise.yx+.5));
-    raw[index]=f32tof16(.25*relight(at,at+n*(.004+.0015*depth),round,v,noise))|(encodeNormal(n)<<16u);
+    raw[index]=f32tof16(.25*relight(at,at+n*(.004+.0015*depth),round,v,noise,index))|(encodeNormal(n)<<16u);
 #else
     float visibility=horizonOpen(float2(px)+.5,p,n,v,noiseAt(px));
     raw[index]=f32tof16(visibility)|(encodeNormal(n)<<16u);

@@ -1230,6 +1230,9 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
                 ? 1. : 0.;
 #endif
     float3 diffuse=frame.ambientExposure.rgb*s.ao;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    float blockedSky=0.;
+#endif
 #ifdef BAKED_LIGHT
     diffuse*=baked.sky;
 #endif
@@ -1634,6 +1637,12 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
 #ifdef DIFFUSE_GRID
     [branch] if(useField) {
         field.bounce*=frame.bounce.x*s.ao*(split?float3(1.):occluded);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+        // This estimate covers diffuse ambient only. Keep the scene colour intact for history rejection.
+        if(!search && frame.reserved[0].w==0. && !meter && a.detail.w==0.)
+            blockedSky=field.blockedSky*dot(float3(.2126,.7152,.0722),frame.ambientExposure.rgb*s.ao*
+                       occluded*s.base.rgb*(1.-s.metal))*frame.reserved[1].x;
+#endif
         occluded*=field.sky;
         nearBody=true;
     }
@@ -2037,6 +2046,15 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
         // one-pixel support. Keep the same attachment layout.
         o.motion.zw=float2(o.motion.w,o.hdr.a);
     }
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    // A negative tag in the unused opaque alpha. Preserve both coverage bands, mirrors and cutouts.
+    if(blockedSky>0. && !widened && a.surface.w==0. && frame.finishBloom.w>=8. && frame.finishBloom.w<12. &&
+#ifdef REFLECT
+       !currentReflection &&
+#endif
+       frame.occlusion.y!=-2. && o.motion.z!=-2. && o.motion.z!=0. && o.motion.w>0. && o.hdr.a>=.999)
+        o.hdr.a=-min(blockedSky,65000.);
+#endif
     // The main opaque draw is also the input pass for the temporal resolve.
     // Store a positive normal half in the otherwise unused coverage lane.
     // The provoking vertex works on both APIs, including indexed WebGPU.

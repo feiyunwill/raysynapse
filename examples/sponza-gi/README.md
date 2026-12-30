@@ -121,6 +121,49 @@ node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/relight-dark" --r
 
 The paired check requires a dimmer second walk, TAA, all pictures and an ordinary baseline. It compares recorded settings, sampling and history, checks the stills and saved frames through 192 for exact equality, then requires a visible RGB response in each mode. Inspect `relight.modes["contact.png"].differences` at 193, 194, 197 and 224. These values measure absolute differences in the displayed images. To measure indirect energy, inspect linear light before reconstruction and separate direct sunlight from bounce. If the check fails, compare the named frames and their history counts, confirm both runs used the same pack and build, and recapture without `--last-only`.
 
+### Check the sky above the arch
+
+Use the pack, standard timestamp build and `$pair` from [the paired walk](#isolate-sunlight-during-recovery). On Windows, build the D3D12 sky history experiment in a different directory. Keep the executable beside its own shaders.
+
+```powershell
+cmake -S examples/sponza-gi -B "$d/sky" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSPONZA_TIMESTAMPS=ON -DRAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY=ON
+cmake --build "$d/sky" --target sponza-gi --parallel 2
+$sky = "$d/sky/sponza-gi.exe"
+& $sky "$d/sponza.pack" "$d/sky-day" @pair
+& $sky "$d/sponza.pack" "$d/sky-dark" @pair --relight-energy 1e-8
+node examples/sponza-gi/check.mjs $sky "$d/sponza.pack" "$d/sky-dark" --relight-baseline "$d/sky-day"
+```
+
+Compare the two builds at the same tick and sun setting. At 960 × 540 inspect the stone over the arch around (450, 130) in `contact-192.png`, then check ticks 193, 194 and 197 as the light returns. A small part of the gallery should darken. Watch for a new dark flash or lost detail beside an opening. The paired checker tests the light change within a build. It cannot certify the shadow. The `off-192.png` pictures should match across builds. To restore ordinary rendering, use the standard build. [Results and remaining errors](../../docs/progress.md#keep-sky-visibility-out-of-colour-rejection).
+
+### Inspect moving bright edges
+
+Keep the sky experiment and `$pair` above. Add the separate D3D12 adaptive resolve switch to a new build on Windows. The example requests the output pass when you supply `--recover-edges`. Use the same pack and camera in both builds.
+
+```powershell
+cmake -S examples/sponza-gi -B "$d/tiles" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSPONZA_TIMESTAMPS=ON -DRAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY=ON -DRAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE=ON
+cmake --build "$d/tiles" --target sponza-gi --parallel 2
+$tiles = "$d/tiles/sponza-gi.exe"
+& $tiles "$d/sponza.pack" "$d/tiles-day" @pair
+& $tiles "$d/sponza.pack" "$d/tiles-dark" @pair --relight-energy 1e-8
+node examples/sponza-gi/check.mjs $tiles "$d/sponza.pack" "$d/tiles-dark" --relight-baseline "$d/tiles-day"
+```
+
+Alternate `contact-111.png` through `contact-113.png` in `sky-day` and `tiles-day`. Inspect the blue curtain at the right edge. A few oscillations get worse even when the average improves. This adjustment also affects the GI-off control. The first two native frames after a reset should still match. If shaders are missing, build the target again and keep its shader directory with the executable. Use the sky build to remove the adaptive pass or the ordinary build to disable both trials. [Costs and remaining flashes](../../docs/progress.md#revisit-moving-edges-with-a-fixed-tile-budget).
+
+Check the bright red folds near the top of `contact-096.png` at rest. The extra display contrast can affect any stable tile. To isolate reuse in traced contact, leave the tile build unchanged and create another build. Keep the camera, exposure, route and render percentage fixed.
+
+```powershell
+cmake -S examples/sponza-gi -B "$d/reuse" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSPONZA_TIMESTAMPS=ON -DRAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY=ON -DRAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE=ON -DRAYSYNAPSE_EXPERIMENTAL_CONTACT_REUSE=ON
+cmake --build "$d/reuse" --target sponza-gi --parallel 2
+$reuse = "$d/reuse/sponza-gi.exe"
+& $reuse "$d/sponza.pack" "$d/reuse-day" @pair
+& $reuse "$d/sponza.pack" "$d/reuse-dark" @pair --relight-energy 1e-8
+node examples/sponza-gi/check.mjs $reuse "$d/sponza.pack" "$d/reuse-dark" --relight-baseline "$d/reuse-day"
+```
+
+Compare `tiles-day` and `reuse-day`. Off and probe images should match. Look for changes in traced contact around the shaded gallery and openings, including after the light switch. Check the report for hardware probes, traced occlusion and light points. The packed directional fit is approximate. Use the tile build to remove reuse. [Time the walk](#time-the-walk-without-intermediate-image-copies) separately with each player. Both options remain experimental.
+
 ### Check a lossless change
 
 Repeat the command in a second build with the same settings, naming the new directory `scaled-new`. Compare the two runs before interpreting timings.
