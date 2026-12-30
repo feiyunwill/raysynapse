@@ -182,6 +182,8 @@ Compare `reuse-day` to `blend-only` for nearby overlays. Check the stone ledge a
 
 ### Time a native grid camera
 
+For the [whole frame profile](../../docs/progress.md#profile-the-native-frame-and-reuse-shadow-bounds), run the command below twice with scheduling **on**, once at `57c055aa` and once with the current renderer. Change the build and output directories each time. For a separate fallback check on the new build, copy the player and shaders to a fresh directory, rename only `shaders/solid-page-vs.dxil` in the copy and repeat the walk. Compare the output images byte for byte. Solid pages should revert to the ordinary caster without changing cutouts.
+
 Use the same pack and PowerShell session as above. Keep the scene size and temporal technique fixed. Repeat the following build in a second directory with the scheduling option off for the control. To isolate [point reads](../../docs/progress.md#schedule-point-reads-for-traced-contact), keep scheduling on in both builds and compare with revision `de1e89e4`. Use `--recovery-frames` in place of `--last-only` for the separate image check. Use separate output paths for every run.
 
 ```powershell

@@ -1635,6 +1635,48 @@ void fittedReaders() {
     std::cout << shaded << " shadows of " << looked << " lookups kept, " << drawn << " casters drawn instead of " << whole << '\n';
 }
 
+void compactedReferences() {
+    // Shared vertices, collisions, a dense block and a final incomplete block.
+    Scene scene;
+    constexpr uint32_t piece = detail::PIECE;
+    scene.vertices.resize(258);
+    for (auto& vertex : scene.vertices)
+        vertex.position = vec3(0);
+    scene.vertices[0].position.x = -9;
+    scene.vertices[256].position.x = 7;
+    scene.vertices[257].position.x = 11;
+    scene.indices.resize(2 * piece + 3);
+    std::fill_n(scene.indices.begin() + piece, piece, 1u);
+    scene.indices[128] = 256;
+    scene.indices[piece - 1] = 0;
+    for (uint32_t i = 0; i < 128; ++i)
+        scene.indices[piece + i] = i + 1;
+    scene.indices[2 * piece - 1] = 257;
+    scene.indices[2 * piece] = 257;
+    const engine::render::Draw draw{.indexCount = uint32_t(scene.indices.size())};
+    detail::Object object{};
+    object.stamp.world = glm::mat4(1);
+    object.stamp.shader = -1;
+    const auto run = [&] {
+        object.pieces.clear();
+        detail::partition(scene, draw, object);
+    };
+    run();
+    const auto& boxes = object.pieces;
+    require(boxes.size() == 3 && boxes[0].center.x == -1 && boxes[1].center.x == 5.5f && boxes[2].center.x == 1,
+            "Repeated shadow indices changed the piece bounds");
+    for (const uint32_t at : {0u, piece + 253, 2 * piece + 2}) {
+        const auto saved = scene.indices[at];
+        scene.indices[at] = UINT32_MAX;
+        run();
+        require(boxes.empty(), "Compacted shadow indices hid an invalid vertex");
+        scene.indices[at] = saved;
+    }
+    scene.vertices[256].position.y = std::numeric_limits<float>::quiet_NaN();
+    run();
+    require(boxes.empty(), "Compacted shadow indices hid a non-finite vertex");
+}
+
 void trimmedRanges() {
     // All blockers share one draw. Its ends are off screen, and some blockers above
     // the camera cast onto visible receivers. Hold the page matrix fixed as we turn.
@@ -1749,6 +1791,22 @@ void trimmedRanges() {
     build();
     check();
     require(resident.indexCount < d.indexCount, "Relight did not trim any ranges");
+    // Move a visible blocker to an omitted end of the index buffer. The draw,
+    // instance and overall bounds stay the same. Its geometry revision changes.
+    const auto end = resident.firstIndex ? 0u : unsigned(centers.size() - 1);
+    const auto middle = (resident.firstIndex + resident.indexCount / 2) / detail::PIECE;
+    const auto indices = f.scene.indices.begin();
+    std::swap_ranges(indices + end * detail::PIECE, indices + (end + 1) * detail::PIECE, indices + middle * detail::PIECE);
+    std::swap(centers[end], centers[middle]);
+    ++f.states[id].revision;
+    f.camera.eye.x += .4f;
+    build();
+    check();
+    f.instances[id].base.a = .5f;
+    f.instances[id].surface.w = .25f;
+    build();
+    require(f.set.stats().updates == 1, "An alpha edit did not redraw the shadow");
+    check();
     f.states[id].otherTriangles = true;
     build();
     check();
@@ -2658,6 +2716,7 @@ int main(int argc, char** argv) try {
         profile(mode != "--profile", mode == "--profile-refined");
         return 0;
     }
+    compactedReferences();
     trimmedRanges();
     negatives();
     limits();

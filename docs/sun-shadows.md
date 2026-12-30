@@ -84,7 +84,7 @@ It works for the pages of the sun and of [shadowed lamps](display.md#cast-spotli
 
 ### Trim static casters
 
-[Compare CPU and GPU cost](../examples/sponza-gi/README.md#check-transparent-lighting-and-shadow-work). Disable if coverage changes.
+[Compare CPU and GPU cost](../examples/sponza-gi/README.md#check-transparent-lighting-and-shadow-work). Disable if coverage changes. Fades redraw shadows. Geometry edits also invalidate bounds.
 
 ```cpp
 auto options = render::shadows::Options::sun(4, 48);

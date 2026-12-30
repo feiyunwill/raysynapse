@@ -70,6 +70,8 @@ The optional `shadows::Options::directionalDivisions` sets the number of fine pa
 
 An extended frame packet can set `glm::uvec2 resumeOutput` to the preceding native viewport for one scheduled return to a smaller input on both axes. The caller must guarantee an unchanged output and compatible display history and clear the value on other frames. A mismatched previous viewport or explicit cut still resets the view. Ordinary packets retain their size check.
 
+When trimming static casters, a bounded table skips repeated vertex visits within a piece. A change to alpha or cutoff refreshes the affected shadows while keeping the same world bounds for unchanged triangles. Sparse vertex reuse can cost more CPU time.
+
 The independent [static caster experiment](../../docs/sun-shadows.md#trim-static-casters) sets `shadows::Options::trimSunCasters`. It defaults off. A fitted update can now supply `Update::ranges` even without detail levels. Consume each nonempty table by draw ID. Keep source vertex and index data authoritative, update revisions when geometry changes and rebuild all clients. Use complete ranges for off-view readers.
 
 The first use builds bounds for groups of 1,024 triangles in large static draws. Busy pages can exclude whole groups at either end of the original index range. Check the [camera turn and relighting example](../../examples/sponza-gi/README.md#check-transparent-lighting-and-shadow-work). A page may need a redraw even with the same projection if previously excluded geometry can cast onto a new receiver. Off-view readers, moving or deformed geometry, custom vertex shaders, alternate geometry, wide maps and tiled shadows retain the ordinary selection.

@@ -297,6 +297,26 @@ test('The optional front shader needs live points, uncoated stock draws and no l
   const host = read('d3d12/transport.cpp');
   assert.match(host, /samples == 1 && !upscaleCameras && file\.filename\(\) == "bare-grid-physical-occlusion-center-pages-ps.dxil"/);
   assert.match(host, /if \(std::filesystem::exists\(path\)\) \{\s+front.emplace\(path\);/);
-  assert.match(host, /if \(front && states.frontPoints && states.bare && stock == &\*states.bare &&\s+!reflecting && !inspect && frame.reserved\[0\].x <= 0 &&\s+glm::all\(glm::lessThanEqual\(glm::vec3\(frame.pointIntensity\), glm::vec3\(0\)\)\) &&\s+std::ranges::all_of\(ids,[^;]*packet.instances\[id\].detail\) == glm::vec3\(0\);/);
+  assert.match(host, /if \(front && states.frontPoints && states.bare && stock == &\*states.bare &&\s+!reflecting && !inspect && frame.reserved\[0\].x <= 0 &&\s+glm::all\(glm::lessThanEqual\(glm::vec3\(frame.pointIntensity\), glm::vec3\(0\)\)\) &&\s+std::ranges::all_of\(ids,[^;]*!standing\.any\(\) \|\| standing\.bin\(id\) == clusters::NONE[^;]*packet.instances\[id\].detail\) == glm::vec3\(0\);/);
   assert.match(host, /draw\(ids, \*states.frontPoints, opaqueStats\);\s+return;\s+\}\s+#endif\s+draw\(ids, statesForPart, opaqueStats\);/);
+});
+
+test('Scheduled points fetch visibility first and retain blocked support', () => {
+  const read = path => readFileSync(new URL(path, folder), 'utf8');
+  assert.match(read('transport.slang'), /#ifdef RAYSYNAPSE_GRID_FRONT[^#]*bool widened=false;[^#]*#else\s+float2 acrossX=ddx/);
+  const grid = read('diffuse-grid.slang');
+  assert.match(grid, /#if defined\(RAYSYNAPSE_SCHEDULE_POINT_READS\) && !defined\(DIFFUSE_FIELD\)[^#]*planes\[j\]=GRID\[/);
+  assert.match(grid, /float support=w;\s+w\*=visibility\.y;\s+#if defined\(RAYSYNAPSE_SCHEDULE_POINT_READS\) && !defined\(DIFFUSE_FIELD\)[^#]*if\(w==0\.\) \{\s+weights\+=support;\s+continue;\s+\}\s+#endif\s+float2 a=fieldHalf/);
+});
+
+test('Depth-only pages use the same transform and keep the original coverage path for uncertain alpha', () => {
+  const read = path => readFileSync(new URL('../' + path, folder), 'utf8');
+  assert.match(read('CMakeLists.txt'), /if\(WIN32 AND NOT groupedBindings AND RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE AND NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI\)\s+engine_shader\(solidPage [^)]*vsSolidPage vertex -DPAGE_CAST=1 -DSOLID_PAGE=1\)/);
+  assert.match(read('shaders/shadow-pages.slang'), /vsSolidPage\([^{}]+\{\s+return vertex\(v,id,pageVP\.matrix\)\.clip;/);
+  const host = read('d3d12/transport.cpp');
+  assert.match(host, /if \(pages && frontPoints && std::filesystem::exists\(solidFile\)\)/);
+  assert.match(host, /if \(solidCaster\) \{\s+depth\.VS = onlyPosition->code\(\);\s+depth\.PS = \{\};/);
+  assert.match(host, /solidPageInputs = quality.shadowPages && !quality.materialMaps && !quality.skinning && !quality.computeBend &&\s+std::ranges::none_of\(scene.textures,[^;]*rgba16f; \}\) &&\s+std::ranges::all_of\(scene.vertices,[^;]*vertex.color.a >= 0;/);
+  assert.match(host, /if \(!change.vertices.empty\(\) \|\| !change.textures.empty\(\)\)\s+solidPageInputs = false;/);
+  assert.match(host, /if \(shader < 0 && states.solidCaster && solidPageInputs && !standing.any\(\) &&\s+std::ranges::all_of\(ids,[^;]*packet.instances\[id\].base.a >= 0; \}\)\) \{\s+detail::drawOpaque\(ids, detail::Holes\(packet.instances\), states.caster,/);
 });
