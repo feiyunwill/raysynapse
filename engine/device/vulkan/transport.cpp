@@ -523,10 +523,6 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     if (g.deformation)
         g.deformation->prepare(impl_->context, g.skin, packet.bend, packet.pose, effects,
                                packet.view.reset && (directView || !impl_->beside), shareDeform, !directView);
-    if (flightPlan.flight == 0)
-        g.upload(packet.instances);
-    else
-        impl_->passes->uploadInstances(flightPlan.flight, g, packet.instances);
     if (impl_->trace)
         impl_->trace->prepare(g, packet.instances, packet.masks);
     if (impl_->pages)

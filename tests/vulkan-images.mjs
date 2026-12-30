@@ -1134,9 +1134,10 @@ function outline(load) {
   }
 }
 
-function temporal(load, recovery) {
+function temporal(load, recovery, nativeSurface) {
   let single, native;
   const profiles = ['native', '67', '50', 'surface'];
+  if (nativeSurface) profiles.push('native-surface');
   if (recovery) profiles.push('recover');
   for (const profile of profiles) {
     const get = (name, ...extent) => load(`temporal-${profile}-${name}`, ...extent);
@@ -1165,6 +1166,10 @@ function temporal(load, recovery) {
     if (profile === 'native') {
       single = control;
       native = hold;
+    } else if (profile === 'native-surface') {
+      compare(single, control, 0);
+      if (move.data.equals(load('temporal-native-move').data))
+        throw new Error(`${move.path} missed fine history on the moving native view`);
     } else if (profile === 'recover') {
       compare(single, control, 0);
       compare(start, load('temporal-native-start'), 0);
@@ -1809,7 +1814,8 @@ function check(folder) {
   if (existsSync(join(folder, 'forward.png'))) forward(folder, load);
   if (existsSync(join(folder, 'stream-initial.png'))) streaming(load);
   if (existsSync(join(folder, 'temporal-native-start.png')))
-    temporal(load, existsSync(join(folder, 'temporal-recover-start.png')));
+    temporal(load, existsSync(join(folder, 'temporal-recover-start.png')),
+      existsSync(join(folder, 'temporal-native-surface-start.png')));
   if (existsSync(join(folder, 'upscale-forward-off.png'))) upscaling(load);
   if (existsSync(join(folder, 'upscale-effects-forward-ambient-off.png'))) upscaleEffects(load);
   if (existsSync(join(folder, 'outline-1-off.png'))) outline(load);

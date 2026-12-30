@@ -52,6 +52,12 @@ struct Buffer {
         return buffer && device == context.device && storage;
     }
     [[nodiscard]] bool hostMapped() const noexcept { return mapped != nullptr; }
+    // Non-coherent mappings require write() to flush the aligned dirty range.
+    [[nodiscard]] std::span<std::byte> coherentWriteRange(size_t bytes) const noexcept {
+        if (!mapped || atom || bytes > size)
+            return {};
+        return {mapped, bytes};
+    }
 
   private:
     VkDevice device{};

@@ -429,10 +429,17 @@ float3 supersample(Reconstruction r,float2 pixel) {
     int2 base=int2(floor(delta));
     float2 fraction=frac(delta);
     bool reusable=frame.temporal.x>0. && (r.anchor.x>0. || r.outline.x>0.);
-#ifndef WEB
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    // Fold child and tap indices before emitting SPIR-V. A driver hint alone
+    // can leave dynamically indexed private arrays in the fragment shader.
+#define DETAIL_LOOP [ForceUnroll]
+#else
+#define DETAIL_LOOP [unroll]
+#endif
+#if !defined(WEB) || defined(ENGINE_EXPERIMENTAL_VULKAN)
     // The four child centres move together. Their overlapping 4x4 cubic
-    // footprints cover a single 5x5 tile. Keep it packed until use. DXIL
-    // folds the indices below to constants. Keep direct reads on WebGPU.
+    // footprints cover a single 5x5 tile. Keep it packed until use. Only
+    // WebGPU uses direct reads. Vulkan also defines WEB for other bindings.
     uint2 tile[25];
     // Depth compatibility depends on the parent surface, so all four
     // children can share the same 25 answers, even along a silhouette.
@@ -447,7 +454,7 @@ float3 supersample(Reconstruction r,float2 pixel) {
         }
     }
 #endif
-    [unroll] for(int i=0;i<4;++i) {
+    DETAIL_LOOP for(int i=0;i<4;++i) {
         int2 sub=int2(pixel)*2+int2(i%2,i/2);
         float2 uv=(float2(sub)+.5)/fine;
         float2 pos=(uv+frame.jitter.xy)*frame.screen.xy;
@@ -463,9 +470,9 @@ float3 supersample(Reconstruction r,float2 pixel) {
             float3 history=0.,least=1e10,most=0.;
             float3 inner[4];
             float support=0.;
-            [unroll] for(int k=0;k<4;++k) {
+            DETAIL_LOOP for(int k=0;k<4;++k) {
                 int2 step=int2(k%2,k/2);
-#ifdef WEB
+#if defined(WEB) && !defined(ENGINE_EXPERIMENTAL_VULKAN)
                 int2 p=clamp(sub+base+step,0,int2(fine)-1);
                 float4 tap=unpackDetail(priorDetail[first+detailIndex(p,fine)]);
                 bool compatible=fits(r,tap.w);
@@ -490,14 +497,14 @@ float3 supersample(Reconstruction r,float2 pixel) {
                 float4 wx=catmullWeights(fraction.x),wy=catmullWeights(fraction.y);
                 float3 cubic=0.;
                 bool whole=true;
-                [unroll] for(int k=0;k<16;++k) {
+                DETAIL_LOOP for(int k=0;k<16;++k) {
                     int2 step=int2(k%4,k/4);
                     float weight=wx[step.x]*wy[step.y];
                     if(step.x%3!=0 && step.y%3!=0) {
                         cubic+=inner[step.y*2+step.x-3]*weight;
                         continue;
                     }
-#ifdef WEB
+#if defined(WEB) && !defined(ENGINE_EXPERIMENTAL_VULKAN)
                     int2 p=clamp(sub+base+step-1,0,int2(fine)-1);
                     float4 tap=unpackDetail(priorDetail[first+detailIndex(p,fine)]);
                     whole=whole && fits(r,tap.w);
@@ -534,6 +541,7 @@ float3 supersample(Reconstruction r,float2 pixel) {
         nextDetail[first+detailIndex(sub,fine)]=packDetail(float4(value,seen));
         sum+=value;
     }
+#undef DETAIL_LOOP
     return sum*.25;
 }
 

@@ -15,12 +15,15 @@
 #include "../lost-device.hpp"
 #include "../output.hpp"
 #include "geometry-memory.hpp"
+#include "instance-upload.hpp"
+#include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 namespace {
 namespace gpu = engine::gpu;
@@ -29,6 +32,31 @@ using gpu::vk::Diagnostics;
 void require(bool ok, const char* text) {
     if (!ok)
         throw std::runtime_error(text);
+}
+
+void instanceUploads() {
+    using Uploads = gpu::vk::InstanceUploads;
+    Uploads pool;
+    std::vector<std::byte> source(1u << 20, std::byte{1}), first(source.size()), second(source.size());
+    {
+        Uploads::Copy tiny(pool, first, std::span(source).first(256));
+        Uploads::Copy shortRange(pool, std::span(first).first(256), source);
+        Uploads::Copy needsFlush(pool, {}, source);
+        require(!tiny.started() && !shortRange.started() && !needsFlush.started(), "Serial instance paths");
+    }
+    struct RecordingFailure {};
+    try {
+        Uploads::Copy abandoned(pool, first, source);
+        require(abandoned.started(), "Start coherent instance upload");
+        throw RecordingFailure{};
+    } catch (const RecordingFailure&) {
+        require(first == source, "Join instance upload after recording failure");
+    }
+    std::fill(source.begin(), source.end(), std::byte{2});
+    Uploads::Copy retry(pool, second, source);
+    retry.finish();
+    retry.finish();
+    require(second == source && first != source, "Reuse writer for another flight");
 }
 
 void geometryMemory() {
@@ -587,6 +615,7 @@ void drawBindings() {
 int main() try {
     surfaceTransforms();
     geometryMemory();
+    instanceUploads();
     surfaceOutput();
     depthProfiles();
     messages();

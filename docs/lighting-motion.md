@@ -61,6 +61,8 @@ The smaller viewport reduces scene shading. Shadow maps, resolve, display and HU
 | `shared` | 33.18 MB | One lock per output pixel. Less memory. Subpixel detail can vanish when samples miss it. |
 | `supersampled` | 165.89 MB | The same locks plus a 3840 × 2160 colour and depth history. Four positions per output pixel cost more bandwidth. Still views reuse this memory for coverage. |
 
+For `supersampled` history, D3D12 and experimental Vulkan share a 5×5 neighbourhood across the four child samples of an output pixel. WebGPU reads taps directly. The [motion check](progress.md#vulkan-temporal-sampling-and-instance-uploads) exercises native and reduced resolution, including motion after a history reset.
+
 Leave `q.temporalHistory` at `TemporalHistory::automatic` to let each player choose at creation and resize. Windows checks local video memory. WebGPU exposes storage limits and no free-memory counter. Both apply a 256 MiB window budget for this pair and check each target against the combined target budget. If the larger grid cannot fit, the player selects `shared`. To force the smaller tier, insert `q.temporalHistory = engine::gpu::TemporalHistory::output;` just before creating the Pipeline. Reduce the output size or target count if the smaller pair also exceeds the budget.
 
 Reducing scene size does not always make the whole frame faster. Compare the same camera path with each history setting; the [timing record](progress.md#replay-a-thin-edge) keeps the measured costs and limits.

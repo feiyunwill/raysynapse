@@ -14,6 +14,7 @@
 #include "outline.hpp"
 #include "output.hpp"
 #include "pages.hpp"
+#include "instance-upload.hpp"
 #include "pass-timing.hpp"
 #ifdef ENGINE_STUDIO_BENCHMARK
 #include "studio-timer.hpp"
@@ -160,6 +161,7 @@ struct TransportPasses::State {
     bool lit, reversed, split;
     std::array<Buffer, flights> constants, local, pendingStage;
     Buffer extraInstances;
+    InstanceUploads uploads;
     Buffer numbers, air;
     Image environment, atmosphere, emptyReflection, panorama;
     Sampler wrap, clamp;
@@ -1474,18 +1476,8 @@ TransportPasses::FlightPlan TransportPasses::beginFlight(const Geometry& geometr
     return {.flight = flight, .stagePending = stagePending, .waitedAll = false};
 }
 
-void TransportPasses::uploadInstances(unsigned flight, const Geometry& geometry,
-                                      std::span<const render::Instance> values) {
-    if (values.size() != geometry.draws.size())
-        throw std::invalid_argument("Unexpected Vulkan instance count");
-    if (!flight)
-        throw std::logic_error("Flight 0 uploads instances directly into Geometry");
-    if (!values.empty())
-        state->extraInstances.write(values.data(), values.size_bytes());
-}
-
 void TransportPasses::render(const render::FramePacket<1>& packet, const detail::Constants& constants,
-                             const Lighting& light, const Effects& effects, const Geometry& geometry,
+                             const Lighting& light, const Effects& effects, Geometry& geometry,
                              const RayInputs& rayInputs, const Hud* hud, std::span<const uint32_t> lightWords,
                              unsigned view, FrameStats::Totals* stats, bool effectCut,
                              std::span<const uint32_t> shadowWords, const detail::DebugWork& debug,
@@ -1501,7 +1493,22 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const unsigned flight = flightPlan.flight;
     const auto lightSet = p.lightSets[flight];
     const auto sceneSet = p.sceneSets[flight];
-    const auto& activeInstances = flight ? p.extraInstances : geometry.instances;
+    auto& activeInstances = flight ? p.extraInstances : geometry.instances;
+    if (packet.instances.size() != geometry.draws.size())
+        throw std::invalid_argument("Unexpected Vulkan instance count");
+    // Keep skin staging on the existing drained path. Otherwise recording
+    // only needs the buffer handle and can overlap a large coherent write.
+    const auto bytes = std::as_bytes(std::span(packet.instances));
+    const auto writable = geometry.skin.ranges().empty()
+                              ? activeInstances.coherentWriteRange(bytes.size())
+                              : std::span<std::byte>{};
+    InstanceUploads::Copy upload(p.uploads, writable, bytes);
+    if (!upload.started()) {
+        if (flight)
+            activeInstances.write(bytes.data(), bytes.size());
+        else
+            geometry.upload(packet.instances);
+    }
     auto& camera = view ? *p.feeds.cameras.at(view - 1) : *p.window;
     const auto extent = camera.color.extent;
     auto* upscale = scale ? camera.upscale.get() : nullptr;
@@ -2413,6 +2420,9 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         p.studio->mark(cmd, StudioTimer::end);
 #endif
     pageRecording.finish();
+    // Both command buffers read instances. Complete host writes before
+    // queue submission, also joining on any earlier exception via RAII.
+    upload.finish();
     p.timing.submit(view ? VK_NULL_HANDLE : display().image, extent);
     const auto serial = p.context.submittedSerial();
 #ifdef ENGINE_STUDIO_BENCHMARK

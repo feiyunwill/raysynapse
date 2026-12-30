@@ -147,6 +147,7 @@ void run(const gpu::Config& config, const fs::path& output) {
     check(pipeline, scene, config, output, "67", Scale::percent67, History::output);
     check(pipeline, scene, config, output, "50", Scale::percent50, History::output);
     check(pipeline, scene, config, output, "surface", Scale::percent67, History::surface);
+    check(pipeline, scene, config, output, "native-surface", Scale::native, History::surface);
     check(pipeline, scene, config, output, "recover", Scale::percent67, History::output, true);
 }
 } // namespace

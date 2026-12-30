@@ -18,7 +18,7 @@ class ClusterPass;
 struct RayInputs;
 class RayTransport;
 // One light map for the current submission. Each camera keeps a separate
-// pair of histories. Wait, then upload the instances before calling render.
+// pair of histories. Retire the flight before render starts its uploads.
 class TransportPasses {
   public:
     TransportPasses(Context&, const Config&, const Quality&, const Geometry&, ThinGeometry&,
@@ -87,9 +87,8 @@ class TransportPasses {
         bool rayShadowsEnabled = false;
     };
     [[nodiscard]] FlightPlan beginFlight(const Geometry&, const FlightRequest&);
-    void uploadInstances(unsigned flight, const Geometry&, std::span<const render::Instance>);
     void render(const render::FramePacket<1>& packet, const detail::Constants& constants,
-                const Lighting& light, const Effects& effects, const Geometry& geometry,
+                const Lighting& light, const Effects& effects, Geometry& geometry,
                 const RayInputs& rayInputs, const Hud* hud = nullptr,
                 std::span<const uint32_t> lightWords = {}, unsigned view = 0,
                 FrameStats::Totals* stats = nullptr, bool effectCut = false,
