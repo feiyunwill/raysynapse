@@ -2531,12 +2531,10 @@ fn gone(p: vec3<f32>) -> f32 {
     }
     // The blur of a render target counts against what all of them may hold. Without room it draws the edge.
     bool scatterFits(unsigned slot, unsigned w, unsigned h) const {
-        if (!slot || scatter.fits(slot, w, h))
-            return true;
-        std::uint64_t bytes = detail::scatterBytes(w, h, camera.samples);
-        for (unsigned i = 0; i < display.items.size(); ++i)
-            bytes += targetImages(i) + (1 + i == slot ? 0 : scatter.bytes(1 + i));
-        return bytes <= maxTargetBytes;
+        return passes::scatter::fits(slot, scatter.fits(slot, w, h), {w, h}, camera.samples,
+                                     display.items.size(), maxTargetBytes, [&](unsigned i, bool replacing) {
+                                         return targetImages(i) + (replacing ? 0 : scatter.bytes(1 + i));
+                                     });
     }
 
     void requireFixedMaps() const {
@@ -3612,13 +3610,10 @@ fn gone(p: vec3<f32>) -> f32 {
         late.begin();
         const bool sees = copies.distance;
         const bool needColour = copies.first;
-        const bool scatters = images.colour && !effects.disableLobes && detail::anyScattering(packet.opaque, scene);
-        const bool blurs = scatters && scatter.ready() && packedLobes && detail::scatterShown(effects) &&
-                           scatterFits(outputSlot, viewWidth, viewHeight);
-        lastScatter = blurs ? ScatterMode::blur
-                      : images.colour && !effects.disableLobes &&
-                              (detail::anyScattering(packet.opaque, scene, route) || detail::anyScattering(packet.transparent, scene, route))
-                          ? ScatterMode::edge : ScatterMode::none;
+        lastScatter = detail::selectScatter(scene, packet.opaque, packet.transparent, route, effects, bool(images.colour),
+                                            scatter.ready() && packedLobes,
+                                            [&] { return scatterFits(outputSlot, viewWidth, viewHeight); });
+        const bool blurs = lastScatter == ScatterMode::blur;
         const auto plain = [&](auto& states, const Sides& general, std::span<const unsigned> ids) -> const Sides& {
             if (!states.lean) return general;
             return packet.upscalePrepared
@@ -3772,7 +3767,7 @@ fn gone(p: vec3<f32>) -> f32 {
             scatter.reserve(outputSlot, {viewWidth, viewHeight, 1}, [&](wgpu::Extent3D extent, wgpu::TextureFormat format, unsigned levels, unsigned samples) {
                 return image(extent, format, ATTACH, "Skin light", levels, samples);
             });
-            scatter.encode(queue, encoder, outputSlot, images.hdr, images.motion, images.depth.view, packet.scatter,
+            scatter.encode(queue, encoder, outputSlot, images.hdr, images.motion, images.depth, packet.scatter,
                            uniforms.vp, {packet.temporal.width, packet.temporal.height}, [&](auto& cmds) {
                                cmds.SetBindGroup(0, shading);
                                // With light points every one of these has written its depth first.

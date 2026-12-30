@@ -69,6 +69,7 @@ foreach(private IN ITEMS rhi graph passes tests
                          d3d12/skinning.hpp webgpu/skinning.hpp webgpu/skin-storage.hpp
                          d3d12/field.hpp webgpu/submission-check.hpp
                          d3d12/ambient-occlusion.hpp webgpu/ambient-occlusion.hpp
+                         d3d12/scatter.hpp webgpu/scatter.hpp
                          d3d12/open-sky.hpp webgpu/open-sky.hpp d3d12/volumes.hpp webgpu/volumes.hpp
                          d3d12/weather.hpp webgpu/weather.hpp d3d12/fog.hpp webgpu/fog.hpp
                          d3d12/contact-shadows.hpp webgpu/contact-shadows.hpp vulkan/occlusion.hpp

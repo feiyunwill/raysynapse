@@ -351,6 +351,20 @@ inline bool scatterShown(const Effects& effects) {
     return effects.scatterBlur && !effects.disableLobes && effects.measurement != Measurement::illuminance &&
            !effects.finish.inspectsSurface();
 }
+// A host program or a blended draw can use the soft edge, but only
+// opaque stock surfaces feed the screen-space scattering pass.
+template<class Fits>
+[[nodiscard]] ScatterMode selectScatter(const render::Scene& scene, std::span<const unsigned> opaque,
+                                        std::span<const unsigned> blended, const LobeRoute& route,
+                                        const Effects& effects, bool lobes, bool supported, Fits&& fits) {
+    if (!lobes || effects.disableLobes)
+        return ScatterMode::none;
+    if (supported && scatterShown(effects) && anyScattering(opaque, scene) && fits())
+        return ScatterMode::blur;
+    return anyScattering(opaque, scene, route) || anyScattering(blended, scene, route)
+               ? ScatterMode::edge
+               : ScatterMode::none;
+}
 // Within a lobe run, tell glass from the rest, in order. What stands behind glass shows through it, so
 // glass never writes its depth first.
 template <class Emit>

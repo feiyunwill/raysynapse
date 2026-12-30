@@ -1602,30 +1602,25 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (copy && !camera.copy)
         camera.copy = std::make_unique<SceneCopy::Camera>(p.context, *p.copy, camera.scene.a, camera.scene.b,
                                                           camera.scene.depth, camera.history);
-    const bool skin = lobes && !inspect && detail::anyScattering(opaque, source);
-    bool blur = skin && p.scatter && geometry.lobes->packed && detail::scatterShown(effects);
-    if (blur && !camera.scatter) {
-        const auto room = uint64_t(768) << 20;
-        uint64_t reserved = 0;
-        if (view)
-            for (unsigned index = 0; index < p.feeds.cameras.size(); ++index) {
-                const auto target = p.feeds.cameras[index]->scene.a.extent;
-                reserved += uint64_t(target.width) * target.height * (20u * unsigned(p.samples) + 20u);
-                reserved += extraTargetBytes(index) + p.pending(*p.feeds.cameras[index]);
-            }
-        if (view && reserved + detail::scatterBytes(extent.width, extent.height, unsigned(p.samples)) > room)
-            blur = false;
-        else
+    const auto scatterFits = [&] {
+        return passes::scatter::fits(view, bool(camera.scatter), {extent.width, extent.height}, unsigned(p.samples),
+                                     p.feeds.cameras.size(), uint64_t(768) << 20, [&](unsigned index, bool) {
+            const auto& feed = *p.feeds.cameras[index];
+            const auto target = feed.scene.a.extent;
+            return uint64_t(target.width) * target.height * (20u * unsigned(p.samples) + 20u) +
+                   extraTargetBytes(index) + p.pending(feed);
+        });
+    };
+    p.scattering = detail::selectScatter(source, opaque, packet.transparent, route, effects, lobes,
+                                         !inspect && p.scatter && lobes && geometry.lobes->packed, scatterFits);
+    const bool blur = p.scattering == ScatterMode::blur;
+    if (blur) {
+        if (!camera.scatter)
             camera.scatter = std::make_unique<ScatterPass::Camera>(p.context, *p.scatter, camera.scene.a,
                                                                    camera.scene.b, camera.scene.depth);
-    }
-    if (blur)
+        camera.scatter->check(camera.scene.a, camera.scene.b, camera.scene.depth);
         camera.scatter->prepare(packet.scatter, frame.vp, viewport);
-    p.scattering = blur ? ScatterMode::blur
-                   : (lobes && (detail::anyScattering(opaque, source, route) ||
-                                detail::anyScattering(packet.transparent, source, route)))
-                       ? ScatterMode::edge
-                       : ScatterMode::none;
+    }
     p.late.begin();
     opaque = p.late.partition(opaque, p.solidDraws, source, route, p.seeing, lobes, copy, blur);
     const bool foreground = po::foreground(!p.thin.draws.features.empty(), temporal, fsr);

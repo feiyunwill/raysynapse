@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: MIT
 #include "scatter.hpp"
+#include <bit>
 
 namespace engine::gpu::vk {
 namespace {
+namespace sc = passes::scatter;
+
+std::uint64_t imageId(const Image& image) {
+    return std::bit_cast<std::uint64_t>(image.image);
+}
 constexpr auto texture = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
 constexpr auto uniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 constexpr auto filter = VK_DESCRIPTOR_TYPE_SAMPLER;
@@ -74,11 +80,14 @@ ScatterPass::ScatterPass(Context& ctx, const Config& config, const Quality& qual
     combine = colorPass(device, VK_FORMAT_UNDEFINED, sampled, hdr, false, samples, false, false, false, false,
                         {.resume = true});
     const auto vs = shader(device, config.shaderDirectory / "scatter-vs.spv");
-    const auto make = [&](std::initializer_list<Slot> slots, const std::string& name, bool add = false) {
-        Step step;
+    const auto make = [&](sc::Kernel kernel, std::initializer_list<Slot> slots) {
+        const auto program = sc::programs[unsigned(kernel)];
+        const bool add = program.additive;
+        auto& step = steps[unsigned(kernel)];
         step.bindings = descriptorLayout(device, slots);
         step.layout = pipelineLayout(device, {step.bindings});
-        const auto ps = shader(device, config.shaderDirectory / ("scatter-" + name + "-ps.spv"));
+        const std::string suffix = program.perSample && samples == VK_SAMPLE_COUNT_4_BIT ? "4-ps.spv" : "-ps.spv";
+        const auto ps = shader(device, config.shaderDirectory / (program.name + suffix));
         // psAlong emits a signed difference with zero alpha. Premultiplied
         // blending therefore adds it while preserving the original coverage.
         step.pipeline = graphics(ctx, {.pass = add ? combine.value : blur.value,
@@ -92,22 +101,22 @@ ScatterPass::ScatterPass(Context& ctx, const Config& config, const Quality& qual
                                           .premultiplied = add,
                                           .samples = add ? samples : VK_SAMPLE_COUNT_1_BIT,
                                           .preserveAlpha = add});
-        return step;
     };
-    const std::string ms = samples == VK_SAMPLE_COUNT_4_BIT ? "4" : "";
     constexpr Slot constants{0, uniform, fragment}, light{1, texture, fragment}, tint{2, texture, fragment},
         motion{3, texture, fragment}, original{4, texture, fragment}, horizontal{5, texture, fragment},
         smooth{6, filter, fragment};
-    gather = make({light, motion}, "gather" + ms);
-    across = make({constants, light, tint, original, smooth}, "across" + ms);
-    along = make({constants, light, tint, original, horizontal, smooth}, "along" + ms, true);
-    halve = make({constants, original}, "halve");
+    make(sc::Kernel::gather, {light, motion});
+    make(sc::Kernel::across, {constants, light, tint, original, smooth});
+    make(sc::Kernel::along, {constants, light, tint, original, horizontal, smooth});
+    make(sc::Kernel::halve, {constants, original});
 }
 
 ScatterPass::Camera::Camera(Context& ctx, const ScatterPass& pass, const Image& color, const Image& motion,
                             const Image& depth) {
     const auto device = ctx.device;
     const auto size = color.extent;
+    bound = {imageId(color), imageId(motion), imageId(depth)};
+    views = {color.view, motion.view, depth.view};
     const glm::uvec2 view(size.width, size.height);
     const VkExtent2D padded{detail::scatterPadded(view.x, view), detail::scatterPadded(view.y, view)};
     const auto count = detail::scatterLevels(view);
@@ -135,13 +144,13 @@ ScatterPass::Camera::Camera(Context& ctx, const ScatterPass& pass, const Image& 
             target.image = View::make(device, "Create Vulkan scatter mip", vkCreateImageView, &info);
             target.target = framebuffer(device, pass.blur, target.extent, std::array{target.image.value});
             if (i) {
-                target.set = allocate(device, pool, pass.halve.bindings);
+                target.set = allocate(device, pool, pass.steps[unsigned(sc::Kernel::halve)].bindings);
                 bindBuffer(device, target.set, 0, uniform, constants);
                 bindTexture(device, target.set, 4, chain[i - 1].image);
             }
         }
     }
-    const auto start = levels[0][0].set = allocate(device, pool, pass.gather.bindings);
+    const auto start = levels[0][0].set = allocate(device, pool, pass.steps[unsigned(sc::Kernel::gather)].bindings);
     bindTexture(device, start, 1, lit.view);
     bindTexture(device, start, 3, motion.view);
     const auto spread = [&](const Step& step) {
@@ -153,16 +162,27 @@ ScatterPass::Camera::Camera(Context& ctx, const ScatterPass& pass, const Image& 
         bindSampler(device, set, 6, pass.linear);
         return set;
     };
-    levels[1][0].set = spread(pass.across);
-    add = spread(pass.along);
+    levels[1][0].set = spread(pass.steps[unsigned(sc::Kernel::across)]);
+    add = spread(pass.steps[unsigned(sc::Kernel::along)]);
     bindTexture(device, add, 5, light[1].view);
+}
+
+void ScatterPass::Camera::check(const Image& color, const Image& motion, const Image& depth) const {
+    bound.check({imageId(color), imageId(motion), imageId(depth)});
+    if (views != std::array{color.view, motion.view, depth.view})
+        throw std::invalid_argument("Vulkan scattering framebuffer has stale camera views");
 }
 
 void ScatterPass::Camera::prepare(std::span<const glm::vec3> profiles, const glm::mat4& vp,
                                   VkExtent2D viewport) {
-    if (!viewport.width || !viewport.height || viewport.width > lit.extent.width ||
-        viewport.height > lit.extent.height)
-        throw std::invalid_argument("Invalid Vulkan scattering viewport");
+    const auto describe = [](const Image& image, unsigned mips = 1) {
+        return sc::Image{imageId(image), {image.extent.width, image.extent.height}, unsigned(image.sampleCount), mips};
+    };
+    const sc::Storage scratch{describe(lit), describe(pigment),
+                              {describe(light[0], unsigned(levels[0].size())),
+                               describe(light[1], unsigned(levels[1].size()))}};
+    schedule.emplace(bound, scratch, glm::uvec2(lit.extent.width, lit.extent.height),
+                     glm::uvec2(viewport.width, viewport.height), unsigned(lit.sampleCount));
     frame.profiles(profiles);
     frame.view(vp, {viewport.width, viewport.height}, {lit.extent.width, lit.extent.height});
     constants.write(&frame, sizeof(frame));
@@ -189,18 +209,18 @@ void ScatterPass::Camera::finish(const ScatterPass& pass, VkCommandBuffer cmd) c
         vkCmdDraw(cmd, 3, 1, 0, 0);
         vkCmdEndRenderPass(cmd);
     };
-    for (unsigned axis = 0; axis < 2; ++axis) {
-        const auto& chain = levels[axis];
-        for (unsigned i = 0; i < chain.size(); ++i) {
-            const auto& level = chain[i];
-            // Clear the entire padded level. The reduction reads a guard
-            // texel beyond the view to reject depth discontinuities.
-            beginPass(cmd, pass.blur, level.target, level.extent, {}, false, -1);
-            bounds(cmd, {detail::scatterSide(area.width, i), detail::scatterSide(area.height, i)});
-            draw(i ? pass.halve : axis ? pass.across : pass.gather, level.set);
+    schedule.value().record([&](sc::Step step) {
+        const auto& program = pass.steps[unsigned(step.kernel)];
+        if (step.kernel == sc::Kernel::along) {
+            beginPass(cmd, pass.combine, camera, area, {}, false, -1);
+            return draw(program, add);
         }
-    }
-    beginPass(cmd, pass.combine, camera, area, {}, false, -1);
-    draw(pass.along, add);
+        const auto& level = levels[step.axis][step.level];
+        // Clear the entire padded level. The reduction reads a guard
+        // texel beyond the view to reject depth discontinuities.
+        beginPass(cmd, pass.blur, level.target, level.extent, {}, false, -1);
+        bounds(cmd, {step.viewport.x, step.viewport.y});
+        draw(program, level.set);
+    });
 }
 } // namespace engine::gpu::vk

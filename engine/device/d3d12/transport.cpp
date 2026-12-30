@@ -1885,12 +1885,11 @@ struct Pipeline::Impl {
     }
     // The blur of a render target counts against what all of them may hold. Without room it draws the edge.
     bool scatterFits(UINT slot, UINT w, UINT h) const {
-        if (!slot || scatter.fits(slot, w, h))
-            return true;
-        UINT64 bytes = detail::scatterBytes(w, h, primary.profile.sceneSamples);
-        for (UINT i = 0; i < views->targets.size(); ++i)
-            bytes += views->targets[i].imageBytes + (1 + i == slot ? 0 : scatter.bytes(1 + i));
-        return bytes <= d3d12::targetMemoryLimit;
+        return passes::scatter::fits(slot, scatter.fits(slot, w, h), {w, h}, primary.profile.sceneSamples,
+                                     views ? views->targets.size() : 0, d3d12::targetMemoryLimit,
+                                     [&](unsigned i, bool replacing) {
+                                         return views->targets[i].imageBytes + (replacing ? 0 : scatter.bytes(1 + i));
+                                     });
     }
     void targetTables(d3d12::TargetView& target, std::span<const UINT> materials) {
         using namespace d3d12;
@@ -3138,13 +3137,9 @@ struct Pipeline::Impl {
              .upscale = fsr, .spatial = spatial, .linear = linear},
             cameraInputs(), contact ? &contactPlan : nullptr, contactCapacity);
         mx::Recording cameraWork(cameraOrder, mixed, contactBinding());
-        const bool scatters = colour && !effects.disableLobes && detail::anyScattering(packet.opaque, scene);
-        const bool blurs = scatters && scatter.ready() && detail::scatterShown(effects) &&
-                           scatterFits(outputSlot, viewWidth, viewHeight);
-        lastScatter = blurs ? ScatterMode::blur
-                      : colour && !effects.disableLobes &&
-                              (detail::anyScattering(packet.opaque, scene, route) || detail::anyScattering(packet.transparent, scene, route))
-                          ? ScatterMode::edge : ScatterMode::none;
+        lastScatter = detail::selectScatter(scene, packet.opaque, packet.transparent, route, effects, bool(colour),
+                                            scatter.ready(), [&] { return scatterFits(outputSlot, viewWidth, viewHeight); });
+        const bool blurs = lastScatter == ScatterMode::blur;
         if (blurs && !scatter.fits(outputSlot, viewWidth, viewHeight)) {
             context.drain();
             scatter.allocate(context, outputSlot, viewWidth, viewHeight);
@@ -4084,7 +4079,8 @@ struct Pipeline::Impl {
         if (blurs) {
             const TimedPass pass(list, "Scattered light");
             const auto z = offscreen ? offscreen->dsv.cpu(0) : dsv.cpu(raster->dsv);
-            scatter.record(list, outputSlot, UINT(offscreen ? offscreen->cursor : cursor), rtv(HDR),
+            scatter.record(list, outputSlot, UINT(offscreen ? offscreen->cursor : cursor),
+                           {sceneImage(HDR), sceneImage(MOTION), reinterpret_cast<std::uintptr_t>(&depth)}, rtv(HDR),
                            *surface(*raster, MOTION, offscreen).Get(), rtv(MOTION), z, packet.scatter, frame.vp,
                            {packet.temporal.width, packet.temporal.height}, active, FRAME, MATERIAL,
                            [&] {

@@ -1,6 +1,5 @@
 #pragma once
-// The blur of light under scattering surfaces (Quality::scatterBlur) of the D3D12 Pipeline. Mirrors
-// webgpu/scatter.hpp. See shaders/scatter.slang.
+// D3D12 attachments and commands for the shared scattering schedule.
 #include "../output.hpp"
 #include "../scatter.hpp"
 #include "context.hpp"
@@ -17,7 +16,7 @@ class ScatterPass {
     static constexpr DXGI_FORMAT PIGMENT = DXGI_FORMAT_R8G8B8A8_UNORM;
     // What a view's heap holds from `srv` on: light, colour and motion of each sample, both blurs, then
     // each level of the two that has a smaller one.
-    static constexpr UINT LEVELS = 7, VIEWS = 5 + 2 * (LEVELS - 1);
+    static constexpr UINT LEVELS = detail::scatterMaxLevels, VIEWS = 5 + 2 * (LEVELS - 1);
     UINT srv = 0;
 
     // The steps use the mesh signature: these views in the material table, ScatterFrame as the frame.
@@ -25,13 +24,13 @@ class ScatterPass {
         count = samples;
         const std::string suffix = samples > 1 ? "4-ps.dxil" : "-ps.dxil";
         const Shader vs(dir / "scatter-vs.dxil");
-        constexpr std::array names{"scatter-gather", "scatter-across", "scatter-along", "scatter-halve"};
-        for (UINT step = 0; step < names.size(); ++step) {
-            const Shader ps(dir / (names[step] + (step == HALVE ? std::string("-ps.dxil") : suffix)));
+        for (UINT step = 0; step < steps.size(); ++step) {
+            const auto program = passes::scatter::programs[step];
+            const Shader ps(dir / (program.name + (program.perSample ? suffix : std::string("-ps.dxil"))));
             auto desc = graphics(mesh, vs, ps.code(), true, true);
             desc.NumRenderTargets = 1;
             desc.RTVFormats[0] = HDR_FORMAT;
-            if (step == ALONG) {
+            if (program.additive) {
                 auto& target = desc.BlendState.RenderTarget[0];
                 target.BlendEnable = TRUE;
                 target.SrcBlend = target.DestBlend = D3D12_BLEND_ONE;
@@ -47,7 +46,7 @@ class ScatterPass {
         frames = context.buffer(UINT64(SLOTS) * FRAME_COUNT * STRIDE, D3D12_RESOURCE_STATE_GENERIC_READ,
                                 D3D12_HEAP_TYPE_UPLOAD, L"Scatter frames");
     }
-    [[nodiscard]] bool ready() const { return steps[HALVE] != nullptr; }
+    [[nodiscard]] bool ready() const { return steps.back() != nullptr; }
     [[nodiscard]] bool fits(UINT slot, UINT width, UINT height) const {
         const auto& v = slots.at(slot);
         return v.images[LIT] && v.width == width && v.height == height;
@@ -82,14 +81,22 @@ class ScatterPass {
                 context.gpu->CreateRenderTargetView(v.images[i].Get(), &one, target(slot, i, level));
             }
         }
+        const auto image = [&](UINT index) {
+            auto* resource = v.images[index].Get();
+            const auto desc = resource->GetDesc();
+            return passes::scatter::Image{reinterpret_cast<std::uintptr_t>(resource), {UINT(desc.Width), desc.Height},
+                                          desc.SampleDesc.Count, desc.MipLevels};
+        };
+        v.storage = {image(LIT), image(COLOUR), {image(LIGHT), image(BLURRED)}};
         slots.at(slot) = std::move(v);
     }
     void release(UINT slot) { slots.at(slot) = {}; }
     // Also call it when the view's motion image or its heap is replaced.
-    void views(Context& context, UINT slot, ID3D12Resource& motion, const Descriptors& table) const {
-        const auto& v = slots.at(slot);
+    void views(Context& context, UINT slot, ID3D12Resource& motion, const Descriptors& table) {
+        auto& v = slots.at(slot);
         if (!v.images[LIT])
             return;
+        v.motion = reinterpret_cast<std::uintptr_t>(&motion);
         const std::array order{v.images[LIT].Get(), v.images[COLOUR].Get(), &motion, v.images[LIGHT].Get(),
                                v.images[BLURRED].Get()};
         for (UINT i = 0; i < order.size(); ++i)
@@ -107,11 +114,15 @@ class ScatterPass {
     // Draws the surfaces with their light apart, then adds what the blur changes to the picture. `picture`
     // and `motion` are render targets before and after. The caller binds its targets, viewport and frame again.
     template <class Draw>
-    void record(List& list, UINT slot, UINT flight, D3D12_CPU_DESCRIPTOR_HANDLE picture, ID3D12Resource& motion,
+    void record(List& list, UINT slot, UINT flight, passes::scatter::Camera camera,
+                D3D12_CPU_DESCRIPTOR_HANDLE picture, ID3D12Resource& motion,
                 D3D12_CPU_DESCRIPTOR_HANDLE motionTarget, D3D12_CPU_DESCRIPTOR_HANDLE depth,
                 std::span<const glm::vec3> profiles, const glm::mat4& viewProjection, glm::uvec2 area,
                 const Descriptors& table, UINT frameRoot, UINT materialRoot, Draw&& draw) {
         auto& v = slots.at(slot);
+        const passes::scatter::Schedule schedule(camera, v.storage, {v.width, v.height}, area, count);
+        if (flight >= FRAME_COUNT || v.motion != camera.motion || v.motion != reinterpret_cast<std::uintptr_t>(&motion))
+            throw std::invalid_argument("Invalid scattering flight or stale motion descriptor");
         v.frame.profiles(profiles);
         v.frame.view(viewProjection, area, {v.width, v.height});
         const UINT64 at = (UINT64(slot) * FRAME_COUNT + flight) * STRIDE;
@@ -134,30 +145,27 @@ class ScatterPass {
         list.SetGraphicsRootConstantBufferView(frameRoot, frames->GetGPUVirtualAddress() + at);
         list.SetGraphicsRootDescriptorTable(materialRoot, table.gpu(srv));
         list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        const auto fill = [&](UINT step, UINT image, UINT level) {
-            const auto out = target(slot, image, level);
-            SceneColour::barrier(list, *v.images[image].Get(), READ, DRAWING, level);
-            list.ClearRenderTargetView(out, none, 0, nullptr);
-            list.OMSetRenderTargets(1, &out, FALSE, nullptr);
-            list.SetPipelineState(steps[step].Get());
-            list.DrawInstanced(3, 1, 0, 0);
-            SceneColour::barrier(list, *v.images[image].Get(), DRAWING, READ, level);
-        };
-        for (UINT step = 0; step < 2; ++step) {
-            const UINT image = step ? BLURRED : LIGHT;
-            fill(step, image, 0);
-            for (UINT level = 1; level < detail::scatterLevels({v.width, v.height}); ++level) {
-                // It reads one image, the fourth of the table.
-                list.SetGraphicsRootDescriptorTable(materialRoot, table.gpu(source(image, level - 1) - 3));
-                viewport(list, detail::scatterSide(area.x, level), detail::scatterSide(area.y, level));
-                fill(HALVE, image, level);
+        schedule.record([&](passes::scatter::Step step) {
+            const auto image = step.axis ? BLURRED : LIGHT;
+            const bool combine = step.kernel == passes::scatter::Kernel::along;
+            const auto out = combine ? picture : target(slot, image, step.level);
+            if (!combine) {
+                SceneColour::barrier(list, *v.images[image].Get(), READ, DRAWING, step.level);
+                list.ClearRenderTargetView(out, none, 0, nullptr);
             }
-            list.SetGraphicsRootDescriptorTable(materialRoot, table.gpu(srv));
-            viewport(list, area.x, area.y);
-        }
-        list.OMSetRenderTargets(1, &picture, FALSE, nullptr);
-        list.SetPipelineState(steps[ALONG].Get());
-        list.DrawInstanced(3, 1, 0, 0);
+            // A reduction reads only the preceding mip in the fourth table entry.
+            if (step.kernel == passes::scatter::Kernel::halve)
+                list.SetGraphicsRootDescriptorTable(materialRoot, table.gpu(source(image, step.level - 1) - 3));
+            else if (step.kernel != passes::scatter::Kernel::gather)
+                list.SetGraphicsRootDescriptorTable(materialRoot, table.gpu(srv));
+            if (step.kernel != passes::scatter::Kernel::gather)
+                viewport(list, step.viewport.x, step.viewport.y);
+            list.OMSetRenderTargets(1, &out, FALSE, nullptr);
+            list.SetPipelineState(steps[unsigned(step.kernel)].Get());
+            list.DrawInstanced(3, 1, 0, 0);
+            if (!combine)
+                SceneColour::barrier(list, *v.images[image].Get(), DRAWING, READ, step.level);
+        });
         transition(list, motion, READ, DRAWING);
     }
 
@@ -167,7 +175,6 @@ class ScatterPass {
     static constexpr UINT64 STRIDE = 2304;
     static_assert(STRIDE >= sizeof(detail::ScatterFrame) && STRIDE % 256 == 0);
     enum : UINT { LIT, COLOUR, LIGHT, BLURRED, IMAGES };
-    enum : UINT { GATHER, ACROSS, ALONG, HALVE, STEPS };
     static constexpr UINT TARGETS = 2 + 2 * LEVELS;
     [[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE target(UINT slot, UINT image, UINT level = 0) const {
         return rtvs.cpu(slot * TARGETS + (image <= COLOUR ? image : 2 + (image - LIGHT) * LEVELS + level));
@@ -175,11 +182,13 @@ class ScatterPass {
     [[nodiscard]] UINT source(UINT image, UINT level) const { return srv + 5 + (image - LIGHT) * (LEVELS - 1) + level; }
     struct View {
         std::array<Resource, IMAGES> images;
+        passes::scatter::Storage storage{};
+        std::uint64_t motion = 0;
         UINT width = 0, height = 0;
         detail::ScatterFrame frame{};
     };
     UINT count = 1;
-    std::array<Pipeline, STEPS> steps;
+    std::array<Pipeline, passes::scatter::programs.size()> steps;
     std::array<View, SLOTS> slots;
     Descriptors rtvs;
     Resource frames;

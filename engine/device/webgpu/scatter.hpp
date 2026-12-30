@@ -1,6 +1,5 @@
 #pragma once
-// The blur of light under scattering surfaces (Quality::scatterBlur) of the WebGPU Pipeline. Mirrors
-// d3d12/scatter.hpp. See shaders/scatter.slang.
+// WebGPU attachments and commands for the shared scattering schedule.
 #include "../output.hpp"
 #include "../scatter.hpp"
 #include "scene-pass.hpp"
@@ -38,12 +37,14 @@ class ScatterPass {
         // Each step reads what the one before wrote, so it cannot share a group with its own target.
         const std::array entries{uniform(0, FRAGMENT), each(1), each(2), each(3), sampled(4), sampled(5), sampler(6)};
         const auto vertex = load("scatter-vs");
-        const auto program = [&](unsigned step, std::span<const BindGroupLayoutEntry> bindings, const char* name,
-                                 const char* entry, bool each, bool add) {
+        using gpu::passes::scatter::Kernel;
+        const auto program = [&](Kernel kernel, std::span<const BindGroupLayoutEntry> bindings) {
+            const auto step = unsigned(kernel);
+            const auto [name, entry, perSample, add] = gpu::passes::scatter::programs[step];
             const BindGroupLayoutDescriptor shape{.entryCount = bindings.size(), .entries = bindings.data()};
             layouts[step] = gpu.CreateBindGroupLayout(&shape);
             const PipelineLayoutDescriptor whole{.bindGroupLayoutCount = 1, .bindGroupLayouts = &layouts[step]};
-            const auto module = load((std::string(name) + (each && samples > 1 ? "4-ps" : "-ps")).c_str());
+            const auto module = load((std::string(name) + (perSample && samples > 1 ? "4-ps" : "-ps")).c_str());
             const BlendState sum{.color = {BlendOperation::Add, BlendFactor::One, BlendFactor::One},
                                  .alpha = {BlendOperation::Add, BlendFactor::Zero, BlendFactor::One}};
             const ColorTargetState target{.format = HDR, .blend = add ? &sum : nullptr};
@@ -56,15 +57,15 @@ class ScatterPass {
             steps[step] = gpu.CreateRenderPipeline(&desc);
         };
         const std::array gather{entries[1], entries[3]};
-        program(0, gather, "scatter-gather", "psGather", true, false);
+        program(Kernel::gather, gather);
         const std::array across{entries[0], entries[1], entries[2], entries[4], entries[6]};
-        program(1, across, "scatter-across", "psAcross", true, false);
+        program(Kernel::across, across);
         const std::array along{entries[0], entries[1], entries[2], entries[4], entries[5], entries[6]};
-        program(2, along, "scatter-along", "psAlong", true, true);
+        program(Kernel::along, along);
         const std::array halve{entries[0], entries[4]};
-        program(3, halve, "scatter-halve", "psHalve", false, false);
+        program(Kernel::halve, halve);
     }
-    [[nodiscard]] bool ready() const { return bool(steps[3]); }
+    [[nodiscard]] bool ready() const { return bool(steps.back()); }
     [[nodiscard]] std::uint64_t bytes(unsigned slot) const {
         const auto& v = views.at(slot);
         return v.lit.texture ? gpu::detail::scatterBytes(v.size.width, v.size.height, count) : 0;
@@ -94,7 +95,16 @@ class ScatterPass {
                     v.halves[i].push_back(group(3, {bind(0, v.constants), bind(4, v.levels[i][level - 1])}));
             }
         }
-        v.lit = make(size, HDR, 1, count); // Last: with it the slot is complete.
+        const auto describe = [](const Image& image) {
+            const auto& t = image.texture;
+            if (!t || !image.view)
+                throw std::runtime_error("Missing scattering texture or view");
+            return gpu::passes::scatter::Image{reinterpret_cast<std::uintptr_t>(t.Get()),
+                                                {t.GetWidth(), t.GetHeight()}, t.GetSampleCount(), t.GetMipLevelCount()};
+        };
+        auto lit = make(size, HDR, 1, count);
+        v.storage = {describe(lit), describe(v.pigment), {describe(v.blurs[0]), describe(v.blurs[1])}};
+        v.lit = std::move(lit); // Last: with it the slot is complete.
     }
     void release(unsigned slot) {
         auto& v = views.at(slot);
@@ -107,15 +117,30 @@ class ScatterPass {
     // Draws the surfaces with their light apart, then adds what the blur changes to `picture`.
     template <class Draw>
     void encode(const wgpu::Queue& queue, const wgpu::CommandEncoder& encoder, unsigned slot, const Image& picture,
-                const Image& motion, const wgpu::TextureView& depth, std::span<const glm::vec3> profiles,
+                const Image& motion, const Image& depth, std::span<const glm::vec3> profiles,
                 const glm::mat4& viewProjection, glm::uvec2 area, Draw&& draw) {
         auto& v = views.at(slot);
+        const auto id = [](const Image& image) {
+            return image.view ? reinterpret_cast<std::uintptr_t>(image.texture.Get()) : 0;
+        };
+        const gpu::passes::scatter::Schedule schedule(
+            {id(picture), id(motion), id(depth)}, v.storage, {v.size.width, v.size.height}, area, count);
+        if (v.motion.Get() != motion.view.Get()) {
+            const auto lit = bind(1, v.lit.view), pigment = bind(2, v.pigment.view), light = bind(4, v.blurs[0].view);
+            const auto frame = bind(0, v.constants), linear = bind(6, smooth);
+            std::array groups{group(0, {lit, bind(3, motion.view)}), group(1, {frame, lit, pigment, light, linear}),
+                              group(2, {frame, lit, pigment, light, bind(5, v.blurs[1].view), linear})};
+            if (!groups[0] || !groups[1] || !groups[2])
+                throw std::runtime_error("Missing scattering inputs");
+            v.groups = std::move(groups);
+            v.motion = motion.view;
+        }
         v.frame.profiles(profiles);
         v.frame.view(viewProjection, area, {v.size.width, v.size.height});
         queue.WriteBuffer(v.constants, 0, &v.frame, sizeof(v.frame));
         const std::array targets{attachment(picture.view, true), attachment(motion.view, true), attachment(v.lit.view),
                                  attachment(v.pigment.view)};
-        const wgpu::RenderPassDepthStencilAttachment z{.view = depth, .depthLoadOp = wgpu::LoadOp::Load,
+        const wgpu::RenderPassDepthStencilAttachment z{.view = depth.view, .depthLoadOp = wgpu::LoadOp::Load,
                                                        .depthStoreOp = wgpu::StoreOp::Store, .depthClearValue = 0};
         const wgpu::RenderPassDescriptor desc{.label = "Scattering surfaces", .colorAttachmentCount = targets.size(),
                                               .colorAttachments = targets.data(), .depthStencilAttachment = &z};
@@ -123,31 +148,21 @@ class ScatterPass {
         surfaces.SetViewport(0, 0, float(area.x), float(area.y), 0, 1);
         draw(surfaces);
         surfaces.End();
-        if (v.motion.Get() != motion.view.Get()) {
-            v.motion = motion.view;
-            const auto lit = bind(1, v.lit.view), pigment = bind(2, v.pigment.view), light = bind(4, v.blurs[0].view);
-            const auto frame = bind(0, v.constants), linear = bind(6, smooth);
-            v.groups[0] = group(0, {lit, bind(3, motion.view)});
-            v.groups[1] = group(1, {frame, lit, pigment, light, linear});
-            v.groups[2] = group(2, {frame, lit, pigment, light, bind(5, v.blurs[1].view), linear});
-        }
-        const auto fill = [&](unsigned step, const wgpu::BindGroup& inputs, const wgpu::RenderPassColorAttachment& output,
-                              unsigned level) {
+        schedule.record([&](gpu::passes::scatter::Step step) {
+            using gpu::passes::scatter::Kernel;
+            const auto index = unsigned(step.kernel);
+            const auto& inputs = step.kernel == Kernel::halve ? v.halves[step.axis][step.level - 1] : v.groups[index];
+            const auto output = step.kernel == Kernel::along ? attachment(picture.view, true)
+                                                             : attachment(v.levels[step.axis][step.level]);
             const wgpu::RenderPassDescriptor pass{.label = "Scattered light", .colorAttachmentCount = 1,
                                                   .colorAttachments = &output};
             auto commands = beginPass(encoder, pass);
-            commands.SetViewport(0, 0, float(gpu::detail::scatterSide(area.x, level)), float(gpu::detail::scatterSide(area.y, level)), 0, 1);
-            commands.SetPipeline(steps[step]);
+            commands.SetViewport(0, 0, float(step.viewport.x), float(step.viewport.y), 0, 1);
+            commands.SetPipeline(steps[index]);
             commands.SetBindGroup(0, inputs);
             commands.Draw(3);
             commands.End();
-        };
-        for (unsigned step = 0; step < 2; ++step) {
-            fill(step, v.groups[step], attachment(v.levels[step][0]), 0);
-            for (unsigned level = 1; level < v.levels[step].size(); ++level)
-                fill(3, v.halves[step][level - 1], attachment(v.levels[step][level]), level);
-        }
-        fill(2, v.groups[2], attachment(picture.view, true), 0);
+        });
     }
 
   private:
@@ -159,6 +174,7 @@ class ScatterPass {
     struct View {
         wgpu::Buffer constants;
         gpu::detail::ScatterFrame frame{};
+        gpu::passes::scatter::Storage storage{};
         wgpu::Extent3D size{};
         Image lit, pigment;
         std::array<Image, 2> blurs; // The light, then blurred along x. With their smaller copies.
@@ -170,8 +186,8 @@ class ScatterPass {
     Device gpu;
     unsigned count = 1;
     wgpu::Sampler smooth;
-    std::array<wgpu::BindGroupLayout, 4> layouts;
-    std::array<wgpu::RenderPipeline, 4> steps; // Gather, across, along, halve.
+    std::array<wgpu::BindGroupLayout, gpu::passes::scatter::programs.size()> layouts;
+    std::array<wgpu::RenderPipeline, gpu::passes::scatter::programs.size()> steps;
     std::array<View, SLOTS> views;
 };
 } // namespace engine::webgpu
