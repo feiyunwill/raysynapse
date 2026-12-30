@@ -233,10 +233,11 @@ struct Device::Impl {
         const auto& active = current ? current->heap : heap;
         auto work = prepare(view, active);
         const auto batch = uploads(view.instances, geometry.draws.size());
+        auto& flight = flights[cursor];
+        context.wait(slot.serial);
+        fw::retire(flight, context.finished(slot.serial) ? slot.serial : 0);
         slot.stageVertices(context, skin, batch.skin);
         auto& list = slot.begin(context, view.uniforms, batch.instances);
-        auto& flight = flights[cursor];
-        fw::retire(flight, slot.serial);
         bind(work, flight, *slot.upload.Get(), 0);
         const auto base = slot.upload->GetGPUVirtualAddress();
         slot.updateVertices(list, geometry, batch.skin);
@@ -285,18 +286,19 @@ struct Device::Impl {
         auto& slot = v.slots[v.cursor];
         if (v.open)
             return *slot.list.Get();
+        context.wait(slot.serial);
+        const auto completed = context.finished(slot.serial) ? slot.serial : 0;
+        for (auto& flight : v.flights[v.cursor])
+            fw::retire(flight, completed);
         slot.stageVertices(context, skin, changes);
         if (!slot.allocator) {
             auto next = context.allocator();
             slot.list = context.commandList(*next.Get());
             slot.allocator = std::move(next);
         } else {
-            context.wait(slot.serial);
             d3d12::check(slot.allocator->Reset(), "Reset display allocator");
             d3d12::check(slot.list->Reset(slot.allocator.Get(), nullptr), "Reset display commands");
         }
-        for (auto& flight : v.flights[v.cursor])
-            fw::retire(flight, slot.serial);
         v.recordings = 0;
         v.rings[v.cursor].reset();
         v.open = true;

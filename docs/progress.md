@@ -4,7 +4,7 @@
 
 ## Validate indexed draws on the forward path
 
-30 December 2026. Rendering P1.5, P3.1 and P3.3–P3.5. [Forward views](../engine/device/passes/forward-draw.hpp) share the indexed and indirect call sequence. The adapter supplies the selected native allocation and program. Run `ctest -R "engine-(rhi-graphics|forward-schedule)-tests"` in a test build. Native and WebAssembly controls include argument stride, run length, overlapping uploads and a missing program on the last draw. A merged command must cover exactly the selected instances in order, even when two adjacent meshes share a material. Repeat the indirect and multiple-view comparisons on each API.
+30 December 2026. Rendering P1.5, P3.1 and P3.3–P3.5. [Forward views](../engine/device/passes/forward-draw.hpp) share the indexed and indirect call sequence. The adapter supplies the selected native allocation and program. Run `ctest -R "engine-(rhi-graphics|forward-schedule)-tests"` in a test build. Native and WebAssembly controls include argument stride, run length, overlapping uploads and a missing program on the last draw. A merged command must cover exactly the selected instances in order, even when two adjacent meshes share a material. A confirmed browser compiler refusal skips only the affected run in direct and indirect draws. The Vulkan cards test mutates the source scene after construction to check that culling keeps the uploaded mesh policy. Repeat the indirect and multiple-view comparisons and injected submission failures on each applicable API.
 
 ## Validate focus and field bindings before dispatch
 

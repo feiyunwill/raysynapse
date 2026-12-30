@@ -14,6 +14,23 @@ const record = source.slice(start, end);
 const calls = [...record.matchAll(/\b(field\.copies\.available|field\.schedule\.(?:prepare|submitted)|encodeField|snapshot->(?:encode|submitted)|ScenePass::submit|sendUnseen)\s*\(/g)]
   .map(match => match[1]);
 
+test('D3D12 checks actual completion before rewriting either forward upload slot', () => {
+  const dx = readFileSync(new URL('../engine/device/d3d12/device.cpp', import.meta.url), 'utf8');
+  function check(text) {
+    const draw = text.slice(text.indexOf('void submit(const render::FramePacket'), text.indexOf('d3d12::List& open('));
+    const views = text.slice(text.indexOf('d3d12::List& open('), text.indexOf('void release(Views&'));
+    for (const part of [draw, views]) {
+      const prefix = part.slice(0, part.indexOf('slot.stageVertices('));
+      assert.match(prefix, /context\.wait\(slot\.serial\);/);
+      assert.match(prefix, /context\.finished\(slot\.serial\) \? slot\.serial : 0/);
+      assert.match(prefix, /fw::retire\(flight, (completed|context\.finished\(slot\.serial\) \? slot\.serial : 0)\);/);
+    }
+  }
+  check(dx);
+  assert.throws(() => check(dx.replace('context.finished(slot.serial) ? slot.serial : 0', 'slot.serial')));
+  assert.throws(() => check(dx.replace('fw::retire(flight, completed)', 'fw::retire(flight, slot.serial)')));
+});
+
 test('Vulkan checks the camera fence before changing any focus descriptor', () => {
   const vk = readFileSync(new URL('../engine/device/vulkan/transport-passes.cpp', import.meta.url), 'utf8');
   function check(text) {

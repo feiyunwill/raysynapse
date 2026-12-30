@@ -62,14 +62,15 @@ CullPass::CullPass(Context& context, const std::filesystem::path& shaderDirector
     bindBuffer(device, set, 4, storage, arguments);
 }
 
-std::span<const unsigned> CullPass::prepare(const render::FramePacket<>& packet, unsigned firstSkinDraw) {
+std::span<const unsigned> CullPass::prepare(const render::FramePacket<>& packet, unsigned firstSkinDraw,
+                                          bool instanceRuns) {
     active = false;
     if (scene->draws.size() != capacity || packet.instances.size() != capacity)
         throw std::invalid_argument("Rebuild the Vulkan device after scene topology changes");
     if (cull::refresh(scene->draws, firstSkinDraw, table))
         dirty = true;
     // Bounds follow animation, while index ranges stay tied to the uploaded geometry.
-    if (!program.value || !plan.build(draws, packet.opaque, scene->instanceRuns, capacity)) {
+    if (!program.value || !plan.build(draws, packet.opaque, instanceRuns, capacity)) {
         if (program.value && !warned) {
             render::writeLog(render::LogLevel::warning, "Vulkan",
                              "Culling on the CPU because the packet exceeds indirect command capacity");

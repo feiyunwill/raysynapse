@@ -123,8 +123,12 @@ void check(gpu::Config config, const fs::path& output) {
     device.render(prepare(renderer, 301, 221));
     device.capture(output / "resized.png");
     device.resize(384, 256);
+    // The device copied the run policy along with its mesh. The back cards
+    // must still share a command when the caller edits the source scene.
+    scene.instanceRuns = false;
     device.render(prepare(renderer, 384, 256, true));
     device.capture(output / "culled.png");
+    scene.instanceRuns = true;
     device.render(prepare(renderer, 384, 256));
     device.capture(output / "restored.png");
     checkHud(device, renderer, output);

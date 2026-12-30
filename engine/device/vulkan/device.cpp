@@ -173,7 +173,8 @@ struct Device::Impl {
     }
     // The queue can accept work and then fail to present it. A minimized
     // swapchain can also skip presentation while producing a valid capture.
-    template <class Accepted> bool submit(VkImage image, VkExtent2D size, Accepted accepted) {
+    template <class Accepted>
+    bool submit(VkImage image, VkExtent2D size, Accepted accepted, fw::Lease* work = nullptr) {
         const auto shown = context.presented;
         bool delivered = false;
         timing.submitChecked(image, size,
@@ -181,7 +182,11 @@ struct Device::Impl {
                 delivered = returned && (!image || offscreen || context.presented != shown);
                 accepted(delivered);
             },
-            [&] { flight.rejected(); });
+            [&] {
+                // A HUD-only rejection cannot release a lost draw's lease.
+                if (work)
+                    work->rejected();
+            });
         return delivered;
     }
     [[nodiscard]] fw::Commands commands() const {
@@ -199,7 +204,7 @@ struct Device::Impl {
         fw::retire(flight, context.finished(lastUse) ? lastUse : 0);
         const auto arguments = [this] { return commands(); };
         view.cull(arguments, [&] {
-            const auto ids = culling->prepare(packet, geometry.skin.firstDraw());
+            const auto ids = culling->prepare(packet, geometry.skin.firstDraw(), geometry.runs);
             return fw::Selection{ids, culling->indirect()};
         });
         const auto id = [](auto handle) { return std::bit_cast<uint64_t>(handle); };
@@ -251,7 +256,7 @@ struct Device::Impl {
             geometry.skin.committed();
             if (!displayFrame)
                 forward.recorded(view);
-        });
+        }, &flight);
         if (displayFrame)
             forward.rendered();
     }

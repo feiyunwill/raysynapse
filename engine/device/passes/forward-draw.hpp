@@ -21,6 +21,9 @@ struct Mesh {
 struct Material {
     bool twoSided;
     std::uint64_t pipeline, table;
+    // A confirmed compiler refusal skips only this program's surfaces.
+    // An unprepared or missing program is still a broken binding.
+    bool refused = false;
 };
 using Lease = rhi::Lease<10>; // Mesh, frame, instances, indirect, layout and four programs.
 
@@ -158,12 +161,22 @@ class Batch {
     }
 
     template<class Bind, class Draw, class Run>
-    void walk(std::span<const unsigned> ids, bool blended, bool indirect, Bind bind, Draw draw, Run run) const {
+    void walk(std::span<const unsigned> ids, bool blended, bool indirect, Bind bind, Draw draw, Run run) {
         if (ids.empty())
             return;
+        bool skip = false;
         const auto select = [&](unsigned, unsigned slot) {
             const auto native = material(blended, slot);
             const auto index = unsigned(blended) * 2 + unsigned(native.twoSided);
+            skip = native.refused;
+            if (skip) {
+                if (native.pipeline || !native.table || programs[index].object || (lease && !refused[index]))
+                    throw std::invalid_argument("Invalid forward program refusal");
+                refused[index] = true;
+                return;
+            }
+            if (refused[index])
+                throw std::logic_error("Forward program changed after refusal");
             // The native material owner retains the whole descriptor table
             // through its fence. The flight only needs one entry per program.
             const rhi::GraphicsBinding state{adopt<rhi::Graphics>(index, native.pipeline),
@@ -175,14 +188,17 @@ class Batch {
         if (!indirect) {
             render::encodeInstances(mesh.draws, ids, mesh.runs, select,
                 [&](unsigned id, unsigned first, unsigned count, unsigned copies) {
-                    draw(graphics->indexed({first, count, id, copies}));
+                    const auto call = graphics->indexed({first, count, id, copies});
+                    if (!skip)
+                        draw(call);
                 });
             return;
         }
         for (const auto& group : plan->runs) {
             const auto command = graphics->indirect(stream, view.version, group.first, group.count);
             select(0, group.material);
-            run(command);
+            if (!skip)
+                run(command);
         }
     }
 
@@ -194,6 +210,7 @@ class Batch {
     std::optional<rhi::GraphicsEncoder> graphics;
     rhi::Indirect stream{};
     std::array<rhi::Import<rhi::Graphics>, 4> programs{};
+    std::array<bool, 4> refused{};
     rhi::Import<rhi::Buffer> constants;
     Lease* lease = nullptr;
 };

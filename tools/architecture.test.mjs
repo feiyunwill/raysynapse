@@ -103,7 +103,9 @@ test('ARC-02/03/07: all three focus encoders consume the shared schedule', () =>
   ]) {
     const path = 'engine/device/' + file;
     const source = files.get(path);
-    assert.match(source, /\.record\(/, 'Missing schedule recording in ' + file);
+    const records = /fx::Recording\s+recording\([^;]*\bschedule\b[^;]*\);[^]*?\brecording\.encode\(/;
+    assert.match(source, records, 'Missing schedule recording in ' + file);
+    assert.doesNotMatch(source.replace('recording.encode(', 'encode('), records);
     const changed = new Map(files);
     changed.set(path, source + '\n' + legacy);
     assert.ok(violations(changed).some(reason => reason.includes(path) && reason.includes('layered blur')));

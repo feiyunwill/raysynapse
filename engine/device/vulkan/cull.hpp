@@ -14,7 +14,7 @@ class CullPass {
     // After waiting for the last submission, before starting the render pass.
     // Returns selected draw IDs, including all instances in merged indirect commands.
     [[nodiscard]] std::span<const unsigned> prepare(const render::FramePacket<>& packet,
-                                                    unsigned firstSkinDraw);
+                                                    unsigned firstSkinDraw, bool instanceRuns);
     void upload(const glm::mat4& viewProjection);
     void encode(VkCommandBuffer) const;
     [[nodiscard]] bool indirect() const { return active; }

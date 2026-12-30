@@ -187,6 +187,8 @@ struct Device::Impl : MapScene {
             const auto& prepared = (blended ? transparent : opaque)[m.doubleSided];
             if (!prepared)
                 throw std::runtime_error("Missing WebGPU forward program");
+            if (prepared.refused())
+                return fw::Material{m.doubleSided, 0, id(m.maps), true};
             const wgpu::RenderPipeline& pipeline = prepared;
             return fw::Material{m.doubleSided, id(pipeline), id(m.maps)};
         });

@@ -2539,13 +2539,16 @@ void TransportPasses::present(const Hud& hud, glm::vec4 clear, const Geometry& g
     if (overlay)
         overlay->draw(cmd, hud);
     vkCmdEndRenderPass(cmd);
-    p.timing.submit(display().image, window.color.extent);
-    const auto serial = p.context.submittedSerial();
-    window.lastSerial = serial;
-    if (overlay) {
-        overlay->submitted();
-        p.hudSerial = serial;
-    }
-    p.nextFlight = 1 % State::flights;
+    // Presentation may fail after the queue has started reading the HUD.
+    p.timing.submitChecked(display().image, window.color.extent,
+        [&](std::uint64_t serial, bool) {
+            window.lastSerial = serial;
+            if (overlay) {
+                overlay->submitted();
+                p.hudSerial = serial;
+            }
+            p.nextFlight = 1 % State::flights;
+        },
+        [] {});
 }
 } // namespace engine::gpu::vk
