@@ -151,6 +151,19 @@ node examples/sponza-gi/check.mjs $tiles "$d/sponza.pack" "$d/tiles-dark" --reli
 
 Alternate `contact-111.png` through `contact-113.png` in `sky-day` and `tiles-day`. Inspect the blue curtain at the right edge. A few oscillations get worse even when the average improves. This adjustment also affects the GI-off control. The first two native frames after a reset should still match. If shaders are missing, build the target again and keep its shader directory with the executable. Use the sky build to remove the adaptive pass or the ordinary build to disable both trials. [Costs and remaining flashes](../../docs/progress.md#revisit-moving-edges-with-a-fixed-tile-budget).
 
+Check the bright red folds near the top of `contact-096.png` at rest. The extra display contrast can affect any stable tile. To isolate reuse in traced contact, leave the tile build unchanged and create another build. Keep the camera, exposure, route and render percentage fixed.
+
+```powershell
+cmake -S examples/sponza-gi -B "$d/reuse" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSPONZA_TIMESTAMPS=ON -DRAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY=ON -DRAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE=ON -DRAYSYNAPSE_EXPERIMENTAL_CONTACT_REUSE=ON
+cmake --build "$d/reuse" --target sponza-gi --parallel 2
+$reuse = "$d/reuse/sponza-gi.exe"
+& $reuse "$d/sponza.pack" "$d/reuse-day" @pair
+& $reuse "$d/sponza.pack" "$d/reuse-dark" @pair --relight-energy 1e-8
+node examples/sponza-gi/check.mjs $reuse "$d/sponza.pack" "$d/reuse-dark" --relight-baseline "$d/reuse-day"
+```
+
+Compare `tiles-day` and `reuse-day`. Off and probe images should match. Look for changes in traced contact around the shaded gallery and openings, including after the light switch. Check the report for hardware probes, traced occlusion and light points. The packed directional fit is approximate. Use the tile build to remove reuse. [Time the walk](#time-the-walk-without-intermediate-image-copies) separately with each player. Both options remain experimental.
+
 ### Check a lossless change
 
 Repeat the command in a second build with the same settings, naming the new directory `scaled-new`. Compare the two runs before interpreting timings.

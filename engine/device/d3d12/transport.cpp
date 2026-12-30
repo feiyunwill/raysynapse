@@ -3938,6 +3938,14 @@ struct Pipeline::Impl {
                 lens.depth.w = -frame.bounce.w; // The grid, as the camera pass finds it.
                 if (raysAtPoints)
                     lens.eye.w = float(pointsBegin / 4);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_CONTACT_REUSE
+                // Only a completed probe pass fills the directional point rows. Traced contact
+                // never needs the horizon slice count. Reserve a negative value for this draw.
+                if (queryContact && atPoints.probes && samples == 1 && !reflecting && lens.temporal.z > 0 &&
+                    frame.temporal.x > 0 && frame.finishBloom.w >= 8 && frame.finishBloom.w < 12 &&
+                    packet.temporal.width < viewWidth && packet.temporal.height < viewHeight)
+                    lens.control.x = -1.f;
+#endif
             }
             const TimedPass pass(list, "Ambient occlusion");
             occlusion.record(context, list, outputSlot, UINT(offscreen ? offscreen->cursor : cursor), depth,

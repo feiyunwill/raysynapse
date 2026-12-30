@@ -422,6 +422,28 @@ node tests/vulkan-run.mjs out/vk/device out/vk-proof/overlap-hidden --d3d12 out/
 
 **Decision.** Keep Vulkan experimental. Both orders of a mixed-view comparison missed the ten percent median frame-time target against Direct3D 12. Startup, tail latency and missed deadlines also remained higher. Working set, committed memory and tracked graphics allocations stayed within budget. Next, correlate CPU scheduling during animation and command recording with queue completion and opaque GPU time on the same frames.
 
+## Reuse receiver light and check stationary detail
+
+30 December 2026 · Rendering P1.4 and P4.1 · Base `00c8069d` · [Run the comparisons](../examples/sponza-gi/README.md#inspect-moving-bright-edges) · [Earlier tile trial](#revisit-moving-edges-with-a-fixed-tile-budget)
+
+**Player change.** Two separate D3D12 experiments, off by default. Keep the fixed tile budget but prioritise stationary disagreement. Limit extra display contrast to settled detail. With no separate emitters, approximate one of the two contact field queries from the existing light point. Preserve the contact ray and visibility test at the hit. No learned work or added history. Require fewer native-relative reversals without new large ones from calm pixels and less than 3 ms P95 for the complete walk.
+
+**Why.** [DDGI](https://jcgt.org/published/0008/02/01/) and the [RTXGI query](https://github.com/NVIDIAGameWorks/RTXGI-DDGI/blob/main/rtxgi-sdk/shaders/ddgi/Irradiance.hlsl) weight nearby probes by direction and visibility. Repeating the lookup after rounding the normal is expensive. Reusing the packed fit can change visibility, so keep the full query on reset and for emitters. [Adaptive temporal AA](https://research.nvidia.com/sites/default/files/pubs/2018-08_Adaptive-Temporal-Antialiasing/adaptive-temporal-antialiasing-preprint.pdf), [TSR](https://dev.epicgames.com/documentation/en-us/unreal-engine/temporal-super-resolution-in-unreal-engine) and [FSR](https://gpuopen.com/manuals/fsr_sdk/techniques/super-resolution-temporal/) motivate separating unstable pixels from detail. At each tile take the largest same-site change. Fade out contrast from one to five display levels and as centre motion grows from 0.015 to 0.25 output pixels. Share two axial neighbours within each quad. Four independent taps and the quad version matched on 177 frames. The selection scan and fixed-width ballots also matched in a separate replay.
+
+**Motion.** Sponza, 960 × 540, 67%, sky history and adaptive resolve on in both builds. Same camera, sun, material filters, exposure and 32 warmups. Compared 177 diagnostic captures against the saved native walk. Count opposite steps over 16 SDR luma levels when native reversal is at most four. Across 165 triples the total fell from 55,385 to 54,689. Of these 973 cleared and 277 appeared, none from prior reversals of four or less. Mean absolute RGB error fell from 2.353 to 2.302. The held moving section at ticks 97–117 got slightly worse in RGB, 3.8669 to 3.8674. At tick 96 red fold vertical contrast rose from 6.38 to 7.62 against 13.15 native. Four saved independent comparison views improved slightly. Dim and daylight controls matched through 192 and diverged at all 51 subsequent mode and tick pairs. All 105 ordinary build captures matched the previous player.
+
+**Time.** RTX 4090, driver 616.92, Release, Slang 2026.24. At 1920 × 1080 use 128 warmups, one timing, 67% and `--route --last-only`. Alternate three 354-tick runs per arm. A matched query shader swap changed traced contact and preserved the two controls. Serialized GPU intervals, with restarts and outliers included. P95 uses nearest rank.
+
+| Walk | Median ms | Mean ms | P95 ms | Run P95 range | Over 3 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Earlier adaptive | 2.774 | 2.947 | 3.820 | 3.695–3.892 | 395 / 1062 |
+| New adaptive | 2.751 | 2.942 | 3.849 | 3.840–3.877 | 409 / 1062 |
+| New adaptive with reuse | 2.623 | 2.821 | 3.714 | 3.629–3.756 | 294 / 1062 |
+
+**Attribution.** Separate pass traces put median contact at 0.569 then 0.459 ms. New query, smoothing and filter took 0.395, 0.013 and 0.045 ms. Ranking, selection and revisiting took 0.036, 0.025 and 0.003 ms. All run medians with reuse beat both other arms. Tail ranges overlap the older player. Tracked contact allocation stayed at 1,104,871,424 bytes. A separate earlier timing batch suffered stalls over 40 ms. A roughly 30 Hz pattern occurred even in direct queue copies without rendering. No samples were removed from the reported runs. These are offscreen timings without presentation or startup.
+
+**Rejections and next test.** Alternating half the contact samples caused new flashes. Always reusing the receiver caused one at reset. On one instrumented candidate route 10 of 10 native restarts, 47 of 64 reduced shadow updates and 39 of 280 other frames exceeded 3 ms. Four-page updates submitted about 11 million triangles per tick. Grouping reduced 700 million shadow triangles to 205 million but caused two new severe reversals from calm pixels. Keep the original shadow fit. Test reusing unchanged caster coverage with the original light-space projection. Require matched shadow edges, blocked and open receivers under relighting, an unrelated moving scene and independent motion review. The timing gate remains open. Browser, other adapters, packaging and game integration were not qualified here.
+
 ## Revisit moving edges with a fixed tile budget
 
 30 December 2026 · Rendering P1.4 and P4.1 · Base `c9fbc46f` · [Reproduce the walk](../examples/sponza-gi/README.md#inspect-moving-bright-edges) · [Earlier sky history](#keep-sky-visibility-out-of-colour-rejection)

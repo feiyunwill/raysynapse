@@ -127,3 +127,59 @@ test('padded tiles fit two 16-bit counters and disjoint sample ranges even with 
     }
   }
 });
+
+test('fixed width ballots keep ties in raster order and separate confidence from the address', () => {
+  const read = path => readFileSync(new URL('../' + path, folder), 'utf8');
+  assert.match(read('d3d12/output.hpp'), /lanes.WaveOps && lanes.WaveLaneCountMin == 32 &&\s+lanes.WaveLaneCountMax == 32/);
+  assert.match(read('d3d12/output.hpp'), /fixed32 \? "adaptive-selectWave.dxil" : "adaptive-selectTiles.dxil"/);
+  assert.match(read('shaders/output.slang'), /address&=0xfffffu/);
+  assert.match(read('shaders/adaptive-resolve.slang'), /WaveActiveBallot\(j<n && key==cut\)/);
+  for (const n of [50, 511, 512, 513, 8160, 32400, 65535]) {
+    const k = Math.floor(n / 50);
+    for (const step of [0, 32, 73]) {
+      const tiles = Array.from({ length: n }, (_, i) => i);
+      const scores = tiles.map(i => ((i % 1024) << 20) | (i * step & 255));
+      const key = i => scores[i] & 255;
+      const best = tiles.slice().sort((i, j) => key(j) - key(i) || i - j).slice(0, k);
+      const cut = key(best.at(-1)), masks = new Uint32Array(4096);
+      // Process the sixteen waves in reverse order, even on a partial final strip.
+      for (let wave = 15; wave >= 0; --wave) {
+        for (let start = wave * 32; start < n; start += 512) {
+          for (let i = start; i < Math.min(n, start + 32); i++) {
+            if (key(i) >= cut) masks[start / 16 + Number(key(i) === cut)] |= 1 << (i % 32);
+          }
+        }
+      }
+      const lists = [[], []];
+      masks.forEach((bits, i) => {
+        while (bits) {
+          lists[i % 2].push((i >>> 1) * 32 + 31 - Math.clz32(bits & -bits));
+          bits &= bits - 1;
+        }
+      });
+      const selected = lists[0].concat(lists[1]).slice(0, k);
+      assert.deepEqual(selected.sort((a, b) => a - b), best.sort((a, b) => a - b));
+      selected.forEach((i, j) => {
+        const address = 256 + n + k + j * 64;
+        const word = (scores[i] & 0xfff00000) | address;
+        assert.equal(word >>> 20, i % 1024);
+        assert.equal(word & 0xfffff, address);
+        assert.ok(address - 256 + 63 < n + k * 65);
+      });
+    }
+  }
+});
+
+test('directional contact reuse needs a filled receiver, valid histories and no emitters', () => {
+  const read = path => readFileSync(new URL('../' + path, folder), 'utf8');
+  assert.match(read('CMakeLists.txt'), /option\(RAYSYNAPSE_EXPERIMENTAL_CONTACT_REUSE "[^"]+" OFF\)/);
+  const host = read('d3d12/transport.cpp');
+  assert.match(host, /queryContact && atPoints.probes && samples == 1 && !reflecting && lens.temporal.z > 0/);
+  assert.match(host, /frame.temporal.x > 0 && frame.finishBloom.w >= 8 && frame.finishBloom.w < 12/);
+  assert.ok(host.indexOf('lightPoints.record(') < host.indexOf('lens.control.x = -1.f'));
+  const query = read('shaders/ambient-occlusion.slang');
+  assert.match(query, /occlusion.control.x<0. && lightSet\[base\+3u\]==0u/);
+  assert.match(query, /field=fromPoint\(pointStart\(\)\+pointStride\*index,n\)/);
+  assert.match(query, /field=fieldLight\(base,p,n,v,1.e9\)/);
+  assert.match(query, /FieldLight seen=fieldLight\(base,at,facing,-d,.9\*distance\)/);
+});

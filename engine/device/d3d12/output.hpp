@@ -66,7 +66,12 @@ class OutputPass {
                 return build(context, step, name);
             };
             scoreTiles = createPass("adaptive-scoreTiles.dxil");
-            selectTiles = createPass("adaptive-selectTiles.dxil");
+            D3D12_FEATURE_DATA_D3D12_OPTIONS1 lanes{};
+            const bool fixed32 = SUCCEEDED(context.gpu->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1,
+                                                                            &lanes, sizeof(lanes))) &&
+                                 lanes.WaveOps && lanes.WaveLaneCountMin == 32 &&
+                                 lanes.WaveLaneCountMax == 32;
+            selectTiles = createPass(fixed32 ? "adaptive-selectWave.dxil" : "adaptive-selectTiles.dxil");
             sampleTiles = createPass("adaptive-sampleTiles.dxil");
         }
 #endif

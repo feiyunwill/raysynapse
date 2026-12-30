@@ -215,9 +215,32 @@ float4 psOutput(float4 position:SV_Position):SV_Target0 {
     // Manual SDR only. Apply after tone mapping and keep this out of both histories.
     uint2 p=uint2(position.xy);
     uint address=tiles[(p.y/8)*((output.view.y+7)/8)+p.x/8];
+    float stable=float(address>>20)/1023.;
+    address&=0xfffffu;
     float shift=0.;
     [branch] if(address>=256u) shift=asfloat(tiles[address-256u+(p.y%8)*8+p.x%8]);
-    return float4(saturate(toFinishedDisplay(max(0.,c.rgb),output.tone)+shift/255.),1.);
+    float3 rgb=toFinishedDisplay(max(0.,c.rgb),output.tone);
+    float3 y=float3(.2126,.7152,.0722);
+    float here=dot(y,rgb);
+    // Each aligned quad already has two of the four adjacent display values.
+    // Read before diverging on confidence. Clamp partial quads at the view boundary.
+    float2 pair=float2(QuadReadAcrossX(here),QuadReadAcrossY(here));
+    [branch] if(stable==0.) return float4(saturate(rgb+shift/255.),1.);
+    int2 end=int2(output.view.yz)-1;
+    int2 d=2*int2(p&1u)-1;
+    pair=select(int2(p)-d>end,here.xx,pair);
+    float4 taps=float4(pair.x,0.,pair.y,0.);
+    [unroll] for(int k=0;k<2;++k) {
+        int2 site=clamp(int2(p)+(k==0 ? int2(d.x,0) : int2(0,d.y)),0,end);
+        taps[k*2+1]=dot(y,toFinishedDisplay(max(0.,scene.Load(int3(site,0)).rgb),output.tone));
+    }
+    // Attenuate each axis across a steep edge.
+    float2 residual=here-.5*(taps.xz+taps.yw);
+    float2 slope=abs(taps.xz-taps.yw);
+    float2 detail=residual*(1.-smoothstep(.06,.32,slope));
+    float high=dot(detail,float2(1.,1.))*255.;
+    float delta=clamp(high*.70,-4.75,4.75);
+    return float4(saturate(rgb+clamp(delta*stable+shift,-4.75,4.75)/255.),1.);
 #else
     float gain=output.exposure.y>0. ? states[output.view.x*STATE_STRIDE].y : output.exposure.x;
     float scale=gain/output.exposure.x, sharpen=asfloat(output.frame.z);
