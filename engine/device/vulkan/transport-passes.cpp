@@ -32,6 +32,7 @@
 #include "../passes/transparency.hpp"
 #include "../passes/temporal.hpp"
 #include "../passes/upscale-bridge.hpp"
+#include "../passes/output.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
 
@@ -46,6 +47,7 @@
 namespace engine::gpu::vk {
 namespace mx = passes::mixed;
 namespace tx = passes::transparency;
+namespace po = passes::output;
 namespace {
 constexpr VkImageUsageFlags sampledTarget = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
 constexpr auto sampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1698,12 +1700,13 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                                    sceneSet, flight);
     if (copy)
         camera.copy->prepare(*p.copy, viewport, camera.write, reflecting, p.constants[flight], sceneSet);
-    if (debug.active()) {
+    const po::Overlays overlays(view, outline.active(), debug.active(), hud && !hud->empty(), effects.lastPass != nullptr);
+    if (overlays.debug) {
         if (!p.debug)
             throw std::invalid_argument("Effects::debugDraw requires Quality::debugDraw");
         p.debug->prepare(p.context, debug, feedback.view, white);
     }
-    if (outline.active()) {
+    if (overlays.outline) {
         if (!p.outlines)
             throw std::invalid_argument("Effects::outlines requires Quality::outlineSamples");
         glm::uvec2 largest(p.window->shape.width, p.window->shape.height);
@@ -1711,12 +1714,12 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             largest = glm::max(largest, glm::uvec2(feed->shape.width, feed->shape.height));
         p.outlines->prepare(p.context, outline, frame, activeInstances, feedback, largest, white);
     }
-    const bool last = !view && effects.lastPass;
+    const bool last = overlays.last;
     // The host gets one colour target, including when ordinary resolve
     // writes a second attachment for history.
     if (last && !high && !p.windowOverlay)
         p.windowOverlay = overlayPass(p.context.device, output, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    const bool shapes = debug.active() || outline.active() || (foreground && !linear) || last;
+    const bool shapes = overlays.separate(foreground, linear);
     const VkFramebuffer mapped = drops                  ? p.mapping->foreground(view, p.weather->overlay())
                                  : foreground && linear ? p.mapping->foreground(view, p.support.linearPass)
                                                         : VK_NULL_HANDLE;
@@ -1724,7 +1727,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (shapes && !high && !camera.overlayFrame)
         camera.overlayFrame =
             framebuffer(p.context.device, overlayTarget, extent, std::array{camera.color.view});
-    auto* overlay = !view && hud && !hud->empty() ? p.prepareHud(*hud, geometry, linear, shapes) : nullptr;
+    auto* overlay = overlays.hud ? p.prepareHud(*hud, geometry, linear, shapes) : nullptr;
     p.constants[flight].write(&frame, sizeof(frame));
     const auto shadeThin = foreground && fsr ? p.support.foreground.get() : nullptr;
     if (shadeThin)
@@ -2379,7 +2382,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (shapes) {
         // Sample distance from the finished resolve while blending only
         // into display colour so history stays clean.
-        if (outline.active()) {
+        if (overlays.outline) {
             p.timing.pass("Outlines");
             DrawBindings outlineBound;
             p.outlines->encode(cmd, outline,
@@ -2391,31 +2394,36 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         beginPass(cmd, overlayTarget, high ? high->over : camera.overlayFrame, extent, {}, false, -1.f);
         if (foreground && !linear)
             p.support.composite(cmd, p.resolveLayout, thinResolve, false);
-        if (outline.active())
+    }
+    for (auto item : overlays.layers()) {
+        switch (item) {
+        case po::Layer::outline:
             p.outlines->draw(cmd, outline.area, extent);
-        if (debug.active()) {
+            break;
+        case po::Layer::debug:
             p.timing.pass("Debug shapes");
             p.debug->draw(cmd);
+            break;
+        case po::Layer::hud:
+            p.timing.pass("HUD");
+            overlay->draw(cmd, *hud);
+            break;
+        case po::Layer::last:
+            p.timing.pass("Last pass");
+            effects.lastPass->draw({.width = extent.width,
+                                    .height = extent.height,
+                                    .format = uint32_t(display().format),
+                                    .hdr = high != nullptr,
+                                    .white = high ? high->white : 1.f,
+                                    .instance = p.context.instanceHandle(),
+                                    .physical = p.context.physical,
+                                    .device = p.context.device,
+                                    .family = p.context.family,
+                                    .queue = p.context.queue,
+                                    .commands = cmd,
+                                    .pass = overlayTarget});
+            break;
         }
-    }
-    if (overlay) {
-        p.timing.pass("HUD");
-        overlay->draw(cmd, *hud);
-    }
-    if (last) {
-        p.timing.pass("Last pass");
-        effects.lastPass->draw({.width = extent.width,
-                                .height = extent.height,
-                                .format = uint32_t(display().format),
-                                .hdr = high != nullptr,
-                                .white = high ? high->white : 1.f,
-                                .instance = p.context.instanceHandle(),
-                                .physical = p.context.physical,
-                                .device = p.context.device,
-                                .family = p.context.family,
-                                .queue = p.context.queue,
-                                .commands = cmd,
-                                .pass = overlayTarget});
     }
     vkCmdEndRenderPass(cmd);
 #ifdef ENGINE_STUDIO_BENCHMARK
@@ -2490,7 +2498,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         camera.field.submitted(viewport);
     if (camera.reflection)
         camera.reflection->submitted();
-    if (outline.active())
+    if (overlays.outline)
         p.outlineSerial = serial;
     if (geometry.deformation && geometry.deformation->active())
         p.deformSerial = serial;
@@ -2524,12 +2532,7 @@ void TransportPasses::present(const Hud& hud, glm::vec4 clear, const Geometry& g
         overlay->upload(cmd);
     p.timing.pass(hud.empty() ? render::ProfileName("Clear") : render::ProfileName("HUD"));
     if (const auto& high = window.high) {
-        // Clear colours and HUD colours are display codes. Composite them
-        // in linear light with diffuse white at the requested luminance.
-        for (int c = 0; c < 3; ++c) {
-            const float x = std::max(clear[c], 0.f);
-            clear[c] = (x <= .04045f ? x / 12.92f : std::pow((x + .055f) / 1.055f, 2.4f)) * high->white;
-        }
+        clear = po::clearColor(clear, high->white);
         beginPass(cmd, high->pass, high->frame, high->color.extent, clear, false, -1.f);
     } else {
         // The unused history on the write side can be cleared here. The last

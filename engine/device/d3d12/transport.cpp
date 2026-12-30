@@ -6,6 +6,7 @@
 #include "../passes/transparency.hpp"
 #include "../passes/temporal.hpp"
 #include "../passes/upscale-bridge.hpp"
+#include "../passes/output.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
 #include <cstring>
@@ -55,6 +56,7 @@
 namespace engine::gpu {
 namespace mx = passes::mixed;
 namespace tx = passes::transparency;
+namespace po = passes::output;
 namespace d3d12 {
 namespace {
 struct PipelineVendors final : VendorSession {
@@ -1280,18 +1282,9 @@ struct Pipeline::Impl {
     OutputState state;
     bool hdrActive = false;
     glm::vec4 clearHint{};
-    static glm::vec4 encodeClear(glm::vec4 clear, float scale) {
-        if (scale > 0) {
-            for (int c = 0; c < 3; ++c) {
-                const float x = std::max(clear[c], 0.f);
-                clear[c] = (x <= .04045f ? x / 12.92f : std::pow((x + .055f) / 1.055f, 2.4f)) * scale;
-            }
-        }
-        return clear;
-    }
     D3D12_CLEAR_VALUE displayHint(bool hdr) const {
         using namespace d3d12;
-        const auto color = hdr ? encodeClear(clearHint, request.paperWhite / detail::scRgbWhite) : glm::vec4(0, 0, 0, 1);
+        const auto color = hdr ? po::clearColor(clearHint, request.paperWhite / detail::scRgbWhite) : glm::vec4(0, 0, 0, 1);
         return {hdr ? HDR_FORMAT : OUTPUT_FORMAT, {{color.r, color.g, color.b, color.a}}};
     }
     unsigned checks = 0;
@@ -2655,7 +2648,7 @@ struct Pipeline::Impl {
 
     // Count window frames once, regardless of how many targets were drawn for the HUD.
     void checkDisplay() {
-        if (request.hdr == Hdr::available && ++checks == 30) {
+        if (po::checkDisplay(request.hdr, true, checks)) {
             checks = 0;
             evaluate();
         }
@@ -2691,7 +2684,7 @@ struct Pipeline::Impl {
         const float scale = hdrScale();
         if (scale > 0) {
             pass.enableHdr(context);
-            clear = encodeClear(clear, scale);
+            clear = po::clearColor(clear, scale);
         }
         {
             const TimedPass hudPass(list, "HUD");
@@ -2865,14 +2858,15 @@ struct Pipeline::Impl {
         submittedEnhanced = detailPair.enhanced;
         const auto& states = raster->states;
         const auto resolution = raster->profile.shadowResolution;
-        // The output pass takes over the display mapping for automatic exposure and an HDR window.
         if (!offscreen)
             checkDisplay();
-        const bool automatic = effects.exposure.mode == ExposureMode::automatic;
-        const bool pyramid = detail::pyramidBloom(effects.finish); // Validated: needs the output pass.
-        const bool defocused = detail::focusTechnique(detail::defocuses(effects), focus.ready()) == FocusTechnique::layered;
-        const bool raining = falling.ready() && packet.weather.drops.count > 0;
         const UINT outputSlot = offscreen ? 1 + packet.target : 0;
+        const po::Mapping finishing(effects, outputSlot, hdrActive, falling.ready() && packet.weather.drops.count > 0,
+                                    focus.ready());
+        const po::Overlays overlays(outputSlot, packet.outline.active(), packet.debug.active(),
+                                    overlay && !overlay->quads.empty(), effects.lastPass != nullptr);
+        const bool automatic = finishing.automatic, pyramid = finishing.pyramid;
+        const bool defocused = finishing.defocused, raining = finishing.rain;
         auto* const upscale = packet.upscalePrepared && outputSlot < upscales.size() ? &upscales[outputSlot] : nullptr;
         if (upscale) { upscale->lastVendorError = UpscaleReason::none; upscale->lastVendorDetail.clear(); }
         auto* const upPart = upscale ? upscale->part.get() : nullptr;
@@ -2898,8 +2892,7 @@ struct Pipeline::Impl {
 #else
         constexpr bool revisit = false;
 #endif
-        const bool linear = mapping.ready() && (revisit || raining || automatic || (!offscreen && hdrActive) || pyramid ||
-                                                defocused || detail::sharpens(effects.finish));
+        const bool linear = finishing.linear(mapping.ready(), revisit);
         // Which program draws a surface, with and without its lobes.
         const detail::LobeRoute route = effects.disableLobes ? detail::LobeRoute{} : detail::LobeRoute{lobeProgram, lobedHosts};
         // Glass shows a copy of the solid scene, and so do the surfaces of host shaders that look behind them.
@@ -2931,12 +2924,12 @@ struct Pipeline::Impl {
         if (defocused)
             focus.prepare(context, outputSlot, historyWrite, mapping.image(outputSlot),
                           fsr ? *upPart->result() : *surface(*raster, HISTORY0 + historyWrite, offscreen).Get(), viewWidth, viewHeight);
-        if (packet.outline.active()) {
+        if (overlays.outline) {
             outlines.reserve(context, packet.outline.area, {viewWidth, viewHeight}, largestView());
-            if (!offscreen && hdrActive)
+            if (finishing.hdr)
                 outlines.enableHdr(context);
         }
-        if (packet.debug.active() && !offscreen && hdrActive)
+        if (overlays.debug && finishing.hdr)
             debugShapes.enableHdr(context);
         auto frame = detail::constants(packet, exposed, effects, resolution, skin.firstDraw());
         if (fsr) {
@@ -2989,16 +2982,9 @@ struct Pipeline::Impl {
             frame.reserved[2].x = 1;
         detail::OutputFrame finalPass{};
         if (linear) {
-            const auto pre = exposed.exposure;
-            // Positive while adapting: the resolve then extracts bloom at the displayed gain.
-            frame.temporal.w = automatic && !packet.hostCut ? exposure.scale : -exposure.scale;
-            const bool hdrView = !offscreen && hdrActive;
-            const auto& f = effects.finish;
-            finalPass = detail::outputFrame(
-                effects.exposure, {frame.finishTone, detail::finishEnabled(f), pyramid ? .25f * f.bloom : 0.f, f.sharpen}, pre,
-                packet.hostCut, outputSlot,
-                viewWidth, viewHeight, hdrView, hdrView ? state.peak / state.paperWhite : 1.f, hdrScale(),
-                exposure.frames());
+            finalPass = finishing.frame(frame, exposure.pre, exposure.scale, packet.hostCut, outputSlot,
+                                        {viewWidth, viewHeight}, finishing.hdr ? state.peak / state.paperWhite : 1.f,
+                                        hdrScale(), exposure.frames());
         }
         // Reject CPU tail revisions and unsupported packing before recording.
         const auto skinning = skins.profile(effects.packedMotion, effects.firstPackedDraw);
@@ -3168,9 +3154,8 @@ struct Pipeline::Impl {
         // The extra resolve constants and the borrowed frame inputs share
         // this slot's fence. Only the programmed paths need a second block.
         const auto post = [&] {
-            if (field)
-                return detail::fieldResolve(frame, packet.field, field->program, lights.ambient);
-            return detail::customResolve(frame, effects.resolve, lights.ambient);
+            return po::resolveFrame(frame, lights.ambient, effects.resolve, packet.field,
+                                    field ? field->program : FieldProgram{});
         };
         // What the frame can do without asks for its memory before the list opens. Later a refusal costs the frame.
         const UINT flightIndex = unsent.flight = UINT(offscreen ? offscreen->cursor : cursor);
@@ -4525,45 +4510,53 @@ struct Pipeline::Impl {
                                            surface(*raster, HISTORY0 + 1 - historyWrite, offscreen).Get(), &feedback});
             }
 #endif
-            mapping.record(list, finalPass, shown, !offscreen && hdrActive, track.generation(outputSlot), bounded);
+            mapping.record(list, finalPass, shown, finishing.hdr, track.generation(outputSlot), bounded);
         }
-        if (packet.outline.active()) {
-            const TimedPass pass(list, "Outlines");
-            list.SetDescriptorHeaps(1, heaps);
-            bindMesh();
-            list.SetGraphicsRootConstantBufferView(
-                FRAME, outlines.begin(list, outputSlot, flightIndex, packet.outline, frame.temporal.z, frame.eyeTime.w));
-            leave(); // A shape shows through what hides its object.
-            for (const auto& run : packet.outline.runs) {
-                list.OMSetStencilRef(run.outline);
-                // Lobes change nothing in a shape, so their draws keep the stock program.
-                detail::splitShaders(std::span(packet.outline.draws).subspan(run.first, run.count), scene, custom,
-                                     [&](auto ids, int shader) { draw(ids, outlines.program(shader)); });
+        for (auto item : overlays.layers()) {
+            switch (item) {
+            case po::Layer::outline: {
+                const TimedPass pass(list, "Outlines");
+                list.SetDescriptorHeaps(1, heaps);
+                bindMesh();
+                list.SetGraphicsRootConstantBufferView(
+                    FRAME, outlines.begin(list, outputSlot, flightIndex, packet.outline, frame.temporal.z, frame.eyeTime.w));
+                leave(); // A shape shows through what hides its object.
+                po::marks(packet.outline, [&](unsigned stencil, auto shapes) {
+                    list.OMSetStencilRef(stencil);
+                    // Lobes change nothing in a shape, so their draws keep the stock program.
+                    detail::splitShaders(shapes, scene, custom,
+                                         [&](auto ids, int shader) { draw(ids, outlines.program(shader)); });
+                });
+                outlines.finish(context, list, outputSlot, flightIndex, packet.outline, feedback, shown,
+                                finishing.hdr ? hdrScale() : 0.f);
+                break;
             }
-            outlines.finish(context, list, outputSlot, flightIndex, packet.outline, feedback, shown,
-                            offscreen ? 0.f : hdrScale());
-        }
-        if (packet.debug.active()) {
-            const TimedPass pass(list, "Debug shapes");
-            debugShapes.draw(context, list, outputSlot, flightIndex, packet.debug, feedback, shown, offscreen ? 0.f : hdrScale());
-        }
-        if (!offscreen && overlay && !overlay->quads.empty()) {
-            // After display mapping, before presentation. Slot::begin retired this ring.
-            const TimedPass pass(list, "HUD");
-            auto& ring = overlay->rings[cursor];
-            ring.reset();
-            if (hdrActive)
-                overlay->pass.enableHdr(context);
-            overlay->pass.draw(context, list, ring, rtvs.cpu(index), width, height, overlay->quads,
-                               overlay->sheet, hdrScale());
-        }
-        if (!offscreen && effects.lastPass) {
-            const TimedPass pass(list, "Last pass");
-            const auto output = rtvs.cpu(index);
-            viewport(list, width, height);
-            list.OMSetRenderTargets(1, &output, FALSE, nullptr);
-            effects.lastPass->draw({.width = width, .height = height, .format = std::uint32_t(hdrActive ? HDR_FORMAT : OUTPUT_FORMAT), .hdr = hdrActive,
-                                    .white = hdrActive ? hdrScale() : 1.f, .device = context.gpu.Get(), .queue = context.queue.Get(), .list = &list});
+            case po::Layer::debug: {
+                const TimedPass pass(list, "Debug shapes");
+                debugShapes.draw(context, list, outputSlot, flightIndex, packet.debug, feedback, shown, finishing.hdr ? hdrScale() : 0.f);
+                break;
+            }
+            case po::Layer::hud: {
+                // After display mapping, before presentation. Slot::begin retired this ring.
+                const TimedPass pass(list, "HUD");
+                auto& ring = overlay->rings[cursor];
+                ring.reset();
+                if (finishing.hdr)
+                    overlay->pass.enableHdr(context);
+                overlay->pass.draw(context, list, ring, rtvs.cpu(index), width, height, overlay->quads,
+                                   overlay->sheet, hdrScale());
+                break;
+            }
+            case po::Layer::last: {
+                const TimedPass pass(list, "Last pass");
+                const auto output = rtvs.cpu(index);
+                viewport(list, width, height);
+                list.OMSetRenderTargets(1, &output, FALSE, nullptr);
+                effects.lastPass->draw({.width = width, .height = height, .format = std::uint32_t(finishing.hdr ? HDR_FORMAT : OUTPUT_FORMAT), .hdr = finishing.hdr,
+                                        .white = finishing.hdr ? hdrScale() : 1.f, .device = context.gpu.Get(), .queue = context.queue.Get(), .list = &list});
+                break;
+            }
+            }
         }
         if (fsr)
             transition(list, feedback, READ, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);

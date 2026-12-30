@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "field.hpp"
 #include "../passes/field.hpp"
+#include "../passes/output.hpp"
 #include "layer-upload.hpp"
 
 #include <algorithm>
@@ -266,15 +267,15 @@ void HostResolve::preflight(const FieldFrame& frame) {
 bool HostResolve::prepare(const detail::Constants& frame, glm::vec3 ambient, const ResolveFrame& custom,
                           const FieldFrame& request, VkImageView color, VkImageView motion,
                           VkImageView history) {
-    if (!field && !custom.enabled)
+    if (passes::output::resolve(bool(field), custom.enabled) == passes::output::Resolve::stock)
         return false;
     const auto d = context.device;
     if (field) {
         field->prepare(context, request);
         bindBuffer(d, set, 6, storage, field->states[field->plan.result]);
     }
-    const auto copy = field ? detail::fieldResolve(frame, request, field->definition, ambient)
-                            : detail::customResolve(frame, custom, ambient);
+    const auto copy = passes::output::resolveFrame(frame, ambient, custom, request,
+                                                   field ? field->definition : FieldProgram{});
     constants.write(&copy, sizeof(copy));
     bindTexture(d, set, 1, color);
     bindTexture(d, set, 2, motion);

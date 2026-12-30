@@ -8,6 +8,7 @@
 #include "../passes/transparency.hpp"
 #include "../passes/temporal.hpp"
 #include "../passes/upscale-bridge.hpp"
+#include "../passes/output.hpp"
 #include "../lobe-packing.hpp"
 #include <map>
 #include <set>
@@ -57,6 +58,7 @@ namespace st = passes::stream;
 namespace mx = passes::mixed;
 namespace li = passes::lighting;
 namespace tx = passes::transparency;
+namespace po = passes::output;
 
 struct Pipeline::Impl final : MapScene {
     using MapScene::cameraPending;
@@ -2778,7 +2780,7 @@ fn gone(p: vec3<f32>) -> f32 {
 
     // Count window frames once, regardless of how many targets were drawn for the HUD.
     void checkDisplay() {
-        if (request.hdr == Hdr::available && ++checks == 30) {
+        if (po::checkDisplay(request.hdr, true, checks)) {
             checks = 0;
             evaluate();
         }
@@ -2862,7 +2864,8 @@ fn gone(p: vec3<f32>) -> f32 {
                                                             fp::Policy::implicitBeforeResolve, field.bindings(),
                                                             field.copies.index(snapshot))
                                    : fp::Plan{};
-        const bool useCustom = effects.resolve.enabled;
+        const auto resolvePlan = po::resolve(field.program.enabled(), effects.resolve.enabled);
+        const bool useCustom = resolvePlan == po::Resolve::custom;
         auto* const target = select(packet);
         passes::pages::Batch pageWork;
         if (pageTable)
@@ -2870,14 +2873,15 @@ fn gone(p: vec3<f32>) -> f32 {
         auto& images = target ? target->scene : camera.window;
         if (!target)
             checkDisplay();
-        // The output pass takes over the display mapping for automatic exposure and an HDR canvas.
-        const bool automatic = effects.exposure.mode == ExposureMode::automatic;
         chosen = packet.ranges;
-        const bool pyramid = detail::pyramidBloom(effects.finish); // Validated: needs the output pass.
-        const bool defocused = detail::focusTechnique(detail::defocuses(effects), focus.ready()) == FocusTechnique::layered;
-        const bool raining = falling && packet.weather.drops.count > 0;
-        const bool linear = mapping.ready() && (raining || automatic || (!target && hdrActive) || pyramid || defocused || detail::sharpens(effects.finish));
         const unsigned outputSlot = target ? 1 + packet.target : 0;
+        const po::Mapping finishing(effects, outputSlot, hdrActive, falling && packet.weather.drops.count > 0,
+                                    focus.ready());
+        const po::Overlays overlays(outputSlot, packet.outline.active(), packet.debug.active(),
+                                    overlay && !overlay->quads.empty(), effects.lastPass != nullptr);
+        const bool automatic = finishing.automatic, pyramid = finishing.pyramid;
+        const bool defocused = finishing.defocused, raining = finishing.rain;
+        const bool linear = finishing.linear(mapping.ready());
         auto* const upscale = packet.upscalePrepared && outputSlot < upscales.size() ? &upscales[outputSlot] : nullptr;
         auto* const upPart = upscale ? upscale->part.get() : nullptr;
         const bool fsr = upPart && packet.upscale.active == UpscaleActive::fsr31;
@@ -3017,16 +3021,9 @@ fn gone(p: vec3<f32>) -> f32 {
                 linearTarget = mapping.prepare(outputSlot, viewWidth, viewHeight);
             mapping.read(queue, outputSlot, kept ? images.history[images.write].view : linearTarget, viewWidth, viewHeight,
                          pyramid);
-            const auto pre = exposed.exposure;
-            // Positive while adapting: the resolve then extracts bloom at the displayed gain.
-            uniforms.temporal.w = automatic && !packet.hostCut ? exposure.scale : -exposure.scale;
-            const bool hdrView = !target && hdrActive;
-            finalPass = detail::outputFrame(effects.exposure,
-                                            {uniforms.finishTone, detail::finishEnabled(effects.finish),
-                                             pyramid ? .25f * effects.finish.bloom : 0.f, effects.finish.sharpen},
-                                            pre, packet.hostCut, outputSlot, viewWidth, viewHeight, hdrView,
-                                            hdrView ? state.peak / state.paperWhite : 1.f, 1.f,
-                                            exposure.frames(), kept);
+            finalPass = finishing.frame(uniforms, exposure.pre, exposure.scale, packet.hostCut, outputSlot,
+                                        {viewWidth, viewHeight}, finishing.hdr ? state.peak / state.paperWhite : 1.f,
+                                        1.f, exposure.frames(), kept);
         }
         const bool accumulate = packet.view.sampling == render::Sampling::temporal;
         // Traced points keep a history. Only a fresh field can run before the camera pass.
@@ -3218,14 +3215,12 @@ fn gone(p: vec3<f32>) -> f32 {
                 collected.now.enter(packet.picked, clusters::Lists::CAMERA, scene.draws.size(), recovery.picked(rounds));
             packet.hidden.enter(recovery.hiddenRound(clusters::Lists::CAMERA, rounds));
         };
-        if (field.program.enabled()) {
-            field.schedule.check(fieldPlan, field.bindings());
-            const auto postFrame =
-                detail::fieldResolve(uniforms, packet.field, field.program, exposed.ambient);
-            queue.WriteBuffer(field.uniforms, 0, &postFrame, sizeof(postFrame));
-        } else if (useCustom) {
-            const auto postFrame = detail::customResolve(uniforms, effects.resolve, exposed.ambient);
-            queue.WriteBuffer(extension.uniforms, 0, &postFrame, sizeof(postFrame));
+        if (resolvePlan != po::Resolve::stock) {
+            if (resolvePlan == po::Resolve::field)
+                field.schedule.check(fieldPlan, field.bindings());
+            const auto postFrame = po::resolveFrame(uniforms, exposed.ambient, effects.resolve, packet.field, field.program);
+            queue.WriteBuffer(resolvePlan == po::Resolve::field ? field.uniforms : extension.uniforms,
+                              0, &postFrame, sizeof(postFrame));
         }
         const auto snapshotBytes = solveDiffuse(encoder, bounceWork, !packet.diffuseOffset || packet.diffuseReuse);
         // An unchanged still pose records nothing. The views of one window frame share the pose the
@@ -3917,7 +3912,7 @@ fn gone(p: vec3<f32>) -> f32 {
             if (snapshot)
                 snapshot->encode(gpu, encoder, field.states[fieldPlan.result], fieldPlan.copy);
         }
-        const auto& bindings = field.program.enabled() ? field.resolve[images.write][fieldPlan.result]
+        const auto& bindings = resolvePlan == po::Resolve::field ? field.resolve[images.write][fieldPlan.result]
                                : useCustom             ? extension.groups[images.write]
                                                        : images.resolve[images.write];
         passes::temporal::Sample currentSample;
@@ -3989,42 +3984,51 @@ fn gone(p: vec3<f32>) -> f32 {
                                             effects.finish.maxBlurPixels),
                          linearTarget, feedback);
         if (linear)
-            mapping.encode(queue, encoder, finalPass, output, !target && hdrActive, track.generation(outputSlot));
-        if (packet.outline.active()) {
-            leave(); // A shape shows through what hides its object.
-            const auto draws = [&](const wgpu::RenderPassEncoder& cmds, const wgpu::Buffer& page) {
-                cmds.SetBindGroup(0, group(pageBindings, {bind(0, page), bind(1, instances), bind(2, wrap)}));
-                for (const auto& run : packet.outline.runs) {
-                    cmds.SetStencilReference(run.outline);
-                    // Lobes change nothing in a shape, so their draws keep the stock program.
-                    detail::splitShaders(std::span(packet.outline.draws).subspan(run.first, run.count), scene, !hosts.empty(),
-                                         [&](auto ids, int shader) {
-                                             bindPictures(cmds, shader);
-                                             draw(cmds, ids, shader < 0 ? outlined : hosts[size_t(shader)].outlined);
-                                         });
-                }
-            };
-            outlines.encode(queue, encoder, packet.outline, uniforms.temporal.z, uniforms.eyeTime.w, {viewWidth, viewHeight},
-                            largestView(), feedback, output, !target && hdrActive,
-                            [&](wgpu::Extent3D extent, wgpu::TextureFormat format, unsigned samples) {
-                                return image(extent, format, ATTACH, "Outline", 1, samples);
-                            }, draws);
-        }
-        if (packet.debug.active())
-            debugShapes.encode(queue, encoder, packet.debug, feedback, output, !target && hdrActive);
-        if (!target && overlay && !overlay->quads.empty()) {
-            if (hdrActive)
-                overlay->pass.enableHdr();
-            overlay->pass.encode(queue, encoder, output, size, overlay->quads, modes, sceneViews, nullptr,
-                                 overlay->sheet, hdrActive);
-        }
-        if (!target && effects.lastPass) {
-            const auto color = attachment(output, true);
-            const wgpu::RenderPassDescriptor desc{.label = "Last pass", .colorAttachmentCount = 1, .colorAttachments = &color};
-            auto pass = beginPass(encoder, desc);
-            effects.lastPass->draw({.width = size.width, .height = size.height, .format = std::uint32_t(hdrActive ? HDR : OUTPUT), .hdr = hdrActive,
-                                    .device = gpu.Get(), .queue = queue.Get(), .pass = pass.Get()});
-            pass.End();
+            mapping.encode(queue, encoder, finalPass, output, finishing.hdr, track.generation(outputSlot));
+        for (auto item : overlays.layers()) {
+            switch (item) {
+            case po::Layer::outline: {
+                leave(); // A shape shows through what hides its object.
+                const auto draws = [&](const wgpu::RenderPassEncoder& cmds, const wgpu::Buffer& page) {
+                    cmds.SetBindGroup(0, group(pageBindings, {bind(0, page), bind(1, instances), bind(2, wrap)}));
+                    po::marks(packet.outline, [&](unsigned stencil, auto shapes) {
+                        cmds.SetStencilReference(stencil);
+                        // Lobes change nothing in a shape, so their draws keep the stock program.
+                        detail::splitShaders(shapes, scene, !hosts.empty(),
+                                             [&](auto ids, int shader) {
+                                                 bindPictures(cmds, shader);
+                                                 draw(cmds, ids, shader < 0 ? outlined : hosts[size_t(shader)].outlined);
+                                             });
+                    });
+                };
+                outlines.encode(queue, encoder, packet.outline, uniforms.temporal.z, uniforms.eyeTime.w, {viewWidth, viewHeight},
+                                largestView(), feedback, output, finishing.hdr,
+                                [&](wgpu::Extent3D extent, wgpu::TextureFormat format, unsigned samples) {
+                                    return image(extent, format, ATTACH, "Outline", 1, samples);
+                                }, draws);
+                break;
+            }
+            case po::Layer::debug: {
+                debugShapes.encode(queue, encoder, packet.debug, feedback, output, finishing.hdr);
+                break;
+            }
+            case po::Layer::hud: {
+                if (finishing.hdr)
+                    overlay->pass.enableHdr();
+                overlay->pass.encode(queue, encoder, output, size, overlay->quads, modes, sceneViews, nullptr,
+                                     overlay->sheet, finishing.hdr);
+                break;
+            }
+            case po::Layer::last: {
+                const auto color = attachment(output, true);
+                const wgpu::RenderPassDescriptor desc{.label = "Last pass", .colorAttachmentCount = 1, .colorAttachments = &color};
+                auto pass = beginPass(encoder, desc);
+                effects.lastPass->draw({.width = size.width, .height = size.height, .format = std::uint32_t(finishing.hdr ? HDR : OUTPUT), .hdr = finishing.hdr,
+                                        .device = gpu.Get(), .queue = queue.Get(), .pass = pass.Get()});
+                pass.End();
+                break;
+            }
+            }
         }
         if (culling)
             hiding.close(queue, packet.hidden, hiddenWork);

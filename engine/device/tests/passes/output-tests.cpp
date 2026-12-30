@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: MIT
+#include "../../passes/bloom.hpp"
+#include "../../passes/output.hpp"
+#include "../../transport.hpp"
+#include <iostream>
+
+namespace {
+using namespace engine::gpu;
+namespace po = passes::output;
+
+void require(bool ok, const char* message) {
+    if (!ok)
+        throw std::runtime_error(message);
+}
+
+template<class Test>
+void rejects(Test test) {
+    try {
+        test();
+    } catch (const std::invalid_argument&) {
+        return;
+    }
+    throw std::runtime_error("Invalid output plan accepted");
+}
+
+void bloomSchedule() {
+    rejects([] { (void)po::Bloom({0, 4}); });
+    rejects([] { (void)po::Bloom({1, 16u * 65535 + 1}); });
+    const po::Bloom one({1, 1}), odd({65, 33}), wide({3840, 2160});
+    require(one.steps().size() == 1 && one.steps().front().source == po::Bloom::picture &&
+                one.steps().front().detail == po::Bloom::picture && one.steps().front().groups() == rhi::Extent{1, 1},
+            "Single level must read the source twice");
+    require(wide.steps().size() == 11 && wide.steps().back().to == rhi::Extent{1920, 1080},
+            "Six-level bloom must finish at half resolution");
+    const std::array<rhi::Extent, 5> sizes{{{33, 17}, {17, 9}, {9, 5}, {17, 9}, {33, 17}}};
+    require(odd.matches(65, 33) && !odd.matches(65, 34) && odd.steps().size() == sizes.size(),
+            "Resize must rebuild the pyramid");
+    for (unsigned i = 0; i < sizes.size(); ++i) {
+        const auto& step = odd.steps()[i];
+        const auto prev = i ? i - 1 : po::Bloom::picture;
+        require(step.index == i && step.source == prev && step.detail == (i < 3 ? prev : 4 - i) &&
+                    step.up() == (i >= 3) && step.to == sizes[i] &&
+                    step.from == (i ? sizes[i - 1] : rhi::Extent{65, 33}),
+                "Wrong bloom attachment, direction or extent");
+        const auto size = step.constants();
+        require(size[0] == float(step.from.width) && size[3] == 1.f / float(step.from.height) &&
+                    size[4] == float(sizes[i].width) && size[7] == 1.f / float(sizes[i].height) &&
+                    step.groups() == rhi::Extent{sizes[i].width / 8 + 1, sizes[i].height / 8 + 1},
+                "Bloom constants or work groups no longer match their image");
+    }
+    require(wide.steps().front().groups() == rhi::Extent{240, 135}, "Exact bloom group boundary");
+}
+
+void mapping() {
+    Effects request;
+    const po::Mapping window(request, 0, true, false, false), target(request, 1, true, false, false);
+    require(window.linear(true) && !target.linear(true) && target.linear(true, true) && !window.linear(false),
+            "HDR must not leak into a target");
+    require(po::Mapping(request, 1, false, true, false).linear(true), "Rain needs a linear picture");
+    request.finish.defocus = 1;
+    require(!po::Mapping(request, 0, false, false, false).linear(true) &&
+                po::Mapping(request, 0, false, false, true).linear(true),
+            "Layered focus and compact resolve must stay distinct");
+    request.finish.bloomFilter = BloomFilter::pyramid;
+    request.finish.bloom = .5f;
+    request.finish.sharpen = .75f;
+    request.exposure.mode = ExposureMode::automatic;
+    const po::Mapping active(request, 0, true, false, true);
+    detail::Constants camera{};
+    camera.finishTone = {1, 0, 1, 1};
+    const auto frame = active.frame(camera, .5f, 2, false, 0, {65, 33}, 4, 2, 55);
+    require(camera.temporal.w == 2 && frame.exposure.y == 1 && frame.display == glm::vec4(1, 4, 2, 1) &&
+                frame.view == glm::uvec4(0, 65, 33, 3) && frame.frame.x == 55 &&
+                std::bit_cast<float>(frame.frame.y) == .125f && std::bit_cast<float>(frame.frame.z) == .75f,
+            "Meter, gain or finish packing changed");
+    const auto cut = active.frame(camera, .5f, 2, true, 0, {65, 33}, 4, 2, 56, true);
+    require(camera.temporal.w == -2 && cut.frame.w == 1, "Cut and borrowed history depth");
+    engine::render::ViewInput input{};
+    request.exposure.mode = ExposureMode::manual;
+    request.finish.layer = PictureLayer::normals;
+    detail::revealLayer(input, request);
+    const po::Mapping inspect(request, 1, true, false, true);
+    require(!inspect.linear(true) && !inspect.pyramid && !inspect.defocused, "Picture inspection must bypass finishing");
+    require(po::meter({32, 63}, po::MeterEdge::tight) == rhi::Extent{1, 2} &&
+                po::meter({32, 63}, po::MeterEdge::padded) == rhi::Extent{2, 2},
+            "Existing exposure dispatch footprint changed");
+}
+
+void extensions() {
+    detail::Constants frame{};
+    frame.reserved[2] = glm::vec4(77);
+    ResolveFrame custom{.enabled = true};
+    custom.parameters[8] = glm::vec4(19);
+    const auto copy = po::resolveFrame(frame, {}, custom, {}, {});
+    require(copy.reserved[2].x == 19 && copy.reserved[3].w == 1 && frame.reserved[2].x == 77,
+            "Custom resolve overwrote camera data");
+    const auto inactive = po::resolveFrame(frame, {}, {}, {}, {});
+    const auto field = po::resolveFrame(frame, {}, {}, {}, {12, 16});
+    require(inactive.reserved[3].w == 0 && field.reserved[2] == glm::vec4(12, 16, 1, 0),
+            "Disabled custom and bypassed field resolve have distinct layouts");
+    rejects([&] { (void)po::resolveFrame(frame, {}, custom, {}, {12, 16}); });
+}
+
+void composition() {
+    unsigned checks = 0;
+    for (int i = 0; i < 29; ++i)
+        require(!po::checkDisplay(Hdr::available, true, checks), "Display queried early");
+    require(!po::checkDisplay(Hdr::available, false, checks) && !po::checkDisplay(Hdr::off, true, checks) &&
+                po::checkDisplay(Hdr::available, true, checks) && po::checkDisplay(Hdr::always, false, checks, true),
+            "Only windows advance polling, surface loss retries immediately");
+    const glm::vec4 codes(1, .04045f, 0, .6f);
+    const auto clear = po::clearColor(codes, 2);
+    require(po::clearColor(codes, 0) == codes && clear == glm::vec4(2, .04045f / 12.92f * 2, 0, .6f),
+            "HDR clear must use linear white and preserve alpha");
+
+    using enum po::Layer;
+    const po::Overlays window(0, true, true, true, true), target(2, true, true, true, true),
+        panel(0, false, false, true, false), host(0, false, false, false, true);
+    require(std::ranges::equal(window.layers(), std::array{outline, debug, hud, last}) &&
+                std::ranges::equal(target.layers(), std::array{outline, debug}) &&
+                std::ranges::equal(panel.layers(), std::array{hud}) && host.separate(false, false) &&
+                !panel.separate(true, true) && panel.separate(true, false),
+            "Wrong window, target or foreground composition");
+    rejects([] { (void)po::Overlays(maxTargets + 1, false, false, false, false); });
+    unsigned recorded = 0;
+    try {
+        for (auto item : window.layers()) {
+            if (item == last)
+                throw std::runtime_error("Host callback failed");
+            ++recorded;
+        }
+    } catch (const std::runtime_error&) {
+        require(recorded == 3 && window.layers().front() == outline, "Host failure must not consume the next plan");
+    }
+    detail::OutlineWork marks;
+    marks.draws = {5, 6, 9};
+    marks.runs = {{2, 0, 2}, {7, 2, 1}};
+    unsigned seen = 0;
+    po::marks(marks, [&](unsigned stencil, auto ids) {
+        require(seen ? stencil == 7 && ids.front() == 9 : stencil == 2 && ids.size() == 2 && ids.front() == 5,
+                "Outline batches lost their stencil reference");
+        ++seen;
+    });
+    require(seen == 2, "Outline runs merged");
+}
+} // namespace
+
+int main() try {
+    bloomSchedule();
+    mapping();
+    extensions();
+    composition();
+    std::cout << "Output, bloom, resolve and overlay schedule checks passed\n";
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}

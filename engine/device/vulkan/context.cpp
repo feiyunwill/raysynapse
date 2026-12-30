@@ -16,7 +16,7 @@
 #include "surface.hpp"
 #include "surface-transform.hpp"
 #include "../device.hpp"
-#include "../output.hpp"
+#include "../passes/output.hpp"
 #include "../lost-device.hpp"
 #include "../../render/console.hpp"
 #if defined(_WIN32) && __has_include(<dxgi1_6.h>) && __has_include(<wrl/client.h>)
@@ -563,9 +563,7 @@ void Context::resize(std::uint32_t width, std::uint32_t height) {
 bool OutputCheck::due(Hdr mode, bool window) noexcept {
     // Include a first renderTo after format loss. A rejected forced request
     // must leave the batch closed so the caller can still select SDR.
-    if (lost)
-        return mode != Hdr::off;
-    return window && mode == Hdr::available && ++checks >= 30;
+    return passes::output::checkDisplay(mode, window, checks, lost);
 }
 
 const char* OutputCheck::unavailable(Hdr mode) {

@@ -7,7 +7,7 @@
 
 #include "../hud.hpp"
 #include "bloom.hpp"
-#include "../output.hpp"
+#include "../passes/output.hpp"
 #include "pipeline.hpp"
 #include "timing.hpp"
 #include <cstring>
@@ -239,7 +239,8 @@ class OutputPass {
             move(list, *bins.Get(), binsState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             move(list, state, statesState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             list.SetPipelineState(meter.Get());
-            list.Dispatch((frame.view.y / 2 + 16) / 16, (frame.view.z / 2 + 16) / 16, 1);
+            const auto groups = passes::output::meter({frame.view.y, frame.view.z}, passes::output::MeterEdge::padded);
+            list.Dispatch(groups.width, groups.height, 1);
             uavBarrier(list, *bins.Get());
             list.SetPipelineState(adapt.Get());
             list.Dispatch(1, 1, 1);

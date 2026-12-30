@@ -1825,15 +1825,6 @@ static void validateImage(const ResolveTexture& image) {
     }
 }
 
-Constants fieldResolve(Constants frame, const FieldFrame& field, FieldProgram program, glm::vec3 ambient) {
-    // Only the resolve copy sees these values. The scene keeps all shadow data.
-    frame.reserved[2] = {float(program.inputs), float(program.states),
-                         program.graph ? float(field.passes.size()) : float(field.steps),
-                         field.inputs.empty() ? 0.f : 1.f};
-    frame.ambientExposure = {ambient, frame.ambientExposure.w};
-    return frame;
-}
-
 void validateResolve(bool staged, const Effects& effects) {
     if (!effects.resolve.enabled)
         return;
@@ -1844,20 +1835,6 @@ void validateResolve(bool staged, const Effects& effects) {
             throw std::invalid_argument("Resolve parameters must be finite");
 }
 
-Constants customResolve(Constants frame, const ResolveFrame& request, glm::vec3 ambient) {
-    // Pack the public arguments into the resolve-only copy. Shadow and
-    // scene passes retain their original transforms and option words.
-    frame.reserved[3].w = request.enabled ? 1.f : 0.f;
-    if (request.enabled) {
-        frame.ambientExposure = {ambient, frame.ambientExposure.w};
-        for (int i = 0; i < 4; ++i) {
-            frame.sun[i] = request.parameters[i];
-            frame.inverseSun[i] = request.parameters[i + 4];
-        }
-        frame.reserved[2] = request.parameters[8];
-    }
-    return frame;
-}
 void validateQuality(const Quality& quality) {
     if (quality.upscale) upscaling::validate(*quality.upscale);
     const auto f = quality.field;
@@ -2083,21 +2060,6 @@ void configurePhotometry(Constants& frame, const Effects& effects, bool environm
                       ? glm::vec4(glm::vec3(frame.clear) * gain, frame.clear.w)
                       : glm::vec4(0);
 }
-void revealLayer(render::ViewInput& input, Effects& effects) {
-    auto& finish = effects.finish;
-    if (finish.layer != PictureLayer::finished)
-        finish.debug = int(finish.layer);
-    if (finish.debug == 0)
-        return;
-    finish.sharpen = finish.bloom = finish.defocus = finish.shutter = 0;
-    if (finish.debug < Finish::shadedNormals)
-        return; // These look at the finished light.
-    // Averages over frames and over a footprint would mix values that belong to different surfaces.
-    effects.filterNormals = false;
-    effects.jointFiltering = false;
-    if (PictureLayer(finish.debug) != PictureLayer::light && input.sampling == render::Sampling::temporal)
-        input.sampling = render::Sampling::single;
-}
 void validateFinish(const Finish& finish) {
     if (!std::isfinite(finish.temperature) || finish.temperature < -1.f || finish.temperature > 1.f ||
         !std::isfinite(finish.contrast) || finish.contrast < .5f || finish.contrast > 2.f ||
@@ -2112,17 +2074,6 @@ void validateFinish(const Finish& finish) {
 bool showsHistory(const Constants& frame) noexcept {
     return frame.ambientExposure.w == 1.f && frame.reserved[0].y == 0.f && frame.finishBloom.x == 0.f &&
            frame.finishBloom.y == 0.f && frame.optics.y <= 0.f && frame.optics.z <= 0.f;
-}
-bool pyramidBloom(const Finish& finish) noexcept {
-    return finish.bloomFilter == BloomFilter::pyramid && finish.bloom > 0 && finish.debug == 0;
-}
-bool sharpens(const Finish& finish) noexcept {
-    return finish.sharpen > 0 && finish.debug == 0;
-}
-bool finishEnabled(const Finish& finish) noexcept {
-    return finish.filmic || finish.luminanceShoulder || finish.temperature != 0.f ||
-           finish.contrast != 1.f ||
-           finish.saturation != 1.f || finish.bloom != 0.f || finish.debug != 0 || finish.defocus > 0 || finish.shutter > 0;
 }
 Constants constants(const render::FramePacket<1>& packet, const Lighting& lighting, const Effects& effects,
                     unsigned resolution, unsigned firstDraw) {

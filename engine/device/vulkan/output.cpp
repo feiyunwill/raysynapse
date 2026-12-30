@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "output.hpp"
+#include "../passes/bloom.hpp"
 #include "focus.hpp"
 #include "../hud.hpp"
 #include "../passes/focus.hpp"
 #include "../passes/temporal.hpp"
+#include "../passes/output.hpp"
 #include <utility>
 
 namespace engine::gpu::vk {
@@ -37,6 +39,7 @@ void orderCompute(VkCommandBuffer cmd, bool finished) {
 struct Bloom {
     struct Step {
         Image result;
+        rhi::Extent groups{};
         VkDescriptorSet set{};
         VkPipeline pipeline{};
     };
@@ -47,8 +50,9 @@ struct Bloom {
     Bloom(Context& ctx, VkDescriptorSetLayout schema, VkSampler edges, VkPipeline down, VkPipeline up,
           const Image& source) {
         const auto d = ctx.device;
-        const auto levels = detail::bloomLevels(source.extent.width, source.extent.height);
-        const auto passes = 2 * levels - 1;
+        using Pyramid = passes::output::Bloom;
+        const Pyramid plan({source.extent.width, source.extent.height});
+        const auto passes = unsigned(plan.steps().size());
         const auto stride =
             (std::max)(VkDeviceSize(32), ctx.properties.limits.minUniformBufferOffsetAlignment);
         constants = Buffer(ctx, passes * stride, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
@@ -58,37 +62,31 @@ struct Bloom {
                                {filter, passes},
                                {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, passes}});
         steps.reserve(passes);
-        const auto add = [&](const Image& input, const Image& fine, VkExtent2D extent, VkPipeline pipeline) {
-            const auto offset = steps.size() * stride;
-            const auto w = float(input.extent.width), h = float(input.extent.height);
-            const auto a = float(extent.width), b = float(extent.height);
-            const float size[] = {w, h, 1.f / w, 1.f / h, a, b, 1.f / a, 1.f / b};
-            constants.write(size, sizeof(size), size_t(offset));
+        const auto input = [&](unsigned index) -> const Image& {
+            return index == Pyramid::picture ? source : steps[index].result;
+        };
+        for (const auto& work : plan.steps()) {
+            const auto offset = work.index * stride;
+            const auto size = work.constants();
+            constants.write(size.data(), sizeof(size), size_t(offset));
             auto& step = steps.emplace_back();
-            step.result = Image(ctx, extent, hdr, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-            step.pipeline = pipeline;
+            step.result = Image(ctx, {work.to.width, work.to.height}, hdr,
+                                VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+            step.groups = work.groups();
+            step.pipeline = work.up() ? up : down;
             step.set = allocate(d, pool, schema);
             bindBuffer(d, step.set, 0, uniform, constants, offset, sizeof(size));
-            bindTexture(d, step.set, 1, input.view);
-            bindTexture(d, step.set, 2, fine.view);
+            bindTexture(d, step.set, 1, input(work.source).view);
+            bindTexture(d, step.set, 2, input(work.detail).view);
             bindStorageImage(d, step.set, 3, step.result.view);
             bindSampler(d, step.set, 4, edges);
-        };
-        for (unsigned i = 0; i < levels; ++i) {
-            const auto& input = i ? steps.back().result : source;
-            add(input, input, {(input.extent.width + 1) / 2, (input.extent.height + 1) / 2}, down);
-        }
-        for (unsigned i = levels - 1; i > 0; --i) {
-            const auto& fine = steps[i - 1].result;
-            add(steps.back().result, fine, fine.extent, up);
         }
     }
 
     void encode(VkCommandBuffer cmd, VkPipelineLayout layout) const {
         for (const auto& step : steps) {
-            const auto size = step.result.extent;
             storageTransition(cmd, step.result.image, true);
-            dispatch(cmd, layout, step.pipeline, step.set, (size.width + 7) / 8, (size.height + 7) / 8);
+            dispatch(cmd, layout, step.pipeline, step.set, step.groups.width, step.groups.height);
             storageTransition(cmd, step.result.image, false);
         }
     }
@@ -299,9 +297,10 @@ bool OutputPass::prepare(unsigned slot, const Effects& effects, detail::Constant
                          const std::array<Image, 2>& history, bool drops, const HdrOutput* high,
                          unsigned write, VkImageView feedback) {
     auto& p = *state;
-    p.pyramid = detail::pyramidBloom(effects.finish);
-    p.blurred = passes::focus::select(detail::defocuses(effects), bool(p.focus)) == FocusTechnique::layered;
-    if (!high && !drops && !p.automatic && !p.pyramid && !p.blurred && !detail::sharpens(effects.finish))
+    const passes::output::Mapping finishing(effects, slot, high != nullptr, drops, bool(p.focus));
+    p.pyramid = finishing.pyramid;
+    p.blurred = finishing.defocused;
+    if (!finishing.linear(true))
         return false;
     auto& camera = p.views.at(slot);
     if (!camera)
@@ -322,13 +321,9 @@ bool OutputPass::prepare(unsigned slot, const Effects& effects, detail::Constant
             std::make_unique<Bloom>(p.context, p.bloomBindings, p.edges, p.down, p.up, camera->scene);
         bindTexture(p.context.device, camera->display, 5, camera->glow->steps.back().result.view);
     }
-    frame.temporal.w = p.automatic && !p.cut ? p.exposure.scale : -p.exposure.scale;
-    const auto finish = detail::outputFrame(
-        effects.exposure,
-        {frame.finishTone, detail::finishEnabled(effects.finish),
-         p.pyramid ? .25f * effects.finish.bloom : 0.f, effects.finish.sharpen},
-        p.exposure.pre, p.cut, 0, color.extent.width, color.extent.height, high != nullptr,
-        high ? high->headroom : 1.f, high ? high->white : 1.f, p.exposure.frames());
+    const auto finish = finishing.frame(frame, p.exposure.pre, p.exposure.scale, p.cut, 0,
+                                         {color.extent.width, color.extent.height}, high ? high->headroom : 1.f,
+                                         high ? high->white : 1.f, p.exposure.frames());
     camera->uniforms.write(&finish, sizeof(finish));
     return true;
 }
@@ -367,8 +362,8 @@ void OutputPass::finish(VkCommandBuffer cmd, unsigned slot, unsigned write, cons
     if (p.blurred)
         camera.blur->encode(cmd, write);
     if (p.automatic) {
-        dispatch(cmd, p.computeLayout, p.meter, camera.histogram, (extent.width + 31) / 32,
-                 (extent.height + 31) / 32);
+        const auto groups = passes::output::meter({extent.width, extent.height}, passes::output::MeterEdge::tight);
+        dispatch(cmd, p.computeLayout, p.meter, camera.histogram, groups.width, groups.height);
         orderCompute(cmd, false);
         dispatch(cmd, p.computeLayout, p.adapt, camera.histogram, 1, 1);
         orderCompute(cmd, true);

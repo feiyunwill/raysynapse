@@ -4,7 +4,7 @@
 // the sum of every level at half the view's size for the display pass. Linear, so it
 // conserves light. See shaders/bloom.slang and docs/finish.md#bloom-pyramid.
 
-#include "../output.hpp"
+#include "../passes/bloom.hpp"
 #include "pipeline.hpp"
 #include <array>
 #include <vector>
@@ -13,8 +13,8 @@ namespace engine::gpu::d3d12 {
 
 class BloomPyramid {
   public:
-    static constexpr UINT LEVELS = 6;
-    static constexpr UINT PASSES = 2 * LEVELS - 1; // Down every level, up every level but the last.
+    using Bloom = passes::output::Bloom;
+    static constexpr UINT PASSES = Bloom::capacity;
     static constexpr UINT PER_PASS = 3;            // Source, detail, target.
 
     void create(Context& context, const std::filesystem::path& directory, UINT slots) {
@@ -44,41 +44,30 @@ class BloomPyramid {
     void prepare(Context& context, UINT slot, ID3D12Resource& linear, UINT width, UINT height,
                  D3D12_CPU_DESCRIPTOR_HANDLE sum) {
         auto& v = views.at(slot);
-        if (v.width == width && v.height == height && v.source.Get() == &linear)
+        if (v.plan.matches(width, height) && v.source.Get() == &linear)
             return;
-        if (v.width != width || v.height != height) {
-            if (!v.downs.empty())
+        if (!v.plan.matches(width, height)) {
+            if (!v.images.empty())
                 context.drain();
-            v = {};
-            v.levels = detail::bloomLevels(width, height);
-            UINT w = width, h = height;
-            for (UINT i = 0; i < v.levels; ++i) {
-                w = (w + 1) / 2;
-                h = (h + 1) / 2;
-                const auto desc = imageDesc(w, h, FORMAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-                v.downs.push_back(context.create(desc, READABLE, D3D12_HEAP_TYPE_DEFAULT, L"Bloom level"));
-                if (i + 1 < v.levels)
-                    v.ups.push_back(context.create(desc, READABLE, D3D12_HEAP_TYPE_DEFAULT, L"Bloom sum"));
-                v.sizes.push_back({w, h});
+            View next{.plan = Bloom({width, height})};
+            next.images.reserve(next.plan.steps().size());
+            for (const auto& step : next.plan.steps()) {
+                const auto desc = imageDesc(step.to.width, step.to.height, FORMAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+                next.images.push_back(context.create(desc, READABLE, D3D12_HEAP_TYPE_DEFAULT,
+                                                     step.up() ? L"Bloom sum" : L"Bloom level"));
             }
-            v.width = width;
-            v.height = height;
+            v = std::move(next);
         }
         v.source = &linear;
-        // Pass p of the slot: down passes 0..levels-1, then up passes for levels-2..0.
-        UINT p = 0;
-        for (UINT i = 0; i < v.levels; ++i, ++p) {
-            srv(context, slot, p, 0, i == 0 ? linear : *v.downs[i - 1].Get());
-            srv(context, slot, p, 1, i == 0 ? linear : *v.downs[i - 1].Get());
-            uav(context, slot, p, *v.downs[i].Get());
+        const auto input = [&](UINT index) -> ID3D12Resource& {
+            return index == Bloom::picture ? linear : *v.images[index].Get();
+        };
+        for (const auto& step : v.plan.steps()) {
+            srv(context, slot, step.index, 0, input(step.source));
+            srv(context, slot, step.index, 1, input(step.detail));
+            uav(context, slot, step.index, *v.images[step.index].Get());
         }
-        for (UINT i = v.levels - 1; i-- > 0; ++p) {
-            srv(context, slot, p, 0, coarser(v, i));
-            srv(context, slot, p, 1, *v.downs[i].Get());
-            uav(context, slot, p, *v.ups[i].Get());
-        }
-        const auto& last = v.ups.empty() ? v.downs[0] : v.ups[0];
-        context.gpu->CreateShaderResourceView(last.Get(), nullptr, sum);
+        context.gpu->CreateShaderResourceView(v.images.back().Get(), nullptr, sum);
     }
     // Only while no submitted list can read the slot's images.
     void release(UINT slot) { views.at(slot) = {}; }
@@ -90,14 +79,8 @@ class BloomPyramid {
         ID3D12DescriptorHeap* heaps[] = {heap.get()};
         list.SetDescriptorHeaps(1, heaps);
         list.SetComputeRootSignature(root.Get());
-        UINT p = 0;
-        std::array<UINT, 2> from{v.width, v.height};
-        for (UINT i = 0; i < v.levels; ++i, ++p) {
-            dispatch(list, slot, p, down.Get(), from, v.sizes[i], *v.downs[i].Get());
-            from = v.sizes[i];
-        }
-        for (UINT i = v.levels - 1; i-- > 0; ++p)
-            dispatch(list, slot, p, up.Get(), v.sizes[i + 1], v.sizes[i], *v.ups[i].Get());
+        for (const auto& step : v.plan.steps())
+            dispatch(list, slot, step, *v.images[step.index].Get());
     }
 
   private:
@@ -105,16 +88,12 @@ class BloomPyramid {
     static constexpr auto READABLE =
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     struct View {
-        UINT width = 0, height = 0, levels = 0;
+        Bloom plan;
         // The linear image the descriptors read. Held, so a freed image's address is never
         // mistaken for its replacement.
         Resource source;
-        std::vector<Resource> downs, ups;
-        std::vector<std::array<UINT, 2>> sizes;
+        std::vector<Resource> images;
     };
-    static ID3D12Resource& coarser(View& v, UINT i) {
-        return i + 2 == v.levels ? *v.downs[i + 1].Get() : *v.ups[i + 1].Get();
-    }
     [[nodiscard]] UINT index(UINT slot, UINT pass, UINT k) const { return (slot * PASSES + pass) * PER_PASS + k; }
     void srv(Context& context, UINT slot, UINT pass, UINT k, ID3D12Resource& image) {
         context.gpu->CreateShaderResourceView(&image, nullptr, heap.cpu(index(slot, pass, k)));
@@ -122,16 +101,15 @@ class BloomPyramid {
     void uav(Context& context, UINT slot, UINT pass, ID3D12Resource& image) {
         context.gpu->CreateUnorderedAccessView(&image, nullptr, nullptr, heap.cpu(index(slot, pass, 2)));
     }
-    void dispatch(List& list, UINT slot, UINT pass, ID3D12PipelineState* program, std::array<UINT, 2> source,
-                  std::array<UINT, 2> target, ID3D12Resource& image) {
-        const float constants[8] = {float(source[0]), float(source[1]), 1.f / float(source[0]), 1.f / float(source[1]),
-                                    float(target[0]), float(target[1]), 1.f / float(target[0]), 1.f / float(target[1])};
+    void dispatch(List& list, UINT slot, const Bloom::Step& step, ID3D12Resource& image) {
+        const auto constants = step.constants();
+        const auto groups = step.groups();
         transition(list, image, READABLE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        list.SetPipelineState(program);
-        list.SetComputeRoot32BitConstants(0, 8, constants, 0);
-        list.SetComputeRootDescriptorTable(1, heap.gpu(index(slot, pass, 0)));
-        list.SetComputeRootDescriptorTable(2, heap.gpu(index(slot, pass, 2)));
-        list.Dispatch((target[0] + 7) / 8, (target[1] + 7) / 8, 1);
+        list.SetPipelineState(step.up() ? up.Get() : down.Get());
+        list.SetComputeRoot32BitConstants(0, 8, constants.data(), 0);
+        list.SetComputeRootDescriptorTable(1, heap.gpu(index(slot, step.index, 0)));
+        list.SetComputeRootDescriptorTable(2, heap.gpu(index(slot, step.index, 2)));
+        list.Dispatch(groups.width, groups.height, 1);
         transition(list, image, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, READABLE);
     }
     ComPtr<ID3D12RootSignature> root;

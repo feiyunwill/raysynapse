@@ -6,6 +6,10 @@
 
 30 December 2026. Rendering P1.4–P1.6 and P2.3. The [camera pass](../engine/device/passes/mixed.hpp) checks depth, colour and history identity before recording contact shadows and opaque work. It chooses the contact dispatches and whether the picture feeds another camera or the window. WebGPU also uses the declared depth load and store operations. Run `ctest -R engine-mixed-schedule-tests` in the build tree. CPU checks include reversed depth, two views, multisampling, overlapping inputs, missing outputs and retry. Next compare the receiver and contact views, including a refused presentation, on each adapter.
 
+## Share bloom and display preparation
+
+30 December 2026. Rendering P1.1–P1.2 and P1.5. The [bloom plan](../engine/device/passes/bloom.hpp) selects levels and dispatches. The [output plan](../engine/device/passes/output.hpp) selects the linear intermediate, finishing constants and overlay order. The adapters keep their existing metering order. Run `ctest -R engine-output-schedule-tests` in a test build. Check HDR output, callback failure, HUD composition, capture and presentation timing on hardware.
+
 ## Share history and reconstruction decisions
 
 30 December 2026. Rendering P1.4 and P3.5. The [temporal plan](../engine/device/passes/temporal.hpp) separates a prepared exposure from a submitted view. [Reconstruction](../engine/device/passes/reconstruction.hpp) checks the resource layout and dispatch sizes. The [provider inputs](../engine/device/passes/upscale-bridge.hpp) specify masks and snapshot coverage, including smoke. Run `ctest -R "engine-(temporal|reconstruction)-schedule-tests"`. Confirm cuts, missed views, resolution switches and provider refusal on hardware before rating the picture.

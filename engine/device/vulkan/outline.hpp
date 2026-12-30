@@ -2,6 +2,7 @@
 #pragma once
 
 #include "geometry.hpp"
+#include "../passes/output.hpp"
 
 namespace engine::gpu::vk {
 // One set of scratch images serves all cameras. Their resolved history
@@ -17,10 +18,10 @@ class OutlinePass {
     void encode(VkCommandBuffer cmd, const detail::OutlineWork& work, const Draw& emit) const {
         const VkExtent2D extent{work.area.z, work.area.w};
         begin(cmd, extent);
-        for (const auto& run : work.runs) {
-            vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, run.outline);
-            emit(std::span(work.draws).subspan(run.first, run.count), markLayout, marks, nullptr);
-        }
+        passes::output::marks(work, [&](unsigned stencil, auto draws) {
+            vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, stencil);
+            emit(draws, markLayout, marks, nullptr);
+        });
         vkCmdEndRenderPass(cmd);
         find.encode(cmd, shapes, images.shapeFrame, extent);
         spread.encode(cmd, distances, images.distanceFrame, extent);

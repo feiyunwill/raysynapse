@@ -9,7 +9,7 @@
 #include "bloom.hpp"
 #include "scene-pass.hpp"
 #include "../hud.hpp"
-#include "../output.hpp"
+#include "../passes/output.hpp"
 #include "timing.hpp"
 #include <algorithm>
 #include <array>
@@ -182,7 +182,8 @@ class OutputPass {
             auto pass = beginPass(encoder, wgpu::ComputePassDescriptor{.label = "Exposure"});
             pass.SetPipeline(meter);
             pass.SetBindGroup(0, source.meter[view.turn]);
-            pass.DispatchWorkgroups((frame.view.y / 2 + 16) / 16, (frame.view.z / 2 + 16) / 16, 1);
+            const auto groups = gpu::passes::output::meter({frame.view.y, frame.view.z}, gpu::passes::output::MeterEdge::padded);
+            pass.DispatchWorkgroups(groups.width, groups.height, 1);
             pass.SetPipeline(adapt);
             pass.SetBindGroup(0, adaptGroups[slot][view.turn]);
             pass.DispatchWorkgroups(1, 1, 1);

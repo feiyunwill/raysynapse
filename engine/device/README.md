@@ -43,6 +43,8 @@ A failed D3D12 fence signal or an asynchronous WebGPU rejection can leave scene 
 
 When [reconstructing a temporal view](../../docs/lighting-motion.md), keep history and exposure per view. A submitted sky or fog update without a picture does not advance the camera's exposure. The [reconstruction schedule](passes/reconstruction.hpp) validates dispatches against the existing FSR layout. The [provider bridge](passes/upscale-bridge.hpp) shares mask and snapshot decisions. Follow the active technique and fallback reported by the pipeline.
 
+Use the common [display settings](output.hpp) and pipeline API for finishing and [HUD composition](../../docs/display.md). The [output plan](passes/output.hpp) chooses when to retain linear colour and when to apply overlays. Rebuild consumers against a clean SDK. The private D3D12 and WebGPU `output.hpp`, `bloom.hpp` and `sky.hpp` files and the Vulkan `outline.hpp` implementation are no longer installed. The common output and outline headers remain available.
+
 <a id="try-experimental-vulkan"></a>
 ## Try Vulkan
 
