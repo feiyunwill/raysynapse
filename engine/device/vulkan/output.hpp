@@ -45,6 +45,14 @@ class OutputPass {
     void submitted(unsigned slot, uint64_t serial);
 
   private:
+    friend class TransportPasses;
+    struct Linear {
+        const Image* image = nullptr;
+        bool focus = false;
+    };
+    [[nodiscard]] Linear prepared(unsigned slot) const;
+    void defocus(VkCommandBuffer, unsigned slot, unsigned write, rhi::Lease<40>&);
+    void map(VkCommandBuffer, unsigned slot, const HdrOutput*);
     struct State;
     std::unique_ptr<State> state;
 };

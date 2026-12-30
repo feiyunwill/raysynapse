@@ -328,6 +328,10 @@ bool OutputPass::prepare(unsigned slot, const Effects& effects, detail::Constant
     return true;
 }
 
+OutputPass::Linear OutputPass::prepared(unsigned slot) const {
+    return {&state->views.at(slot)->scene, state->blurred};
+}
+
 VkFramebuffer OutputPass::foreground(unsigned slot, VkRenderPass pass) {
     auto& camera = *state->views.at(slot);
     if (!camera.foreground)
@@ -357,11 +361,19 @@ void OutputPass::resolve(VkCommandBuffer cmd, unsigned slot, unsigned write, VkD
 
 void OutputPass::finish(VkCommandBuffer cmd, unsigned slot, unsigned write, const HdrOutput* high,
                         passes::focus::Lease& lease) {
+    if (state->blurred)
+        defocus(cmd, slot, write, lease);
+    map(cmd, slot, high);
+}
+
+void OutputPass::defocus(VkCommandBuffer cmd, unsigned slot, unsigned write, passes::focus::Lease& lease) {
+    state->views.at(slot)->blur->encode(cmd, write, lease);
+}
+
+void OutputPass::map(VkCommandBuffer cmd, unsigned slot, const HdrOutput* high) {
     auto& p = *state;
     const auto& camera = *p.views.at(slot);
     const auto extent = camera.scene.extent;
-    if (p.blurred)
-        camera.blur->encode(cmd, write, lease);
     if (p.automatic) {
         const auto groups = passes::output::meter({extent.width, extent.height}, passes::output::MeterEdge::tight);
         dispatch(cmd, p.computeLayout, p.meter, camera.histogram, groups.width, groups.height);

@@ -20,7 +20,7 @@
 
 ## Share bloom and display preparation
 
-30 December 2026. Rendering P1.1–P1.2 and P1.5. The [bloom plan](../engine/device/passes/bloom.hpp) selects levels and dispatches. The [output plan](../engine/device/passes/output.hpp) selects the linear intermediate, finishing constants and overlay order. The adapters keep their existing metering order. Run `ctest -R engine-output-schedule-tests` in a test build. Check HDR output, callback failure, HUD composition, capture and presentation timing on hardware.
+30 December 2026. Rendering P1.1–P1.2 and P1.5. The [bloom plan](../engine/device/passes/bloom.hpp) selects levels and dispatches. The [output plan](../engine/device/passes/output.hpp) selects the linear intermediate, finishing constants and overlay order. The adapters keep their existing metering order. A shared recorder orders the foreground, weather, focus, display mapping, overlays and host callback. When a Vulkan queue accepts the picture but presentation fails, its resources and reconstruction still advance to the accepted serial. The next camera resets its history. Run `ctest -R engine-output-schedule-tests` in a test build. Check HDR output, callback failure, HUD composition, capture and presentation timing on hardware.
 
 ## Share history and reconstruction decisions
 

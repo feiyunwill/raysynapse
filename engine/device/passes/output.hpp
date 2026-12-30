@@ -7,7 +7,9 @@
 #include "../output.hpp"
 #include "../rhi/types.hpp"
 #include <array>
+#include <cmath>
 #include <span>
+#include <stdexcept>
 
 namespace engine::gpu {
 struct Effects;
@@ -38,6 +40,92 @@ namespace engine::gpu::passes::output {
     }
     return clear;
 }
+
+// All three paths borrow the acquired picture until submission. The
+// format number remains native. A zero scale denotes encoded output,
+// including the extended-range browser canvas.
+struct Surface {
+    std::uint64_t image;
+    rhi::Extent extent;
+    std::uint32_t format;
+    bool hdr;
+    float scale = 0;
+
+    void check(bool window) const {
+        if (!image || !extent.width || !extent.height || !format || (hdr && !window) ||
+            !std::isfinite(scale) || scale < 0 || (scale && !hdr))
+            throw std::invalid_argument("Invalid output surface or display encoding");
+    }
+
+    [[nodiscard]] glm::vec4 clear(glm::vec4 color) const {
+        check(true);
+        return clearColor(color, scale);
+    }
+
+    // Keep platform handles in the adapter that opened the pass.
+    template<class Frame>
+    [[nodiscard]] Frame host(Frame frame) const {
+        frame.width = extent.width;
+        frame.height = extent.height;
+        frame.format = format;
+        frame.hdr = hdr;
+        frame.white = scale ? scale : 1.f;
+        return frame;
+    }
+};
+
+// Leave a borrowed native render pass balanced even when the host declines
+// this frame by throwing. The abandoned encoder must never be submitted.
+template<class Draw, class End>
+void borrowedPass(Draw&& draw, End&& end) {
+    try {
+        draw();
+    } catch (...) {
+        end();
+        throw;
+    }
+    end();
+}
+
+[[nodiscard]] constexpr bool foreground(bool thin, bool temporal, bool upscaled) {
+    return thin && (temporal || upscaled);
+}
+
+// Resolve produces feedback before any foreground colour is added.
+// Mapping normally reads a distinct linear picture. A backend can read
+// feedback directly only if nothing must be composited into that picture.
+class Composition {
+  public:
+    struct Stages {
+        bool foreground, rain, focus, linear, kept = false;
+    };
+    const Surface target;
+
+    Composition(Surface output, bool window, std::uint64_t feedback, std::uint64_t intermediate, Stages steps)
+        : target(output), order(steps) {
+        target.check(window);
+        if (!feedback || target.image == feedback || target.image == intermediate ||
+            feedback == intermediate || bool(intermediate) != (order.linear && !order.kept) ||
+            (order.kept && !order.linear) || ((order.rain || order.focus) && !intermediate) ||
+            (order.foreground && order.kept) || (target.hdr && !order.linear))
+            throw std::invalid_argument("Missing or overlapping output picture, feedback or linear attachment");
+    }
+
+    template<class Thin, class Drops, class Focus, class Map>
+    void record(Thin&& thin, Drops&& drops, Focus&& blur, Map&& map) const {
+        if (order.foreground)
+            thin();
+        if (order.rain)
+            drops();
+        if (order.focus)
+            blur();
+        if (order.linear)
+            map();
+    }
+
+  private:
+    const Stages order;
+};
 
 // Only the final resolve reads host parameters. A staged but disabled
 // program still needs a bypass block on devices with a fixed resolve PSO.
@@ -115,6 +203,9 @@ class Overlays {
 // Stencil marks always use the source shape. Material lobes are irrelevant.
 template<class Emit>
 void marks(const detail::OutlineWork& work, Emit&& emit) {
+    for (const auto& run : work.runs)
+        if (run.first > work.draws.size() || run.count > work.draws.size() - run.first)
+            throw std::invalid_argument("Invalid outline draw range");
     for (const auto& run : work.runs)
         emit(run.outline, std::span(work.draws).subspan(run.first, run.count));
 }

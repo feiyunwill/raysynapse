@@ -101,6 +101,57 @@ void extensions() {
     rejects([&] { (void)po::resolveFrame(frame, {}, custom, {}, {12, 16}); });
 }
 
+void finishing() {
+    constexpr po::Surface native{12, {641, 479}, 28, true, 2.f};
+    constexpr po::Surface canvas{12, {641, 479}, 28, true};
+    constexpr po::Surface feed{13, {341, 219}, 8, false};
+    constexpr po::Composition::Stages all{true, true, true, true};
+    const glm::vec4 codes(1, .1f, 0, .35f);
+    require(feed.clear(codes) == codes && canvas.clear(codes) == codes &&
+                native.clear(codes) == po::clearColor(codes, 2),
+            "HUD-only clear changed a canvas code or lost the native white scale");
+    const auto host = native.host(LastPass::Frame{});
+    require(host.width == 641 && host.height == 479 && host.format == 28 && host.hdr && host.white == 2 &&
+                canvas.host(LastPass::Frame{}).white == 1 && !feed.host(LastPass::Frame{}).hdr,
+            "Host callback received the wrong display parameters");
+    require(po::foreground(true, true, false) && po::foreground(true, false, true) &&
+                !po::foreground(true, false, false) && !po::foreground(false, true, true),
+            "Only a reconstructed thin foreground draws after resolve");
+
+    unsigned trace = 0;
+    const auto record = [&](po::Surface target, bool window, std::uint64_t feedback, std::uint64_t intermediate,
+                            po::Composition::Stages stages) {
+        const po::Composition plan(target, window, feedback, intermediate, stages);
+        const auto step = [&](unsigned id) { trace = 10 * trace + id; };
+        plan.record([&] { step(1); }, [&] { step(2); }, [&] { step(3); }, [&] { step(4); });
+    };
+    auto invalid = native;
+    invalid.extent.width = 0;
+    rejects([&] { record(invalid, true, 2, 3, all); });
+    invalid = native;
+    invalid.format = 0;
+    rejects([&] { record(invalid, true, 2, 3, all); });
+    invalid = feed;
+    invalid.scale = 1;
+    rejects([&] { (void)invalid.clear(codes); });
+    rejects([&] { record(native, false, 2, 3, all); });
+    rejects([&] { record(native, true, 0, 3, all); });
+    rejects([&] { record(native, true, 12, 3, all); });
+    rejects([&] { record(native, true, 2, 12, all); });
+    rejects([&] { record(native, true, 2, 2, all); });
+    rejects([&] { record(native, true, 2, 0, all); });
+    rejects([&] { record(canvas, true, 2, 0, {true, false, false, true, true}); });
+    rejects([&] { record(canvas, true, 2, 0, {false, true, false, true, true}); });
+    rejects([&] { record(canvas, true, 2, 0, {false, false, true, true, true}); });
+    rejects([&] { record(canvas, true, 2, 0, {}); });
+    record(feed, false, 2, 0, {});
+    require(trace == 0, "Invalid or direct output recorded a display effect");
+    record(native, true, 2, 3, all);
+    record(canvas, true, 2, 0, {false, false, false, true, true});
+    record(feed, false, 2, 0, {true, false, false, false});
+    require(trace == 123441, "Foreground, precipitation, lens and mapping order changed");
+}
+
 void composition() {
     unsigned checks = 0;
     for (int i = 0; i < 29; ++i)
@@ -122,16 +173,25 @@ void composition() {
                 !panel.separate(true, true) && panel.separate(true, false),
             "Wrong window, target or foreground composition");
     rejects([] { (void)po::Overlays(maxTargets + 1, false, false, false, false); });
-    unsigned recorded = 0;
+    unsigned recorded = 0, closed = 0, submitted = 0;
+    const auto render = [&](bool fail) {
+        po::borrowedPass([&] {
+            for (auto item : window.layers()) {
+                if (item == last && fail)
+                    throw std::runtime_error("Host callback failed");
+                ++recorded;
+            }
+        }, [&] { ++closed; });
+        ++submitted;
+    };
     try {
-        for (auto item : window.layers()) {
-            if (item == last)
-                throw std::runtime_error("Host callback failed");
-            ++recorded;
-        }
+        render(true);
     } catch (const std::runtime_error&) {
         require(recorded == 3 && window.layers().front() == outline, "Host failure must not consume the next plan");
     }
+    require(closed == 1 && submitted == 0, "Throwing host left its pass open or submitted an incomplete picture");
+    render(false);
+    require(closed == 2 && submitted == 1 && recorded == 7, "Retry did not record and close exactly once");
     detail::OutlineWork marks;
     marks.draws = {5, 6, 9};
     marks.runs = {{2, 0, 2}, {7, 2, 1}};
@@ -142,6 +202,9 @@ void composition() {
         ++seen;
     });
     require(seen == 2, "Outline runs merged");
+    marks.runs.back().count = UINT32_MAX;
+    rejects([&] { po::marks(marks, [&](unsigned, auto) { ++seen; }); });
+    require(seen == 2, "Malformed outline was partially recorded");
 }
 } // namespace
 
@@ -149,6 +212,7 @@ int main() try {
     bloomSchedule();
     mapping();
     extensions();
+    finishing();
     composition();
     std::cout << "Output, bloom, resolve and overlay schedule checks passed\n";
 } catch (const std::exception& error) {

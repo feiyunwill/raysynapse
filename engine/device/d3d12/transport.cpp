@@ -2685,10 +2685,11 @@ struct Pipeline::Impl {
 #endif
         transition(list, window, PRESENTING, DRAWING);
         const float scale = hdrScale();
-        if (scale > 0) {
+        const po::Surface picture{reinterpret_cast<std::uintptr_t>(&window), {width, height},
+                                  std::uint32_t(hdrActive ? HDR_FORMAT : OUTPUT_FORMAT), hdrActive, scale};
+        clear = picture.clear(clear);
+        if (picture.hdr)
             pass.enableHdr(context);
-            clear = po::clearColor(clear, scale);
-        }
         {
             const TimedPass hudPass(list, "HUD");
             list.ClearRenderTargetView(output, &clear.x, 0, nullptr);
@@ -4364,6 +4365,13 @@ struct Pipeline::Impl {
         const auto delivery = cameraWork.output(cameraInputs(), reinterpret_cast<std::uintptr_t>(&target));
         const auto idle = delivery.presents() ? PRESENTING : READ;
         auto& feedback = fsr ? *upPart->result() : *surface(*raster, spatial ? HDR : HISTORY0 + historyWrite, offscreen).Get();
+        const po::Composition composition(
+            {reinterpret_cast<std::uintptr_t>(&target), {viewWidth, viewHeight},
+             std::uint32_t(finishing.hdr ? HDR_FORMAT : OUTPUT_FORMAT), finishing.hdr, finishing.hdr ? hdrScale() : 0.f},
+            delivery.presents(), reinterpret_cast<std::uintptr_t>(&feedback),
+            linear ? reinterpret_cast<std::uintptr_t>(&mapping.image(outputSlot)) : 0,
+            {po::foreground(!thin.features.empty(), packet.temporal.scale != TemporalScale::off, fsr),
+             raining, defocused, delivery.linear});
         transition(list, target, idle, DRAWING);
         const auto shown = offscreen ? offscreen->rtvs.cpu(TargetView::COLOR) : rtvs.cpu(index);
         if (delivery.linear)
@@ -4448,7 +4456,7 @@ struct Pipeline::Impl {
             bindPictures(active);
             geometry.bind(list);
         };
-        if (!thin.features.empty() && (packet.temporal.scale != TemporalScale::off || fsr)) {
+        const auto drawForeground = [&] {
             // The camera sources are dead. Reuse the full allocation for
             // the unjittered foreground and its independent depth/motion.
             const TimedPass pass(list, "Thin foreground");
@@ -4476,8 +4484,8 @@ struct Pipeline::Impl {
                 foregroundDrawn = true;
                 list.SetDescriptorHeaps(1, heaps);
             }
-        }
-        if (raining) {
+        };
+        const auto drawDrops = [&] {
             const auto& rain = airPlan.work.drops;
             WeatherPass::Lights in{.frame = base, .pageTable = localData->GetGPUVirtualAddress() + render::lights::MAX_BYTES, .air = air.address(),
                                    .lights = localData.Get(), .normals = surface(*raster, NORMALS, offscreen).Get()};
@@ -4488,15 +4496,15 @@ struct Pipeline::Impl {
             if (opened)
                 in.around = &openSky.shares();
             falling.drops(context, list, rain, in, feedback, linearTarget, &slot);
-        }
-        if (defocused) {
+        };
+        const auto drawFocus = [&] {
             const TimedPass pass(list, "Focus blur");
             focus.record(list, outputSlot, historyWrite,
                          detail::focusFrame(viewWidth, viewHeight, effects.finish.focusDistance, effects.finish.defocus,
                                             effects.finish.maxBlurPixels),
                          linearTarget, flightImports.lens);
-        }
-        if (linear) {
+        };
+        composition.record(drawForeground, drawDrops, drawFocus, [&] {
             bool bounded = false;
 #ifdef RAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE
             if (revisit && passes::temporal::Feedback::recoversEdges(frame.finishBloom.w) && frame.temporal.x > 0) {
@@ -4508,7 +4516,7 @@ struct Pipeline::Impl {
             }
 #endif
             mapping.record(list, finalPass, shown, finishing.hdr, track.generation(outputSlot), bounded);
-        }
+        });
         for (auto item : overlays.layers()) {
             switch (item) {
             case po::Layer::outline: {
@@ -4525,12 +4533,12 @@ struct Pipeline::Impl {
                                          [&](auto ids, int shader) { draw(ids, outlines.program(shader)); });
                 });
                 outlines.finish(context, list, outputSlot, flightIndex, packet.outline, feedback, shown,
-                                finishing.hdr ? hdrScale() : 0.f);
+                                composition.target.scale);
                 break;
             }
             case po::Layer::debug: {
                 const TimedPass pass(list, "Debug shapes");
-                debugShapes.draw(context, list, outputSlot, flightIndex, packet.debug, feedback, shown, finishing.hdr ? hdrScale() : 0.f);
+                debugShapes.draw(context, list, outputSlot, flightIndex, packet.debug, feedback, shown, composition.target.scale);
                 break;
             }
             case po::Layer::hud: {
@@ -4549,8 +4557,8 @@ struct Pipeline::Impl {
                 const auto output = rtvs.cpu(index);
                 viewport(list, width, height);
                 list.OMSetRenderTargets(1, &output, FALSE, nullptr);
-                effects.lastPass->draw({.width = width, .height = height, .format = std::uint32_t(finishing.hdr ? HDR_FORMAT : OUTPUT_FORMAT), .hdr = finishing.hdr,
-                                        .white = finishing.hdr ? hdrScale() : 1.f, .device = context.gpu.Get(), .queue = context.queue.Get(), .list = &list});
+                effects.lastPass->draw(composition.target.host(
+                    LastPass::Frame{.device = context.gpu.Get(), .queue = context.queue.Get(), .list = &list}));
                 break;
             }
             }

@@ -2823,10 +2823,14 @@ fn gone(p: vec3<f32>) -> f32 {
         }
         webgpu::PassTimer::Submission timed(timing);
         auto encoder = gpu.CreateCommandEncoder();
+        const auto view = output.CreateView();
+        const po::Surface picture{reinterpret_cast<std::uintptr_t>(view.Get()), {size.width, size.height},
+                                  std::uint32_t(hdrActive ? HDR : OUTPUT), hdrActive};
+        clear = picture.clear(clear);
         const wgpu::Color background{clear.r, clear.g, clear.b, clear.a};
-        if (hdrActive)
+        if (picture.hdr)
             overlay->pass.enableHdr();
-        overlay->pass.encode(queue, encoder, output.CreateView(), size, hud.quads(), modes, sceneViews,
+        overlay->pass.encode(queue, encoder, view, size, hud.quads(), modes, sceneViews,
                              &background, hud.glyphSheet(), hdrActive);
         timed.seal(encoder);
         ScenePass::submit(encoder);
@@ -3033,9 +3037,9 @@ fn gone(p: vec3<f32>) -> f32 {
         detail::OutputFrame finalPass{};
         // The history holds the picture already unless a display effect, the sky, a caller's program or
         // thin draws over it change what is shown.
-        const bool kept = !fsr && !spatial && linear && !raining && !defocused && !atmosphere.view && !field.program.enabled() && !useCustom &&
-                          (thin.features.empty() || packet.temporal.scale == TemporalScale::off) &&
-                          detail::showsHistory(uniforms);
+        const bool thinOverlay = po::foreground(!thin.features.empty(), packet.temporal.scale != TemporalScale::off, fsr);
+        const bool kept = !fsr && !spatial && linear && !raining && !defocused && !atmosphere.view &&
+                          !field.program.enabled() && !useCustom && !thinOverlay && detail::showsHistory(uniforms);
         if (linear) {
             if (!kept)
                 linearTarget = mapping.prepare(outputSlot, viewWidth, viewHeight);
@@ -3939,6 +3943,11 @@ fn gone(p: vec3<f32>) -> f32 {
             output = surfaceImage.CreateView();
         }
         const auto delivery = cameraWork.output(cameraInputs(), outputImage);
+        const po::Composition composition(
+            {reinterpret_cast<std::uintptr_t>(output.Get()), {viewWidth, viewHeight},
+             std::uint32_t(finishing.hdr ? HDR : OUTPUT), finishing.hdr},
+            delivery.presents(), reinterpret_cast<std::uintptr_t>(feedback.Get()),
+            reinterpret_cast<std::uintptr_t>(linearTarget.Get()), {thinOverlay, raining, defocused, delivery.linear, kept});
         std::shared_ptr<passes::FrameImports> imports;
         if (defocused || field.program.enabled())
             imports = std::make_shared<passes::FrameImports>();
@@ -3975,7 +3984,7 @@ fn gone(p: vec3<f32>) -> f32 {
                  cmds.Draw(3);
              },
              {0, 0, 0, 0});
-        if (!thin.features.empty() && (packet.temporal.scale != TemporalScale::off || fsr)) {
+        const auto drawForeground = [&] {
             // Recycle the now unused camera attachments at full output size.
             auto foregroundShading = shading;
             if (fsr) {
@@ -4000,8 +4009,8 @@ fn gone(p: vec3<f32>) -> f32 {
             cmds.SetBindGroup(0, fsr ? upscale->foregroundResolve[1 - images.write] : images.resolve[1 - images.write]);
             cmds.Draw(3);
             cmds.End();
-        }
-        if (raining) {
+        };
+        const auto drawDrops = [&] {
             const auto& plan = airPlan.work.drops;
             webgpu::WeatherPart::Lights in{.frame = frame, .lights = localData, .pageTable = pageTable, .air = air.buffer(), .normals = sun.normals.view, .pageCompare = pageCompare};
             if (pageTable) {
@@ -4011,14 +4020,16 @@ fn gone(p: vec3<f32>) -> f32 {
             if (opened)
                 in.around = openSky->shares();
             falling->drops(queue, encoder, plan, in, feedback, linearTarget);
-        }
-        if (defocused)
+        };
+        const auto drawFocus = [&] {
             focus.encode(queue, encoder, outputSlot,
                          detail::focusFrame(viewWidth, viewHeight, effects.finish.focusDistance, effects.finish.defocus,
                                             effects.finish.maxBlurPixels),
                          linearTarget, feedback, imports->lens);
-        if (linear)
+        };
+        composition.record(drawForeground, drawDrops, drawFocus, [&] {
             mapping.encode(queue, encoder, finalPass, output, finishing.hdr, track.generation(outputSlot));
+        });
         for (auto item : overlays.layers()) {
             switch (item) {
             case po::Layer::outline: {
@@ -4057,9 +4068,10 @@ fn gone(p: vec3<f32>) -> f32 {
                 const auto color = attachment(output, true);
                 const wgpu::RenderPassDescriptor desc{.label = "Last pass", .colorAttachmentCount = 1, .colorAttachments = &color};
                 auto pass = beginPass(encoder, desc);
-                effects.lastPass->draw({.width = size.width, .height = size.height, .format = std::uint32_t(finishing.hdr ? HDR : OUTPUT), .hdr = finishing.hdr,
-                                        .device = gpu.Get(), .queue = queue.Get(), .pass = pass.Get()});
-                pass.End();
+                po::borrowedPass([&] {
+                    effects.lastPass->draw(composition.target.host(
+                        LastPass::Frame{.device = gpu.Get(), .queue = queue.Get(), .pass = pass.Get()}));
+                }, [&] { pass.End(); });
                 break;
             }
             }

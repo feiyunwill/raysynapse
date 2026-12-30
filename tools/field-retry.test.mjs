@@ -44,6 +44,32 @@ test('Vulkan checks the camera fence before changing any focus descriptor', () =
   assert.throws(() => check(vk.replace('return p.context.finished(serial);', 'return serial <= camera.lastSerial;')));
 });
 
+test('Vulkan publishes camera resources only on queue acceptance, including presentation failure', () => {
+  const vk = readFileSync(new URL('../engine/device/vulkan/transport-passes.cpp', import.meta.url), 'utf8');
+  // The Vulkan diagnostic covers trackSubmission with success, rejection,
+  // presentation failure and device loss. Check the real callback wiring.
+  function check(text) {
+    const render = text.slice(text.indexOf('void TransportPasses::render('), text.indexOf('void TransportPasses::present('));
+    const start = render.indexOf('const auto accepted =');
+    const end = render.indexOf('cameraWork.seal(true);', start);
+    assert.ok(start > 0 && end > start);
+    const accept = render.slice(start, end);
+    assert.match(render.slice(end), /p\.timing\.submitChecked\([^;]+, accepted,\s*\[&\] \{ flightImports\.rejected\(\);/);
+    for (const statement of [
+      'flightImports.submitted(serial);', 'camera.lastSerial = serial;', 'upscale->submitted();',
+      'p.trace->submitted();', 'p.rays->submitted();', 'overlay->submitted();', 'p.hudSerial = serial;',
+      'p.outlineSerial = serial;', 'p.mapping->submitted(view, serial);', 'camera.write ^= 1;', 'camera.valid = returned;',
+    ]) {
+      assert.ok(accept.includes(statement), statement);
+      assert.equal(render.split(statement).length, 2, `Duplicate publication of ${statement}`);
+    }
+  }
+  check(vk);
+  assert.throws(() => check(vk.replace('upscale->submitted();', '')));
+  assert.throws(() => check(vk.replace('camera.valid = returned;', 'camera.valid = true;')));
+  assert.throws(() => check(vk.replace('cameraWork.seal(true);', 'cameraWork.seal(true); p.trace->submitted();')));
+});
+
 test('WebGPU camera and surface retries submit a prefix without changing the persistent field', () => {
   assert.ok(/const auto sendUnseen\s*=[^{}]+{\s*cameraWork\.seal\(false\);\s*const auto prefix = [^{}]+{[^{}]*queue\.Submit\([^;]+;\s*};\s*if \(media\)\s*historySubmission\.observe\(gpu, prefix\);\s*else\s*prefix\(\);\s*submittedScene\(\);\s*return false;/.test(record),
     'The wait path must submit the earlier command prefix and report no picture');

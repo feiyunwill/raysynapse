@@ -1624,7 +1624,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                        : ScatterMode::none;
     p.late.begin();
     opaque = p.late.partition(opaque, p.solidDraws, source, route, p.seeing, lobes, copy, blur);
-    const bool foreground = (temporal || fsr) && !p.thin.draws.features.empty();
+    const bool foreground = po::foreground(!p.thin.draws.features.empty(), temporal, fsr);
     const detail::Holes cutOut(packet.instances, frame);
     const auto limit = p.context.properties.limits.maxStorageBufferRange;
     const unsigned scratch = p.diffuse ? bounce.scratch : render::lights::MAX_BYTES;
@@ -1692,8 +1692,14 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
          .upscale = fsr, .spatial = upscale && !fsr, .linear = linear},
         cameraInputs(), contactBytes ? &p.contacts->selected() : nullptr, lights->size);
     mx::Recording cameraWork(p.cameraOrder, mixed, contactBinding());
-    const auto destination = imageId(view ? camera.color : display());
-    (void)mixed.output(destination); // Known at preflight, before recording the scene.
+    const auto& picture = view ? camera.color : display();
+    const auto destination = imageId(picture);
+    const auto planned = mixed.output(destination); // Known at preflight, before recording the scene.
+    const auto intermediate = linear ? p.mapping->prepared(view) : OutputPass::Linear{};
+    const po::Composition composition(
+        {destination, {extent.width, extent.height}, std::uint32_t(picture.format), high != nullptr, white},
+        planned.presents(), imageId(feedback), linear ? imageId(*intermediate.image) : 0,
+        {foreground, drops, intermediate.focus, planned.linear});
     const bool fogged = p.fog && camera.medium->prepare(*p.fog, p.context, eye, viewport, light, effects,
                                                         effectCut || !camera.valid, frame.reserved[1].x,
                                                         *lights, sceneSet, p.air, p.weather.get(), flight);
@@ -2399,7 +2405,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     }
     if (!linear && shapes)
         vkCmdEndRenderPass(cmd);
-    if (foreground) {
+    const auto drawForeground = [&] {
         // Reuse the two camera attachments at display size. The other
         // resolve set now reads the opaque history written just above.
         p.timing.pass("Thin foreground");
@@ -2416,14 +2422,14 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             p.support.composite(cmd, p.resolveLayout, thinResolve, true);
             vkCmdEndRenderPass(cmd);
         }
-    }
-    if (drops)
-        p.weather->drops(cmd, mapped);
-    if (linear) {
-        p.mapping->finish(cmd, view, camera.write, high, flightImports.lens);
+    };
+    const auto drawDrops = [&] { p.weather->drops(cmd, mapped); };
+    const auto drawFocus = [&] { p.mapping->defocus(cmd, view, camera.write, flightImports.lens); };
+    composition.record(drawForeground, drawDrops, drawFocus, [&] {
+        p.mapping->map(cmd, view, high);
         if (shapes)
             vkCmdEndRenderPass(cmd);
-    }
+    });
     if (shapes) {
         // Sample distance from the finished resolve while blending only
         // into display colour so history stays clean.
@@ -2440,37 +2446,34 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         if (foreground && !linear)
             p.support.composite(cmd, p.resolveLayout, thinResolve, false);
     }
-    for (auto item : overlays.layers()) {
-        switch (item) {
-        case po::Layer::outline:
-            p.outlines->draw(cmd, outline.area, extent);
-            break;
-        case po::Layer::debug:
-            p.timing.pass("Debug shapes");
-            p.debug->draw(cmd);
-            break;
-        case po::Layer::hud:
-            p.timing.pass("HUD");
-            overlay->draw(cmd, *hud);
-            break;
-        case po::Layer::last:
-            p.timing.pass("Last pass");
-            effects.lastPass->draw({.width = extent.width,
-                                    .height = extent.height,
-                                    .format = uint32_t(display().format),
-                                    .hdr = high != nullptr,
-                                    .white = high ? high->white : 1.f,
-                                    .instance = p.context.instanceHandle(),
+    po::borrowedPass([&] {
+        for (auto item : overlays.layers()) {
+            switch (item) {
+            case po::Layer::outline:
+                p.outlines->draw(cmd, outline.area, extent);
+                break;
+            case po::Layer::debug:
+                p.timing.pass("Debug shapes");
+                p.debug->draw(cmd);
+                break;
+            case po::Layer::hud:
+                p.timing.pass("HUD");
+                overlay->draw(cmd, *hud);
+                break;
+            case po::Layer::last:
+                p.timing.pass("Last pass");
+                effects.lastPass->draw(composition.target.host(
+                    LastPass::Frame{.instance = p.context.instanceHandle(),
                                     .physical = p.context.physical,
                                     .device = p.context.device,
                                     .family = p.context.family,
                                     .queue = p.context.queue,
                                     .commands = cmd,
-                                    .pass = overlayTarget});
-            break;
+                                    .pass = overlayTarget}));
+                break;
+            }
         }
-    }
-    vkCmdEndRenderPass(cmd);
+    }, [&] { vkCmdEndRenderPass(cmd); });
 #ifdef ENGINE_STUDIO_BENCHMARK
     if (p.studio)
         p.studio->mark(cmd, StudioTimer::end);
@@ -2479,9 +2482,26 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     // Both command buffers read instances. Complete host writes before
     // queue submission, also joining on any earlier exception via RAII.
     upload.finish();
-    const auto accepted = [&](std::uint64_t serial, bool) {
+    const auto accepted = [&](std::uint64_t serial, bool returned) {
         flightImports.submitted(serial);
         camera.lastSerial = serial;
+        // History, acceleration structures and borrowed overlay resources
+        // belong to the queue even if the subsequent presentation fails.
+        if (upscale)
+            upscale->submitted();
+        else if (camera.upscale)
+            camera.upscale->reset();
+        camera.enlarged = upscale != nullptr;
+        if (p.trace)
+            p.trace->submitted();
+        if (p.rays)
+            p.rays->submitted();
+        if (overlays.outline)
+            p.outlineSerial = serial;
+        if (overlay) {
+            overlay->submitted();
+            p.hudSerial = serial;
+        }
         if (camera.medium)
             camera.medium->submitted();
         if (p.volumes) {
@@ -2491,65 +2511,51 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         }
         if (custom)
             extension->submitted();
+#ifdef ENGINE_STUDIO_BENCHMARK
+        if (p.studio)
+            p.studio->submitted();
+#endif
+        if (opened) {
+            opened->submitted();
+            p.skySerial = serial;
+        }
+        if (p.weather) {
+            p.weather->submitted();
+            if (p.weather->activeWeather() && weather.shelter != nullptr)
+                p.weatherSerial = serial;
+        }
+        if (geometry.pictures)
+            geometry.pictures->submitted();
+        if (geometry.terrain)
+            geometry.terrain->submitted();
+        if (test)
+            test->submitted(serial);
+        if (picks)
+            picks->submitted();
+        if (p.diffuse)
+            p.diffuse->submitted();
+        if (p.mapping)
+            p.mapping->submitted(view, serial); // Manual views count even without a linear pass.
+        if (p.occlusion)
+            camera.field.submitted(viewport);
+        if (camera.reflection)
+            camera.reflection->submitted();
+        if (geometry.deformation && geometry.deformation->active())
+            p.deformSerial = serial;
+        p.nextFlight = (flight + 1) % State::flights;
+        // An accepted list owns the write side. A failed presentation
+        // still needs a cut because the caller never committed this view.
+        camera.write ^= 1;
+        camera.valid = returned;
     };
     cameraWork.seal(true);
     flightImports.submitting();
     p.timing.submitChecked(delivery.presents() ? display().image : VK_NULL_HANDLE, extent, accepted,
                            [&] { flightImports.rejected(); });
-    const auto serial = p.context.submittedSerial();
-#ifdef ENGINE_STUDIO_BENCHMARK
-    if (p.studio)
-        p.studio->submitted();
-#endif
-    if (upscale)
-        upscale->submitted();
-    else if (camera.upscale)
-        camera.upscale->reset();
-    camera.enlarged = upscale != nullptr;
-    if (p.trace)
-        p.trace->submitted();
-    if (p.rays)
-        p.rays->submitted();
-    if (opened) {
-        opened->submitted();
-        p.skySerial = serial;
-    }
-    if (p.weather) {
-        p.weather->submitted();
-        if (p.weather->activeWeather() && weather.shelter != nullptr)
-            p.weatherSerial = serial;
-    }
-    if (geometry.pictures)
-        geometry.pictures->submitted();
-    if (geometry.terrain)
-        geometry.terrain->submitted();
-    if (test)
-        test->submitted(serial);
-    if (picks)
-        picks->submitted();
-    if (p.diffuse)
-        p.diffuse->submitted();
-    if (p.mapping)
-        p.mapping->submitted(view, serial); // Manual views count even without a linear pass.
-    if (p.occlusion)
-        camera.field.submitted(viewport);
-    if (camera.reflection)
-        camera.reflection->submitted();
-    if (overlays.outline)
-        p.outlineSerial = serial;
-    if (geometry.deformation && geometry.deformation->active())
-        p.deformSerial = serial;
-    if (overlay) {
-        overlay->submitted();
-        p.hudSerial = serial;
-    }
-    p.nextFlight = (flight + 1) % State::flights;
     p.lastPoints = points;
     p.lastPointBytes = pointBytes;
     p.lastDetail = camera.locks.bytes();
     p.lastSupersampled = camera.supersampled();
-    camera.valid = true;
-    camera.write ^= 1;
     if (view)
         p.feeds.drawn[view - 1] = 1;
 }
@@ -2563,12 +2569,16 @@ void TransportPasses::present(const Hud& hud, glm::vec4 clear, const Geometry& g
 #endif
     p.context.wait();
     auto* overlay = hud.empty() ? nullptr : p.prepareHud(hud, geometry);
+    const auto& picture = display();
+    const po::Surface target{std::bit_cast<std::uint64_t>(picture.image),
+                             {picture.extent.width, picture.extent.height}, std::uint32_t(picture.format),
+                             bool(window.high), window.high ? window.high->white : 0.f};
+    clear = target.clear(clear);
     const auto cmd = p.timing.begin();
     if (overlay)
         overlay->upload(cmd);
     p.timing.pass(hud.empty() ? render::ProfileName("Clear") : render::ProfileName("HUD"));
     if (const auto& high = window.high) {
-        clear = po::clearColor(clear, high->white);
         beginPass(cmd, high->pass, high->frame, high->color.extent, clear, false, -1.f);
     } else {
         // The unused history on the write side can be cleared here. The last
