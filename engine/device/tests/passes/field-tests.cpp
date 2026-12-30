@@ -290,6 +290,96 @@ void ownership() {
     require(owner.read() == 1, "Rejected binding replacement changed committed source");
 }
 
+void compute(Policy mode) {
+    constexpr FieldProgram program{1, 257};
+    fp::Schedule owner;
+    fp::Lease flight;
+    fp::Compute commands;
+    const auto root = mode == Policy::retainAfterResolve;
+    const fp::Kernel kernel{10, 11, {12, 13}, pair, root ? 0u : 14u, 5};
+    fp::Transfer pages{{14, 64 * 256}, {}, 0, 15};
+    const auto empty = owner.prepare(program, {}, mode, pair);
+    commands.prepare(owner, empty, pair, kernel, pages, flight);
+    require(flight.state() == rhi::QueueState::recorded && flight.size() == (root ? 4u : 3u),
+            "Bypass must retain the resolve buffers and any clear page");
+    unsigned calls = 0;
+    const auto count = [&](const fp::Step&, const rhi::Dispatch&) { ++calls; };
+    commands.record(owner, empty, pair, count);
+    require(!calls && flight.abandon(), "Drop bypass without dispatch");
+
+    const auto pause = owner.prepare(program, {values, 0, true, {}, {21, 64, 2}}, mode, pair, 2);
+    pages.snapshot = {16, 32};
+    if (mode == Policy::implicitBeforeResolve) {
+        reject("Invalid field readback allocation", [&] { commands.prepare(owner, pause, pair, kernel, pages, flight); });
+        pages.snapshot.bytes += 4;
+    }
+    commands.prepare(owner, pause, pair, kernel, pages, flight);
+    commands.record(owner, pause, pair, count);
+    const auto domain = flight.ticket().domain;
+    flight.require(rhi::Import<rhi::Buffer>{{{domain, 5, 1}}, 16});
+    require(!calls && flight.abandon(), "Pause must admit snapshot without dispatch");
+
+    pages.snapshot = {};
+    const auto work = owner.prepare(program, {values, 64}, mode, pair);
+    auto stale = kernel;
+    stale.bound.states[1] = 77;
+    reject("Stale or aliased field resources", [&] { commands.prepare(owner, work, pair, stale, pages, flight); });
+    stale = kernel;
+    stale.maximum = 4;
+    reject("Invalid compute program or dispatch dimensions",
+           [&] { commands.prepare(owner, work, pair, stale, pages, flight); });
+    stale = kernel;
+    stale.tables[1] = 0;
+    reject("Invalid, foreign or expired RHI import", [&] { commands.prepare(owner, work, pair, stale, pages, flight); });
+    auto shortPage = pages;
+    shortPage.parameters.bytes = root ? 15 : 64 * 256 - 1;
+    reject("Invalid field upload allocation", [&] { commands.prepare(owner, work, pair, kernel, shortPage, flight); });
+    require(flight.state() == rhi::QueueState::idle && !flight.size(), "Abandon the entire rejected batch");
+
+    commands.prepare(owner, work, pair, kernel, pages, flight);
+    reject("Stale or foreign field recording", [&] { commands.record(owner, work, {2, {3, 5}}, count); });
+    commands.record(owner, work, pair, [&](const fp::Step& step, const rhi::Dispatch& command) {
+        require(command.pipeline.object == 10 && command.layout.object == 11 &&
+                    command.table.object == 12 + calls % 2 && command.groups == rhi::Groups{5} &&
+                    command.bindings.size() == (root ? 3u : 4u) && step.dispatch.words[2] == calls &&
+                    (root || fp::Compute::dynamicOffset(command) == 256 * calls),
+                "Checked ping-pong table, constant offset and launch count");
+        const auto& out = std::get<rhi::BufferBinding>(command.bindings.back().resource);
+        require(out.buffer.object == pair.states[1 - calls % 2] && out.range.size == 257 * 16,
+                "Bound state size and generation");
+        ++calls;
+    });
+    require(calls == 64, "Every repeated invocation must execute");
+    flight.submitting();
+    require(flight.submitted({domain, 7}) && !flight.complete({domain, 6}) && flight.complete({domain, 7}),
+            "Retire only after the accepted update");
+}
+
+void graphCompute(Policy mode) {
+    fp::Schedule owner;
+    fp::Lease flight;
+    fp::Compute commands;
+    const FieldRange add[]{{0, 65, FieldAccess::atomic}};
+    const unsigned after[]{1};
+    const FieldNode nodes[]{{4, 65, add, after}, {4, 1, add}};
+    const auto work = owner.prepare({1, 65, true}, {values, 1, true, nodes}, mode, arena);
+    const bool root = mode == Policy::retainAfterResolve;
+    const fp::Kernel kernel{10, 11, {12, 0}, arena, root ? 0u : 14u, 2};
+    const fp::Transfer pages{{14, 3 * 256}, {}, root ? 256u : 0u, 15};
+    commands.prepare(owner, work, arena, kernel, pages, flight);
+    unsigned calls = 0;
+    commands.record(owner, work, arena, [&](const fp::Step& step, const rhi::Dispatch& command) {
+        require(step.node == 1 - calls && command.groups.x == 1 + calls && command.table.object == 12 &&
+                    fp::Compute::dynamicOffset(command) == pages.offset + 256 * calls &&
+                    command.bindings.back().access == rhi::BindingAccess::storageReadWrite &&
+                    std::get<rhi::BufferBinding>(command.bindings.front().resource).range.size ==
+                        sizeof(detail::FieldDispatch),
+                "Ordered graph dispatches share the atomic arena with separate constants");
+        ++calls;
+    });
+    require(calls == 2 && flight.abandon(), "Graph abandonment does not publish");
+}
+
 void tags() {
     struct Slot {
         FieldCopy ticket{};
@@ -321,6 +411,8 @@ int main() try {
     for (auto mode : {Policy::retainAfterResolve, Policy::resetBeforeResolve, Policy::implicitBeforeResolve}) {
         ordinary(mode);
         fieldGraph(mode);
+        compute(mode);
+        graphCompute(mode);
     }
     limits();
     reuse();

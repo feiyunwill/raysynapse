@@ -7,6 +7,7 @@
 #include "../passes/temporal.hpp"
 #include "../passes/upscale-bridge.hpp"
 #include "../passes/output.hpp"
+#include "../passes/frame-imports.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
 #include <cstring>
@@ -1219,6 +1220,7 @@ struct Pipeline::Impl {
     std::string airName; // Before the name of a program that knows the air of an open sky or weather. Empty without either.
     // Quality::outputPass: automatic exposure and HDR for the window.
     d3d12::OutputPass mapping;
+    std::array<std::array<passes::FrameImports, d3d12::FRAME_COUNT>, d3d12::OutputPass::SLOTS> imports;
     d3d12::FocusPass focus; // Quality::focusBlur.
     d3d12::OutlinePass outlines;
     d3d12::DebugPass debugShapes;
@@ -3202,6 +3204,9 @@ struct Pipeline::Impl {
                      : separateResolve ? slot.begin(context, std::array{frame, post()}, streams.instances)
                                      : slot.begin(context, frame, streams.instances);
         unsent.list = &list;
+        auto& flightImports = imports[outputSlot][flightIndex];
+        flightImports.retire([&](auto fence) { return context.finished(fence); });
+        passes::FrameImports::Recording recording{flightImports};
         PassTimer::Submission timed(timing, context); // After the wait for this slot, so that its times are there.
         if (fsr) upPart->beginMasks(list);
         if (offscreen)
@@ -4290,7 +4295,7 @@ struct Pipeline::Impl {
             viewport(list, viewWidth, viewHeight);
         if (field) {
             const TimedPass pass(list, "Field");
-            field->encode(list, cursor, plan);
+            field->encode(list, cursor, plan, flightImports.field);
         }
         if (vendor) {
             d3d12::upscale::vendor::Frame input;
@@ -4497,7 +4502,7 @@ struct Pipeline::Impl {
             focus.record(list, outputSlot, historyWrite,
                          detail::focusFrame(viewWidth, viewHeight, effects.finish.focusDistance, effects.finish.defocus,
                                             effects.finish.maxBlurPixels),
-                         linearTarget);
+                         linearTarget, flightImports.lens);
         }
         if (linear) {
             bool bounded = false;
@@ -4572,7 +4577,9 @@ struct Pipeline::Impl {
             if (transfer) {
                 slot.serial = context.submit(*transfer);
             }
+            flightImports.submitting();
             slot.serial = context.submit(list);
+            flightImports.submitted(slot.serial);
             submittedScene();
             if (foregroundDrawn) upscale->foreground->lastUse = slot.serial;
             exposure.submitted(track);

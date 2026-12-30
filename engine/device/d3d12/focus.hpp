@@ -22,7 +22,10 @@ class FocusPass {
         const std::array params{constants, table(reads), table(writes)};
         const std::array samplers{sampler(0, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_CLAMP)};
         root = signature(*context.gpu.Get(), params, samplers);
-        domain = {reinterpret_cast<std::uintptr_t>(context.gpu.Get()), session.domain().device};
+        native.domain = {reinterpret_cast<std::uintptr_t>(context.gpu.Get()), session.domain().device};
+        native.sampler = reinterpret_cast<std::uintptr_t>(root.Get()); // Immutable sampler in the root signature.
+        constexpr auto maxGroups = D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
+        native.maximum = {maxGroups, maxGroups, maxGroups};
         const auto file = [&](const char* name) { return directory / (std::string(name) + ".dxil"); };
         for (const auto& step : fx::steps) {
             if (step.composite() || step.occurrence)
@@ -45,6 +48,11 @@ class FocusPass {
         blend.RenderTargetWriteMask =
             D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
         draw = build(context, desc);
+        for (const auto& step : fx::steps) {
+            const auto index = unsigned(step.kernel);
+            native.kernels[index] = {reinterpret_cast<std::uintptr_t>(step.composite() ? draw.Get() : programs[index].Get()),
+                                     reinterpret_cast<std::uintptr_t>(root.Get())};
+        }
         heap.create(*context.gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, slots * HISTORIES * PASSES * PER_PASS);
         views.resize(slots);
     }
@@ -54,7 +62,7 @@ class FocusPass {
     // recording. Replacing any of them drains the GPU.
     void prepare(Context& context, UINT slot, UINT turn, ID3D12Resource& picture, ID3D12Resource& depths, UINT width,
                  UINT height) {
-        if (turn >= HISTORIES || reinterpret_cast<std::uintptr_t>(context.gpu.Get()) != domain.device)
+        if (turn >= HISTORIES || reinterpret_cast<std::uintptr_t>(context.gpu.Get()) != native.domain.device)
             throw std::invalid_argument("Invalid focus history or D3D12 device");
         auto& v = views.at(slot);
         const bool resized = v.width != width || v.height != height;
@@ -89,15 +97,24 @@ class FocusPass {
         v.schedule[turn].prepare(bindings(v, slot, turn, generation));
         for (const auto& step : fx::steps) {
             const auto cpu = [&](UINT k) { return heap.cpu(index(slot, turn, step.index, k)); };
+            auto& table = v.tables[turn][step.index];
+            table = {heap.gpu(index(slot, turn, step.index, 0)).ptr, reinterpret_cast<std::uintptr_t>(root.Get()), generation};
+            table.slots[fx::samplerSlot] = {native.sampler, 1};
             // D3D12 needs valid padding in both descriptor tables. The composite
             // has no storage output. Its unused UAV points at the first level.
             for (UINT k = 0; k < READS; ++k) {
                 const auto input = step.reads[k < step.reads.size() ? k : 0];
-                context.gpu->CreateShaderResourceView(v.image(input, turn), nullptr, cpu(k));
+                auto* image = v.image(input, turn);
+                context.gpu->CreateShaderResourceView(image, nullptr, cpu(k));
+                if (k < step.reads.size())
+                    table.slots[fx::firstRead + k] = {reinterpret_cast<std::uintptr_t>(image), generation};
             }
             for (UINT k = 0; k < WRITES; ++k) {
                 const auto output = step.writes.empty() ? fx::Texture::level0 : step.writes[k < step.writes.size() ? k : 0];
-                context.gpu->CreateUnorderedAccessView(v.image(output, turn), nullptr, nullptr, cpu(READS + k));
+                auto* image = v.image(output, turn);
+                context.gpu->CreateUnorderedAccessView(image, nullptr, nullptr, cpu(READS + k));
+                if (k < step.writes.size())
+                    table.slots[fx::firstWrite + k] = {reinterpret_cast<std::uintptr_t>(image), generation};
             }
         }
         v.generation[turn] = generation;
@@ -115,11 +132,14 @@ class FocusPass {
 
     // The picture is a render target and the depths are readable by pixel shaders, and both are again
     // afterwards. Sets this pass's descriptor heap: the caller sets its own again.
-    void record(List& list, UINT slot, UINT turn, const detail::FocusFrame& frame, D3D12_CPU_DESCRIPTOR_HANDLE target) {
+    void record(List& list, UINT slot, UINT turn, const detail::FocusFrame& frame,
+                D3D12_CPU_DESCRIPTOR_HANDLE target, fx::Lease& lease) {
         const auto& v = views.at(slot);
         const auto current = bindings(v, slot, turn, v.generation.at(turn));
-        const auto& schedule = v.schedule[turn];
-        schedule.check(current);
+        fx::Tables tables;
+        for (const auto& step : fx::steps)
+            tables[step.index] = &v.tables[turn][step.index];
+        fx::Recording recording(v.schedule[turn], current, native, tables, lease);
         auto& picture = *v.picture[turn].Get();
         auto& depths = *v.depths[turn].Get();
         constexpr auto PIXEL = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -129,28 +149,34 @@ class FocusPass {
         list.SetDescriptorHeaps(1, heaps);
         list.SetComputeRootSignature(root.Get());
         list.SetComputeRoot32BitConstants(0, WORDS, &frame, 0);
-        const auto dispatch = [&](const fx::Step& step, glm::uvec2 groups) {
-            for (auto texture : step.writes)
-                transition(list, *v.image(texture, turn), READABLE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            list.SetPipelineState(programs[unsigned(step.kernel)].Get());
-            list.SetComputeRootDescriptorTable(1, heap.gpu(index(slot, turn, step.index, 0)));
-            list.SetComputeRootDescriptorTable(2, heap.gpu(index(slot, turn, step.index, READS)));
-            list.Dispatch(groups.x, groups.y, 1);
-            for (auto texture : step.writes)
-                transition(list, *v.image(texture, turn), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, READABLE);
+        const auto dispatch = [&](const rhi::Dispatch& command) {
+            const auto barriers = [&](auto from, auto to) {
+                for (const auto& bound : command.bindings) {
+                    if (bound.access != rhi::BindingAccess::store)
+                        continue;
+                    const auto& image = std::get<rhi::ImageBinding>(bound.resource);
+                    transition(list, *v.images[image.view.handle.id.slot].Get(), from, to);
+                }
+            };
+            barriers(READABLE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            list.SetPipelineState(programs[command.pipeline.handle.id.slot].Get());
+            list.SetComputeRootDescriptorTable(1, {command.table.object});
+            list.SetComputeRootDescriptorTable(2, heap.gpu(index(slot, turn, command.table.handle.id.slot, READS)));
+            list.Dispatch(command.groups.x, command.groups.y, command.groups.z);
+            barriers(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, READABLE);
         };
-        const auto composite = [&](const fx::Step& step) {
+        const auto composite = [&](const fx::Composite& command) {
             transition(list, picture, READABLE, D3D12_RESOURCE_STATE_RENDER_TARGET);
             list.SetGraphicsRootSignature(root.Get());
             list.SetGraphicsRoot32BitConstants(0, WORDS, &frame, 0);
-            list.SetGraphicsRootDescriptorTable(1, heap.gpu(index(slot, turn, step.index, 0)));
-            list.SetGraphicsRootDescriptorTable(2, heap.gpu(index(slot, turn, step.index, READS)));
+            list.SetGraphicsRootDescriptorTable(1, {command.table.table.object});
+            list.SetGraphicsRootDescriptorTable(2, heap.gpu(index(slot, turn, command.table.table.handle.id.slot, READS)));
             list.SetPipelineState(draw.Get());
             list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             list.OMSetRenderTargets(1, &target, FALSE, nullptr);
             list.DrawInstanced(3, 1, 0, 0);
         };
-        schedule.record(current, dispatch, composite);
+        recording.encode(dispatch, composite);
         transition(list, depths, READABLE, PIXEL);
     }
 
@@ -165,6 +191,7 @@ class FocusPass {
         std::array<Resource, fx::textureCount> images;
         std::array<Resource, HISTORIES> picture, depths;
         std::array<fx::Schedule, HISTORIES> schedule;
+        std::array<std::array<fx::Table, PASSES>, HISTORIES> tables{};
         std::array<UINT, HISTORIES> generation{};
 
         [[nodiscard]] ID3D12Resource* image(fx::Texture texture, UINT turn) const {
@@ -174,7 +201,7 @@ class FocusPass {
         }
     };
     [[nodiscard]] fx::Bindings bindings(const View& v, UINT slot, UINT turn, UINT generation) const {
-        fx::Bindings ids{domain, slot, {v.width, v.height}};
+        fx::Bindings ids{native.domain, slot, {v.width, v.height}};
         // These are dedicated committed resources. One generation covers all
         // descriptors and borrowed inputs for this view's history turn.
         for (unsigned i = 0; i < fx::textureCount; ++i)
@@ -186,7 +213,7 @@ class FocusPass {
     }
     ComPtr<ID3D12RootSignature> root;
     rhi::Session session;
-    rhi::Domain domain{};
+    fx::Programs native;
     std::array<Pipeline, fx::programs.size()> programs;
     Pipeline draw;
     Descriptors heap;

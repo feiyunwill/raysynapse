@@ -210,6 +210,8 @@ endif()
 if(BUILD_TESTING)
     # Private hardware contracts use the standard library only. Keep them
     # runnable when the SDK, shader compiler and GPU are absent.
+    add_executable(engine-rhi-import-tests device/tests/rhi/imports-tests.cpp)
+    add_executable(engine-rhi-compute-tests device/rhi/compute.cpp device/tests/rhi/compute-tests.cpp)
     add_executable(engine-rhi-storage-tests device/tests/rhi/storage-tests.cpp)
     add_executable(engine-rhi-recording-tests device/tests/rhi/recording-tests.cpp)
     add_executable(engine-render-graph-tests device/graph/plan.cpp device/tests/graph/tests.cpp device/tests/graph/focus.cpp)
@@ -223,10 +225,10 @@ if(BUILD_TESTING)
     endif()
     add_executable(engine-marker-tests device/tests/marker-tests.cpp)
     target_link_libraries(engine-marker-tests PRIVATE engine::render)
-    add_executable(engine-focus-schedule-tests device/passes/focus.cpp device/graph/plan.cpp
+    add_executable(engine-focus-schedule-tests device/passes/focus.cpp device/graph/plan.cpp device/rhi/compute.cpp
                    device/tests/passes/focus-tests.cpp)
     target_link_libraries(engine-focus-schedule-tests PRIVATE engine::render)
-    add_executable(engine-field-schedule-tests device/passes/field.cpp device/graph/plan.cpp
+    add_executable(engine-field-schedule-tests device/passes/field.cpp device/graph/plan.cpp device/rhi/compute.cpp
                    device/tests/passes/field-tests.cpp)
     target_link_libraries(engine-field-schedule-tests PRIVATE engine::render)
     foreach(family IN ITEMS sky volume weather mixed lighting rays transparency temporal reconstruction output)
@@ -253,7 +255,8 @@ if(BUILD_TESTING)
         add_test(NAME engine-dispatch-mirrors COMMAND engine-dispatch-mirrors
                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
     endif()
-    foreach(test IN ITEMS engine-rhi-storage-tests engine-rhi-recording-tests engine-render-graph-tests engine-marker-tests
+    foreach(test IN ITEMS engine-rhi-import-tests engine-rhi-compute-tests
+                          engine-rhi-storage-tests engine-rhi-recording-tests engine-render-graph-tests engine-marker-tests
                           engine-focus-schedule-tests engine-field-schedule-tests engine-forward-schedule-tests
                           engine-particle-schedule-tests engine-stream-schedule-tests engine-visibility-schedule-tests
                           engine-sky-schedule-tests engine-volume-schedule-tests engine-weather-schedule-tests

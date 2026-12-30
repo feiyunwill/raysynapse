@@ -3,6 +3,11 @@
 
 #include "graphics.hpp"
 #include "../transport.hpp"
+#include <cstddef>
+
+namespace engine::gpu::rhi {
+template<std::size_t> class Lease;
+}
 
 namespace engine::gpu::vk {
 // Either a custom display resolve or a field with its own resolve. The host
@@ -15,7 +20,7 @@ class HostResolve {
     void preflight(const FieldFrame&);
     // Called after the previous submission fence. False selects stock output.
     bool prepare(const detail::Constants&, glm::vec3 ambient, const ResolveFrame&, const FieldFrame&,
-                 VkImageView color, VkImageView motion, VkImageView history);
+                 VkImageView color, VkImageView motion, VkImageView history, rhi::Lease<16>&);
     void encode(VkCommandBuffer);
     void draw(VkCommandBuffer) const;
     void submitted() noexcept;

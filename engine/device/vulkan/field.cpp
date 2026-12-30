@@ -83,6 +83,8 @@ struct HostResolve::Simulation {
     std::array<Snapshot, FieldCopy::slots> copies;
     std::array<Step, FieldFrame::maxSteps> steps{};
     fp::Schedule schedule;
+    fp::Kernel shaderBindings;
+    fp::Compute commands;
     fp::Plan plan;
     uint64_t lastUse{};
     Snapshot* planned{};
@@ -122,6 +124,9 @@ struct HostResolve::Simulation {
         const auto kernel =
             shader(d, config.shaderDirectory / (program.graph ? "field-graph.spv" : "field-step.spv"));
         update = computePipeline(ctx, layout, kernel);
+        const auto id = [](auto handle) { return std::bit_cast<uint64_t>(handle); };
+        shaderBindings = {id(update.value), id(layout.value), {id(sets[0]), id(sets[1])},
+                          current(), id(parameters.buffer), limits.maxComputeWorkGroupCount[0]};
     }
 
     [[nodiscard]] fp::Bindings current() const {
@@ -137,13 +142,18 @@ struct HostResolve::Simulation {
         plan = std::move(work);
     }
 
-    void prepare(Context& ctx, const FieldFrame& frame) {
+    void prepare(Context& ctx, const FieldFrame& frame, fp::Lease& lease) {
         schedule.check(plan, current());
         // A bypass still uses the shared resolve set. Other views may be in
         // flight even when this camera is idle.
         ctx.wait(lastUse);
         if (planned && planned->staging.size < plan.copy.count * record)
             planned->staging = Buffer(ctx, plan.copy.count * record, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        const auto memory = [](const Buffer& buffer) {
+            return fp::Memory{std::bit_cast<uint64_t>(buffer.buffer), buffer.size};
+        };
+        commands.prepare(schedule, plan, current(), shaderBindings,
+                         {memory(parameters), planned ? memory(planned->staging) : fp::Memory{}}, lease);
         if (plan.upload)
             inputs.write(frame.inputs.data(), frame.inputs.size_bytes());
         for (size_t i = 0; i < plan.steps.size(); ++i)
@@ -152,7 +162,7 @@ struct HostResolve::Simulation {
             parameters.write(steps.data(), plan.steps.size() * sizeof(Step));
     }
 
-    void encode(VkCommandBuffer cmd) const {
+    void encode(VkCommandBuffer cmd) {
         schedule.check(plan, current());
         if (plan.clearStates)
             for (const auto& state : std::span(states).first(plan.buffers))
@@ -160,14 +170,13 @@ struct HostResolve::Simulation {
         orderState(cmd);
         if (!plan.steps.empty())
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, update);
-        uint32_t offset = 0;
-        for (const auto& step : plan.steps) {
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &sets[step.source], 1,
-                                    &offset);
-            vkCmdDispatch(cmd, step.groups, 1, 1);
+        commands.record(schedule, plan, current(), [&](const fp::Step&, const rhi::Dispatch& command) {
+            const auto offset = fp::Compute::dynamicOffset(command);
+            const auto& set = sets[command.table.handle.id.slot];
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 1, &offset);
+            vkCmdDispatch(cmd, command.groups.x, command.groups.y, command.groups.z);
             orderState(cmd);
-            offset += sizeof(Step);
-        }
+        });
         if (planned) {
             const VkBufferCopy region{plan.copy.first * record, 0, plan.copy.count * record};
             vkCmdCopyBuffer(cmd, states[plan.result].buffer, planned->staging.buffer, 1, &region);
@@ -266,12 +275,12 @@ void HostResolve::preflight(const FieldFrame& frame) {
 
 bool HostResolve::prepare(const detail::Constants& frame, glm::vec3 ambient, const ResolveFrame& custom,
                           const FieldFrame& request, VkImageView color, VkImageView motion,
-                          VkImageView history) {
+                          VkImageView history, fp::Lease& lease) {
     if (passes::output::resolve(bool(field), custom.enabled) == passes::output::Resolve::stock)
         return false;
     const auto d = context.device;
     if (field) {
-        field->prepare(context, request);
+        field->prepare(context, request, lease);
         bindBuffer(d, set, 6, storage, field->states[field->plan.result]);
     }
     const auto copy = passes::output::resolveFrame(frame, ambient, custom, request,

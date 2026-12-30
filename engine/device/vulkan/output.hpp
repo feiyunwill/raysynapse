@@ -4,6 +4,10 @@
 #include "graphics.hpp"
 #include "../transport.hpp"
 
+namespace engine::gpu::rhi {
+template<std::size_t> class Lease;
+}
+
 namespace engine::gpu::vk {
 // Window-only display resources. Render targets keep their SDR format
 // and histories while the output encoding changes.
@@ -37,7 +41,7 @@ class OutputPass {
     [[nodiscard]] VkDescriptorSet beginLinear(VkCommandBuffer, unsigned slot, unsigned write);
     void resolve(VkCommandBuffer, unsigned slot, unsigned write, VkDescriptorSet source);
     // Leaves the final display pass open for the caller's HUD.
-    void finish(VkCommandBuffer, unsigned slot, unsigned write, const HdrOutput*);
+    void finish(VkCommandBuffer, unsigned slot, unsigned write, const HdrOutput*, rhi::Lease<40>&);
     void submitted(unsigned slot, uint64_t serial);
 
   private:

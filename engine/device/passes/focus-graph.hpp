@@ -3,6 +3,7 @@
 
 #include "focus.hpp"
 #include "../graph/plan.hpp"
+#include "../rhi/compute.hpp"
 
 namespace engine::gpu::passes::focus {
 
@@ -55,6 +56,54 @@ class Schedule {
     Bindings prepared{};
     detail::FocusSizes sizes{};
     std::array<unsigned, steps.size()> order{};
+};
+
+// Adopt the descriptors when they are actually populated. A cached table
+// carries the exact views, sampler and constants that the native set names.
+struct Table {
+    std::uint64_t object = 0, layout = 0;
+    unsigned generation = 0;
+    std::array<Binding, samplerSlot + 1> slots{};
+};
+using Tables = std::array<const Table*, steps.size()>;
+struct Programs {
+    rhi::Domain domain{};
+    std::uint64_t sampler = 0;
+    struct Kernel {
+        std::uint64_t pipeline = 0, layout = 0;
+    };
+    std::array<Kernel, programs.size()> kernels{};
+    rhi::Groups maximum{};
+};
+
+// All current focus resources, layouts, pipelines and tables fit in this
+// flight. The owner retires the lease with the native command submission.
+using Lease = rhi::Lease<40>;
+struct Composite {
+    rhi::Import<rhi::Graphics> pipeline;
+    rhi::DescriptorTable table;
+};
+
+class Recording {
+  public:
+    Recording(const Schedule&, const Bindings&, const Programs&, const Tables&, Lease&);
+    Recording(const Recording&) = delete;
+    Recording& operator=(const Recording&) = delete;
+
+    template<class Lower, class Draw>
+    void encode(Lower lower, Draw draw) {
+        lease.require(final.pipeline);
+        rhi::visitBindings(final.table, [&](const auto& resource) { lease.require(resource); });
+        compute.record(lease, lower);
+        draw(final);
+    }
+
+  private:
+    Lease& lease;
+    std::array<std::array<rhi::Binding, samplerSlot + 1>, steps.size()> bindings;
+    std::array<rhi::Dispatch, steps.size() - 1> commands;
+    rhi::ComputeEncoder compute;
+    Composite final{};
 };
 
 } // namespace engine::gpu::passes::focus

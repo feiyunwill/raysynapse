@@ -25,8 +25,7 @@ class FieldCopies {
         // Keep the concrete device so renderer-owned buffers are tracked.
         // A standalone copy queue can use the native WebGPU device directly.
         template<std::derived_from<wgpu::Device> Owner>
-        void encode(const Owner& device, const wgpu::CommandEncoder& encoder,
-                    const wgpu::Buffer& source, gpu::FieldCopy request) {
+        void prepare(const Owner& device, const wgpu::Buffer& source) {
             if (!staging) {
                 constexpr auto maxBytes = uint64_t(gpu::FieldCopy::maxRecords) * sizeof(glm::vec4);
                 const wgpu::BufferDescriptor desc{.label = "Readback", .usage =
@@ -38,6 +37,12 @@ class FieldCopies {
             }
             if (!status)
                 status = std::make_shared<std::atomic<Result>>(Result::pending);
+        }
+
+        template<std::derived_from<wgpu::Device> Owner>
+        void encode(const Owner& device, const wgpu::CommandEncoder& encoder,
+                    const wgpu::Buffer& source, gpu::FieldCopy request) {
+            prepare(device, source);
             // A successful map alone does not prove that the command buffer
             // ran. Poison a trailer independently of this encoder. Only a
             // successful submission can clear it alongside the payload copy.

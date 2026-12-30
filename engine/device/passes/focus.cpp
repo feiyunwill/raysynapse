@@ -129,4 +129,79 @@ void Schedule::check(const Bindings& b) const {
     if (!prepared.domain.device || b != prepared)
         throw std::invalid_argument("Focus bindings changed after preparation");
 }
+
+namespace {
+template<class Ref>
+rhi::Import<Ref> adopt(rhi::Domain domain, unsigned slot, Binding b) {
+    return {Ref{{domain, slot, b.generation}}, b.object, b.allocation};
+}
+} // namespace
+
+Recording::Recording(const Schedule& schedule, const Bindings& current, const Programs& native,
+                     const Tables& tables, Lease& flight)
+    : lease(flight), compute(native.domain, commands, native.maximum) {
+    if (native.domain != current.domain)
+        throw std::invalid_argument("Focus program belongs to another device");
+    const auto domain = native.domain;
+    const auto linear = Binding{native.sampler, 1}; // Immutable for this device incarnation.
+    const auto inlineBytes = current.constants.object ? 0u : unsigned(sizeof(detail::FocusFrame));
+    const auto prepare = [&](const Step& step, glm::uvec2 count = {}) {
+        using enum rhi::BindingAccess;
+        const auto id = unsigned(step.kernel);
+        const auto program = native.kernels[id];
+        const auto* set = tables[step.index];
+        if (!set)
+            throw std::invalid_argument("Missing focus descriptors");
+        const auto actual = [&](unsigned slot, Binding expected) {
+            if (set->slots[slot] != expected)
+                throw std::invalid_argument("Stale focus descriptor");
+            return set->slots[slot];
+        };
+        auto& resources = bindings[step.index];
+        std::array<rhi::BindingSlot, samplerSlot + 1> schema;
+        unsigned n = 0;
+        if (!inlineBytes) {
+            schema[n] = {frameSlot, uniform};
+            const auto buffer = adopt<rhi::Buffer>(domain, textureCount, actual(frameSlot, current.constants));
+            constexpr auto bytes = sizeof(detail::FocusFrame);
+            resources[n++] = {frameSlot, uniform, rhi::BufferBinding{buffer, {0, bytes}, bytes}};
+        }
+        const auto image = [&](unsigned slot, Texture texture, rhi::BindingAccess access) {
+            const auto format = integer(texture) ? 2u : 1u;
+            schema[n] = {slot, access, format};
+            const auto view = adopt<rhi::View>(domain, unsigned(texture), actual(slot, current[texture]));
+            resources[n++] = {slot, access, rhi::ImageBinding{view, {}, format}};
+        };
+        for (unsigned slot = firstRead; auto texture : step.reads)
+            image(slot++, texture, sample);
+        for (unsigned slot = firstWrite; auto texture : step.writes)
+            image(slot++, texture, store);
+        schema[n] = {samplerSlot, rhi::BindingAccess::sampler};
+        resources[n++] = {samplerSlot, rhi::BindingAccess::sampler,
+                          adopt<rhi::Sampler>(domain, 0, actual(samplerSlot, linear))};
+        const rhi::LayoutDesc layout{adopt<rhi::BindingLayout>(domain, id, {program.layout, 1}),
+                                     std::span(schema).first(n), inlineBytes};
+        const rhi::DescriptorTable table{
+            adopt<rhi::BindingSet>(domain, step.index, {set->object, set->generation}),
+            adopt<rhi::BindingLayout>(domain, id, {set->layout, 1}), std::span(resources).first(n)};
+        if (step.composite()) {
+            final = {adopt<rhi::Graphics>(domain, id, {program.pipeline, 1}), table};
+            rhi::validateBindings(domain, layout, table, inlineBytes);
+            lease.retain(final.pipeline);
+            rhi::visitBindings(table, [&](const auto& resource) { lease.retain(resource); });
+        } else {
+            const auto pipeline = adopt<rhi::Compute>(domain, id, {program.pipeline, 1});
+            compute.dispatch(lease, {pipeline, layout, step.program().stem}, table, {count.x, count.y}, inlineBytes);
+        }
+    };
+    lease.begin(domain);
+    try {
+        schedule.record(current, prepare, prepare);
+        lease.seal();
+    } catch (...) {
+        (void)lease.abandon();
+        throw;
+    }
+}
+
 } // namespace engine::gpu::passes::focus

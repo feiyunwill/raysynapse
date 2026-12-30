@@ -2,7 +2,7 @@
 #pragma once
 
 #include "graphics.hpp"
-#include "../focus.hpp"
+#include "../passes/focus-graph.hpp"
 #include <memory>
 
 namespace engine::gpu::vk {
@@ -28,7 +28,7 @@ class Focus {
         ~Camera();
         Camera(Camera&&) noexcept;
         void prepare(const detail::FocusFrame&, VkDevice, unsigned write, VkImageView feedback);
-        void encode(VkCommandBuffer, unsigned write) const;
+        void encode(VkCommandBuffer, unsigned write, passes::focus::Lease&) const;
     };
 };
 } // namespace engine::gpu::vk

@@ -342,8 +342,102 @@ Plan Schedule::prepare(FieldProgram definition, const FieldFrame& frame, Policy 
 }
 
 void Schedule::check(const Plan& plan, Bindings current) const {
-    if (!pending || !plan.recording || serial != plan.serial || !session.accepts(plan.owner) || objects != current)
+    if (!pending || !plan.recording || serial != plan.serial || !session.accepts(plan.owner) || objects != current ||
+        plan.steps.data() != plan.recording->steps.data() || plan.steps.size() != plan.recording->steps.size() ||
+        plan.result != plan.recording->result || plan.buffers != (program.graph ? 1u : 2u))
         throw std::invalid_argument("Stale or foreign field recording");
+}
+
+namespace {
+template<class Ref>
+rhi::Import<Ref> adopt(rhi::Domain owner, unsigned slot, std::uint64_t object) {
+    return {Ref{{owner, slot, 1}}, object};
+}
+} // namespace
+
+void Compute::prepare(const Schedule& schedule, const Plan& plan, Bindings current, const Kernel& kernel,
+                      Transfer transfer, Lease& flight) {
+    lease = nullptr;
+    schedule.check(plan, current);
+    const auto owner = plan.owner;
+    const auto program = schedule.program;
+    const auto root = schedule.policy == Policy::retainAfterResolve;
+    const auto inlineWords = root && !program.graph;
+    constexpr unsigned pitch = 256;
+    static_assert(sizeof(detail::FieldDispatch) <= pitch);
+    const auto inputBytes = records(0, program.inputs);
+    const auto stateBytes = records(0, program.states);
+    const auto params = transfer.parameters;
+    const auto copy = transfer.snapshot;
+    const auto persistent = [&](std::uint64_t id) {
+        return id && (id == current.inputs || id == current.states[0] || id == current.states[1]);
+    };
+    if (kernel.bound != current || (!root && kernel.parameters != params.object) ||
+        persistent(copy.object) || persistent(params.object) || persistent(transfer.zeros) ||
+        (copy.object && (copy.object == params.object || copy.object == transfer.zeros)) ||
+        (params.object && params.object == transfer.zeros))
+        throw std::invalid_argument("Stale or aliased field resources");
+    const auto trailer = schedule.policy == Policy::implicitBeforeResolve ? sizeof(std::uint32_t) : 0;
+    if (bool(copy.object) != plan.copySlot.has_value() ||
+        (copy.object && (records(0, plan.copy.count).size + trailer > copy.bytes ||
+                         *plan.copySlot >= FieldCopy::slots)))
+        throw std::invalid_argument("Invalid field readback allocation");
+    const auto prefix = root && program.graph ? (inputBytes.size + pitch - 1) / pitch * pitch : 0;
+    if (transfer.offset != prefix || (root && plan.upload && !inputBytes.fits(params.bytes)) ||
+        (!inlineWords && !plan.steps.empty() && params.bytes < prefix + pitch * plan.steps.size()))
+        throw std::invalid_argument("Invalid field upload allocation");
+
+    constexpr auto parameterSlot = staging + FieldCopy::slots;
+    const auto parameters = adopt<rhi::Buffer>(owner, parameterSlot, params.object);
+    const auto input = adopt<rhi::Buffer>(owner, inputs, current.inputs);
+    const auto state = [&](unsigned i) { return adopt<rhi::Buffer>(owner, i, current.states[i]); };
+
+    using enum rhi::BindingAccess;
+    const rhi::BindingSlot slots[]{{0, uniform}, {1, storageRead},
+                                   {2, program.graph ? storageReadWrite : storageRead}, {3, storageWrite}};
+    const auto first = inlineWords ? 1u : 0u;
+    const auto count = plan.buffers + 2 - first;
+    const auto layout = adopt<rhi::BindingLayout>(owner, 0, kernel.layout);
+    const unsigned inlineBytes = inlineWords ? sizeof(detail::FieldDispatch::words) : 0;
+    const rhi::ComputeProgram shader{adopt<rhi::Compute>(owner, 0, kernel.pipeline),
+                                     {layout, std::span(slots).subspan(first, count), inlineBytes},
+                                     program.graph ? "field-graph" : "field-step"};
+
+    flight.begin(owner);
+    try {
+        // The resolve set still holds the buffers on pause and bypass.
+        flight.retain(input);
+        for (unsigned i = 0; i < plan.buffers; ++i)
+            flight.retain(state(i));
+        if (root && plan.upload)
+            flight.retain(parameters);
+        if (root && (plan.clearInputs || plan.clearStates))
+            flight.retain(adopt<rhi::Buffer>(owner, parameterSlot + 1, transfer.zeros));
+        if (plan.copySlot)
+            flight.retain(adopt<rhi::Buffer>(owner, staging + *plan.copySlot, copy.object));
+        encoder.emplace(owner, commands, rhi::Groups{kernel.maximum});
+        for (std::size_t i = 0; i < plan.steps.size(); ++i) {
+            const auto& step = plan.steps[i];
+            auto& row = resources[i];
+            if (!inlineWords) {
+                const auto bytes = program.graph ? sizeof(step.dispatch) : sizeof(step.dispatch.words);
+                row[0] = {0, uniform, rhi::BufferBinding{parameters, {prefix + i * pitch, bytes}, params.bytes}};
+            }
+            row[1] = {1, storageRead, rhi::BufferBinding{input, inputBytes, inputBytes.size}};
+            row[2] = {2, slots[2].access, rhi::BufferBinding{state(step.source), stateBytes, stateBytes.size}};
+            if (!program.graph)
+                row[3] = {3, storageWrite, rhi::BufferBinding{state(step.target), stateBytes, stateBytes.size}};
+            const auto table = adopt<rhi::BindingSet>(owner, step.source, kernel.tables[step.source]);
+            encoder->dispatch(flight, shader, {table, layout, std::span(row).subspan(first, count)},
+                              {step.groups}, inlineBytes);
+        }
+        flight.seal();
+        serial = plan.serial;
+        lease = &flight;
+    } catch (...) {
+        (void)flight.abandon();
+        throw;
+    }
 }
 
 void Schedule::submitted(const Plan& plan) noexcept {

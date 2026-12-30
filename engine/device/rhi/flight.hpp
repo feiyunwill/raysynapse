@@ -17,29 +17,115 @@ enum class QueueState { idle, preparing, recorded, submitted, uncertain };
 // Owned by a native in-flight slot, never by a single view. Queue tickets refer
 // to this device's ordered graphics queue. Neither a view's return value nor a
 // surface's presentation result proves the GPU has released anything.
-class Flight final {
+// Created and imported resources share the same submission boundary. The
+// native queue may assign its serial before recording or only on acceptance.
+class SubmissionState final {
   public:
-    Flight() = default;
-    Flight(const Flight&) = delete;
-    Flight& operator=(const Flight&) = delete;
+    SubmissionState() = default;
+    SubmissionState(const SubmissionState&) = delete;
+    SubmissionState& operator=(const SubmissionState&) = delete;
 
     [[nodiscard]] QueueState state() const noexcept { return phase; }
     [[nodiscard]] Ticket ticket() const noexcept { return active; }
 
+    void begin(Domain owner) {
+        if (phase != QueueState::idle || !owner.device || !owner.epoch)
+            throw std::logic_error("Cannot begin an occupied or inactive flight");
+        active = {owner, 0};
+        phase = QueueState::preparing;
+    }
+
+    void seal(std::uint64_t serial = 0) {
+        if (phase != QueueState::preparing || (serial && !advances({active.domain, serial})))
+            throw std::logic_error("Invalid recording or non-increasing completion ticket");
+        active.serial = serial;
+        phase = QueueState::recorded;
+    }
+
+    // Call before the first queue-visible operation. An error after this point
+    // must leave the entire batch pinned unless native rejection is certain.
+    void submitting() {
+        if (phase != QueueState::recorded)
+            throw std::logic_error("Unsealed recording");
+        awaiting = true;
+        phase = QueueState::uncertain;
+    }
+
+    bool submitted(Ticket accepted) noexcept {
+        if (!awaiting) return false;
+        awaiting = false;
+        if (!advances(accepted) || (active.serial && active != accepted))
+            return false; // No trustworthy fence. Only teardown may release these objects.
+        active = last = accepted;
+        phase = QueueState::submitted;
+        return true;
+    }
+
+    void quarantine() noexcept {
+        awaiting = false;
+        if (phase == QueueState::submitted) phase = QueueState::uncertain;
+    }
+
+    bool complete(Ticket completed) noexcept {
+        if (phase != QueueState::submitted || completed.domain != active.domain ||
+            completed.serial < active.serial)
+            return false;
+        // A later fence may retire several slots. No new submission on this
+        // queue may reuse a serial at or below that observed completion.
+        last = completed;
+        clear();
+        return true;
+    }
+
+    bool abandon() noexcept {
+        if (phase != QueueState::preparing && phase != QueueState::recorded) return false;
+        clear();
+        return true;
+    }
+
+    // Called only after the native queue has been drained or torn down.
+    // Invalidation alone is not permission to release an uncertain batch.
+    bool queueDestroyed(Domain destroyed) noexcept {
+        if (phase == QueueState::idle || destroyed != active.domain) return false;
+        clear();
+        return true;
+    }
+
+  private:
+    bool advances(Ticket value) const noexcept {
+        return value.domain == active.domain && value.serial &&
+               (last.domain != active.domain || value.serial > last.serial);
+    }
+    void clear() noexcept {
+        if (phase == QueueState::uncertain && active.serial)
+            last = active;
+        active = {};
+        awaiting = false;
+        phase = QueueState::idle;
+    }
+    Ticket active{}, last{};
+    QueueState phase = QueueState::idle;
+    bool awaiting = false;
+};
+
+class Flight final {
+  public:
+    [[nodiscard]] QueueState state() const noexcept { return submission.state(); }
+    [[nodiscard]] Ticket ticket() const noexcept { return submission.ticket(); }
+
     void begin(const Session& owner, std::size_t count) {
-        if (phase != QueueState::idle || !owner.accepts(owner.domain()))
+        if (state() != QueueState::idle || !owner.accepts(owner.domain()))
             throw std::logic_error("Cannot begin an occupied or lost flight");
         pins.reserve(count);
         budget = count;
-        active = {owner.domain(), 0};
-        phase = QueueState::preparing;
+        submission.begin(owner.domain());
     }
 
     template<class Ref, class Native>
     [[nodiscard]] const Native& retain(const Storage<Ref, Native>& storage, Ref ref) {
-        if (phase != QueueState::preparing || pins.size() >= budget)
+        if (state() != QueueState::preparing || pins.size() >= budget)
             throw std::logic_error("Reserve all references before recording");
-        if (ref.id.domain != active.domain)
+        if (ref.id.domain != ticket().domain)
             throw std::invalid_argument("Resource belongs to another submission domain");
         auto pin = storage.get(ref);
         auto& object = *pin;
@@ -51,47 +137,29 @@ class Flight final {
     // abandonment or a native completion signal. A queue-side upload is its
     // own accepted batch if it can succeed independently of later work.
     void seal(const Session& owner, std::uint64_t serial) {
-        if (phase != QueueState::preparing || !owner.accepts(active.domain) || !serial ||
-            (last.domain == active.domain && serial <= last.serial))
+        if (!owner.accepts(ticket().domain) || !serial)
             throw std::logic_error("Invalid recording or non-increasing completion ticket");
-        active.serial = serial;
-        phase = QueueState::recorded;
+        submission.seal(serial);
     }
 
-    // Call before the first queue-visible operation. An error after this point
-    // must leave the entire batch pinned unless native rejection is certain.
-    void submitting() {
-        if (phase != QueueState::recorded) throw std::logic_error("Unsealed recording");
-        last = active;
-        phase = QueueState::uncertain;
-    }
-
-    void signalled() noexcept {
-        if (phase == QueueState::uncertain) phase = QueueState::submitted;
-    }
-
-    void quarantine() noexcept {
-        if (phase == QueueState::submitted) phase = QueueState::uncertain;
-    }
+    void submitting() { submission.submitting(); }
+    void signalled() noexcept { submission.submitted(ticket()); }
+    void quarantine() noexcept { submission.quarantine(); }
 
     [[nodiscard]] bool complete(Ticket completed) noexcept {
-        if (phase != QueueState::submitted || completed.domain != active.domain ||
-            completed.serial < active.serial)
-            return false;
-        clear();
+        if (!submission.complete(completed)) return false;
+        pins.clear();
         return true;
     }
 
     [[nodiscard]] bool abandon() noexcept {
-        if (phase != QueueState::preparing && phase != QueueState::recorded) return false;
-        clear();
+        if (!submission.abandon()) return false;
+        pins.clear();
         return true;
     }
 
-    // Called only after the native queue has been drained or torn down.
-    // Invalidation alone is not permission to release an uncertain batch.
     void queueDestroyed(Domain destroyed) noexcept {
-        if (destroyed == active.domain) clear();
+        if (submission.queueDestroyed(destroyed)) pins.clear();
     }
 
   private:
@@ -101,20 +169,14 @@ class Flight final {
     friend class Device;
     template<class... T>
     void pinResolved(const std::shared_ptr<const T>&... refs) {
-        if (phase != QueueState::preparing || sizeof...(T) > budget - pins.size())
+        if (state() != QueueState::preparing || sizeof...(T) > budget - pins.size())
             throw std::logic_error("Reserve all references before recording");
         (pins.emplace_back(refs), ...);
     }
 
-    void clear() noexcept {
-        pins.clear();
-        active = {};
-        phase = QueueState::idle;
-    }
     std::vector<std::shared_ptr<const void>> pins;
     std::size_t budget = 0;
-    Ticket active{}, last{};
-    QueueState phase = QueueState::idle;
+    SubmissionState submission;
 };
 
 } // namespace engine::gpu::rhi

@@ -25,6 +25,7 @@ const owners = new Map([
   ['engine/device/passes/focus.hpp', 'Focus blur'],
   ['engine/device/passes/focus-graph.hpp', 'Focus blur'],
   ['engine/device/passes/focus.cpp', 'Focus blur'],
+  ['engine/device/passes/frame-imports.hpp', 'Frame submission'],
   ['engine/device/passes/field.hpp', 'Persistent fields'],
   ['engine/device/passes/field-order.hpp', 'Persistent fields'],
   ['engine/device/passes/field.cpp', 'Persistent fields'],

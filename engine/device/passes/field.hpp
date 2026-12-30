@@ -2,6 +2,7 @@
 #pragma once
 #include "../field.hpp"
 #include "../graph/plan.hpp"
+#include "../rhi/compute.hpp"
 #include "../rhi/storage.hpp"
 #include <memory>
 #include <optional>
@@ -32,6 +33,7 @@ struct Plan {
 
   private:
     friend class Schedule;
+    friend class Compute;
     std::shared_ptr<const Compiled> recording;
     rhi::Domain owner{};
     std::uint64_t serial{};
@@ -48,6 +50,7 @@ class Schedule {
     [[nodiscard]] unsigned read() const noexcept { return source; }
 
   private:
+    friend class Compute;
     // One immutable recording per ping-pong phase. A graph only uses phase zero.
     std::array<std::shared_ptr<const Compiled>, 2> cache;
     rhi::Session session;
@@ -57,5 +60,52 @@ class Schedule {
     Bindings objects{};
     FieldProgram program{};
     Policy policy{};
+};
+
+// Slots correspond to the persistent input and state buffers. A graph has
+// one atomic arena. An ordinary update selects the set for its source phase.
+using Lease = rhi::Lease<16>;
+struct Kernel {
+    std::uint64_t pipeline{}, layout{};
+    std::array<std::uint64_t, 2> tables{};
+    Bindings bound{};
+    std::uint64_t parameters{}; // Zero for dynamically bound root descriptors.
+    unsigned maximum{};
+};
+struct Memory {
+    std::uint64_t object{}, bytes{};
+};
+struct Transfer {
+    Memory parameters{}, snapshot{};
+    std::uint64_t offset{}, zeros{};
+};
+
+// One scratch recording per active field. The native flight owns the lease,
+// so the next recording can reuse this storage without waiting on the CPU.
+class Compute {
+  public:
+    void prepare(const Schedule&, const Plan&, Bindings, const Kernel&, Transfer, Lease&);
+
+    template<class Lower>
+    void record(const Schedule& schedule, const Plan& plan, Bindings current, Lower lower) {
+        schedule.check(plan, current);
+        if (!encoder || !lease || serial != plan.serial || lease->ticket().domain != plan.owner)
+            throw std::logic_error("Stale field compute recording");
+        std::size_t index = 0;
+        encoder->record(*lease, [&](const rhi::Dispatch& command) {
+            lower(plan.steps[index++], command);
+        });
+    }
+
+    static std::uint32_t dynamicOffset(const rhi::Dispatch& command) {
+        return std::uint32_t(std::get<rhi::BufferBinding>(command.bindings.front().resource).range.offset);
+    }
+
+  private:
+    std::array<std::array<rhi::Binding, 4>, FieldFrame::maxSteps> resources;
+    std::array<rhi::Dispatch, FieldFrame::maxSteps> commands;
+    std::optional<rhi::ComputeEncoder> encoder;
+    Lease* lease{};
+    std::uint64_t serial{};
 };
 } // namespace engine::gpu::passes::field

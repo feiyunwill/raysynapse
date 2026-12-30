@@ -24,11 +24,13 @@ class FocusPass {
         for (unsigned slot = 0; slot < views.size(); ++slot)
             release(slot);
         gpu = device;
-        domain = {id(gpu), generation()};
+        native.domain = {id(gpu), generation()};
         wgpu::Limits limits;
         if (gpu.GetLimits(&limits) != wgpu::Status::Success)
             throw std::runtime_error("WebGPU focus limits unavailable");
         maxSize = limits.maxTextureDimension2D;
+        const auto maximum = limits.maxComputeWorkgroupsPerDimension;
+        native.maximum = {maximum, maximum, maximum};
         for (const auto& step : fx::steps) {
             if (step.occurrence != 0)
                 continue; // Repeated dispatches share the program and layout.
@@ -45,9 +47,11 @@ class FocusPass {
                                                             .compute = {.module = module, .entryPoint = shader.entry}};
                 program.compute = gpu.CreateComputePipeline(&desc);
             }
+            native.kernels[unsigned(step.kernel)] = {step.composite() ? id(draw) : id(program.compute), id(program.layout)};
         }
         const wgpu::SamplerDescriptor linear{.magFilter = wgpu::FilterMode::Linear, .minFilter = wgpu::FilterMode::Linear};
         edges = gpu.CreateSampler(&linear);
+        native.sampler = id(edges);
         views.resize(slots);
     }
     [[nodiscard]] bool ready() const { return bool(draw); }
@@ -55,7 +59,8 @@ class FocusPass {
     // The mapping target and the resolved history (or upscaler result) each supply one full
     // view of a dedicated texture. A subview would also need the parent allocation identity.
     void encode(const wgpu::Queue& queue, const wgpu::CommandEncoder& encoder, unsigned slot,
-                const gpu::detail::FocusFrame& frame, const wgpu::TextureView& picture, const wgpu::TextureView& depths) {
+                const gpu::detail::FocusFrame& frame, const wgpu::TextureView& picture, const wgpu::TextureView& depths,
+                fx::Lease& lease) {
         auto& v = views.at(slot);
         if (!queue || !encoder || !picture || !depths || picture.Get() == depths.Get() ||
             !(frame.size.x >= 1 && frame.size.x <= maxSize && frame.size.y >= 1 && frame.size.y <= maxSize))
@@ -70,7 +75,7 @@ class FocusPass {
         const unsigned turn = changed ? (v.turn + 1) % TURNS : v.turn;
         const auto& source = history(v, picture, depths);
         const auto current = [&] {
-            fx::Bindings result{.domain = domain, .view = slot, .size = v.size};
+            fx::Bindings result{.domain = native.domain, .view = slot, .size = v.size};
             for (const auto& step : fx::steps)
                 for (auto texture : step.writes)
                     result[texture] = {id(v.images[unsigned(texture)].view), v.generation};
@@ -79,15 +84,20 @@ class FocusPass {
             result.constants = {id(v.constants[turn]), v.generation};
             return result;
         };
-        v.schedule.prepare(current());
-
-        // The schedule checks the live bindings before the first queue write. WebGPU can
-        // keep all compute dispatches in one pass, with a usage scope per dispatch.
-        wgpu::ComputePassEncoder pass;
-        const auto group = [&](const fx::Step& step) -> const wgpu::BindGroup& {
-            return (step.usesFeedback() ? source.groups : v.groups)[turn][step.index];
+        const auto live = current();
+        v.schedule.prepare(live);
+        const auto group = [&](unsigned index) -> const Group& {
+            return (fx::steps[index].usesFeedback() ? source.groups : v.groups)[turn][index];
         };
-        const auto dispatch = [&](const fx::Step& step, glm::uvec2 groups) {
+        fx::Tables tables;
+        for (const auto& step : fx::steps)
+            tables[step.index] = &group(step.index).table;
+        fx::Recording recording(v.schedule, live, native, tables, lease);
+
+        // Seal every imported descriptor before writing constants. WebGPU can
+        // keep the dispatches in one pass, with a usage scope per dispatch.
+        wgpu::ComputePassEncoder pass;
+        const auto dispatch = [&](const gpu::rhi::Dispatch& command) {
             if (!pass) {
                 if (changed) {
                     queue.WriteBuffer(v.constants[turn], 0, &frame, sizeof(frame));
@@ -97,22 +107,22 @@ class FocusPass {
                 }
                 pass = beginPass(encoder, wgpu::ComputePassDescriptor{.label = "Focus layers"});
             }
-            pass.SetPipeline(programs[unsigned(step.kernel)].compute);
-            pass.SetBindGroup(0, group(step));
-            pass.DispatchWorkgroups(groups.x, groups.y, 1);
+            pass.SetPipeline(programs[command.pipeline.handle.id.slot].compute);
+            pass.SetBindGroup(0, group(command.table.handle.id.slot).set);
+            pass.DispatchWorkgroups(command.groups.x, command.groups.y, command.groups.z);
         };
-        const auto blend = [&](const fx::Step& step) {
+        const auto blend = [&](const fx::Composite& command) {
             pass.End();
             const wgpu::RenderPassColorAttachment color{.view = source.picture, .loadOp = wgpu::LoadOp::Load,
                                                          .storeOp = wgpu::StoreOp::Store};
             const wgpu::RenderPassDescriptor desc{.label = "Focus blur", .colorAttachmentCount = 1, .colorAttachments = &color};
             auto over = beginPass(encoder, desc);
             over.SetPipeline(draw);
-            over.SetBindGroup(0, group(step));
+            over.SetBindGroup(0, group(command.table.table.handle.id.slot).set);
             over.Draw(3);
             over.End();
         };
-        v.schedule.record(current(), dispatch, blend);
+        recording.encode(dispatch, blend);
     }
 
     void release(unsigned slot) {
@@ -131,7 +141,11 @@ class FocusPass {
 
   private:
     static constexpr unsigned TURNS = 2, SOURCES = 2;
-    using Groups = std::array<std::array<wgpu::BindGroup, fx::steps.size()>, TURNS>;
+    struct Group {
+        wgpu::BindGroup set;
+        fx::Table table;
+    };
+    using Groups = std::array<std::array<Group, fx::steps.size()>, TURNS>;
     struct Program {
         wgpu::BindGroupLayout layout;
         wgpu::ComputePipeline compute;
@@ -213,6 +227,10 @@ class FocusPass {
             if (step.usesFeedback() != bool(source))
                 continue;
             std::array<wgpu::BindGroupEntry, fx::samplerSlot + 1> entries{};
+            fx::Table table;
+            table.layout = id(programs[unsigned(step.kernel)].layout);
+            table.generation = source ? source->generation : v.generation;
+            table.slots[fx::samplerSlot] = {id(edges), 1};
             unsigned count = 1;
             textures(step, [&](unsigned slot, fx::Texture texture, bool) {
                 const auto* view = &v.images[unsigned(texture)].view;
@@ -223,6 +241,8 @@ class FocusPass {
                 if (!*view)
                     throw std::runtime_error("Missing WebGPU focus view");
                 entries[count++] = bind(slot, *view);
+                const bool external = texture == fx::Texture::picture || texture == fx::Texture::feedback;
+                table.slots[slot] = {id(*view), external ? source->generation : v.generation};
             });
             entries[count++] = bind(fx::samplerSlot, edges);
             const wgpu::BindGroupDescriptor desc{.layout = programs[unsigned(step.kernel)].layout,
@@ -230,9 +250,12 @@ class FocusPass {
             for (unsigned turn = 0; turn < TURNS; ++turn) {
                 entries[0] = bind(fx::frameSlot, v.constants[turn]);
                 auto& group = groups[turn][step.index];
-                group = gpu.CreateBindGroup(&desc);
-                if (!group)
+                group.set = gpu.CreateBindGroup(&desc);
+                if (!group.set)
                     throw std::runtime_error("Missing WebGPU focus bind group");
+                table.object = id(group.set);
+                table.slots[fx::frameSlot] = {id(v.constants[turn]), v.generation};
+                group.table = table;
             }
         }
     }
@@ -279,7 +302,7 @@ class FocusPass {
     }
 
     Device gpu;
-    gpu::rhi::Domain domain{};
+    fx::Programs native;
     unsigned serial = 0, maxSize = 0;
     std::array<Program, fx::programs.size()> programs;
     wgpu::RenderPipeline draw;

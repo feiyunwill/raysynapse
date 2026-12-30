@@ -33,6 +33,7 @@
 #include "../passes/temporal.hpp"
 #include "../passes/upscale-bridge.hpp"
 #include "../passes/output.hpp"
+#include "../passes/frame-imports.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
 
@@ -244,6 +245,7 @@ struct TransportPasses::State {
         Pool pool;
         std::array<std::array<VkDescriptorSet, 2>, flights> sets{};
         std::unique_ptr<UpscalePart> upscale;
+        passes::FrameImports imports;
         uint64_t lastSerial = 0;
         bool enlarged = false;
         unsigned write = 0;
@@ -1740,9 +1742,12 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     auto* test = plan && plan->active() ? p.visibility.get() : nullptr;
     if (test)
         test->prepare(*plan, view, frame.vp, viewport, p.reversed, camera.scene.depth, flight);
+    auto& flightImports = camera.imports;
+    flightImports.retire([&](auto serial) { return serial <= camera.lastSerial; });
+    passes::FrameImports::Recording recording{flightImports};
     const bool custom =
         extension && extension->prepare(frame, light.ambient, effects.resolve, field, camera.scene.a.view,
-                                        camera.scene.b.view, camera.history[1 - camera.write].view);
+                                        camera.scene.b.view, camera.history[1 - camera.write].view, flightImports.field);
     auto cmd = flightPlan.waitedAll ? p.timing.begin() : p.timing.beginSlot(flight);
     Pages::Recording pageRecording(p.context, picks || last ? nullptr : p.pages, constants, geometry, lobes);
 #ifdef ENGINE_STUDIO_BENCHMARK
@@ -2375,7 +2380,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (drops)
         p.weather->drops(cmd, mapped);
     if (linear) {
-        p.mapping->finish(cmd, view, camera.write, high);
+        p.mapping->finish(cmd, view, camera.write, high, flightImports.lens);
         if (shapes)
             vkCmdEndRenderPass(cmd);
     }
@@ -2436,6 +2441,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     upload.finish();
     const auto priorSerial = p.context.submittedSerial();
     const auto submittedMedia = [&](std::uint64_t serial) {
+        flightImports.submitted(serial);
+        camera.lastSerial = serial;
         if (camera.medium)
             camera.medium->submitted();
         if (p.volumes) {
@@ -2445,6 +2452,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         }
     };
     try {
+        flightImports.submitting();
         p.timing.submit(delivery.presents() ? display().image : VK_NULL_HANDLE, extent);
     } catch (...) {
         // A present error can follow an accepted submit. Its state and
@@ -2506,7 +2514,6 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         overlay->submitted();
         p.hudSerial = serial;
     }
-    camera.lastSerial = serial;
     p.nextFlight = (flight + 1) % State::flights;
     p.lastPoints = points;
     p.lastPointBytes = pointBytes;

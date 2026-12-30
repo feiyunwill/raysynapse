@@ -96,13 +96,23 @@ class FieldPass {
 
     // Slot::begin has waited on this slot's fence. Default-heap buffers decay
     // to COMMON between lists. The source advances only after submission.
-    void encode(List& list, size_t slot, const Plan& plan) const {
+    void encode(List& list, size_t slot, const Plan& plan, fp::Lease& lease) {
         const auto& work = plan.work;
-        schedule.check(work, bindings());
         constexpr auto read = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
         constexpr auto copied = D3D12_RESOURCE_STATE_COPY_DEST;
         constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         const auto& transfer = staging.at(slot);
+        const auto id = [](const auto& native) { return reinterpret_cast<std::uintptr_t>(native.Get()); };
+        const auto memory = [&](const Resource& buffer) { return fp::Memory{id(buffer), buffer->GetDesc().Width}; };
+        // Root descriptors have no separate set. The source GPU address
+        // selects the immutable state pair used to populate the root.
+        const fp::Kernel shader{id(kernel), id(root),
+                                {state[0]->GetGPUVirtualAddress(), program.graph ? 0 : state[1]->GetGPUVirtualAddress()},
+                                bindings(), 0, D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION};
+        const fp::Transfer pages{memory(transfer.upload),
+                                 plan.destination ? memory(plan.destination->buffer) : fp::Memory{},
+                                 program.graph ? graphOffset : 0, id(zeros)};
+        commands.prepare(schedule, work, bindings(), shader, pages, lease);
         if (work.upload) {
             const auto bytes = plan.values.size_bytes();
             std::memcpy(transfer.mapped->data(), plan.values.data(), bytes);
@@ -131,29 +141,28 @@ class FieldPass {
             D3D12_RESOURCE_BARRIER order{};
             order.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
             order.UAV.pResource = &start;
-            size_t offset = graphOffset;
-            for (const auto& step : work.steps) {
+            commands.record(schedule, work, bindings(), [&](const fp::Step& step, const rhi::Dispatch& command) {
+                const auto offset = fp::Compute::dynamicOffset(command);
                 std::memcpy(transfer.mapped->data() + offset, &step.dispatch, sizeof(step.dispatch));
                 list.SetComputeRootConstantBufferView(0, transfer.upload->GetGPUVirtualAddress() + offset);
-                list.Dispatch(step.groups, 1, 1);
+                list.Dispatch(command.groups.x, command.groups.y, command.groups.z);
                 // The same arena stays bound across dependent dispatches.
                 list.ResourceBarrier(1, &order);
-                offset += graphStride;
-            }
+            });
             transition(list, start, write, read);
             return;
         }
-        for (const auto& step : work.steps) {
+        commands.record(schedule, work, bindings(), [&](const fp::Step& step, const rhi::Dispatch& command) {
             auto& target = *state[step.target].Get();
             transition(list, target, before, write);
             list.SetComputeRoot32BitConstants(0, 4, step.dispatch.words.data(), 0);
-            list.SetComputeRootShaderResourceView(2, state[step.source]->GetGPUVirtualAddress());
+            list.SetComputeRootShaderResourceView(2, command.table.object);
             list.SetComputeRootUnorderedAccessView(3, target.GetGPUVirtualAddress());
-            list.Dispatch(step.groups, 1, 1);
+            list.Dispatch(command.groups.x, command.groups.y, command.groups.z);
             // The same transition orders the next step and the final pixel reads.
             transition(list, target, write, read);
             before = read;
-        }
+        });
     }
 
     void bind(List& list, const Plan& plan) const {
@@ -217,5 +226,6 @@ class FieldPass {
     std::array<Resource, 2> state;
     std::array<Snapshot, FieldCopy::slots> snapshots;
     fp::Schedule schedule;
+    fp::Compute commands;
 };
 } // namespace engine::gpu::d3d12

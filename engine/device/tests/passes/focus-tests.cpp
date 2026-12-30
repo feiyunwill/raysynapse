@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "../../passes/focus-graph.hpp"
+#include "../../passes/frame-imports.hpp"
 #include <iostream>
 #include <string_view>
 
@@ -192,14 +192,141 @@ void recording() {
     ++b.domain.epoch;
     trace(schedule, b, tiny);
 }
+
+// The production bridge consumes descriptor snapshots taken at set creation.
+// Exercise both uniform-buffer bindings and inline constants.
+void adopted(fx::Bindings b) {
+    fx::Schedule schedule;
+    schedule.prepare(b);
+    fx::Programs native{.domain = b.domain, .sampler = 39, .maximum = {20, 14, 1}};
+    std::array<fx::Table, fx::steps.size()> bound{};
+    fx::Tables tables;
+    for (const auto& step : fx::steps) {
+        const auto id = unsigned(step.kernel);
+        native.kernels[id] = {600 + id, 700 + id};
+        auto& table = bound[step.index];
+        table = {800 + step.index, 700 + id, 1};
+        table.slots[fx::samplerSlot] = {native.sampler, 1};
+        table.slots[fx::frameSlot] = b.constants;
+        for (unsigned slot = fx::firstRead; auto image : step.reads)
+            table.slots[slot++] = b[image];
+        for (unsigned slot = fx::firstWrite; auto image : step.writes)
+            table.slots[slot++] = b[image];
+        tables[step.index] = &table;
+    }
+    fx::Lease flight;
+    unsigned encoded = 0;
+    const auto record = [&] {
+        fx::Recording job(schedule, b, native, tables, flight);
+        require(flight.state() == rhi::QueueState::recorded && flight.size() == (b.constants.object ? 33 : 32),
+                "Incomplete focus lease");
+        const auto dispatch = [&](const rhi::Dispatch& command) {
+            const auto& step = fx::steps.at(encoded++);
+            const auto count = fx::groups(step, detail::focusSizes(b.size.x, b.size.y));
+            require(command.pipeline.object == 600 + unsigned(step.kernel) &&
+                        command.table.object == 800 + step.index &&
+                        command.groups == rhi::Groups{count.x, count.y, 1}, "Focus dispatch lowering");
+            unsigned written = 0;
+            for (const auto& binding : command.bindings) {
+                if (binding.access != rhi::BindingAccess::store)
+                    continue;
+                const auto& output = std::get<rhi::ImageBinding>(binding.resource);
+                require(output.view.object == b[step.writes[written++]].object, "Stale focus storage image");
+            }
+            require(written == step.writes.size(), "Missing focus barrier input");
+        };
+        job.encode(dispatch, [&](const fx::Composite& command) {
+            require(encoded++ == 7 && command.pipeline.object == 605 && command.table.table.object == 807,
+                    "Composite must follow all seven dispatches");
+        });
+    };
+    const auto refuse = [&] {
+        reject(record);
+        require(encoded == 0 && flight.state() == rhi::QueueState::idle, "Partial focus recording");
+    };
+    auto& feedback = bound.back().slots[fx::firstRead + 3];
+    ++feedback.generation;
+    refuse();
+    --feedback.generation;
+    ++bound[6].layout;
+    refuse();
+    --bound[6].layout;
+    native.maximum.y = 13;
+    refuse();
+    native.maximum.y = 14;
+    native.kernels.back().pipeline = 0;
+    refuse();
+    native.kernels.back().pipeline = 605;
+    record();
+    require(encoded == 8, "Short adopted focus chain");
+    flight.submitting();
+    require(flight.submitted({b.domain, 18}) && !flight.complete({b.domain, 17}) &&
+                flight.complete({b.domain, 18}), "View recycled before its final consumer");
+}
+
+// Frame imports follow actual queue acceptance. A failed presentation can
+// follow a successful submission and must not cancel the slot's ownership.
+void retirement() {
+    using enum rhi::QueueState;
+    const auto prepare = [](auto& lease, rhi::Domain domain) {
+        lease.begin(domain);
+        lease.retain(rhi::Import<rhi::Buffer>{{{domain, 0, 1}}, 42});
+        lease.seal();
+    };
+    passes::FrameImports slot;
+    const auto record = [&](bool lens, bool field) {
+        if (lens) prepare(slot.lens, {3, 5});
+        if (field) prepare(slot.field, {4, 9});
+    };
+    {
+        passes::FrameImports::Recording attempt{slot};
+        record(true, true);
+    }
+    require(slot.field.state() == idle && slot.lens.state() == idle, "Abandoned prepare retained imports");
+    for (unsigned flags = 1; flags <= 3; ++flags) {
+        const auto serial = flags + 10u;
+        {
+            passes::FrameImports::Recording attempt{slot};
+            record(flags & 1, flags & 2);
+            slot.submitting();
+            slot.submitted(serial);
+        }
+        try {
+            slot.retire([&](auto ticket) { return ticket < serial; });
+            throw std::runtime_error("Released imports before the fence");
+        } catch (const std::logic_error&) {}
+        require(slot.lens.size() == (flags & 1) && slot.field.size() == (flags >> 1),
+                "A failed present cancelled accepted imports");
+        slot.retire([&](auto ticket) { return ticket == serial; });
+    }
+    record(true, true);
+    slot.submitting();
+    slot.submitted(21);
+    slot.finished(21, true);
+    require(!slot.field.size() && !slot.lens.size(), "Browser callback failed to retire resources");
+    record(true, false);
+    slot.submitting();
+    slot.submitted(22);
+    slot.finished(22, false);
+    require(slot.lens.state() == uncertain && slot.lens.size() == 1, "Late error recycled resources");
+    {
+        passes::FrameImports::Recording attempt{slot};
+        record(false, true);
+        slot.field.submitting();
+    }
+    require(slot.field.state() == uncertain && slot.field.size() == 1, "Missing signal recycled resources");
+}
 } // namespace
 
 int main() try {
+    retirement();
     recipe();
     auto b = example();
     graphContract(b);
+    adopted(b);
     b.constants = {};
     graphContract(b);
+    adopted(b);
     recording();
     std::cout << "Focus recipe, graph and recording checks passed\n";
 } catch (const std::exception& e) {

@@ -9,6 +9,7 @@
 #include "../passes/temporal.hpp"
 #include "../passes/upscale-bridge.hpp"
 #include "../passes/output.hpp"
+#include "../passes/frame-imports.hpp"
 #include "../lobe-packing.hpp"
 #include <map>
 #include <set>
@@ -528,6 +529,9 @@ struct Pipeline::Impl final : MapScene {
             copies.checkSubmission();
         }
         fp::Schedule schedule;
+        wgpu::BindGroupLayout schema;
+        fp::Kernel shaderBindings;
+        std::unique_ptr<fp::Compute> commands;
 
         [[nodiscard]] fp::Bindings bindings() const {
             const auto id = [](const wgpu::Buffer& buffer) { return reinterpret_cast<std::uintptr_t>(buffer.Get()); };
@@ -558,8 +562,9 @@ struct Pipeline::Impl final : MapScene {
         step.buffer.hasDynamicOffset = true;
         auto output = storage(program.graph ? 2 : 3, stage);
         output.buffer.type = wgpu::BufferBindingType::Storage;
-        const auto schema = program.graph ? layout({step, storage(1, stage), output})
-                                          : layout({step, storage(1, stage), storage(2, stage), output});
+        auto& schema = field.schema;
+        schema = program.graph ? layout({step, storage(1, stage), output})
+                               : layout({step, storage(1, stage), storage(2, stage), output});
         const wgpu::ComputePipelineDescriptor desc{
             .layout = pipelineLayout({schema}),
             .compute = {.module = shader(cfg.shaderDirectory, program.graph ? "field-graph" : "field-step"),
@@ -573,9 +578,21 @@ struct Pipeline::Impl final : MapScene {
             for (unsigned i = 0; i < 2; ++i)
                 field.updates[i] = group(schema, {range, bind(1, field.inputs), bind(2, field.states[i]),
                                                   bind(3, field.states[1 - i])});
+        const auto id = [](const auto& native) { return reinterpret_cast<std::uintptr_t>(native.Get()); };
+        field.shaderBindings = {id(field.compute), id(schema), {id(field.updates[0]), id(field.updates[1])},
+                                field.bindings(), id(field.parameters), limits.maxComputeWorkgroupsPerDimension};
+        field.commands = std::make_unique<fp::Compute>();
     }
 
-    void encodeField(const wgpu::CommandEncoder& encoder, std::span<const glm::vec4> inputs, const fp::Plan& plan) {
+    void encodeField(const wgpu::CommandEncoder& encoder, std::span<const glm::vec4> inputs, const fp::Plan& plan,
+                     FieldCopies::Slot* snapshot, fp::Lease& lease) {
+        const auto memory = [](const wgpu::Buffer& buffer) {
+            return fp::Memory{reinterpret_cast<std::uintptr_t>(buffer.Get()), buffer.GetSize()};
+        };
+        if (snapshot)
+            snapshot->prepare(gpu, field.states[plan.result]);
+        field.commands->prepare(field.schedule, plan, field.bindings(), field.shaderBindings,
+                                {memory(field.parameters), snapshot ? memory(snapshot->staging) : fp::Memory{}}, lease);
         if (!plan.upload)
             return;
         queue.WriteBuffer(field.inputs, 0, inputs.data(), inputs.size_bytes());
@@ -594,12 +611,11 @@ struct Pipeline::Impl final : MapScene {
         pass.SetPipeline(field.compute);
         // Each dispatch is a separate usage scope. Graph passes share one
         // atomic arena, while ordinary steps alternate their state buffers.
-        for (unsigned i = 0; i < count; ++i) {
-            const uint32_t offset = i * sizeof(FieldStage::Step);
-            const auto& step = plan.steps[i];
-            pass.SetBindGroup(0, field.updates[step.source], 1, &offset);
-            pass.DispatchWorkgroups(step.groups, 1, 1);
-        }
+        field.commands->record(field.schedule, plan, field.bindings(), [&](const fp::Step&, const rhi::Dispatch& command) {
+            const auto offset = fp::Compute::dynamicOffset(command);
+            pass.SetBindGroup(0, field.updates[command.table.handle.id.slot], 1, &offset);
+            pass.DispatchWorkgroups(command.groups.x, command.groups.y, command.groups.z);
+        });
         pass.End();
     }
 
@@ -1473,6 +1489,7 @@ fn gone(p: vec3<f32>) -> f32 {
     }
 
     SubmissionCheck editSubmission, historySubmission;
+    std::uint64_t importSerial = 0;
     bool incompleteEdit = false;
 
     void checkEdits() const {
@@ -3904,11 +3921,14 @@ fn gone(p: vec3<f32>) -> f32 {
             output = surfaceImage.CreateView();
         }
         const auto delivery = mixed.output(outputImage);
+        std::shared_ptr<passes::FrameImports> imports;
+        if (defocused || field.program.enabled())
+            imports = std::make_shared<passes::FrameImports>();
         // A camera or surface wait can submit a prefix and retry the same
         // simulation tick. Only the encoder that resolves this view may
         // change its persistent state or write the requested snapshot.
         if (field.program.enabled()) {
-            encodeField(encoder, packet.field.inputs, fieldPlan);
+            encodeField(encoder, packet.field.inputs, fieldPlan, snapshot, imports->field);
             if (snapshot)
                 snapshot->encode(gpu, encoder, field.states[fieldPlan.result], fieldPlan.copy);
         }
@@ -3982,7 +4002,7 @@ fn gone(p: vec3<f32>) -> f32 {
             focus.encode(queue, encoder, outputSlot,
                          detail::focusFrame(viewWidth, viewHeight, effects.finish.focusDistance, effects.finish.defocus,
                                             effects.finish.maxBlurPixels),
-                         linearTarget, feedback);
+                         linearTarget, feedback, imports->lens);
         if (linear)
             mapping.encode(queue, encoder, finalPass, output, finishing.hdr, track.generation(outputSlot));
         for (auto item : overlays.layers()) {
@@ -4035,8 +4055,19 @@ fn gone(p: vec3<f32>) -> f32 {
         showing = {}; // The shadow pages of the next frame draw every object.
         timed.seal(encoder);
         const auto send = [&] {
+            if (imports) imports->submitting();
             ScenePass::submit(encoder);
             submittedScene();
+            if (imports) {
+                // Submit only transfers ownership. The browser may complete
+                // after this view and even the renderer have been destroyed.
+                const auto serial = ++importSerial;
+                imports->submitted(serial);
+                queue.OnSubmittedWorkDone(wgpu::CallbackMode::AllowSpontaneous,
+                    [imports, serial](wgpu::QueueWorkDoneStatus status, wgpu::StringView) {
+                        imports->finished(serial, status == wgpu::QueueWorkDoneStatus::Success);
+                    });
+            }
         };
         if (fieldPlan.clearStates || !fieldPlan.steps.empty() || snapshot)
             field.submission.observe(gpu, send);

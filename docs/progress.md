@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Validate focus and field bindings before dispatch
+
+30 December 2026. Rendering P2.3 and P3.3–P3.5. The [RHI compute encoder](../engine/device/rhi/compute.cpp) checks the program, descriptor table, dispatch limits and resource identities used by the [focus](../engine/device/passes/focus.cpp) and [field](../engine/device/passes/field.cpp) schedules. Run `ctest -R "engine-(rhi-|focus-schedule|field-schedule)"` in a test build. Native and WebAssembly tests cover stale bindings, a refused late dispatch, a lost signal, callback failure and reuse after completion. Recheck hardware captures and queue retirement after integration.
+
 ## Declare camera depth and composition together
 
 30 December 2026. Rendering P1.4–P1.6 and P2.3. The [camera pass](../engine/device/passes/mixed.hpp) checks depth, colour and history identity before recording contact shadows and opaque work. It chooses the contact dispatches and whether the picture feeds another camera or the window. WebGPU also uses the declared depth load and store operations. Run `ctest -R engine-mixed-schedule-tests` in the build tree. CPU checks include reversed depth, two views, multisampling, overlapping inputs, missing outputs and retry. Next compare the receiver and contact views, including a refused presentation, on each adapter.

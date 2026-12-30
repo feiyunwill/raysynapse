@@ -355,12 +355,13 @@ void OutputPass::resolve(VkCommandBuffer cmd, unsigned slot, unsigned write, VkD
     vkCmdEndRenderPass(cmd);
 }
 
-void OutputPass::finish(VkCommandBuffer cmd, unsigned slot, unsigned write, const HdrOutput* high) {
+void OutputPass::finish(VkCommandBuffer cmd, unsigned slot, unsigned write, const HdrOutput* high,
+                        passes::focus::Lease& lease) {
     auto& p = *state;
     const auto& camera = *p.views.at(slot);
     const auto extent = camera.scene.extent;
     if (p.blurred)
-        camera.blur->encode(cmd, write);
+        camera.blur->encode(cmd, write, lease);
     if (p.automatic) {
         const auto groups = passes::output::meter({extent.width, extent.height}, passes::output::MeterEdge::tight);
         dispatch(cmd, p.computeLayout, p.meter, camera.histogram, groups.width, groups.height);

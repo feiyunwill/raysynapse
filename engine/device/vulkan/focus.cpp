@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 #include "focus.hpp"
-#include "../passes/focus-graph.hpp"
 #include "../rhi/storage.hpp"
 #include <bit>
 
@@ -25,6 +24,7 @@ struct Focus::Programs {
         Program pipeline;
     };
     rhi::Session session;
+    fx::Programs native;
     Sampler edges;
     Pass composite;
     std::array<Kernel, fx::programs.size()> kernels;
@@ -35,6 +35,11 @@ Focus::Focus(const Context& ctx, const std::filesystem::path& directory) : progr
     const auto load = [&](std::string program) { return shader(device, directory / (program + ".spv")); };
     programs->edges = sampler(device, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
     programs->composite = overlayPass(device, hdr);
+    auto& native = programs->native;
+    native.domain = programs->session.domain();
+    native.sampler = binding(programs->edges.value, 1).object;
+    const auto& limits = ctx.properties.limits.maxComputeWorkGroupCount;
+    native.maximum = {limits[0], limits[1], limits[2]};
     for (const auto& step : fx::steps) {
         auto& kernel = programs->kernels[unsigned(step.kernel)];
         if (kernel.pipeline)
@@ -60,6 +65,8 @@ Focus::Focus(const Context& ctx, const std::filesystem::path& directory) : progr
                                              .preserveAlpha = true});
         else
             kernel.pipeline = computePipeline(ctx, kernel.layout, load(step.program().stem));
+        native.kernels[unsigned(step.kernel)] = {binding(kernel.pipeline.value, 1).object,
+                                                  binding(kernel.layout.value, 1).object};
     }
 }
 
@@ -70,7 +77,7 @@ Focus& Focus::operator=(Focus&&) noexcept = default;
 struct Focus::Camera::State {
     struct Group {
         VkDescriptorSet set{};
-        bool bound = false;
+        fx::Table table{};
     };
     using History = std::array<Image, 2>;
     Programs& programs;
@@ -80,6 +87,7 @@ struct Focus::Camera::State {
     const VkImageView targetView;
     const VkExtent2D extent;
     Buffer uniforms;
+    std::array<std::byte, sizeof(detail::FocusFrame)> constants{};
     std::array<Image, fx::textureCount> images;
     Framebuffer target;
     Pool pool;
@@ -148,16 +156,30 @@ struct Focus::Camera::State {
     void update(VkDevice device, unsigned write) {
         for (const auto& step : fx::steps) {
             auto& group = groups[step.index][step.usesFeedback() ? write : 0];
-            if (!group.bound) {
+            auto& table = group.table;
+            const bool fresh = !table.object;
+            if (fresh) {
+                table.object = binding(group.set, generation).object;
+                table.layout = binding(programs.kernels[unsigned(step.kernel)].layout.value, 1).object;
                 bindBuffer(device, group.set, fx::frameSlot, uniform, uniforms);
+                table.slots[fx::frameSlot] = binding(uniforms.buffer, generation);
                 bindSampler(device, group.set, fx::samplerSlot, programs.edges);
-                for (unsigned i = 0; i < step.writes.size(); ++i)
-                    bindStorageImage(device, group.set, fx::firstWrite + i, imageView(step.writes[i]));
+                table.slots[fx::samplerSlot] = binding(programs.edges.value, 1);
+                for (unsigned slot = fx::firstWrite; auto image : step.writes) {
+                    const auto destination = imageView(image);
+                    bindStorageImage(device, group.set, slot, destination);
+                    table.slots[slot++] = binding(destination, generation);
+                }
             }
-            for (unsigned i = 0; i < step.reads.size(); ++i)
-                if (!group.bound || step.reads[i] == fx::Texture::feedback)
-                    bindTexture(device, group.set, fx::firstRead + i, imageView(step.reads[i]));
-            group.bound = true;
+            table.generation = step.usesFeedback() ? feedbackGeneration : generation;
+            for (unsigned slot = fx::firstRead; auto image : step.reads) {
+                if (fresh || image == fx::Texture::feedback) {
+                    const auto input = imageView(image);
+                    bindTexture(device, group.set, slot, input);
+                    table.slots[slot] = binding(input, image == fx::Texture::feedback ? feedbackGeneration : generation);
+                }
+                ++slot;
+            }
         }
     }
 };
@@ -185,31 +207,46 @@ void Focus::Camera::prepare(const detail::FocusFrame& frame, VkDevice device, un
     s.feedbackGeneration = s.programs.session.issue(s.programs.session.domain());
     s.schedule.prepare(s.current());
     s.update(device, write);
-    s.uniforms.write(&frame, sizeof(frame));
+    s.constants = std::bit_cast<decltype(s.constants)>(frame);
     s.prepared = write;
 }
 
-void Focus::Camera::encode(VkCommandBuffer cmd, unsigned write) const {
-    const auto& s = *state;
+void Focus::Camera::encode(VkCommandBuffer cmd, unsigned write, fx::Lease& lease) const {
+    auto& s = *state;
     if (!cmd || write >= std::tuple_size_v<State::History> || s.prepared != write)
         throw std::invalid_argument("Vulkan focus history was not prepared");
-    const auto compute = [&](const fx::Step& step, glm::uvec2 count) {
-        const auto& kernel = s.programs.kernels[unsigned(step.kernel)];
-        for (auto image : step.writes)
-            storageTransition(cmd, s.images[unsigned(image)].image, true);
-        dispatch(cmd, kernel.layout, kernel.pipeline, s.groups[step.index][write].set, count.x, count.y);
-        for (auto image : step.writes)
-            storageTransition(cmd, s.images[unsigned(image)].image, false);
+    const auto group = [&](unsigned index) -> const State::Group& {
+        return s.groups[index][fx::steps[index].usesFeedback() ? write : 0];
     };
-    const auto composite = [&](const fx::Step& step) {
-        const auto& kernel = s.programs.kernels[unsigned(step.kernel)];
+    fx::Tables tables;
+    for (const auto& step : fx::steps)
+        tables[step.index] = &group(step.index).table;
+    fx::Recording recording(s.schedule, s.current(), s.programs.native, tables, lease);
+    s.uniforms.write(s.constants.data(), s.constants.size());
+    const auto compute = [&](const rhi::Dispatch& command) {
+        const auto& kernel = s.programs.kernels[command.pipeline.handle.id.slot];
+        const auto barriers = [&](bool writing) {
+            for (const auto& bound : command.bindings) {
+                if (bound.access != rhi::BindingAccess::store)
+                    continue;
+                const auto& image = std::get<rhi::ImageBinding>(bound.resource);
+                storageTransition(cmd, s.images[image.view.handle.id.slot].image, writing);
+            }
+        };
+        barriers(true);
+        dispatch(cmd, kernel.layout, kernel.pipeline, group(command.table.handle.id.slot).set,
+                 command.groups.x, command.groups.y);
+        barriers(false);
+    };
+    const auto composite = [&](const fx::Composite& command) {
+        const auto& kernel = s.programs.kernels[command.pipeline.handle.id.slot];
         beginPass(cmd, s.programs.composite, s.target, s.extent, {}, false, -1.f);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, kernel.pipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, kernel.layout, 0, 1,
-                                &s.groups[step.index][write].set, 0, nullptr);
+                                &group(command.table.table.handle.id.slot).set, 0, nullptr);
         vkCmdDraw(cmd, 3, 1, 0, 0);
         vkCmdEndRenderPass(cmd);
     };
-    s.schedule.record(s.current(), compute, composite);
+    recording.encode(compute, composite);
 }
 } // namespace engine::gpu::vk
