@@ -194,6 +194,103 @@ void transmission(const gpu::Config& config, const fs::path& output, unsigned sa
                 pipeline.adapter().c_str());
 }
 
+// The near pane covers only the right burner. The far pane covers only the
+// left one. Toggling either pane must not change the order on the other side.
+void mixedTransmission(const gpu::Config& config, const fs::path& output, unsigned samples) {
+    auto scene = gpu::test::receiverAndBlocker();
+    scene.materials = {{.name = "wall", .base = {0, 0, .15f, 1}, .unlit = true},
+                       {.name = "blend", .base = {0, 1, 0, .65f}, .blend = true, .unlit = true},
+                       {.name = "right", .base = {1, .2f, .1f, 1}, .roughness = .05f},
+                       {.name = "left", .base = {.1f, .2f, .1f, 1}, .roughness = .05f}};
+    scene.materials[2].lobes.transmission = scene.materials[3].lobes.transmission = 1;
+    // At alpha one the blended pane must show exactly the same transmitted
+    // picture as its depth-writing twin. Direct alpha cannot reveal the fire.
+    scene.materials.push_back(scene.materials[2]);
+    scene.materials[4].name = "blended glass";
+    scene.materials[4].blend = true;
+    scene.nodes[1].local = scene.nodes[0].local;
+    scene.nodes[1].local[3].z = .25f;
+    const auto pane = [&](unsigned id, float x, float z, float halfWidth, float halfHeight) {
+        glm::mat4 pose(1);
+        pose[0][0] = halfWidth;
+        pose[1][1] = halfHeight;
+        pose[3] = {x, 0, z, 1};
+        scene.nodes.push_back({scene.materials[id].name, -1, pose});
+        scene.nodes.back().visible = false;
+        scene.draws.push_back({id, id, 0, 6, {-1, -1, 0}, {1, 1, 0}});
+    };
+    pane(2, .48f, 1.75f, .38f, .44f);
+    pane(3, -.95f, .35f, .81f, .92f);
+    pane(4, .48f, 1.75f, .38f, .44f);
+    scene.updateWorld();
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .sceneSamples = samples,
+                            .photometric = true,
+                            .lobes = true,
+                            .volumes = 1,
+                            .volumeCells = 16384});
+    const auto view = gpu::test::camera(config);
+    const gpu::Lighting light{.clear = {0, 0, 0, 1}, .ambient = glm::vec3(0), .radiance = glm::vec3(0)};
+    const gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
+    const auto source = [](float x) {
+        return gpu::VolumeSource{.a = {x, -.12f, 1},
+                                 .b = {x, .06f, 1},
+                                 .radius = .14f,
+                                 .strength = 2,
+                                 .fuel = .15f,
+                                 .heat = 1.3f,
+                                 .breakup = 0};
+    };
+    const std::array burners{source(-.5f), source(.5f)};
+    const gpu::Volume wide{.id = 1,
+                           .lower = {-.8f, -.42f, .7f},
+                           .upper = {.8f, .78f, 1.3f},
+                           .sources = burners,
+                           .turbulence = 0,
+                           .roll = 0,
+                           .flame = {.haze = 0},
+                           .steady = true,
+                           .reset = true};
+    auto left = wide;
+    left.upper.x = -.2f;
+    left.sources = std::span(burners).first(1);
+    const auto prefix = "volume-order-" + std::to_string(samples) + "-";
+    const auto draw = [&](const char* name, const gpu::Volume* fire) {
+        scene.updateWorld();
+        pipeline.setVolumes(fire ? std::span(fire, 1) : std::span<const gpu::Volume>{}, 0);
+        gpu::FrameStats::Totals stats{};
+        pipeline.draw(view, light, effects, engine::render::ScenePolicy{}, nullptr, &stats);
+        const auto state = pipeline.volumeState();
+        const auto count = fire ? 1u : 0u;
+        const auto blends = unsigned(scene.nodes[1].visible) + unsigned(scene.nodes[4].visible);
+        if (!pipeline.hasLobes() || pipeline.plainLobes() || stats.views != 1 ||
+            stats.transparent.calls != blends || state.technique != Technique::full || state.drawn != count ||
+            state.steps != count || state.slowed)
+            throw std::runtime_error(prefix + name + " missing a surface or a full-rate volume");
+        pipeline.capture(output / (prefix + name + ".png"));
+    };
+    draw("blend-empty", nullptr);
+    draw("blend", &wide);
+    scene.nodes[2].visible = true;
+    draw("blend-glass", &wide);
+    scene.nodes[1].visible = false;
+    draw("right-empty", nullptr);
+    draw("right", &wide);
+    scene.nodes[2].visible = false;
+    scene.nodes[4].visible = true;
+    draw("blended", &wide);
+    draw("blended-empty", nullptr);
+    scene.nodes[4].visible = false;
+    scene.nodes[3].visible = true;
+    draw("left", &left);
+    scene.nodes[2].visible = true;
+    draw("panes", &left);
+    scene.nodes[2].visible = false;
+    draw("left-again", &left);
+    std::printf("Mixed transmission %ux on %s\n", samples, pipeline.adapter().c_str());
+}
+
 // Consecutive offscreen + main frames with an active main volume following a
 // lamp and an alternate offscreen camera with zero lamps and no visible
 // volumes, returning to main each frame. Must match serialized draws.
@@ -311,6 +408,8 @@ int main(int argc, char** argv) try {
     check(config, argv[2], 1, Technique::reduced);
     transmission(config, argv[2], 1);
     transmission(config, argv[2], 4);
+    mixedTransmission(config, argv[2], 1);
+    mixedTransmission(config, argv[2], 4);
     overlapOffscreen(config, argv[2]);
     return 0;
 } catch (const std::exception& error) {

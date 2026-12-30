@@ -45,7 +45,7 @@ test('Vulkan checks the camera fence before changing any focus descriptor', () =
 });
 
 test('WebGPU camera and surface retries submit a prefix without changing the persistent field', () => {
-  assert.ok(/const auto sendUnseen\s*=[^{}]+{\s*const auto prefix = [^{}]+{[^{}]*queue\.Submit\([^;]+;\s*};\s*if \(media\)\s*historySubmission\.observe\(gpu, prefix\);\s*else\s*prefix\(\);\s*submittedScene\(\);\s*return false;/.test(record),
+  assert.ok(/const auto sendUnseen\s*=[^{}]+{\s*cameraWork\.seal\(false\);\s*const auto prefix = [^{}]+{[^{}]*queue\.Submit\([^;]+;\s*};\s*if \(media\)\s*historySubmission\.observe\(gpu, prefix\);\s*else\s*prefix\(\);\s*submittedScene\(\);\s*return false;/.test(record),
     'The wait path must submit the earlier command prefix and report no picture');
   assert.ok(/if \(cameraPending\(\)[^;]+return sendUnseen\(\);/.test(record),
     'Missing late camera retry boundary');

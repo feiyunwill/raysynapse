@@ -612,6 +612,51 @@ function volumes(load) {
       throw new Error(`${both.path} only ${lit[0]} warm pixels behind glass and ${lit[1]} in front`);
     compare(behind, get('clipped'), 0);
     compare(empty, get('clear'), 0);
+    mixedTransmission(name => load(`volume-order-${samples}-${name}`));
+  }
+}
+
+function mixedTransmission(get) {
+  const blend = get('blend'), mixed = get('blend-glass');
+  const right = get('right'), rightEmpty = get('right-empty');
+  const left = get('left'), panes = get('panes');
+  // The pane on the right spans x=212..367. Switching it on must preserve
+  // both a plume over an ordinary blend and one in front of the left pane.
+  const same = (a, b, x0, x1, y0, y1) => {
+    for (let y = y0; y < y1; ++y)
+      for (let x = x0; x < x1; ++x) {
+        const i = 4 * (y * a.width + x);
+        for (let c = i; c < i + 4; ++c)
+          if (a.data[c] !== b.data[c])
+            throw new Error(`${a.path} vs ${b.path} changed the composite at (${x},${y})`);
+      }
+  };
+  same(blend, mixed, 0, 192, 0, 256);
+  same(left, panes, 0, 192, 0, 256);
+  compare(left, get('left-again'), 0);
+  // At alpha one the only source of light from behind the blended pane
+  // is the transmission copy. Compare inside the edges at both sample counts.
+  same(right, get('blended'), 224, 344, 48, 208);
+  same(rightEmpty, get('blended-empty'), 224, 344, 48, 208);
+
+  // Show that each control really changes the intended region. Probe the
+  // green blend and the blue wall well away from the burners and pane edges.
+  const base = get('blend-empty');
+  checkPixel(base, 70, 60, [0, sdr(.65), sdr(.15 * .35), 255], 'ordinary blend over blue wall');
+  checkPixel(rightEmpty, 70, 60, [0, 0, sdr(.15), 255], 'unobstructed wall');
+  for (const [image, plain, x, channel] of [[mixed, blend, 320, 1], [left, rightEmpty, 70, 2],
+    [panes, left, 320, 2], [rightEmpty, left, 320, 2]]) {
+    const i = 4 * (60 * image.width + x) + channel;
+    if (image.data[i] >= plain.data[i]) throw new Error(`${image.path} missing tinted pane at (${x},60)`);
+  }
+  for (const [image, x] of [[blend, 128], [left, 128], [right, 256], [mixed, 256]]) {
+    let lit = 0;
+    for (let y = 100; y < 160; ++y)
+      for (let column = x - 24; column < x + 24; ++column) {
+        const i = 4 * (y * image.width + column);
+        if (image.data[i] > 80 && image.data[i] > image.data[i + 2] + 25) ++lit;
+      }
+    if (lit < 70) throw new Error(`${image.path} only ${lit} warm pixels around x=${x}`);
   }
 }
 
