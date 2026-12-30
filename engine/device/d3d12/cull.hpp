@@ -51,6 +51,8 @@ class CullPass {
     }
 
     [[nodiscard]] bool enabled() const { return pipeline != nullptr; }
+    [[nodiscard]] ID3D12Resource* argumentBuffer() const { return args.Get(); }
+    [[nodiscard]] size_t commandCount() const { return plan.commands.size(); }
 
     // Host only. Call before recording so a rejected packet leaves the list untouched.
     // Returns false when this frame must use survivors() and direct draws instead.

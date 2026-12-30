@@ -2,6 +2,8 @@
 // Shared forward validation and geometry uploads live apart from the optional
 // lighting pipeline. A forward-only host need not link every transport pass.
 #include "transport.hpp"
+#include "cull.hpp"
+#include "passes/forward.hpp"
 
 namespace engine::gpu {
 namespace detail {
@@ -146,4 +148,131 @@ std::span<const render::Vertex> SkinUpload::bindPose() const {
     return std::span<const render::Vertex>(scene.vertices).subspan(first);
 }
 } // namespace detail
+
+namespace passes::forward {
+
+View::View(const render::FramePacket<>& packet, const Lighting& lighting, rhi::Extent size, size_t draws,
+           bool culling, Arguments* backing, rhi::Image destination, bool useMonitors)
+    : uniforms(makeUniforms(packet, lighting, size.width, size.height, draws, culling)), extent(size),
+      clear(lighting.clear), instances(packet.instances), opaque(packet.opaque), transparent(packet.transparent),
+      monitors(useMonitors), output(destination), storage(backing),
+      phase(packet.gpuDriven ? Phase::choose : Phase::direct) {}
+
+void Display::bindArguments(std::uint64_t object, std::uint64_t bytes, unsigned stride) {
+    if (storage.object)
+        throw std::logic_error("Forward argument buffer already bound");
+    if (!object || !bytes || (stride != sizeof(cull::Indexed) && stride != sizeof(cull::RootIndexed)) ||
+        bytes % stride)
+        throw std::invalid_argument("Invalid forward argument buffer or stride");
+    const auto owner = session.domain();
+    storage = {{{owner, 0, session.issue(owner)}}, object, bytes, 0, stride};
+}
+
+void View::prepare(Commands commands) {
+    if (!commands.object || commands.object != storage->object || commands.count > cull::MAX_COMMANDS ||
+        commands.count > opaque.size() || (!commands.count && !opaque.empty()))
+        throw std::invalid_argument("Invalid forward argument buffer or command count");
+    if (!commands.count) {
+        phase = Phase::direct;
+        return;
+    }
+    buffer = storage->buffer;
+    written = {0, std::uint64_t(commands.count) * storage->stride};
+    if (!written.fits(storage->bytes))
+        throw std::invalid_argument("Forward culling exceeds the argument buffer");
+    phase = Phase::write;
+}
+
+void View::check(Commands commands) const {
+    if (version != storage->version || buffer != storage->buffer || commands.object != storage->object ||
+        commands.count != written.size / storage->stride)
+        throw std::logic_error("Stale or changed forward indirect arguments");
+}
+
+Targets Display::targets(std::span<const RenderTarget> list, size_t materials, unsigned limit, bool maps) {
+    if (maps)
+        throw std::logic_error("Display targets require Config::materialMaps = false");
+    detail::validateTargets(list, materials, limit);
+    if (recordedCount)
+        throw std::logic_error("Present the recorded views before changing targets");
+    replacement = 0;
+    Targets next;
+    if (std::ranges::equal(list, std::span(active.shapes).first(active.count)))
+        return next;
+
+    next.changed = true;
+    next.owner = session.domain();
+    next.generation = replacement = session.issue(next.owner);
+    next.count = list.size();
+    for (unsigned i = 0; i < list.size(); ++i) {
+        next.shapes[i] = list[i];
+        next.images[i] = {{next.owner, i, replacement}};
+        next.monitors |= list[i].material != UINT32_MAX;
+    }
+    return next;
+}
+
+void Display::install(const Targets& next) {
+    if (recordedCount || !next.changed || !session.accepts(next.owner) || next.generation != replacement)
+        throw std::logic_error("Stale or foreign display target replacement");
+    for (unsigned i = 0; i < next.count; ++i)
+        if (next.images[i].id != rhi::Identity{next.owner, i, replacement})
+            throw std::logic_error("Changed target identity during replacement");
+    replacement = 0;
+    active = next;
+    pictures.fill(0);
+    awaiting = false;
+}
+
+View Display::window(const render::FramePacket<>& packet, const Lighting& light, rhi::Extent extent, size_t draws,
+                     bool culling) {
+    if (recordedCount)
+        throw std::logic_error("Present the recorded views before rendering to the window");
+    return View(packet, light, extent, draws, culling, &storage);
+}
+
+View Display::target(unsigned id, rhi::Image image, const render::FramePacket<>& packet, const Lighting& light,
+                     size_t draws) const {
+    if (id >= active.count || image != active.images[id])
+        throw std::invalid_argument("Invalid or stale render target");
+    if (recordedCount >= 4 * maxTargets)
+        throw std::logic_error("Present before recording more views");
+    const auto& shape = active.shapes[id];
+    // A monitor never samples its own attachment. It uses the original scene materials.
+    return View(packet, light, {shape.width, shape.height}, draws, false, nullptr, image,
+                active.monitors && shape.material == UINT32_MAX);
+}
+
+void Display::recorded(View& view) {
+    const auto id = view.output.id.slot;
+    if (view.phase != View::Phase::drawn || id >= active.count || view.output != active.images[id] ||
+        recordedCount >= 4 * maxTargets)
+        throw std::logic_error("Forward target was not drawn or is no longer current");
+    view.phase = View::Phase::recorded;
+    pictures[id] = 1;
+    ++recordedCount;
+    awaiting = false;
+}
+
+Display::Presentation Display::submitted(const Hud& hud) noexcept {
+    const DisplayStats stats{recordedCount, hud.size(), hud.batches()};
+    recordedCount = 0;
+    awaiting = true;
+    return {session.domain(), ++number, stats};
+}
+
+void Display::presented(Presentation submission) {
+    if (!awaiting || !session.accepts(submission.owner) || submission.number != number)
+        throw std::logic_error("Unexpected forward presentation");
+    last = submission.stats;
+    rendered();
+}
+
+void Display::missed() noexcept {
+    // Already submitted views remain usable as feeds on a later frame.
+    recordedCount = 0;
+    awaiting = false;
+}
+
+} // namespace passes::forward
 } // namespace engine::gpu

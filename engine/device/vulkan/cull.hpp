@@ -17,6 +17,8 @@ class CullPass {
                                                     unsigned firstSkinDraw);
     void encode(VkCommandBuffer) const;
     [[nodiscard]] bool indirect() const { return active; }
+    [[nodiscard]] const Buffer& argumentBuffer() const noexcept { return arguments; }
+    [[nodiscard]] size_t commandCount() const noexcept { return plan.commands.size(); }
     void draw(VkCommandBuffer, size_t index) const;
 
   private:

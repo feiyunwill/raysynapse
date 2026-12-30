@@ -72,6 +72,8 @@ class CullPass {
     // True once Config::gpuCulling was requested, even on the host fallback.
     [[nodiscard]] bool enabled() const { return source != nullptr; }
     [[nodiscard]] bool onGpu() const { return static_cast<bool>(pipeline); }
+    [[nodiscard]] const wgpu::Buffer& argumentBuffer() const { return args; }
+    [[nodiscard]] size_t commandCount() const { return plan.commands.size(); }
 
     // Host only. Call before acquiring the canvas. Returns false when this frame
     // must use survivors() and direct draws instead.

@@ -1,4 +1,5 @@
 #include "../transport.hpp"
+#include "../passes/forward.hpp"
 #include "map-scene.hpp"
 #include "cull.hpp"
 #include "overlay.hpp"
@@ -7,10 +8,12 @@
 
 namespace engine::gpu {
 using namespace engine::webgpu;
+namespace fw = passes::forward;
 
 struct Device::Impl : MapScene {
     using MapScene::replace;
     detail::SkinUpload skin;
+    fw::Display forward;
     wgpu::BindGroup resources;
     Sides opaque, transparent;
     CullPass culling; // Config::gpuCulling only
@@ -27,16 +30,12 @@ struct Device::Impl : MapScene {
         wgpu::Texture texture;
         wgpu::TextureView view, albedo; // unorm for the HUD, sRGB for scene materials
         Image depth;
-        RenderTarget shape;
+        rhi::Image identity;
     };
     struct Outputs {
         HudPass hud;
         std::vector<Feed> feeds;
-        std::vector<uint8_t> rendered;
         std::vector<SurfaceMaterial> monitor;
-        bool monitors = false;
-        unsigned recorded = 0;
-        DisplayStats stats;
     };
     std::unique_ptr<Outputs> outputs;
 
@@ -49,11 +48,15 @@ struct Device::Impl : MapScene {
         const auto ps = shader(config.shaderDirectory, "forward-ps");
         const auto sceneLayout = pipelineLayout({frameLayout, materialLayout});
         constexpr std::array targets{OUTPUT};
-        const Program forward{sceneLayout, vs, ps, targets};
-        opaque = pipelines(forward);
-        transparent = pipelines(forward, true);
+        const Program program{sceneLayout, vs, ps, targets};
+        opaque = pipelines(program);
+        transparent = pipelines(program, true);
         if (config.gpuCulling)
             culling.enable(gpu, scene, instances, [&] { return shader(config.shaderDirectory, "cull"); });
+        if (culling.onGpu()) {
+            const auto& arguments = culling.argumentBuffer();
+            forward.bindArguments(reinterpret_cast<uintptr_t>(arguments.Get()), arguments.GetSize(), sizeof(gpu::cull::Indexed));
+        }
         const auto maps = render::bindMaterials(scene);
         const auto views = uploadScene(scene, maps);
         if (config.materialMaps)
@@ -69,6 +72,10 @@ struct Device::Impl : MapScene {
             formats.push_back(fmt);
             modes.push_back(detail::hudMode(fmt));
         }
+    }
+
+    [[nodiscard]] fw::Commands commands() const {
+        return {reinterpret_cast<uintptr_t>(culling.argumentBuffer().Get()), culling.commandCount()};
     }
 
     Outputs& ensureOutputs() {
@@ -89,9 +96,9 @@ struct Device::Impl : MapScene {
         wgpu::Limits limits;
         if (gpu.GetLimits(&limits) != wgpu::Status::Success)
             throw std::runtime_error("WebGPU device limits unavailable");
-        detail::validateTargets(list, materials.size(), limits.maxTextureDimension2D);
-        if (outputs && outputs->recorded > 0)
-            throw std::logic_error("Present the recorded views before changing targets");
+        const auto replacement = forward.targets(list, materials.size(), limits.maxTextureDimension2D, mapsEnabled);
+        if (!replacement.changed)
+            return;
         const auto retire = [&](const std::vector<Feed>& old) {
             for (const auto& feed : old)
                 gpu.retire(feed.texture), gpu.retire(feed.depth.texture);
@@ -99,16 +106,13 @@ struct Device::Impl : MapScene {
         if (list.empty()) {
             if (outputs) {
                 retire(std::exchange(outputs->feeds, {}));
-                outputs->rendered.clear();
                 outputs->monitor.clear();
-                outputs->monitors = false;
                 outputs->hud.setFeeds({});
             }
+            forward.install(replacement);
             return;
         }
         auto& v = ensureOutputs();
-        if (std::ranges::equal(list, v.feeds, {}, {}, &Feed::shape))
-            return;
         // Build the replacement first.
         const wgpu::TextureFormat decoded = wgpu::TextureFormat::BGRA8UnormSrgb;
         std::vector<Feed> next(list.size());
@@ -128,7 +132,7 @@ struct Device::Impl : MapScene {
             const wgpu::TextureViewDescriptor albedo{.format = decoded};
             feed.albedo = feed.texture.CreateView(&albedo);
             feed.depth = image(extent, DEPTH, wgpu::TextureUsage::RenderAttachment, "Camera depth");
-            feed.shape = list[i];
+            feed.identity = replacement.images[i];
             // Opaque black until the first view, so monitors never read undefined alpha.
             auto color = attachment(feed.view);
             color.clearValue = {0, 0, 0, 1};
@@ -138,9 +142,7 @@ struct Device::Impl : MapScene {
         }
         submit(encoder);
         std::vector<SurfaceMaterial> monitor;
-        const bool monitors =
-            std::ranges::any_of(list, [](const auto& t) { return t.material != UINT32_MAX; });
-        if (monitors) {
+        if (replacement.monitors) {
             monitor = materials;
             for (size_t i = 0; i < list.size(); ++i) {
                 const auto m = list[i].material;
@@ -157,66 +159,70 @@ struct Device::Impl : MapScene {
         v.hud.setFeeds(unorm);
         retire(std::exchange(v.feeds, std::move(next)));
         v.monitor = std::move(monitor);
-        v.monitors = monitors;
-        v.rendered.assign(list.size(), 0);
+        forward.install(replacement);
     }
 
-    // One submission per view: queue writes to the shared frame buffers stay ordered.
-    void renderTo(unsigned id, const render::FramePacket<>& packet, const Lighting& lighting) {
-        if (!outputs || id >= outputs->feeds.size())
-            throw std::invalid_argument("Render target out of range");
-        auto& v = *outputs;
-        const auto& feed = v.feeds[id];
-        const auto uniforms =
-            makeUniforms(packet, lighting, feed.shape.width, feed.shape.height, draws.size());
-        if (v.recorded >= 4 * maxTargets)
-            throw std::logic_error("Present before recording more views");
+    // One submission per view keeps writes to the shared frame buffers ordered.
+    void encode(fw::View& view, const wgpu::TextureView& target, const wgpu::TextureView& depthView,
+                const char* label) {
         for (const auto& range : skin.ranges())
             queue.WriteBuffer(vertices, range.offset, range.bytes.data(), range.bytes.size());
-        writeFrame(std::as_bytes(std::span(&uniforms, 1)), packet.instances);
-        auto color = attachment(feed.view);
-        const auto& clear = lighting.clear;
+        writeFrame(std::as_bytes(std::span(&view.uniforms, 1)), view.instances);
+        auto color = attachment(target);
+        const auto& clear = view.clear;
         color.clearValue = {clear.r, clear.g, clear.b, clear.a};
-        const wgpu::RenderPassDepthStencilAttachment z{.view = feed.depth.view,
+        const wgpu::RenderPassDepthStencilAttachment z{.view = depthView,
                                                        .depthLoadOp = wgpu::LoadOp::Clear,
                                                        .depthStoreOp = wgpu::StoreOp::Discard,
                                                        .depthClearValue = 1};
-        const wgpu::RenderPassDescriptor desc{.label = "Display target",
+        const wgpu::RenderPassDescriptor desc{.label = label,
                                               .colorAttachmentCount = 1,
                                               .colorAttachments = &color,
                                               .depthStencilAttachment = &z};
         auto encoder = gpu.CreateCommandEncoder();
+        view.dispatch([&] { return commands(); },
+                      [&] { culling.encode(queue, encoder, view.uniforms.viewProjection, view.instances.size()); });
         auto pass = encoder.BeginRenderPass(&desc);
         pass.SetBindGroup(0, resources);
-        // A monitor target keeps the scene materials and never samples its own attachment.
-        const bool monitor = v.monitors && feed.shape.material == UINT32_MAX;
-        if (monitor)
-            materials.swap(v.monitor);
+        // Only a non-monitor target can sample the feeds. Restore the scene
+        // materials before submitting, even when a native draw fails.
+        if (view.monitors)
+            materials.swap(outputs->monitor);
         try {
-            draw(pass, packet.opaque, opaque);
-            if (!packet.transparent.empty())
-                draw(pass, packet.transparent, transparent);
+            view.draw([&] { return commands(); }, [&](std::span<const unsigned> ids, bool blended, bool indirect) {
+                if (indirect)
+                    culling.draw(pass, vertices, indices, materials, opaque);
+                else
+                    draw(pass, ids, blended ? transparent : opaque);
+            });
         } catch (...) {
-            if (monitor)
-                materials.swap(v.monitor);
+            if (view.monitors)
+                materials.swap(outputs->monitor);
             throw;
         }
-        if (monitor)
-            materials.swap(v.monitor);
+        if (view.monitors)
+            materials.swap(outputs->monitor);
         pass.End();
         submit(encoder);
+    }
+
+    void renderTo(unsigned id, const render::FramePacket<>& packet, const Lighting& lighting) {
+        if (!outputs || id >= outputs->feeds.size())
+            throw std::invalid_argument("Render target out of range");
+        const auto& feed = outputs->feeds[id];
+        auto view = forward.target(id, feed.identity, packet, lighting, draws.size());
+        encode(view, feed.view, feed.depth.view, "Display target");
         skin.committed();
-        v.rendered[id] = 1;
-        ++v.recorded;
+        forward.recorded(view);
     }
 
     void present(const Hud& hud, glm::vec4 clear) {
         validateLighting({.clear = clear});
         auto& v = ensureOutputs();
-        detail::checkHud(hud.quads(), modes, v.rendered, formats, sourceFormats());
+        detail::checkHud(hud.quads(), modes, forward.drawn(), formats, sourceFormats());
         const auto output = acquire();
         if (!output) {
-            v.recorded = 0;
+            forward.missed();
             return;
         }
         auto encoder = gpu.CreateCommandEncoder();
@@ -224,8 +230,7 @@ struct Device::Impl : MapScene {
         v.hud.encode(queue, encoder, output.CreateView(), size, hud.quads(), modes, sceneViews, &background,
                      hud.glyphSheet());
         submit(encoder);
-        v.stats = {v.recorded, hud.size(), hud.batches()};
-        v.recorded = 0;
+        forward.presented(forward.submitted(hud));
     }
 
     void resize(unsigned width, unsigned height) {
@@ -233,54 +238,24 @@ struct Device::Impl : MapScene {
         if (!width || !height)
             throw std::invalid_argument("WebGPU requires positive canvas dimensions");
         configure(width, height);
+        forward.resized();
     }
 
     void render(const render::FramePacket<>& packet, const Lighting& lighting) {
-        if (outputs && outputs->recorded > 0)
-            throw std::logic_error("Present the recorded views before rendering to the window");
-        const auto uniforms =
-            makeUniforms(packet, lighting, size.width, size.height, draws.size(), culling.enabled());
-        // Plan before acquiring. Without the GPU path, cull on the host with the same test.
-        std::span<const unsigned> solid = packet.opaque;
-        const bool indirect =
-            packet.gpuDriven && culling.prepare(draws, solid, instanceRuns, skin.firstDraw());
-        if (packet.gpuDriven && !indirect)
-            solid = culling.survivors(packet.view.viewProjection, packet.instances, packet.opaque);
+        auto view = forward.window(packet, lighting, {size.width, size.height}, draws.size(), culling.enabled());
+        view.cull([&] { return commands(); },
+                  [&] { return culling.prepare(draws, view.opaque, instanceRuns, skin.firstDraw()); },
+                  [&] { return culling.survivors(view.uniforms.viewProjection, view.instances, view.opaque); });
         checkMaps();
         const auto output = acquire();
         if (!output)
             return;
 
         Submission submission(*this);
-        for (const auto& range : skin.ranges())
-            queue.WriteBuffer(vertices, range.offset, range.bytes.data(), range.bytes.size());
-        writeFrame(std::as_bytes(std::span(&uniforms, 1)), packet.instances);
-        auto color = attachment(output.CreateView());
-        const auto& clear = lighting.clear;
-        color.clearValue = {clear.r, clear.g, clear.b, clear.a};
-        const wgpu::RenderPassDepthStencilAttachment z{.view = depth.view,
-                                                       .depthLoadOp = wgpu::LoadOp::Clear,
-                                                       .depthStoreOp = wgpu::StoreOp::Discard,
-                                                       .depthClearValue = 1};
-        const wgpu::RenderPassDescriptor desc{.label = "Forward",
-                                              .colorAttachmentCount = 1,
-                                              .colorAttachments = &color,
-                                              .depthStencilAttachment = &z};
-        auto encoder = gpu.CreateCommandEncoder();
-        if (indirect)
-            culling.encode(queue, encoder, packet.view.viewProjection, packet.instances.size());
-        auto pass = encoder.BeginRenderPass(&desc);
-        pass.SetBindGroup(0, resources);
-        if (indirect)
-            culling.draw(pass, vertices, indices, materials, opaque);
-        else
-            draw(pass, solid, opaque);
-        if (!packet.transparent.empty())
-            draw(pass, packet.transparent, transparent);
-        pass.End();
-        submit(encoder);
+        encode(view, output.CreateView(), depth.view, "Forward");
         submission.submitted();
         skin.committed();
+        forward.rendered();
     }
 };
 
@@ -324,6 +299,6 @@ void Device::present(const Hud& hud, glm::vec4 clear) {
     impl_->present(hud, clear);
 }
 DisplayStats Device::displayStats() const {
-    return impl_->outputs ? impl_->outputs->stats : DisplayStats{};
+    return impl_->forward.stats();
 }
 } // namespace engine::gpu

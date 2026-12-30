@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Record a forward view once
+
+30 December 2026. Rendering P1.4–P1.6 and P3.1. The three forward adapters use the [same view contract](../engine/device/passes/forward.hpp) for target replacement, culling choice, draw order and the lifetime of a display. The [CPU controls](../engine/device/tests/passes/forward-tests.cpp) exercise a HUD retry after releasing the camera packet, unavailable culling, stale targets and overwritten indirect arguments. A Vulkan recording test exercised 108 submissions, six culling dispatches and 28 refusals. Driver execution, actual capture and performance need separate checks.
+
 ## Retry a field update without advancing twice
 
 30 December 2026. Rendering P1.4–P1.6 and P3.4–P3.5. A late WebGPU camera or surface wait could send the simulation with earlier lighting commands and retry it on the next picture. The [recording](../engine/device/webgpu/transport.cpp) now defers field commands until the last such wait has passed. All 24 simulated retries that had changed the state or sent an early copy preserved the expected state on replay. The [copy example](../examples/fields/web-copy/copy.cpp) tests rejected submissions, delayed errors and recreation. The [timer probe](../engine/device/tests/webgpu-marker-probe.mjs) discards stale readings when either command list goes missing.

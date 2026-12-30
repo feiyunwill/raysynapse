@@ -2,7 +2,7 @@
 
 19 December 2026 · [Build and limits](build.md) · [Test protocol](qualification.md) · [Implementation log](progress.md) · [Earlier engineering review](engineering/phase-review.md)
 
-The current [rendering architecture](../ARCHITECTURE.md) covers shared pass recording, resource lifetimes and [field retry checks](progress.md#retry-a-field-update-without-advancing-twice). Recheck hardware, performance and packaging together before advancing the production requirements.
+The current [rendering architecture](../ARCHITECTURE.md) covers [forward view recording](progress.md#record-a-forward-view-once), resource lifetimes and [field retry checks](progress.md#retry-a-field-update-without-advancing-twice). Recheck hardware, performance and packaging together before advancing the production requirements.
 
 ## What the renderer should make easy
 

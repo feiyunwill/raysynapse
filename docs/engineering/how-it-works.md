@@ -4,6 +4,8 @@ The feature guides say what you get, how to turn it on, what it costs and where 
 
 ## Resource lifetime and command order
 
+The [forward display](../../engine/device/passes/forward.hpp) borrows each camera packet for one recording. Replacing a target gives the new image a fresh identity. A culled opaque pass can use only the command prefix produced for that view. Transparent geometry retains the supplied order. Recording a camera, queueing a display and acknowledging presentation are separate operations. In particular a presented image does not mean that its GPU resources may be reused.
+
 An application keeps using `Device` or `Pipeline`. The [standalone hardware check](../../tools/staging/hardware/README.md) isolates a smaller question. Can each API upload an indexed triangle, draw it and copy it back with the same orientation, row contents and alpha, even if the caller releases its handles immediately after submission?
 
 The [resource table](../../engine/device/rhi/storage.hpp) can reuse a logical slot while an older submission retains the previous allocation. A completion ticket belongs to a particular device and epoch. Polling a previous device or a different submission cannot release a pending readback. The browser check also observes device loss and WebGPU error scopes before accepting the bytes.

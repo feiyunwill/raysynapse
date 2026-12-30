@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MIT
 #include "geometry.hpp"
 #include "capture.hpp"
+#include "../passes/forward.hpp"
 #include "../../render/encode.hpp"
 #include "cull.hpp"
 #include "hud.hpp"
 #include "pass-timing.hpp"
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 
 namespace engine::gpu {
+namespace fw = passes::forward;
 namespace vk {
 namespace {
 struct Target {
@@ -16,6 +19,7 @@ struct Target {
     View albedo;
     Framebuffer frame;
     RenderTarget shape;
+    rhi::Image identity{};
     Target(Context& context, VkRenderPass pass, VkFormat depthType, RenderTarget desc, bool display)
         : shape(desc) {
         const VkExtent2D extent{desc.width, desc.height};
@@ -41,7 +45,6 @@ struct Target {
 struct Views {
     std::vector<Target> feeds;
     std::vector<VkImageView> sources;
-    std::vector<uint8_t> drawn;
     Geometry::Bindings monitors;
 };
 } // namespace
@@ -52,6 +55,7 @@ struct Device::Impl {
     vk::PassTimer timing{context};
     vk::Geometry geometry;
     Config config;
+    const bool offscreen;
     VkFormat depth;
     vk::Pass display, sample;
     vk::SetLayout frameLayout;
@@ -65,12 +69,11 @@ struct Device::Impl {
     std::unique_ptr<vk::Target> window;
     vk::Views views;
     std::unique_ptr<vk::HudPass> hud;
-    bool rendered = false;
-    unsigned recorded = 0;
-    DisplayStats stats{};
+    fw::Display forward;
 
     Impl(render::Scene& scene, const Config& cfg)
-        : context(cfg), geometry(context, scene, cfg), config(cfg), depth(vk::depthFormat(context)) {
+        : context(cfg), geometry(context, scene, cfg), config(cfg), offscreen(!cfg.window && !cfg.vulkanSurface),
+          depth(vk::depthFormat(context)) {
         config.vulkanSurface = nullptr;
         const auto d = context.device;
         display = vk::colorPass(d, depth, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -99,9 +102,13 @@ struct Device::Impl {
                                             .ps = ps,
                                             .twoSided = bool(i & 1),
                                             .blended = bool(i & 2)});
-        if (cfg.gpuCulling)
+        if (cfg.gpuCulling) {
             culling = std::make_unique<vk::CullPass>(context, cfg.shaderDirectory, scene, geometry.instances,
                                                      geometry.draws);
+            const auto& args = culling->argumentBuffer();
+            if (args.buffer)
+                forward.bindArguments(std::bit_cast<uint64_t>(args.buffer), args.size, sizeof(cull::Indexed));
+        }
         resize(cfg.width, cfg.height, cfg.offscreenClear);
     }
     ~Impl() {
@@ -110,14 +117,6 @@ struct Device::Impl {
         } catch (const std::exception& e) {
             std::fprintf(stderr, "%s\n", e.what());
         }
-    }
-    void requireClosed() const {
-        if (recorded)
-            throw std::logic_error("Present the recorded views first");
-    }
-    void requireViews() const {
-        if (config.materialMaps)
-            throw std::logic_error("Display targets require Config::materialMaps = false");
     }
     unsigned maxExtent() const {
         const auto& limits = context.properties.limits;
@@ -135,29 +134,28 @@ struct Device::Impl {
         context.resize(w, h);
         window = std::move(next);
         config.offscreenClear = clear;
-        rendered = false;
+        forward.resized();
     }
     void targets(std::span<const RenderTarget> targets) {
-        requireViews();
-        requireClosed();
-        detail::validateTargets(targets, geometry.maps.size(), maxExtent());
-        if (std::ranges::equal(targets, views.feeds, {}, {}, &vk::Target::shape))
+        const auto plan = forward.targets(targets, geometry.maps.size(), maxExtent(), config.materialMaps);
+        if (!plan.changed)
             return;
         context.wait();
         vk::Views next;
-        next.drawn.resize(targets.size());
-        std::vector<VkImageView> monitors(geometry.maps.size());
-        bool any = false;
-        for (const auto& shape : targets) {
+        next.feeds.reserve(targets.size());
+        next.sources.reserve(targets.size());
+        std::vector<VkImageView> monitors(plan.monitors ? geometry.maps.size() : 0);
+        for (size_t i = 0; i < targets.size(); ++i) {
+            const auto& shape = targets[i];
             auto& target = next.feeds.emplace_back(context, sample, depth, shape, false);
+            target.identity = plan.images[i];
             next.sources.push_back(target.color.view);
-            if (shape.material != UINT32_MAX) {
+            if (shape.material != UINT32_MAX)
                 monitors[shape.material] = target.albedo;
-                any = true;
-            }
         }
-        if (any)
+        if (plan.monitors)
             next.monitors = geometry.bind(context, nullptr, config, monitors);
+        vk::WaitGuard uploads{context};
         if (!next.feeds.empty()) {
             // A monitor can be visible before its first draw. The HUD still
             // requires an explicitly rendered image.
@@ -166,34 +164,57 @@ struct Device::Impl {
                 vk::beginPass(cmd, sample, target.frame, target.color.extent, {0, 0, 0, 1});
                 vkCmdEndRenderPass(cmd);
             }
+            uploads.armed = true;
             context.submit();
         }
+        forward.install(plan);
         views = std::move(next);
+        uploads.armed = false;
     }
-    void draw(vk::Target& target, bool displayFrame, const render::FramePacket<>& packet,
-              const Lighting& light) {
+    // The queue can accept work and then fail to present it. A minimized
+    // swapchain can also skip presentation while producing a valid capture.
+    template <class Accepted> bool submit(VkImage image, VkExtent2D size, Accepted accepted) {
+        const auto before = context.submittedSerial();
+        const auto shown = context.presented;
+        try {
+            timing.submit(image, size);
+        } catch (...) {
+            if (context.submittedSerial() != before)
+                accepted(false);
+            throw;
+        }
+        const bool delivered = !image || offscreen || context.presented != shown;
+        accepted(delivered);
+        return delivered;
+    }
+    [[nodiscard]] fw::Commands commands() const {
+        if (!culling || !culling->argumentBuffer().buffer)
+            return {};
+        return {std::bit_cast<uint64_t>(culling->argumentBuffer().buffer), culling->commandCount()};
+    }
+    void draw(vk::Target& target, fw::View& view, const render::FramePacket<>& packet) {
+        const bool displayFrame = &target == window.get();
         const auto size = target.color.extent;
-        const auto uniforms = makeUniforms(packet, light, size.width, size.height, geometry.draws.size(),
-                                           displayFrame && bool(culling));
+        if (view.extent != rhi::Extent{size.width, size.height})
+            throw std::logic_error("Vulkan forward target no longer matches the prepared view");
         context.wait();
-        geometry.upload(packet.instances);
-        constants.write(&uniforms, sizeof(uniforms));
-        std::span<const unsigned> opaque = packet.opaque;
-        if (packet.gpuDriven)
-            opaque = culling->prepare(packet, geometry.skin.firstDraw());
+        geometry.upload(view.instances);
+        constants.write(&view.uniforms, sizeof(view.uniforms));
+        const auto arguments = [this] { return commands(); };
+        view.cull(arguments, [&] {
+            const auto ids = culling->prepare(packet, geometry.skin.firstDraw());
+            return fw::Selection{ids, culling->indirect()};
+        });
         const auto cmd = timing.begin();
-        if (packet.gpuDriven && culling->indirect()) {
+        view.dispatch(arguments, [&] {
             timing.pass("Cull");
             culling->encode(cmd);
-        }
+        });
         timing.pass("Forward");
-        vk::beginPass(cmd, displayFrame ? display : sample, target.frame, size, light.clear);
+        vk::beginPass(cmd, displayFrame ? display : sample, target.frame, size, view.clear);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &frame, 0, nullptr);
         geometry.use(cmd);
-        const auto& materials =
-            (!displayFrame && target.shape.material == UINT32_MAX && !views.monitors.sets.empty())
-                ? views.monitors.sets
-                : geometry.current();
+        const auto& materials = view.monitors ? views.monitors.sets : geometry.current();
         unsigned previous = UINT32_MAX, material = UINT32_MAX;
         const auto emit = [&](std::span<const unsigned> ids, bool blended, bool indirect) {
             const auto bind = [&](unsigned, unsigned slot) {
@@ -221,16 +242,19 @@ struct Device::Impl {
                                         });
             }
         };
-        emit(opaque, false, packet.gpuDriven && culling->indirect());
-        emit(packet.transparent, true, false);
+        view.draw(arguments, emit);
         vkCmdEndRenderPass(cmd);
-        timing.submit(displayFrame ? target.color.image : VK_NULL_HANDLE, size);
-        geometry.skin.committed();
+        submit(displayFrame ? target.color.image : VK_NULL_HANDLE, size, [&](bool) {
+            geometry.skin.committed();
+            if (!displayFrame)
+                forward.recorded(view);
+        });
         if (displayFrame)
-            rendered = true;
+            forward.rendered();
     }
     void present(const Hud& overlay, glm::vec4 clear) {
-        requireViews();
+        if (config.materialMaps)
+            throw std::logic_error("Display targets require Config::materialMaps = false");
         validateLighting({.clear = clear});
         context.wait();
         const auto size = window->color.extent;
@@ -238,7 +262,7 @@ struct Device::Impl {
             if (!hud)
                 hud = std::make_unique<vk::HudPass>(context, config.shaderDirectory, geometry.textures,
                                                     display);
-            hud->prepare(overlay, size, views.sources, views.drawn);
+            hud->prepare(overlay, size, views.sources, forward.drawn());
         }
         const auto cmd = timing.begin();
         timing.pass(overlay.empty() ? render::ProfileName("Clear") : render::ProfileName("HUD"));
@@ -246,10 +270,15 @@ struct Device::Impl {
         if (!overlay.empty())
             hud->draw(cmd, overlay);
         vkCmdEndRenderPass(cmd);
-        timing.submit(window->color.image, size);
-        rendered = true;
-        stats = {recorded, overlay.size(), overlay.batches()};
-        recorded = 0;
+        const bool shown = submit(window->color.image, size, [&](bool delivered) {
+            const auto token = forward.submitted(overlay);
+            if (delivered)
+                forward.presented(token);
+            else
+                forward.missed();
+        });
+        if (!shown)
+            forward.rendered();
     }
 };
 
@@ -274,8 +303,11 @@ void Device::resize(unsigned w, unsigned h, glm::vec4 hint) {
     impl_->resize(w, h, hint);
 }
 void Device::render(const render::FramePacket<>& packet, const Lighting& lighting) {
-    impl_->requireClosed();
-    impl_->draw(*impl_->window, true, packet, lighting);
+    auto& p = *impl_;
+    const auto size = p.window->color.extent;
+    auto view = p.forward.window(packet, lighting, {size.width, size.height}, p.geometry.draws.size(),
+                                 bool(p.culling));
+    p.draw(*p.window, view, packet);
 }
 void Device::setTargets(std::span<const RenderTarget> targets) {
     impl_->targets(targets);
@@ -283,17 +315,15 @@ void Device::setTargets(std::span<const RenderTarget> targets) {
 void Device::renderTo(unsigned id, const render::FramePacket<>& packet, const Lighting& lighting) {
     if (id >= impl_->views.feeds.size())
         throw std::invalid_argument("Render target out of range");
-    if (impl_->recorded >= 4 * maxTargets)
-        throw std::logic_error("Present before recording more views");
-    impl_->draw(impl_->views.feeds[id], false, packet, lighting);
-    impl_->views.drawn[id] = 1;
-    ++impl_->recorded;
+    auto& feed = impl_->views.feeds[id];
+    auto view = impl_->forward.target(id, feed.identity, packet, lighting, impl_->geometry.draws.size());
+    impl_->draw(feed, view, packet);
 }
 void Device::present(const Hud& hud, glm::vec4 clear) {
     impl_->present(hud, clear);
 }
 DisplayStats Device::displayStats() const {
-    return impl_->stats;
+    return impl_->forward.stats();
 }
 void Device::setMaterialMaps(std::span<const MaterialMap> maps) {
     prepareMaps(maps);
@@ -307,7 +337,7 @@ void Device::setMaterialMaps(std::span<const MaterialMap> maps) {
     }
 }
 void Device::capture(const std::filesystem::path& path) const {
-    if (!impl_->rendered)
+    if (!impl_->forward.canCapture())
         throw std::logic_error("Render a frame before Vulkan capture");
     vk::capture(impl_->context, impl_->window->color, path);
 }
