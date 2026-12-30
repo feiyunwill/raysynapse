@@ -5,6 +5,10 @@
 #include "weather-air.hpp"
 #include "../transport.hpp"
 
+namespace engine::gpu::passes::weather {
+struct Camera;
+}
+
 namespace engine::gpu::vk {
 class Pages;
 struct Geometry;

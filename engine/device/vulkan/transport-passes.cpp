@@ -3,6 +3,7 @@
 #include "debug-draw.hpp"
 #include "fog-pass.hpp"
 #include "weather-pass.hpp"
+#include "../passes/weather.hpp"
 #include "open-sky.hpp"
 #include "hud.hpp"
 #include "occlusion.hpp"

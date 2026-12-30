@@ -2,6 +2,7 @@
 #include "fog-pass.hpp"
 #include "pages.hpp"
 #include "weather-pass.hpp"
+#include "../passes/weather.hpp"
 #include "../passes/fog.hpp"
 
 namespace engine::gpu::vk {
