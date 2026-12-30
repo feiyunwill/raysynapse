@@ -2,11 +2,10 @@
 # Pipeline, Exposure and HDR Output
 
 Target: `engine::device` · `#include <engine/device/pipeline.hpp>`
-Headers: `engine/device/pipeline.hpp`, `engine/device/output.hpp`
+Headers: `engine/device/pipeline.hpp`, `engine/device/field.hpp`, `engine/device/output.hpp`
 
 ## Free Functions, Enums and Constants
 - `enum class engine::gpu::ResolveSampler { nearestClamp, linearClamp, linearRepeat, anisotropicRepeat }`
-- `enum class engine::gpu::FieldAccess : uint32_t { read = 1, write, atomic }` — Logical resources are slices of one persistent arena of float4 records. Ordering between conflicting accesses must be explicit, including across aliases.
 - `inline constexpr const char* engine::gpu::terrainLayersShader = "terrain_layers"` — Name of the engine's terrain layer program in Quality::shaders.
 - `enum class engine::gpu::Tracing { raster, automatic, required }` — Automatic chooses hardware queries if available.
 - `enum class engine::gpu::ShadowTechnique { raster, rayTraced }`
@@ -21,6 +20,7 @@ Headers: `engine/device/pipeline.hpp`, `engine/device/output.hpp`
 - `enum class engine::gpu::BloomFilter { local, pyramid }` — How Finish::bloom spreads light. local: the original 5x5 glow above a soft knee. pyramid: a linear, energy-conserving pyramid in the output pass that keeps the halo of a small moving source steady.
 - `enum class engine::gpu::GeometryTechnique { off, levels, clusters }` — What draws the models that have clusters.
 - `enum class engine::gpu::CullingTechnique { view, occlusion }` — How the camera leaves out objects.
+- `enum class engine::gpu::FieldAccess : uint32_t { read = 1, write, atomic }` — Logical resources are slices of one persistent arena of float4 records. Ordering between conflicting accesses must be explicit, including across aliases.
 - `enum class engine::gpu::ExposureMode { manual, automatic }`
 - `enum class engine::gpu::Hdr { off, available, always }`
 
@@ -39,37 +39,6 @@ Headers: `engine/device/pipeline.hpp`, `engine/device/output.hpp`
 ### `engine::gpu::ResolveFrame`
 - `bool enabled = false`
 - `std::array<glm::vec4, 9> parameters{}`
-
-### `engine::gpu::FieldProgram` — A host-defined Slang program staged with engine_stage_field.
-- `static constexpr unsigned maxRecords = 65535 * 64`
-- `unsigned inputs{}`; `unsigned states{}`
-- `bool graph = false` — Use engine_stage_field_graph and explicit passes.
-- `bool enabled() const`
-
-### `engine::gpu::FieldRange`
-- `unsigned first{}`; `unsigned count{}`
-- `FieldAccess access = FieldAccess::read`
-
-### `engine::gpu::FieldNode`
-- `static constexpr unsigned maxBindings = 12`
-- `unsigned kernel{}`; `unsigned lanes{}`
-- `std::span<const FieldRange> bindings{}`
-- `std::span<const unsigned> after{}` — Indices in FieldFrame::passes, in any order.
-
-### `engine::gpu::FieldCopy`
-- `static constexpr unsigned maxRecords = 65536`
-- `static constexpr unsigned slots = 3`
-- `uint64_t tag{}` — Zero disables the request. Reuse a tag only after consuming it.
-- `unsigned first{}`; `unsigned count{}`
-
-### `engine::gpu::FieldFrame`
-- `static constexpr unsigned maxSteps = 64`
-- `std::span<const glm::vec4> inputs{}` — Borrowed until draw returns.
-- `unsigned steps = 1` — Zero renders the retained state without stepping.
-- `bool reset = false` — Clear state before stepping, independent of camera cuts.
-- `std::span<const FieldNode> passes{}` — Graph mode only. Empty pauses simulation.
-- `FieldCopy copy{}` — Optional snapshot after the last update, including on pause.
-- `void validate(FieldProgram program) const`
 
 ### `engine::gpu::RasterProfile` — Multisample coverage and directional shadow-map edge in pixels.
 - `unsigned sceneSamples = 1`; `unsigned shadowResolution = 1024`
@@ -367,6 +336,37 @@ Headers: `engine/device/pipeline.hpp`, `engine/device/output.hpp`
 - `template <class Policy = render::ScenePolicy> void draw(render::ViewInput input, const Lighting& lighting = {}, const Effects& effects = {}, Policy&& policy = Policy{}, const render::Bend* bend = nullptr, FrameStats::Totals* stats = nullptr, FieldFrame field = {})` — Lighting changes invalidate history unless continuous motion is declared. Optional snapshot is overwritten, never retained. views == 1 only after a successful submission. When the HUD shows a target without a picture (std::logic_error) or one that is no longer declared (std::invalid_argument) nothing is drawn, the window keeps its last picture and the frame stays open. While the first picture of a target that renderTo asked for is still being prepared, the window keeps its last picture and nothing is thrown.
 - `template <class Policy = render::ScenePolicy> void renderTo(unsigned target, render::ViewInput input, const Lighting& lighting = {}, const Effects& effects = {}, Policy&& policy = Policy{}, FrameStats::Totals* stats = nullptr)` — Draw one offscreen view of this frame, before the draw or present that shows it.
 - `void capture(const std::filesystem::path& path) const` *(Windows only)* — Save the last presented frame as an 8-bit PNG at path (Windows only; waits for GPU).
+
+### `engine::gpu::FieldProgram` — A host-defined Slang program staged with engine_stage_field.
+- `static constexpr unsigned maxRecords = 65535 * 64`
+- `unsigned inputs{}`; `unsigned states{}`
+- `bool graph = false` — Use engine_stage_field_graph and explicit passes.
+- `bool enabled() const`
+
+### `engine::gpu::FieldRange`
+- `unsigned first{}`; `unsigned count{}`
+- `FieldAccess access = FieldAccess::read`
+
+### `engine::gpu::FieldNode`
+- `static constexpr unsigned maxBindings = 12`
+- `unsigned kernel{}`; `unsigned lanes{}`
+- `std::span<const FieldRange> bindings{}`
+- `std::span<const unsigned> after{}` — Indices in FieldFrame::passes, in any order.
+
+### `engine::gpu::FieldCopy`
+- `static constexpr unsigned maxRecords = 65536`
+- `static constexpr unsigned slots = 3`
+- `uint64_t tag{}` — Zero disables the request. Reuse a tag only after consuming it.
+- `unsigned first{}`; `unsigned count{}`
+
+### `engine::gpu::FieldFrame`
+- `static constexpr unsigned maxSteps = 64`
+- `std::span<const glm::vec4> inputs{}` — Borrowed until draw returns.
+- `unsigned steps = 1` — Zero renders the retained state without stepping.
+- `bool reset = false` — Clear state before stepping, independent of camera cuts.
+- `std::span<const FieldNode> passes{}` — Graph mode only. Empty pauses simulation.
+- `FieldCopy copy{}` — Optional snapshot after the last update, including on pause.
+- `void validate(FieldProgram program) const`
 
 ### `engine::gpu::Exposure` — Per-frame, per-view metering. Automatic meters the scene luminance on the GPU after the temporal resolve, takes the mean log luminance between two percentiles of the pixels that are not black, and adapts towards it. Every EV value is EV100 at ISO 100 with the reflected-light constant K = 12.5 and the 1.2 lens factor of render::photometry::Camera, so the gain is 1 / (1.2 * 2^EV100).
 - `ExposureMode mode = ExposureMode::manual`

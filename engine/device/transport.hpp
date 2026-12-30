@@ -18,14 +18,6 @@ inline void requireBuffer(std::uint64_t bytes, std::uint64_t most, const std::st
                                 std::to_string(most / mega) + " MB in one buffer");
 }
 
-// Matches FieldGraphDispatch in field-graph.slang in a 256-byte aligned constant slot.
-struct alignas(16) FieldDispatch {
-    std::array<uint32_t, 4> words{};
-    std::array<std::array<uint32_t, 4>, FieldNode::maxBindings> bindings{};
-};
-static_assert(sizeof(FieldDispatch) == 208);
-std::vector<FieldDispatch> fieldSchedule(FieldProgram program, const FieldFrame& frame);
-
 struct alignas(16) Constants {
     glm::mat4 vp, previous, sun, inverseSun;
     glm::vec4 eyeTime, ambientExposure, direction, radiance, pointPosition, pointIntensity;

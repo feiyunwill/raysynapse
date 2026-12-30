@@ -11,12 +11,14 @@ class HostResolve {
   public:
     HostResolve(Context&, const Config&, const Quality&);
     ~HostResolve();
+    // Validate graph ordering and reserve an unused slot before any uploads.
+    void preflight(const FieldFrame&);
     // Called after the previous submission fence. False selects stock output.
     bool prepare(const detail::Constants&, glm::vec3 ambient, const ResolveFrame&, const FieldFrame&,
                  VkImageView color, VkImageView motion, VkImageView history);
     void encode(VkCommandBuffer);
     void draw(VkCommandBuffer) const;
-    void submitted();
+    void submitted() noexcept;
     bool poll(uint64_t tag, std::span<glm::vec4> destination);
 
   private:

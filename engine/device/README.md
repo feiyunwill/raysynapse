@@ -10,6 +10,8 @@ For renderer contributors, the [private hardware example](../../tools/staging/ha
 
 To [enable layered focus](../../docs/game-optics.md#reserve-the-layers-in-your-own-pipeline), set `Quality::focusBlur` and stage the output and focus programs. Read `Pipeline::focusBlur()` after the draw. The three backend-specific `focus.hpp` files are private and no longer installed. Rebuild consumers against a clean SDK and use the pipeline API. The common [schedule](passes/focus.hpp) owns the seven dispatches and final composite.
 
+For [persistent fields](../../docs/fields.md), start with [the probe example](../../examples/fields/README.md). The [field schedule](passes/field.cpp) records state updates and a tagged snapshot. Poll submitted tags before reusing them. A fourth pending copy is refused. Rebuild against a clean SDK and use `Pipeline` for field work. The private D3D12 field implementation no longer ships as a header.
+
 | API | Supply each frame | Rendering |
 |---|---|---|
 | [Device](device.hpp) | A prepared `FramePacket<>` and optional lighting | Forward pass with depth, material maps, direct light and blending |

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT
 #include "field.hpp"
+#include "../passes/field.hpp"
 #include "layer-upload.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <stdexcept>
 
 namespace engine::gpu::vk {
+namespace fp = passes::field;
 namespace {
 constexpr auto texture = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
 constexpr auto uniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -66,7 +69,7 @@ struct HostResolve::Simulation {
     struct Snapshot {
         Buffer staging;
         FieldCopy ticket{};
-        bool complete = false;
+        uint64_t serial{};
     };
     const FieldProgram definition;
     Buffer inputs, parameters;
@@ -78,10 +81,10 @@ struct HostResolve::Simulation {
     Program update;
     std::array<Snapshot, FieldCopy::slots> copies;
     std::array<Step, FieldFrame::maxSteps> steps{};
-    unsigned read = 0, start{}, next{}, count{};
-    bool initialized = false, reset{};
+    fp::Schedule schedule;
+    fp::Plan plan;
+    uint64_t lastUse{};
     Snapshot* planned{};
-    FieldCopy request{};
 
     Simulation(Context& ctx, const Config& config, FieldProgram program) : definition(program) {
         const auto d = ctx.device;
@@ -120,72 +123,51 @@ struct HostResolve::Simulation {
         update = computePipeline(ctx, layout, kernel);
     }
 
-    Snapshot* available(Context& ctx, FieldCopy copy) {
-        Snapshot* free = nullptr;
-        for (auto& item : copies) {
-            // prepare follows the previous submission fence. Later frames
-            // must not delay polling an already completed copy.
-            if (item.ticket.tag) {
-                item.complete = true;
-                if (item.ticket.tag == copy.tag)
-                    throw std::invalid_argument("Field copy tag already in use");
-            } else if (!free)
-                free = &item;
-        }
-        if (!copy.tag)
-            return nullptr;
-        if (!free)
-            throw std::invalid_argument("Poll a field copy before requesting another");
-        if (free->staging.size < copy.count * record)
-            free->staging = Buffer(ctx, copy.count * record, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-        return free;
+    [[nodiscard]] fp::Bindings current() const {
+        const auto id = [](const Buffer& buffer) { return std::bit_cast<uint64_t>(buffer.buffer); };
+        return {id(inputs), {id(states[0]), id(states[1])}};
+    }
+
+    void preflight(const FieldFrame& frame) {
+        auto work = schedule.prepare(definition, frame, fp::Policy::resetBeforeResolve, current());
+        planned = detail::fieldCopySlot(copies, work.copy.tag);
+        plan = std::move(work);
     }
 
     void prepare(Context& ctx, const FieldFrame& frame) {
-        const auto schedule = detail::fieldSchedule(definition, frame);
-        planned = available(ctx, frame.copy);
-        request = frame.copy;
-        reset = frame.reset || !initialized;
-        start = reset ? 0u : read;
-        count = frame.inputs.empty() ? 0 : definition.graph ? unsigned(schedule.size()) : frame.steps;
-        next = definition.graph ? 0 : start ^ (count & 1);
-        if (!frame.inputs.empty())
+        schedule.check(plan, current());
+        // A bypass still uses the shared resolve set. Other views may be in
+        // flight even when this camera is idle.
+        ctx.wait(lastUse);
+        if (planned && planned->staging.size < plan.copy.count * record)
+            planned->staging = Buffer(ctx, plan.copy.count * record, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        if (plan.upload)
             inputs.write(frame.inputs.data(), frame.inputs.size_bytes());
-        for (unsigned i = 0; i < count; ++i) {
-            if (definition.graph)
-                steps[i].dispatch = schedule[i];
-            else
-                steps[i].dispatch.words = {definition.inputs, definition.states, i, count};
-        }
-        if (count)
-            parameters.write(steps.data(), count * sizeof(Step));
+        for (size_t i = 0; i < plan.steps.size(); ++i)
+            steps[i].dispatch = plan.steps[i].dispatch;
+        if (!plan.steps.empty())
+            parameters.write(steps.data(), plan.steps.size() * sizeof(Step));
     }
 
     void encode(VkCommandBuffer cmd) const {
-        // All changes are recorded into this submission. Dropping it must
-        // preserve the last committed read buffer, arena and snapshot tags.
-        if (reset) {
-            for (const auto& state : states)
-                if (state.buffer)
-                    vkCmdFillBuffer(cmd, state.buffer, 0, VK_WHOLE_SIZE, 0);
-        }
+        schedule.check(plan, current());
+        if (plan.clearStates)
+            for (const auto& state : std::span(states).first(plan.buffers))
+                vkCmdFillBuffer(cmd, state.buffer, 0, VK_WHOLE_SIZE, 0);
         orderState(cmd);
-        if (count)
+        if (!plan.steps.empty())
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, update);
-        unsigned source = start;
-        for (unsigned i = 0; i < count; ++i) {
-            const auto offset = uint32_t(i * sizeof(Step));
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &sets[source], 1,
+        uint32_t offset = 0;
+        for (const auto& step : plan.steps) {
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &sets[step.source], 1,
                                     &offset);
-            const auto lanes = definition.graph ? steps[i].dispatch.words[3] : definition.states;
-            vkCmdDispatch(cmd, (lanes + 63) / 64, 1, 1);
+            vkCmdDispatch(cmd, step.groups, 1, 1);
             orderState(cmd);
-            if (!definition.graph)
-                source ^= 1;
+            offset += sizeof(Step);
         }
         if (planned) {
-            const VkBufferCopy region{request.first * record, 0, request.count * record};
-            vkCmdCopyBuffer(cmd, states[next].buffer, planned->staging.buffer, 1, &region);
+            const VkBufferCopy region{plan.copy.first * record, 0, plan.copy.count * record};
+            vkCmdCopyBuffer(cmd, states[plan.result].buffer, planned->staging.buffer, 1, &region);
             VkMemoryBarrier visible{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
             visible.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
             visible.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
@@ -194,12 +176,12 @@ struct HostResolve::Simulation {
         }
     }
 
-    void submitted() {
-        initialized = true;
-        read = next;
+    void submitted(uint64_t serial) noexcept {
+        schedule.submitted(plan);
+        lastUse = serial;
         if (planned) {
-            planned->ticket = request;
-            planned->complete = false;
+            planned->ticket = plan.copy;
+            planned->serial = serial;
             planned = nullptr;
         }
     }
@@ -274,6 +256,11 @@ HostResolve::HostResolve(Context& ctx, const Config& config, const Quality& qual
 
 HostResolve::~HostResolve() = default;
 
+void HostResolve::preflight(const FieldFrame& frame) {
+    if (field)
+        field->preflight(frame);
+}
+
 bool HostResolve::prepare(const detail::Constants& frame, glm::vec3 ambient, const ResolveFrame& custom,
                           const FieldFrame& request, VkImageView color, VkImageView motion,
                           VkImageView history) {
@@ -282,7 +269,7 @@ bool HostResolve::prepare(const detail::Constants& frame, glm::vec3 ambient, con
     const auto d = context.device;
     if (field) {
         field->prepare(context, request);
-        bindBuffer(d, set, 6, storage, field->states[field->next]);
+        bindBuffer(d, set, 6, storage, field->states[field->plan.result]);
     }
     const auto copy = field ? detail::fieldResolve(frame, request, field->definition, ambient)
                             : detail::customResolve(frame, custom, ambient);
@@ -304,24 +291,19 @@ void HostResolve::draw(VkCommandBuffer cmd) const {
     vkCmdDraw(cmd, 3, 1, 0, 0);
 }
 
-void HostResolve::submitted() {
+void HostResolve::submitted() noexcept {
     if (field)
-        field->submitted();
+        field->submitted(context.submittedSerial());
 }
 
 bool HostResolve::poll(uint64_t tag, std::span<glm::vec4> destination) {
-    if (field && tag)
-        for (auto& item : field->copies) {
-            if (item.ticket.tag != tag)
-                continue;
-            if (item.ticket.count != destination.size())
-                throw std::invalid_argument("Wrong field copy destination length");
-            if (!item.complete && !context.finished())
-                return false;
-            item.staging.read(destination.data(), destination.size_bytes());
-            item.ticket = {};
-            return true;
-        }
-    throw std::invalid_argument("Unknown field copy tag");
+    if (!field)
+        throw std::invalid_argument("Unknown field copy tag");
+    auto& item = detail::fieldCopyForPoll(field->copies, tag, destination.size());
+    if (!context.finished(item.serial))
+        return false;
+    item.staging.read(destination.data(), destination.size_bytes());
+    item.ticket = {};
+    return true;
 }
 } // namespace engine::gpu::vk

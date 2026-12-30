@@ -4,6 +4,8 @@ Give the Pipeline a Slang shader to change the camera image before display. If t
 
 ## Turn it on
 
+The [field declarations](../engine/device/field.hpp) are available through `engine/device/pipeline.hpp` as before. For a host that only builds a field description, include `engine/device/field.hpp` directly. Use the same device target when linking.
+
 Start with a [photometric Pipeline](game-api.md#which-draw-call-should-i-use) and an opaque object in the camera view. Choose one program per Pipeline. A **resolve** combines the samples of the rendered scene into the final image. A **field** adds persistent data and compute work before that image is shaded.
 
 | What the game supplies | Stage in CMake | Set before construction | Change each draw |

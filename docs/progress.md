@@ -2,6 +2,12 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Share field ordering and snapshot admission
+
+30 December 2026. Rendering P1.4–P1.6 and P3.4–P3.5. The [field schedule](../engine/device/passes/field.cpp) checks bound buffers, the host dependency graph and the order of the fragment resolve and optional copy. D3D12 retains the current index on reset and takes the copy after resolve. WebGPU and Vulkan restart at zero and record the copy before resolve. In either case reset clears both state buffers for a two-buffer field.
+
+CPU command recorders matched the previous D3D12, Vulkan and WebGPU sequences with ordinary and graph updates. The [schedule tests](../engine/device/tests/passes/field-tests.cpp) include 64 updates, atomic access and readback admission. The [WebGPU copy test](../examples/fields/web-copy/copy.cpp) exposed a mismatch between the standalone device and the renderer's tracked device. The helper now accepts both while retaining the concrete owner for allocation. The portable tests do not measure graphics hardware.
+
 ## Record the same focus steps on three devices
 
 30 December 2026. Rendering P2.3, P1.4–P1.6 and P3.4–P3.5. The [schedule test](../engine/device/tests/passes/focus-tests.cpp) exercises odd sizes, a single pixel, repeated kernels, stale views and allocation overlap. An invalid recording reaches neither the dispatch nor the draw callback. Buffer IDs, image view IDs and memory allocations have independent namespaces.

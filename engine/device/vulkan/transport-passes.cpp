@@ -2434,8 +2434,19 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     // Both command buffers read instances. Complete host writes before
     // queue submission, also joining on any earlier exception via RAII.
     upload.finish();
-    p.timing.submit(view ? VK_NULL_HANDLE : display().image, extent);
+    const auto priorSerial = p.context.submittedSerial();
+    try {
+        p.timing.submit(view ? VK_NULL_HANDLE : display().image, extent);
+    } catch (...) {
+        // A present error can follow an accepted submit. Its state and
+        // readback slots still belong to that submission.
+        if (custom && p.context.submittedSerial() != priorSerial)
+            extension->submitted();
+        throw;
+    }
     const auto serial = p.context.submittedSerial();
+    if (custom)
+        extension->submitted();
 #ifdef ENGINE_STUDIO_BENCHMARK
     if (p.studio)
         p.studio->submitted();
@@ -2458,8 +2469,6 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         if (p.weather->activeWeather() && weather.shelter != nullptr)
             p.weatherSerial = serial;
     }
-    if (custom)
-        extension->submitted();
     if (geometry.pictures)
         geometry.pictures->submitted();
     if (geometry.terrain)

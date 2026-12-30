@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: MIT
+#include "../../passes/field.hpp"
+#include <algorithm>
+#include <cstring>
+#include <iostream>
+
+namespace {
+using namespace engine::gpu;
+namespace fp = passes::field;
+using fp::Policy;
+constexpr fp::Bindings pair{2, {3, 4}}, arena{2, {3, 0}};
+const std::array values{glm::vec4(1)};
+
+void require(bool condition, const char* message) {
+    if (!condition)
+        throw std::runtime_error(message);
+}
+
+template <class Test> void reject(const char* reason, Test test) {
+    try {
+        test();
+    } catch (const std::invalid_argument& issue) {
+        if (issue.what() == std::string_view(reason))
+            return;
+        throw;
+    }
+    throw std::runtime_error(reason);
+}
+
+void ordinary(Policy mode) {
+    fp::Schedule owner;
+    constexpr FieldProgram program{1, 257};
+    const auto record = [&](const FieldFrame& frame) { return owner.prepare(program, frame, mode, pair); };
+    const bool retain = mode == Policy::retainAfterResolve;
+    auto off = record({});
+    require(!off.upload && off.steps.empty() && off.clearInputs == retain &&
+                off.clearStates == (mode != Policy::implicitBeforeResolve),
+            "First bypass initializes only required buffers");
+    owner.submitted(off);
+    auto step = record({values, 3});
+    require(step.upload && !step.clearStates && step.start == 0 && step.result == 1 &&
+                step.buffers == 2 && step.steps.size() == 3 && step.compiled.order.size() == 5,
+            "Three updates and one resolve");
+    for (unsigned i = 0; i < step.steps.size(); ++i) {
+        const auto& pass = step.steps[i];
+        require(pass.node == i && pass.source == (i & 1) && pass.target == 1 - pass.source &&
+                    pass.groups == 5 && pass.dispatch.words == std::array<unsigned, 4>{1, 257, i, 3},
+                "Ordinary dispatch metadata");
+    }
+    owner.check(step, pair);
+    owner.submitted(step);
+    require(owner.read() == 1, "Source committed on acceptance");
+    auto bypass = record({});
+    require(!bypass.upload && !bypass.clearStates && !bypass.clearInputs &&
+                bypass.result == 1 && bypass.steps.empty(),
+            "Inactive frame preserves state");
+    owner.submitted(bypass);
+    auto abandoned = record({values, 1});
+    auto pause = record({values, 0, false, {}, {123, 251, 6}});
+    owner.submitted(abandoned);
+    require(owner.read() == 1 && pause.steps.empty() && pause.result == 1 && pause.copy.tag == 123 &&
+                pause.copyBeforeResolve != retain && pause.compiled.order.size() == 3,
+            "Paused copy must use last submitted source");
+    const auto copyIndex = retain ? 2u : 1u;
+    require(std::ranges::any_of(pause.compiled.edges, [&](const auto& edge) {
+                return edge.after == copyIndex && edge.resource == 1 &&
+                       edge.destination.access == graph::Access::copySource &&
+                       std::get<rhi::ByteRange>(edge.range) == rhi::ByteRange{251 * 16, 6 * 16};
+            }), "Copy of exact source records at the preserved boundary");
+    owner.submitted(pause);
+    auto reset = record({values, 0, true, {}, {124, 0, 1}});
+    require(reset.clearStates && reset.steps.empty() && reset.start == unsigned(retain) &&
+                reset.result == reset.start && reset.buffers == 2,
+            "Preserve each backend's original reset-without-dispatch source");
+    owner.submitted(reset);
+    auto limit = record({values, FieldFrame::maxSteps});
+    require(limit.steps.size() == 64 && limit.result == reset.start, "64 alternating updates");
+}
+
+void fieldGraph(Policy mode) {
+    fp::Schedule owner;
+    constexpr FieldProgram program{1, 65, true};
+    const FieldRange read[]{{0, 65}}, write[]{{4, 2, FieldAccess::write}}, add[]{{3, 4, FieldAccess::atomic}};
+    const unsigned first[]{0}, second[]{1}, third[]{2};
+    FieldNode nodes[]{{4, 1, read, second}, {4, 64, add, third}, {4, 65, write}};
+    FieldFrame frame{values, 1, true, nodes, {61, 2, 6}};
+    const auto record = [&] { return owner.prepare(program, frame, mode, arena); };
+    const auto plan = record();
+    const auto packed = detail::fieldSchedule(program, frame);
+    require(plan.buffers == 1 && plan.clearStates && plan.steps.size() == 3 &&
+                packed.size() == 3 && plan.compiled.order.size() == 6,
+            "One arena, three updates, copy and resolve");
+    for (unsigned i = 0; i < plan.steps.size(); ++i) {
+        const auto& step = plan.steps[i];
+        require(step.node == 2 - i && !step.source && !step.target && step.groups == (i ? 1u : 2u) &&
+                    !std::memcmp(&step.dispatch, &packed[i], sizeof(step.dispatch)),
+                "Topological order, host node index and dispatch constants");
+    }
+    unsigned coverage = 0, pieces = 0;
+    for (const auto& edge : plan.compiled.edges)
+        if (edge.after == 2 && edge.hazard == graph::Hazard::readAfterWrite && edge.resource == 0) {
+            require(edge.destination.access == graph::Access::atomic, "Atomic must consume previous values");
+            const auto part = std::get<rhi::ByteRange>(edge.range);
+            require(edge.before == (part.offset == 4 * 16 ? 1u : 0u), "Wrong preceding writer");
+            for (auto index = part.offset / 16; index < (part.offset + part.size) / 16; ++index)
+                coverage |= 1u << index;
+            ++pieces;
+        }
+    require(pieces == 3 && coverage == 0x78, "Atomic crossing cleared and overwritten intervals");
+    owner.submitted(plan);
+    frame.reset = false;
+    frame.passes = {};
+    auto pause = record();
+    require(pause.steps.empty() && !pause.clearStates && !pause.result && pause.copy.tag == 61,
+            "Paused arena survives without dispatch");
+    frame.passes = nodes;
+    nodes[2].after = first;
+    reject("Cycle in field dependencies", [&] { record(); });
+    nodes[2].after = {};
+    nodes[1].after = {};
+    reject("Field nodes 2 and 0 overlap. Declare a dependency", [&] { record(); });
+    nodes[1].after = third;
+    frame.copy = {77, 65, 1};
+    reject("Use a nonzero tag and 1..65536 valid state records for readback", [&] { record(); });
+    frame.copy = {};
+    require(record().steps.size() == 3, "Graph must recover after rejected recording");
+}
+
+void limits() {
+    fp::Schedule owner;
+    constexpr FieldProgram program{1, FieldProgram::maxRecords, true};
+    constexpr auto mode = Policy::implicitBeforeResolve;
+    const FieldRange add[]{{program.states - 1, 1, FieldAccess::atomic}};
+    std::array<FieldNode, FieldFrame::maxSteps + 1> nodes;
+    std::array<unsigned, FieldFrame::maxSteps> parents;
+    for (unsigned i = 0; i < nodes.size(); ++i) {
+        nodes[i] = {0, program.states, add};
+        if (i) {
+            parents[i - 1] = i - 1;
+            nodes[i].after = {&parents[i - 1], 1};
+        }
+    }
+    FieldFrame frame{values, 1, false, nodes};
+    reject("Field passes require a graph with at most 64 dispatches", [&] {
+        (void)owner.prepare(program, frame, mode, arena);
+    });
+    frame.passes = frame.passes.first(FieldFrame::maxSteps);
+    const auto plan = owner.prepare(program, frame, mode, arena);
+    require(plan.steps.size() == 64 && plan.steps.back().groups == 65535 && plan.steps.back().node == 63,
+            "Repeated dependent dispatches with unchanged bindings and maximum lane count");
+}
+
+void ownership() {
+    fp::Schedule owner, other;
+    constexpr auto mode = Policy::resetBeforeResolve;
+    constexpr FieldProgram program{1, 64};
+    constexpr auto stale = "Stale or foreign field recording";
+    const auto record = [&](fp::Bindings current) { return owner.prepare(program, {values}, mode, current); };
+    for (const auto& wrong : {fp::Bindings{}, arena, fp::Bindings{2, {2, 4}}, fp::Bindings{2, {3, 3}}})
+        reject("Missing or aliased field buffers", [&] { record(wrong); });
+    const auto dropped = record(pair);
+    const auto current = record(pair);
+    require(current.clearStates && owner.read() == 0, "Dropped first draw cannot initialize storage");
+    reject(stale, [&] { owner.check(dropped, pair); });
+    reject(stale, [&] { owner.check(current, {2, {3, 5}}); });
+    const auto foreign = other.prepare(program, {values}, mode, pair);
+    reject(stale, [&] { other.check(current, pair); });
+    owner.submitted(foreign);
+    require(!owner.read(), "Foreign acceptance");
+    owner.check(current, pair);
+    owner.submitted(current);
+    reject(stale, [&] { owner.check(current, pair); });
+    reject("Changed persistent field bindings, program or policy", [&] { record({2, {3, 5}}); });
+    require(owner.read() == 1, "Rejected binding replacement changed committed source");
+}
+
+void tags() {
+    struct Slot {
+        FieldCopy ticket{};
+    };
+    std::array<Slot, FieldCopy::slots> slots;
+    const auto request = [&](std::uint64_t tag) { return detail::fieldCopySlot(slots, tag); };
+    const auto poll = [&](std::uint64_t tag, unsigned count) -> Slot& {
+        return detail::fieldCopyForPoll(slots, tag, count);
+    };
+    require(!request(0) && request(1) == request(2), "Disabled and dropped copies consume no slots");
+    reject("Unknown field copy tag", [&] { poll(0, 0); });
+    for (unsigned i = 0; i < slots.size(); ++i) {
+        auto* slot = request(i + 1);
+        require(slot == &slots[i], "First free staging slot");
+        slot->ticket = {i + 1, i, 2};
+    }
+    reject("Field copy tag already in use", [&] { request(2); });
+    reject("Poll a field copy before requesting another", [&] { request(4); });
+    reject("Wrong field copy destination size", [&] { poll(2, 3); });
+    require(&poll(2, 2) == &slots[1] && poll(2, 2).ticket.tag == 2, "Pending ticket survives repeated lookup");
+    poll(2, 2).ticket = {};
+    reject("Unknown field copy tag", [&] { poll(2, 2); });
+    reject("Field copy tag already in use", [&] { request(3); });
+    require(request(2) == &slots[1], "Consumed tag and slot may be reused");
+}
+} // namespace
+
+int main() try {
+    for (auto mode : {Policy::retainAfterResolve, Policy::resetBeforeResolve, Policy::implicitBeforeResolve}) {
+        ordinary(mode);
+        fieldGraph(mode);
+    }
+    limits();
+    ownership();
+    tags();
+    std::cout << "Field schedules, graph ranges, bindings and copy slots passed\n";
+    return 0;
+} catch (const std::exception& issue) {
+    std::cerr << issue.what() << '\n';
+    return 1;
+}

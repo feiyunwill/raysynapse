@@ -453,6 +453,8 @@ std::optional<ExposureReading> Pipeline::reading(unsigned slot) const {
 bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects& effects,
                       FrameStats::Totals* stats) try {
     impl_->watch.require();
+    if (impl_->extension)
+        impl_->extension->preflight(packet.field);
     auto& g = *impl_->geometry;
     const bool directView = packet.target == UINT32_MAX;
     impl_->followDisplay(directView);

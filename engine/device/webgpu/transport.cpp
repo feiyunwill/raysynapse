@@ -1,4 +1,5 @@
 #include "../transport.hpp"
+#include "../passes/field.hpp"
 #include "../lobe-packing.hpp"
 #include <map>
 #include <set>
@@ -40,6 +41,7 @@
 
 namespace engine::gpu {
 using namespace engine::webgpu;
+namespace fp = passes::field;
 
 struct Pipeline::Impl final : MapScene {
     using MapScene::cameraPending;
@@ -520,7 +522,12 @@ struct Pipeline::Impl final : MapScene {
         wgpu::ComputePipeline compute;
         std::vector<Step> steps;
         FieldCopies copies;
-        unsigned read = 0;
+        fp::Schedule schedule;
+
+        [[nodiscard]] fp::Bindings bindings() const {
+            const auto id = [](const wgpu::Buffer& buffer) { return reinterpret_cast<std::uintptr_t>(buffer.Get()); };
+            return {id(inputs), {id(states[0]), id(states[1])}};
+        }
         unsigned buffers() const { return program.graph ? 1u : 2u; }
     } field;
 
@@ -563,29 +570,20 @@ struct Pipeline::Impl final : MapScene {
                                                   bind(3, field.states[1 - i])});
     }
 
-    unsigned encodeField(const wgpu::CommandEncoder& encoder, const FieldFrame& request,
-                         std::span<const detail::FieldDispatch> schedule) {
-        if (request.inputs.empty())
-            return field.read;
-        queue.WriteBuffer(field.inputs, 0, request.inputs.data(), request.inputs.size_bytes());
+    void encodeField(const wgpu::CommandEncoder& encoder, std::span<const glm::vec4> inputs, const fp::Plan& plan) {
+        if (!plan.upload)
+            return;
+        queue.WriteBuffer(field.inputs, 0, inputs.data(), inputs.size_bytes());
         // WebGPU zero-initializes new buffers. Encode subsequent resets on
         // this submission so an abandoned recording cannot erase the field.
-        unsigned read = field.read;
-        if (request.reset) {
-            for (unsigned i = 0; i < field.buffers(); ++i)
+        if (plan.clearStates)
+            for (unsigned i = 0; i < plan.buffers; ++i)
                 encoder.ClearBuffer(field.states[i]);
-            read = 0;
-        }
-        const unsigned count = field.program.graph ? unsigned(schedule.size()) : request.steps;
-        if (!count)
-            return read;
-        for (unsigned i = 0; i < count; ++i) {
-            auto& dispatch = field.steps[i].dispatch;
-            if (field.program.graph)
-                dispatch = schedule[i];
-            else
-                dispatch.words = {field.program.inputs, field.program.states, i, request.steps};
-        }
+        if (plan.steps.empty())
+            return;
+        const auto count = plan.steps.size();
+        for (unsigned i = 0; i < count; ++i)
+            field.steps[i].dispatch = plan.steps[i].dispatch;
         queue.WriteBuffer(field.parameters, 0, field.steps.data(), count * sizeof(FieldStage::Step));
         auto pass = beginPass(encoder, wgpu::ComputePassDescriptor{.label = "Field"});
         pass.SetPipeline(field.compute);
@@ -593,14 +591,11 @@ struct Pipeline::Impl final : MapScene {
         // atomic arena, while ordinary steps alternate their state buffers.
         for (unsigned i = 0; i < count; ++i) {
             const uint32_t offset = i * sizeof(FieldStage::Step);
-            pass.SetBindGroup(0, field.updates[read], 1, &offset);
-            const auto lanes = field.program.graph ? schedule[i].words[3] : field.program.states;
-            pass.DispatchWorkgroups((lanes + 63) / 64, 1, 1);
-            if (!field.program.graph)
-                read = 1 - read;
+            const auto& step = plan.steps[i];
+            pass.SetBindGroup(0, field.updates[step.source], 1, &offset);
+            pass.DispatchWorkgroups(step.groups, 1, 1);
         }
         pass.End();
-        return read;
     }
 
     // The textures outlive the caller's CPU bake.
@@ -2840,10 +2835,11 @@ fn gone(p: vec3<f32>) -> f32 {
             effects.finish.debug = 0;
         lastLayer = PictureLayer(effects.finish.debug);
         layer = {};
-        std::vector<detail::FieldDispatch> schedule;
-        if (field.program.graph)
-            schedule = detail::fieldSchedule(field.program, packet.field);
-        auto* snapshot = field.copies.available(packet.field.copy.tag);
+        const auto fieldPlan = field.program.enabled()
+                                   ? field.schedule.prepare(field.program, packet.field,
+                                                            fp::Policy::implicitBeforeResolve, field.bindings())
+                                   : fp::Plan{};
+        auto* snapshot = field.copies.available(fieldPlan.copy.tag);
         const bool useCustom = effects.resolve.enabled;
         auto* const target = select(packet);
         auto& images = target ? target->scene : camera.window;
@@ -3182,14 +3178,14 @@ fn gone(p: vec3<f32>) -> f32 {
                 collected.now.enter(packet.picked, clusters::Lists::CAMERA, scene.draws.size(), again ? rounds : rounds == second ? none : first);
             packet.hidden.enter(rounds == first ? hidden::FIRST : rounds == second ? hidden::SECOND : hidden::BOTH);
         };
-        unsigned fieldRead = field.read;
         if (field.program.enabled()) {
+            field.schedule.check(fieldPlan, field.bindings());
             const auto postFrame =
                 detail::fieldResolve(uniforms, packet.field, field.program, exposed.ambient);
             queue.WriteBuffer(field.uniforms, 0, &postFrame, sizeof(postFrame));
-            fieldRead = encodeField(encoder, packet.field, schedule);
+            encodeField(encoder, packet.field.inputs, fieldPlan);
             if (snapshot)
-                snapshot->encode(gpu, encoder, field.states[fieldRead], packet.field.copy);
+                snapshot->encode(gpu, encoder, field.states[fieldPlan.result], fieldPlan.copy);
         } else if (useCustom) {
             const auto postFrame = detail::customResolve(uniforms, effects.resolve, exposed.ambient);
             queue.WriteBuffer(extension.uniforms, 0, &postFrame, sizeof(postFrame));
@@ -3893,7 +3889,7 @@ fn gone(p: vec3<f32>) -> f32 {
             }
             output = surfaceImage.CreateView();
         }
-        const auto& bindings = field.program.enabled() ? field.resolve[images.write][fieldRead]
+        const auto& bindings = field.program.enabled() ? field.resolve[images.write][fieldPlan.result]
                                : useCustom             ? extension.groups[images.write]
                                                        : images.resolve[images.write];
         if (fsr) {
@@ -4026,9 +4022,10 @@ fn gone(p: vec3<f32>) -> f32 {
             upscale->seconds = packet.view.eyeTime.w;
         }
         timed.sent();
-        field.read = fieldRead;
+        if (field.program.enabled())
+            field.schedule.submitted(fieldPlan);
         if (snapshot)
-            snapshot->submitted(packet.field.copy);
+            snapshot->submitted(fieldPlan.copy);
         if (linear)
             mapping.submitted();
         if (picking)

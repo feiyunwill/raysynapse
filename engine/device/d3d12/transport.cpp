@@ -4336,10 +4336,9 @@ struct Pipeline::Impl {
 #endif
         if (packet.temporal.scale != TemporalScale::off || fsr || spatial)
             viewport(list, viewWidth, viewHeight);
-        unsigned fieldResult = 0;
         if (field) {
             const TimedPass pass(list, "Field");
-            fieldResult = field->encode(list, cursor, packet.field, plan);
+            field->encode(list, cursor, plan);
         }
         if (vendor) {
             d3d12::upscale::vendor::Frame input;
@@ -4440,7 +4439,7 @@ struct Pipeline::Impl {
             list.SetGraphicsRootConstantBufferView(0, resolveBase);
             list.SetGraphicsRootDescriptorTable(1, active.gpu(raster->srv + POST_INPUTS + 3 * historyWrite));
             if (field)
-                field->bind(list, fieldResult);
+                field->bind(list, plan);
             else if (!resolveTextures.empty())
                 list.SetGraphicsRootDescriptorTable(2, active.gpu(firstResolve()));
             else if (atmosphere)
@@ -4463,7 +4462,7 @@ struct Pipeline::Impl {
                 transition(list, *(detailPair.bytes ? detailPair : noDetail).data[historyWrite].Get(),
                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
             if (field)
-                field->snapshot(list, fieldResult, plan);
+                field->snapshot(list, plan);
             transition(list, feedback, DRAWING, READ);
         }
         if (fsr || spatial)
@@ -4635,7 +4634,7 @@ struct Pipeline::Impl {
             if (feed)
                 picks.committed(outputSlot, flightIndex, *feed);
             if (field)
-                field->submitted(fieldResult, plan, slot.serial);
+                field->submitted(plan, slot.serial);
             diffuse.submitted(technique, slot.serial, deformed);
             rayShadows.scene.submitted(context, slot.serial);
             lastRays.triangles = rayShadows.scene.triangles(), lastRays.bytes = rayShadows.scene.bytes();
