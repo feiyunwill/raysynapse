@@ -80,7 +80,8 @@ struct Pipeline::Impl {
     std::unique_ptr<vk::TransportPasses> passes;
     std::vector<uint8_t> modes;
     Hud hud;
-    bool drawn = false, beside = false;
+    std::uint64_t lastPicture = 0;
+    bool beside = false;
     vk::DeviceWatch<vk::Context> watch{context};
     DeviceLimits limits;
     Output request;
@@ -96,6 +97,12 @@ struct Pipeline::Impl {
     std::vector<Refusal> targetRefusals;
     UpscaleFormatTier tier = UpscaleFormatTier::none;
     upscaling::Limits compute;
+
+    // A failed present may already have overwritten the window image.
+    // An abandoned recording or another camera leaves its serial alone.
+    [[nodiscard]] bool hasPicture() const noexcept {
+        return lastPicture && lastPicture == passes->displaySerial();
+    }
 
     // Evaluate only at a frame boundary. Keep the existing render targets and
     // histories live if either WSI negotiation or display allocation fails.
@@ -113,7 +120,7 @@ struct Pipeline::Impl {
             throw;
         }
         if (display.hdr != chosen.hdr)
-            drawn = false;
+            lastPicture = 0;
         display = std::move(chosen);
         request = next;
         context.outputCheck.applied();
@@ -316,7 +323,7 @@ void Pipeline::resize(unsigned w, unsigned h) try {
     impl_->passes->resize({w, h});
     width = impl_->config.width = w;
     height = impl_->config.height = h;
-    impl_->drawn = false;
+    impl_->lastPicture = 0;
     reset();
 } catch (const DeviceLost& e) {
     impl_->watch.stop(e);
@@ -341,7 +348,7 @@ bool Pipeline::switchRaster() try {
         static_assert(std::is_nothrow_move_assignable_v<Quality>);
         impl_->passes = std::move(next);
         impl_->quality = std::move(q);
-        impl_->drawn = false;
+        impl_->lastPicture = 0;
     });
 } catch (const DeviceLost& e) {
     impl_->watch.stop(e);
@@ -410,7 +417,7 @@ void Pipeline::presentTargets(const Hud& hud, glm::vec4 clear) try {
     impl_->followDisplay();
     impl_->passes->present(hud, clear, *impl_->geometry);
     impl_->beside = false;
-    impl_->drawn = true;
+    impl_->lastPicture = impl_->passes->displaySerial();
 } catch (const DeviceLost& e) {
     impl_->watch.stop(e);
 }
@@ -580,7 +587,7 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     impl_->beside = impl_->beside || directView;
     activeLayer = PictureLayer(effects.finish.debug);
     if (directView)
-        impl_->drawn = true;
+        impl_->lastPicture = impl_->passes->displaySerial();
     activeRays = impl_->passes->rayShadows();
     if (effects.rayShadows.enabled && !impl_->quality.rayShadows)
         activeRays.reason = "Quality::rayShadows is off";
@@ -592,7 +599,7 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
 #ifdef ENGINE_STUDIO_BENCHMARK
 void Pipeline::benchmarkWait() const {
     impl_->watch.run([&] {
-        if (!impl_->drawn)
+        if (!impl_->hasPicture())
             throw std::logic_error("Render a Vulkan studio frame before waiting for a benchmark result");
         impl_->context.wait();
     });
@@ -610,7 +617,7 @@ BenchmarkSample Pipeline::benchmarkSample() const {
 
 void Pipeline::capture(const std::filesystem::path& path) const {
     impl_->watch.run([&] {
-        if (!impl_->drawn)
+        if (!impl_->hasPicture())
             throw std::logic_error("Draw a frame before Vulkan capture");
         vk::capture(impl_->context, impl_->passes->display(), path, impl_->display.paperWhite);
     });

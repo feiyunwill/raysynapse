@@ -104,6 +104,7 @@ class TransportPasses {
                 FlightPlan flight = FlightPlan{0u, false, false});
     void present(const Hud&, glm::vec4 clear, const Geometry&);
     [[nodiscard]] const Image& display() const;
+    [[nodiscard]] std::uint64_t displaySerial() const noexcept;
 
   private:
     struct State;

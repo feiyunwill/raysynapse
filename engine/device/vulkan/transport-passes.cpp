@@ -954,6 +954,10 @@ const Image& TransportPasses::display() const {
     return window.high ? window.high->color : window.color;
 }
 
+std::uint64_t TransportPasses::displaySerial() const noexcept {
+    return state->window->lastSerial;
+}
+
 void TransportPasses::configureOutput(const OutputState& display) {
     auto& p = *state;
     auto& window = *p.window;

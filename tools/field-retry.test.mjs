@@ -70,6 +70,25 @@ test('Vulkan publishes camera resources only on queue acceptance, including pres
   assert.throws(() => check(vk.replace('cameraWork.seal(true);', 'cameraWork.seal(true); p.trace->submitted();')));
 });
 
+test('Vulkan capture and benchmark read only the last successful window submission', () => {
+  const pipeline = readFileSync(new URL('../engine/device/vulkan/transport.cpp', import.meta.url), 'utf8');
+  const passes = readFileSync(new URL('../engine/device/vulkan/transport-passes.cpp', import.meta.url), 'utf8');
+  function check(text, work) {
+    assert.match(work, /displaySerial\(\) const noexcept \{\s*return state->window->lastSerial;/);
+    assert.match(work, /submitChecked\(display\(\)\.image, window\.color\.extent,[^{]*\{\s*window\.lastSerial = serial;/);
+    assert.match(text, /hasPicture\(\) const noexcept \{\s*return lastPicture && lastPicture == passes->displaySerial\(\);/);
+    assert.match(text, /passes->present\(hud,[^}]+impl_->lastPicture = impl_->passes->displaySerial\(\);/);
+    assert.match(text, /if \(directView\)\s+impl_->lastPicture = impl_->passes->displaySerial\(\);/);
+    for (const name of ['benchmarkWait', 'capture']) {
+      const start = text.indexOf(`void Pipeline::${name}(`);
+      assert.match(text.slice(start, text.indexOf('}', start)), /if \(!impl_->hasPicture\(\)\)\s*throw/);
+    }
+  }
+  check(pipeline, passes);
+  assert.throws(() => check(pipeline.replace('lastPicture ==', 'lastPicture <='), passes));
+  assert.throws(() => check(pipeline, passes.replace('window.lastSerial = serial;', '')));
+});
+
 test('WebGPU camera and surface retries submit a prefix without changing the persistent field', () => {
   assert.ok(/const auto sendUnseen\s*=[^{}]+{\s*cameraWork\.seal\(false\);\s*const auto prefix = [^{}]+{[^{}]*queue\.Submit\([^;]+;\s*};\s*if \(media\)\s*historySubmission\.observe\(gpu, prefix\);\s*else\s*prefix\(\);\s*submittedScene\(\);\s*return false;/.test(record),
     'The wait path must submit the earlier command prefix and report no picture');
