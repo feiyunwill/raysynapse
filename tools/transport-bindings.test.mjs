@@ -2,6 +2,7 @@
 // node --test tools/transport-bindings.test.mjs. No GPU or downloads.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -14,6 +15,41 @@ const local = join(root, 'out/tools/slang-2026.24/bin', process.platform === 'wi
 const compiler = process.env.SLANGC || (existsSync(local) ? local : 'slangc');
 const missing = [compiler, 'cmake', 'ninja'].find(tool =>
   spawnSync(tool, [tool === compiler ? '-version' : '--version']).error?.code === 'ENOENT');
+
+test('ARC-06 compiled WebGPU depth fragments preserve their bindings and biased sampling', t => {
+  const windows = process.platform === 'win32', cxx = process.env.CXX || (windows ? 'cl.exe' : 'c++');
+  const msvc = /(?:^|[\\/])(?:cl|clang-cl)(?:\.exe)?$/i.test(cxx);
+  const out = join(root, 'out');
+  mkdirSync(out, { recursive: true });
+  const dir = mkdtempSync(join(out, 'depth-bindings-')), binary = join(dir, windows ? 'depth.exe' : 'depth');
+  writeFileSync(join(dir, 'depth.cpp'), `#include "engine/device/webgpu/depth-shaders.hpp"
+#include <iostream>
+int main() {
+    using namespace engine::webgpu::depthShaders;
+    std::cout << opaque << '\\0' << cutouts<false>.data() << '\\0' << cutouts<true>.data();
+}
+`);
+  const args = msvc ? ['/nologo', '/std:c++latest', '/EHsc', '/W4', '/WX', '/I' + root, 'depth.cpp', '/Fe:' + binary]
+    : ['-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', root, 'depth.cpp', '-o', binary];
+  const build = spawnSync(cxx, args, { cwd: dir, encoding: 'utf8' });
+  if (build.error?.code === 'ENOENT') {
+    rmSync(dir, { recursive: true });
+    return t.skip('Provide a C++ compiler on PATH or set CXX');
+  }
+  assert.ifError(build.error);
+  assert.equal(build.status, 0, build.stdout + build.stderr);
+  const result = spawnSync(binary, [], { cwd: dir, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const [opaque, masked, biased] = result.stdout.replaceAll('\r\n', '\n').split('\0');
+  assert.equal(opaque, '@fragment fn psDepth() {}');
+  for (const fragment of [masked, biased]) assert.deepEqual(wgsl(fragment), ['0:0', '0:1', '0:2', '1:0']);
+  // The byte baseline is the ordinary inline program before extracting its recipe.
+  assert.equal(createHash('sha256').update(masked).digest('hex'), '3a18dc36a69ec444a18964c2e61ebeb9a87b6098f22d34213a9636802076ad85');
+  assert.equal(biased, masked
+    .replace('cutaways: array<vec4<f32>, 8>', 'cutaways: array<vec4<f32>, 8>, gap: array<vec4<f32>, 5>, spare: array<vec4<f32>, 3>')
+    .replace('textureSample(albedo, wrap, uv)', 'textureSampleBias(albedo, wrap, uv, frame.spare[0].x)'));
+  rmSync(dir, { recursive: true });
+});
 
 test('the camera composes feature code before psScene and passes its selected field to output', () => {
   const entry = read('transport.slang');

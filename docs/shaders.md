@@ -215,6 +215,7 @@ material.displacement = .25f; // In mesh units, like the function. Culling and s
 
 | Message | What to do |
 | --- | --- |
+| An include changed while compiling | Finish saving and rerun `npx raysynapse shaders`. The previous `shaders.json` remains usable |
 | A compiler error in your `.slang` file | Fix the named line and rebuild. The player keeps its last linked shaders. `npx raysynapse shaders` keeps the previous `shaders.json` |
 | A C++ player still shows an old material after an edit | Run `cmake --build <build-dir> --target my_player`, then restart the player or reload the page. A successful rebuild removes obsolete material markers and programs. Give each native player its own shader directory |
 | "The surface shaders were compiled for another version" | Run `npx raysynapse shaders` again after an update of the package |

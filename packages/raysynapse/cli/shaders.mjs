@@ -140,6 +140,16 @@ const run = (file, args) => new Promise((done, failed) => {
   child.once('close', (code) => done({ code, said }));
 });
 
+// A damaged local entry costs one compile. Keep real filesystem failures visible.
+function cachedLines(file) {
+  try {
+    const lines = JSON.parse(read(file));
+    if (Array.isArray(lines) && lines.length && lines.every(line => typeof line === 'string')) return lines;
+  } catch (error) {
+    if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+  }
+}
+
 /** Compile surface shaders and pack them. Programs that did not change come from `node_modules/.cache`. */
 export async function compile(all, { log = () => {}, project = projectAround() } = {}) {
   if (!existsSync(join(kit, 'recipes.txt'))) throw new Trouble('This copy of raysynapse has no shader sources.', 'Install the package from npm, or build it with make npm.');
@@ -155,28 +165,40 @@ export async function compile(all, { log = () => {}, project = projectAround() }
       const programs = mixes.get(mixOf(can)).map(({ file: program, mark, ...recipe }) => ({ name: program.replace('material-own-', `material-${name}-`), lines: mark && [mark], ...recipe }));
       if (can.pictures) programs.push({ name: `material-${name}-pictures.txt`, lines: [String(can.pictures)] });
       const own = programs.filter(({ lines }) => !lines);
-      own.forEach((job, n) => { Object.assign(job, { folder, out: join(folder, `${n}.wgsl`), files: source.files, shader: i, kept: cache && join(cache, `${hash(key, job.source, job.entry, job.options.join(' ')).slice(0, 40)}.json`) }); });
+      own.forEach((job, n) => {
+        const kept = cache && join(cache, `${hash(key, job.source, job.entry, job.stage, ...job.options).slice(0, 40)}.json`);
+        Object.assign(job, { folder, out: join(folder, `${n}.wgsl`), files: source.files, shader: i, kept });
+      });
       // The camera program first: it has all that somebody wrote, so a mistake shows before the others start.
       own.sort((a, b) => Number(b.entry === 'psScene') - Number(a.entry === 'psScene'));
       jobs.push(own);
       return { name, file, can, key, programs };
     });
-    const wrong = new Map();
+    const wrong = new Map(), fresh = [];
     const make = async (job) => {
-      if (job.kept && existsSync(job.kept)) { job.lines = JSON.parse(read(job.kept)); return; }
+      const cached = job.kept && cachedLines(job.kept);
+      if (cached) { job.lines = cached; return; }
       if (wrong.has(job.shader)) return;
       const { code, said } = await run(await slangc(log), [job.source, '-stage', job.stage, '-entry', job.entry, '-I', '.', ...job.options.map((option) => (option === '<own>' ? job.folder : option)), '-o', job.out]);
       if (code !== 0 || !existsSync(job.out)) { wrong.set(job.shader, complaints(said, job.files).slice(0, 8).join('\n') || said.trim().slice(0, 2000) || `the compiler stopped with ${code}`); return; }
       [, job.lines] = packer.cutProgram(job.name, withoutIndents(plainLoops(read(job.out))));
-      if (!job.kept) return;
-      mkdirSync(cache, { recursive: true });
-      writeFileSync(`${job.kept}.${process.pid}`, JSON.stringify(job.lines));
-      renameSync(`${job.kept}.${process.pid}`, job.kept);
+      if (job.kept) fresh.push(job);
     };
     const queue = [...jobs.map(([first]) => first), ...jobs.flatMap(([, ...rest]) => rest)];
     await Promise.all(Array.from({ length: Math.min(availableParallelism(), queue.length) }, async () => { for (let job; (job = queue.shift()); ) await make(job); }));
     if (wrong.size) throw new Trouble(`${wrong.size === 1 ? 'A shader does' : `${wrong.size} shaders do`} not compile.\n${[...wrong.values()].join('\n')}`, 'Correct the lines above. npx raysynapse docs surface shader lists what a shader can read and change.');
 
+    // Slang opens the host files after we choose the recipes. An editor can
+    // save an include between jobs. Never cache those bytes under the old key.
+    for (const { file, key } of shaders) {
+      if (!existsSync(file) || hash(id, gather(file).raw) !== key)
+        throw new Trouble(`${shown(file)} or an include changed during compilation.`, 'Finish saving and run npx raysynapse shaders again.');
+    }
+    if (fresh.length) mkdirSync(cache, { recursive: true });
+    for (const { kept, lines } of fresh) {
+      writeFileSync(`${kept}.${process.pid}`, JSON.stringify(lines));
+      renameSync(`${kept}.${process.pid}`, kept);
+    }
     const programs = shaders.flatMap((shader) => shader.programs.map(({ name, lines }) => [name, lines]));
     const names = packer.shortNames([[...new Set(programs.flatMap(([, lines]) => lines))].join('\n')], new Map(Object.entries(JSON.parse(read(join(kit, 'names.json')))))), base = packer.linesOf(JSON.parse(read(join(kit, '../../dist/shaders/base.json'))));
     const packed = packer.packPrograms(programs, base, names);

@@ -34,6 +34,8 @@ npx raysynapse shaders            # Compiles your own surface shaders, such as w
 npx raysynapse init               # Tells the agents of a project about all this, in its AGENTS.md
 ```
 
+If you save a shader or an include while it compiles, finish saving and rerun `npx raysynapse shaders`. The previous `shaders.json` stays in place. The command recompiles unreadable cache entries.
+
 Agents: read [AGENTS.md](AGENTS.md) first. It is short and has the units, the rules and the way to work.
 
 [Guide](https://raysynapse.com/docs/typescript/) · [Every type](https://raysynapse.com/docs/typescript-api/) · [Example](https://github.com/georgevibing/raysynapse/tree/main/examples/typescript) · [Changelog](https://github.com/georgevibing/raysynapse/blob/main/CHANGELOG.md)

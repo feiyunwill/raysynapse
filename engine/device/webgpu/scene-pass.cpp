@@ -1,4 +1,5 @@
 #include "scene-pass.hpp"
+#include "depth-shaders.hpp"
 #include "../passes/cluster-walk.hpp"
 #include "../passes/stream.hpp"
 #include "../transcode.hpp"
@@ -195,17 +196,21 @@ static std::string shaderText(const std::filesystem::path& directory, const char
 bool ScenePass::names(const std::filesystem::path& directory, const char* name, std::string_view word) {
     return shaderText(directory, name).contains(word);
 }
+ShaderModule ScenePass::shaderModule(const char* name, std::string_view source) const {
+    ShaderSourceWGSL wgsl;
+    wgsl.code = source;
+    ShaderModuleDescriptor desc{.nextInChain = &wgsl, .label = name};
+    auto made = gpu.CreateShaderModule(&desc);
+    refusals->shaders[made.Get()] = {name, std::hash<std::string_view>{}(source)};
+    return made;
+}
 ShaderModule ScenePass::shader(const std::filesystem::path& directory, const char* name, bool invariant) const {
     auto source = shaderText(directory, name);
     // Slang has no word for it.
     constexpr std::string_view position = "@builtin(position)";
     if (const auto at = invariant ? source.find(position) : source.npos; at != source.npos)
         source.insert(at, "@invariant ");
-    ShaderSourceWGSL wgsl;
-    wgsl.code = std::string_view(source);
-    ShaderModuleDescriptor desc{.nextInChain = &wgsl, .label = name};
-    auto made = gpu.CreateShaderModule(&desc);
-    refusals->shaders[made.Get()] = {name, std::hash<std::string>{}(source)};
+    auto made = shaderModule(name, source);
     if (collecting[0]) {
         for (unsigned page = 0; page < 2; ++page)
             if (const std::string_view own = name, pass = page ? "page-vs" : "scene-vs", baked = !page && bakedLight ? "baked-" : "";
@@ -467,9 +472,9 @@ void ScenePass::enableUpscaleCameras() {
     if (!upscaleCameras)
         upscaleCameras = std::make_unique<UpscaleCameras>();
 }
-void ScenePass::upscaleCameraSource(const ShaderModule& source, std::string text) {
+void ScenePass::upscaleDepthSource(const ShaderModule& source) {
     if (upscaleCameras)
-        upscaleCameras->sources.emplace(source.Get(), std::move(text));
+        upscaleCameras->depthCutouts = source;
 }
 void ScenePass::beginUpscaleCamera(bool active) {
     upscaleCamera = active;
@@ -543,7 +548,7 @@ const Prepared* ScenePass::startCamera(const std::shared_ptr<Prepared::State>& o
         return nullptr;
     auto& held = *upscaleCameras;
     const auto& recipe = *original->recipe;
-    const bool inlineCamera = held.sources.contains(recipe.fragment.Get());
+    const bool inlineCamera = held.depthCutouts && held.depthCutouts.Get() == recipe.fragment.Get();
     if (recipe.samples != 1 || recipe.thin || (recipe.emitterPass && !recipe.transparent) ||
         (!recipe.camera() && !inlineCamera && recipe.ps != "psCutDepth"))
         return nullptr; // Shadows and a plain depth-only pass sample no biased maps.
@@ -554,9 +559,9 @@ const Prepared* ScenePass::startCamera(const std::shared_ptr<Prepared::State>& o
     auto found = modules.find(source);
     if (found == modules.end()) {
         std::string name, text;
-        if (const auto inlineSource = held.sources.find(source); inlineSource != held.sources.end()) {
+        if (inlineCamera) {
             name = "upscale-camera-depth-cutouts";
-            text = inlineSource->second;
+            text = depthShaders::cutouts<true>.data();
         } else {
             const auto named = refusals->shaders.find(source);
             if (named == refusals->shaders.end()) {

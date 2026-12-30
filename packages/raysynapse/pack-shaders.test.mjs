@@ -2,11 +2,64 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cutProgram, declarations, linesOf, packGroup, packPrograms, parts, rename, sameAfterPacking, sameProgram, shortNames, squeeze, tidy, unpackGroup } from './pack-shaders.mjs';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { stripTypeScriptTypes } from 'node:module';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
+
+test('the shader cache refuses a moving include and recovers from interrupted cache writes', async t => {
+  const project = mkdtempSync(join(tmpdir(), 'shader cache '));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const cli = join(project, 'cli'), kit = join(cli, 'slang'), cache = join(project, 'node_modules/.cache/raysynapse/shaders');
+  const file = join(project, 'tint.slang'), header = join(project, 'color.slang');
+  for (const dir of [kit, cache, join(project, 'dist/shaders')]) mkdirSync(dir, { recursive: true });
+  for (const name of ['shaders.mjs', 'browser.mjs']) copyFileSync(join(import.meta.dirname, 'cli', name), join(cli, name));
+  copyFileSync(join(import.meta.dirname, 'pack-shaders.mjs'), join(kit, 'pack-shaders.mjs'));
+  copyFileSync(join(import.meta.dirname, '../../engine/device/plain-loops.mjs'), join(kit, 'plain-loops.mjs'));
+  writeFileSync(join(project, 'dist/shaders/base.json'), '{}');
+  writeFileSync(join(kit, 'names.json'), '{}');
+  writeFileSync(join(kit, 'about.json'), '{"version":"1","id":"fixture"}');
+  const recipe = stage => writeFileSync(join(kit, 'recipes.txt'), `|material-own-scene-ps.wgsl|driver.mjs|psScene|${stage}|-target wgsl\n`);
+  recipe('fragment');
+  // Use Node as a deterministic compiler stand-in. The first job observes a
+  // save between the CLI reading its inputs and the compiler opening them.
+  writeFileSync(join(kit, 'toolchain.mjs'), 'export const fetchSlang = () => process.execPath;');
+  writeFileSync(join(kit, 'driver.mjs'), `
+    import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+    if (existsSync('edit')) writeFileSync('../../color.slang', '0.5');
+    appendFileSync('calls', 'x');
+    if (process.argv.includes('vertex')) throw Error('wrong stage');
+    writeFileSync(process.argv.at(-1), '@fragment fn psScene() -> @location(0) vec4<f32> { return vec4<f32>(' +
+      readFileSync('../../color.slang', 'utf8') + '); }');
+  `);
+  const { compile } = await import(pathToFileURL(join(cli, 'shaders.mjs')).href);
+  const build = () => compile([{ file, name: 'tint' }], { project });
+  const calls = () => readFileSync(join(kit, 'calls'), 'utf8').length;
+  writeFileSync(file, '#include "color.slang"\n');
+  writeFileSync(header, '0.25');
+  writeFileSync(join(kit, 'edit'), '');
+  await assert.rejects(build(), /changed during compilation/);
+  assert.deepEqual(readdirSync(cache), []);
+  rmSync(join(kit, 'edit'));
+  writeFileSync(header, '0.25');
+  const good = await build();
+  assert.equal(calls(), 2);
+  assert.deepEqual(await build(), good);
+  assert.equal(calls(), 2);
+  const [entry] = readdirSync(cache);
+  for (const invalid of ['[', '[]', '[3]']) {
+    writeFileSync(join(cache, entry), invalid);
+    assert.deepEqual(await build(), good);
+  }
+  assert.equal(calls(), 5);
+  recipe('vertex');
+  await assert.rejects(build(), /wrong stage/);
+  recipe('fragment');
+  assert.deepEqual(await build(), good);
+  assert.equal(calls(), 6);
+});
 
 const program = (n) => `struct Light_0
 {

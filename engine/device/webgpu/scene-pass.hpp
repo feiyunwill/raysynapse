@@ -352,6 +352,7 @@ class ScenePass {
 
     // With `invariant` a vertex program puts the same vertex in the same place in every pipeline.
     wgpu::ShaderModule shader(const std::filesystem::path& directory, const char* name, bool invariant = false) const;
+    wgpu::ShaderModule shaderModule(const char* name, std::string_view source) const;
     // Whether the staged text of a program has this name in it. The open sky and weather put texts with more bindings in
     // the place of the plain ones.
     static bool names(const std::filesystem::path& directory, const char* name, std::string_view word);
@@ -385,8 +386,8 @@ class ScenePass {
     // version. Versions keeps its existing whole-program fallback rule.
     [[nodiscard]] bool cameraReady(const Prepared& program) const;
     [[nodiscard]] bool cameraPending() const;
-    // Inline camera fragment stages use the same path as staged camera files.
-    void upscaleCameraSource(const wgpu::ShaderModule& source, std::string text);
+    // The depth cutout program has an inline variant instead of a staged file.
+    void upscaleDepthSource(const wgpu::ShaderModule& source);
     bool upscaleCamera = false;
 
     // Quality::virtualGeometry: what the graphics card collected for one draw list. Some draws stand for others,
@@ -457,7 +458,7 @@ class ScenePass {
         };
         std::vector<std::weak_ptr<Prepared::State>> programs;
         std::array<std::unordered_map<WGPUShaderModule, wgpu::ShaderModule>, 2> modules;
-        std::unordered_map<WGPUShaderModule, std::string> sources;
+        wgpu::ShaderModule depthCutouts;
         std::filesystem::path directory;
         std::shared_ptr<Checks> checks = std::make_shared<Checks>();
         bool creating = false;
