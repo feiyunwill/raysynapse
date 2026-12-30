@@ -6,11 +6,13 @@ The [CMake project](CMakeLists.txt) requests `RaySynapse::device` and calls `eng
 
 ## Windows D3D12
 
-Run in the copied directory from a developer PowerShell. Set `$sdk` to the installed prefix. If GLM is in its own prefix, append it to the path list with a semicolon.
+Run in the copied directory from a developer PowerShell for the MSVC toolset and architecture used to build the SDK. This example uses Ninja so CMake picks up that shell’s compiler. If you use a Visual Studio generator, select the matching toolset explicitly. Check the compiler printed during configuration and use a fresh build directory if it is wrong.
+
+Set `$sdk` to the installed prefix. If GLM is in its own prefix, append it to the path list with a semicolon.
 
 ```powershell
 $sdk = 'C:/sdk/windows'
-cmake -S . -B out/native -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$sdk"
+cmake -S . -B out/native -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$sdk"
 cmake --build out/native --config Release
 ctest --test-dir out/native -C Release -V
 ```
@@ -32,7 +34,7 @@ Look for `frame.png` under `out/vulkan`. The draw runs offscreen on a Vulkan 1.1
 
 ## Browser WebGPU
 
-Activate Emscripten, use its matching install prefix and serve the resulting player over HTTP on localhost. This example uses Python 3 for the local server.
+Activate Emscripten and use the matching WebGPU SDK prefix. If GLM is installed separately, add `-Dglm_DIR=/path/to/wasm-glm/share/glm` to the first command. Point it at the directory containing the GLM package configuration built with Emscripten. This example uses Python 3 to serve the player over HTTP on localhost.
 
 ```sh
 emcmake cmake -S . -B out/web -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_FIND_ROOT_PATH=/path/to/wasm-sdk
