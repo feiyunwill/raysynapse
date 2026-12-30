@@ -1674,6 +1674,11 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const bool linear = p.mapping && p.mapping->prepare(view, effects, frame, camera.color, camera.history,
                                                        drops, high, camera.write, feedback.view);
     const auto imageId = [](const Image& image) { return std::bit_cast<std::uint64_t>(image.image); };
+    const auto shape = [](const Image& image) -> mx::Attachment {
+        return {{image.extent.width, image.extent.height}, unsigned(image.sampleCount)};
+    };
+    mx::checkAttachments({viewport.width, viewport.height}, unsigned(p.samples), shape(camera.scene.depth),
+                         shape(camera.scene.a), shape(camera.scene.b));
     const auto cameraInputs = [&] {
         return mx::Inputs{imageId(camera.scene.depth), imageId(camera.scene.a), imageId(camera.scene.b),
                           {imageId(camera.history[1 - camera.write]), imageId(camera.history[camera.write])},

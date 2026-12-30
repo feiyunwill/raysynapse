@@ -2335,6 +2335,10 @@ struct Pipeline::Impl {
         view.stockReason = UpscaleReason::none; view.stockFault.clear();
         return true;
     }
+    static mx::Attachment attachmentShape(const d3d12::Resource& image) {
+        const auto shape = image->GetDesc();
+        return {{UINT(shape.Width), shape.Height}, shape.SampleDesc.Count};
+    }
     bool windowImages(WindowImages& next, unsigned w, unsigned h, UINT samples, bool optional = false) {
         using namespace d3d12;
         next.stockColorBytes = 0;
@@ -2350,6 +2354,8 @@ struct Pipeline::Impl {
                 return false;
             }
         }
+        mx::checkAttachments({w, h}, samples, attachmentShape(next.depth), attachmentShape(next.color[0]),
+                             attachmentShape(next.color[MOTION - HDR]));
         const auto history = next.color[HISTORY0 - HDR]->GetDesc();
         next.stockColorBytes = 2 * context.gpu->GetResourceAllocationInfo(0, 1, &history).SizeInBytes;
         return true;
@@ -2595,6 +2601,9 @@ struct Pipeline::Impl {
         next.reserve(list.size());
         for (size_t i = 0; i < list.size(); ++i) {
             next.push_back(createTarget(context, list[i], samples, reverse, descriptors, readableDepth));
+            const auto& images = next.back().images;
+            mx::checkAttachments({list[i].width, list[i].height}, samples, attachmentShape(images[TargetView::DEPTH]),
+                                 attachmentShape(images[TargetView::HDR]), attachmentShape(images[TargetView::MOTION]));
             next.back().imageBytes = bytes[i];
         }
         furnish(next);

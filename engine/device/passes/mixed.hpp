@@ -30,6 +30,23 @@ struct View {
     bool upscale = false, spatial = false, linear = false;
 };
 
+// These three whole images are attached together, then sampled in later
+// passes. A smaller raster may occupy their upper left after a scale change.
+// Check real allocation metadata before publishing the group to a camera.
+struct Attachment {
+    rhi::Extent extent;
+    unsigned samples;
+    bool operator==(const Attachment&) const = default;
+};
+
+inline void checkAttachments(rhi::Extent raster, unsigned samples, Attachment depth, Attachment color,
+                             Attachment motion) {
+    if (!raster.width || !raster.height || (samples != 1 && samples != 4) ||
+        depth != color || depth != motion || depth.samples != samples ||
+        depth.extent.width < raster.width || depth.extent.height < raster.height)
+        throw std::invalid_argument("Camera depth, color and motion must cover the same raster at the requested sample count");
+}
+
 struct Dispatch {
     unsigned frame, x, y;
     bool clear;

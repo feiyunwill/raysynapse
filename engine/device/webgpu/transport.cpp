@@ -2426,6 +2426,11 @@ fn gone(p: vec3<f32>) -> f32 {
         v.hdr = image(extent, HDR, ATTACH, "Camera light", 1, view.samples);
         v.motion = image(extent, HDR, ATTACH, "Camera motion", 1, view.samples);
         v.depth = sceneDepth;
+        // Only cross into JavaScript when building a replacement set.
+        const auto shape = [](const Image& image) -> mx::Attachment {
+            return {{image.texture.GetWidth(), image.texture.GetHeight()}, image.texture.GetSampleCount()};
+        };
+        mx::checkAttachments({extent.width, extent.height}, view.samples, shape(v.depth), shape(v.hdr), shape(v.motion));
         if (view.copyLayout)
             v.colour = sceneColour(view, extent, v.hdr, v.motion, v.depth);
         for (auto& buffer : v.history)

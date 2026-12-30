@@ -22,6 +22,27 @@ void refuse(Action action) {
     throw std::runtime_error("Invalid mixed recording accepted");
 }
 
+void attachments() {
+    for (unsigned samples : {1u, 4u}) {
+        const mx::Attachment image{{513, 257}, samples};
+        const auto validate = [&](mx::Attachment depth, mx::Attachment color, mx::Attachment motion) {
+            mx::checkAttachments({257, 129}, samples, depth, color, motion);
+        };
+        validate(image, image, image);
+        // All three still cover the raster. Mismatched backing sizes can
+        // change sample coordinates when switching from drawing to reading.
+        auto other = image;
+        --other.extent.width;
+        refuse([&] { validate(image, other, image); });
+        other = {image.extent, samples == 1 ? 4u : 1u};
+        refuse([&] { validate(image, image, other); });
+        refuse([&] { validate(other, other, other); });
+        other = {{257, 128}, samples};
+        refuse([&] { validate(other, other, other); });
+        mx::checkAttachments(image.extent, samples, image, image, image);
+    }
+}
+
 void views() {
     const mx::Inputs images{1, 2, 3, {4, 5}};
     mx::View view{.slot = 0, .samples = 1, .raster = {257, 129}, .output = {257, 129}};
@@ -270,6 +291,7 @@ void handoff() {
 } // namespace
 
 int main() try {
+    attachments();
     views();
     contacts();
     handoff();
