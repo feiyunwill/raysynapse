@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "thin.hpp"
+#include "../passes/temporal.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -62,12 +63,7 @@ ThinForeground::ThinForeground(Context& ctx, VkDescriptorSetLayout sceneLayout, 
 
 void ThinForeground::prepare(VkDevice d, const detail::Constants& base, VkExtent2D display, bool split,
                              VkDescriptorSet sceneSet, VkDescriptorSet source, VkImageView result) {
-    auto frame = base;
-    frame.finishBloom.w += 4.f;
-    frame.reserved[2].z = float(display.width);
-    frame.reserved[2].w = float(display.height);
-    frame.reserved[3].w = split ? -1.f : -2.f;
-    frame.spare[0].x = 0;
+    const auto frame = passes::temporal::Feedback::foreground(base, display.width, display.height, split);
     constants.write(&frame, sizeof(frame));
     for (size_t i = 0; i < resolveStart; ++i)
         copies[i].srcSet = sceneSet;

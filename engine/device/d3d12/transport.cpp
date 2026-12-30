@@ -3189,14 +3189,8 @@ struct Pipeline::Impl {
         const bool upscaleForeground = fsr && widths;
         bool foregroundDrawn = false;
         const auto foreground = [&] {
-            auto foregroundFrame = frame;
-            // Only this output-sized draw uses the thin shader's private coverage packing.
-            foregroundFrame.finishBloom.w += 4.f;
-            foregroundFrame.reserved[2].z = float(viewWidth);
-            foregroundFrame.reserved[2].w = float(viewHeight);
-            foregroundFrame.reserved[3].w = !thin.radialCoverage && !effects.continuousLighting ? -1.f : -2.f;
-            foregroundFrame.spare[0].x = 0;
-            return foregroundFrame;
+            return passes::temporal::Feedback::foreground(frame, viewWidth, viewHeight,
+                                                          !thin.radialCoverage && !effects.continuousLighting);
         };
         auto& list = upscaleForeground ? slot.begin(context, std::array{frame, post(), foreground()}, streams.instances)
                      : separateResolve ? slot.begin(context, std::array{frame, post()}, streams.instances)
@@ -3955,7 +3949,7 @@ struct Pipeline::Impl {
                                                 unsigned(pointsBegin / 4), occlude, packet.shadeOffset);
 #ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
             // Point frames have no occlusion history. Reserve its unused valid bit for this view only.
-            if (atPoints.probes && samples == 1 && frame.finishBloom.w >= 8 && frame.finishBloom.w < 12 &&
+            if (atPoints.probes && samples == 1 && passes::temporal::Feedback::recoversEdges(frame.finishBloom.w) &&
                 frame.reserved[0].w == 0 && !reflecting)
                 constants.view.temporal.z = 1;
 #endif
@@ -3976,7 +3970,7 @@ struct Pipeline::Impl {
                 // Only a completed probe pass fills the directional point rows. Traced contact
                 // never needs the horizon slice count. Reserve a negative value for this draw.
                 if (queryContact && atPoints.probes && samples == 1 && !reflecting && lens.temporal.z > 0 &&
-                    frame.temporal.x > 0 && frame.finishBloom.w >= 8 && frame.finishBloom.w < 12 &&
+                    frame.temporal.x > 0 && passes::temporal::Feedback::recoversEdges(frame.finishBloom.w) &&
                     packet.temporal.width < viewWidth && packet.temporal.height < viewHeight)
                     lens.control.x = -1.f;
 #endif
@@ -4221,7 +4215,7 @@ struct Pipeline::Impl {
 #ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
                     // This stock blend has no prepass cutout. The second draw word is unused here.
                     // Leave the points word zero so ordinary shader variants retain the full lookup.
-                    bool fitView = frame.finishBloom.w >= 8 && frame.finishBloom.w < 12;
+                    bool fitView = passes::temporal::Feedback::recoversEdges(frame.finishBloom.w);
 #ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
                     // Native by request. A reduced view can also rasterize at full size on restart.
                     fitView |= profile.temporalScale == TemporalScale::native && packet.temporal.scale == TemporalScale::native &&
@@ -4319,7 +4313,9 @@ struct Pipeline::Impl {
             try {
                 accepted = upPart->evaluateVendor(list, *slot.allocator.Get(), input, resolveBase, flightIndex, &progress, transfer);
             } catch (...) {
-                if (progress.sceneClosed && !progress.sceneSubmitted)
+                // Either list may have executed before its fence signal failed.
+                // A confirmed scene alone does not release the provider flight.
+                if (progress.sceneClosed)
                     submissionFailed = true;
                 if (progress.sceneSubmitted)
                     submittedScene();
@@ -4502,7 +4498,7 @@ struct Pipeline::Impl {
         if (linear) {
             bool bounded = false;
 #ifdef RAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE
-            if (revisit && frame.finishBloom.w >= 8 && frame.finishBloom.w < 12 && frame.temporal.x > 0) {
+            if (revisit && passes::temporal::Feedback::recoversEdges(frame.finishBloom.w) && frame.temporal.x > 0) {
                 list.SetDescriptorHeaps(1, heaps);
                 bounded = mapping.revisit(list, finalPass, base, active.gpu(raster->srv + POST_INPUTS + 3 * historyWrite),
                                           active.gpu(raster->srv + POST_INPUTS + 3 * (1 - historyWrite) + 2),
@@ -5286,6 +5282,9 @@ void Pipeline::applyOutput(const Output& output) {
 }
 OutputState Pipeline::outputState() const {
     return impl_->state;
+}
+void Pipeline::requireHistory() const {
+    impl_->requireUsable();
 }
 std::optional<ExposureReading> Pipeline::reading(unsigned slot) const {
     auto& impl = *impl_;

@@ -12,7 +12,7 @@
 
 ## Share history and reconstruction decisions
 
-30 December 2026. Rendering P1.4 and P3.5. The [temporal plan](../engine/device/passes/temporal.hpp) separates a prepared exposure from a submitted view. [Reconstruction](../engine/device/passes/reconstruction.hpp) checks the resource layout and dispatch sizes. The [provider inputs](../engine/device/passes/upscale-bridge.hpp) specify masks and snapshot coverage, including smoke. Run `ctest -R "engine-(temporal|reconstruction)-schedule-tests"`. Confirm cuts, missed views, resolution switches and provider refusal on hardware before rating the picture.
+30 December 2026. Rendering P1.4 and P3.5. The [temporal plan](../engine/device/passes/temporal.hpp) separates a prepared exposure from a submitted view. [Reconstruction](../engine/device/passes/reconstruction.hpp) checks the resource layout and dispatch sizes. The [provider inputs](../engine/device/passes/upscale-bridge.hpp) specify masks and snapshot coverage, including smoke. Run `ctest -R "engine-(temporal|reconstruction)-schedule-tests"`. A WebGPU test on RTX 4090 rejected a window and a target submission. Once the error arrived, manual exposure and drawing both refused the failed history. Recreating the pipeline restored drawing. Confirm cuts, missed views, resolution switches and provider refusal on hardware before rating the picture.
 
 ## Order transparent readers and copies
 

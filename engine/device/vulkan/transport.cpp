@@ -445,6 +445,9 @@ void Pipeline::applyOutput(const Output& o) {
 OutputState Pipeline::outputState() const {
     return impl_->display;
 }
+void Pipeline::requireHistory() const {
+    impl_->watch.require();
+}
 std::optional<ExposureReading> Pipeline::reading(unsigned slot) const {
     return impl_->watch.run([&] { return impl_->passes->reading(slot); });
 }

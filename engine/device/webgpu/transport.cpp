@@ -3074,12 +3074,8 @@ fn gone(p: vec3<f32>) -> f32 {
             if (i == images.write || (!fsr && !thin.features.empty())) // The foreground composite binds the other group.
                 queue.WriteBuffer(images.frames[i], 0, &uniforms, sizeof(uniforms));
         if (fsr && widths) {
-            auto foreground = uniforms;
-            foreground.finishBloom.w += 4.f;
-            foreground.reserved[2].z = float(viewWidth);
-            foreground.reserved[2].w = float(viewHeight);
-            foreground.reserved[3].w = !thin.radialCoverage && !effects.continuousLighting ? -1.f : -2.f;
-            foreground.spare[0].x = 0;
+            const auto foreground = passes::temporal::Feedback::foreground(
+                uniforms, viewWidth, viewHeight, !thin.radialCoverage && !effects.continuousLighting);
             queue.WriteBuffer(images.frames[1 - images.write], 0, &foreground, sizeof(foreground));
         }
         webgpu::PassTimer::Submission timed(timing);
@@ -4040,10 +4036,10 @@ fn gone(p: vec3<f32>) -> f32 {
         };
         if (fieldPlan.clearStates || !fieldPlan.steps.empty() || snapshot)
             field.submission.observe(gpu, send);
-        else if (media || automatic || fsr)
-            historySubmission.observe(gpu, send);
         else
-            send();
+            // Every full submission publishes a new history, including
+            // manual exposure and offscreen views without any effects.
+            historySubmission.observe(gpu, send);
         exposure.submitted(track);
         if (upscaleSubmission.ticket.value) {
             upPart->submitted(upscaleSubmission.ticket);
@@ -4659,6 +4655,9 @@ void Pipeline::applyOutput(const Output& output) {
 }
 OutputState Pipeline::outputState() const {
     return impl_->state;
+}
+void Pipeline::requireHistory() const {
+    impl_->checkEdits();
 }
 std::optional<ExposureReading> Pipeline::reading(unsigned slot) const {
     auto& impl = *impl_;
