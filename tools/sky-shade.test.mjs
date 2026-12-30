@@ -49,12 +49,17 @@ test('a partially lit normal map keeps the full directional footprint and its sh
   assert.match(footprint, /orm\.SampleGrad\(/);
 });
 
+test('the temporal edge filter accepts just the packed modes from 8 through 11', () => {
+  const schedule = readFileSync(new URL('../engine/device/passes/temporal.hpp', import.meta.url), 'utf8');
+  assert.match(schedule, /bool recoversEdges\(float packed\)\s*{\s*return packed >= 8 && packed < 12;/);
+});
+
 test('sky recovery requires a confirmed blocker and preserves the lamp and lock lanes', () => {
   const read = name => readFileSync(new URL(name, folder), 'utf8');
   assert.match(read('../CMakeLists.txt'), /option\(RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY "[^"]+" OFF\)/);
   assert.match(read('../compile.cmake'), /RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY AND shaderTarget STREQUAL "dxil" AND\s+NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI/);
   const driver = read('../d3d12/transport.cpp');
-  assert.match(driver, /atPoints.probes && samples == 1 && frame.finishBloom.w >= 8 && frame.finishBloom.w < 12 &&\s+frame.reserved\[0\].w == 0 && !reflecting\)\s+constants.view.temporal.z = 1/);
+  assert.match(driver, /atPoints.probes && samples == 1 && passes::temporal::Feedback::recoversEdges\(frame\.finishBloom\.w\) &&\s+frame.reserved\[0\].w == 0 && !reflecting\)\s+constants.view.temporal.z = 1/);
   const point = read('light-points.slang');
   assert.match(point, /occlusion.temporal.z>0\..*pointData\[base\+3u\]==0u/);
   assert.match(point, /if\(id<miss-1u && gap>0\. && original>0\.\)/);
@@ -88,7 +93,7 @@ test('adaptive display is an opt-in with private scratch per eligible D3D12 view
   assert.match(out, /list\.Dispatch\(x \* y \/ 50, 1, 1\)/);
   const host = read('d3d12/transport.cpp');
   assert.match(host, /mapping\.acceptsTiles\(viewWidth, viewHeight\) && packet\.recoverEdges/);
-  assert.match(host, /revisit && frame\.finishBloom\.w >= 8 && frame\.finishBloom\.w < 12 && frame\.temporal\.x > 0/);
+  assert.match(host, /revisit && passes::temporal::Feedback::recoversEdges\(frame\.finishBloom\.w\) && frame\.temporal\.x > 0/);
   assert.ok(host.indexOf('bounded = mapping.revisit(') < host.indexOf('track.generation(outputSlot), bounded)'));
   const shader = read('shaders/adaptive-resolve.slang');
   assert.doesNotMatch(shader, /RWTexture|RayQuery/);
@@ -176,7 +181,7 @@ test('directional contact reuse needs a filled receiver, valid histories and no 
   assert.match(read('CMakeLists.txt'), /option\(RAYSYNAPSE_EXPERIMENTAL_CONTACT_REUSE "[^"]+" OFF\)/);
   const host = read('d3d12/transport.cpp');
   assert.match(host, /queryContact && atPoints.probes && samples == 1 && !reflecting && lens.temporal.z > 0/);
-  assert.match(host, /frame.temporal.x > 0 && frame.finishBloom.w >= 8 && frame.finishBloom.w < 12/);
+  assert.match(host, /frame.temporal.x > 0 && passes::temporal::Feedback::recoversEdges\(frame\.finishBloom\.w\)/);
   assert.ok(host.indexOf('lightPoints.record(') < host.indexOf('lens.control.x = -1.f'));
   const query = read('shaders/ambient-occlusion.slang');
   assert.match(query, /occlusion.control.x<0. && lightSet\[base\+3u\]==0u/);
@@ -190,7 +195,7 @@ test('light-point reuse requires a nearby backing surface and the stock D3D12 bl
   assert.match(read('CMakeLists.txt'), /option\(RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS "[^"]+" OFF\)/);
   assert.match(read('compile.cmake'), /EXPERIMENTAL_BLEND_POINTS AND shaderTarget STREQUAL "dxil" AND\s+NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND name MATCHES "\^grid-physical/);
   const host = read('d3d12/transport.cpp');
-  assert.match(host, /bool fitView = frame.finishBloom.w >= 8 && frame.finishBloom.w < 12;/);
+  assert.match(host, /bool fitView = passes::temporal::Feedback::recoversEdges\(frame\.finishBloom\.w\);/);
   assert.match(host, /allowFit = pointsDrawn && !inspect && samples == 1 && !reflecting && fitView;/);
   assert.match(host, /SetGraphicsRoot32BitConstant\(DRAW, 4u, 1\);[^{}]*draw\(run, inspect \? solid : states.blended, transparentStats\);[^{}]*SetGraphicsRoot32BitConstant\(DRAW, 0u, 1\);/);
   assert.match(read('shaders/transport-lighting.slang'), /command.cutDone==4u && a.surface.w<0. && a.detail.w==0. && lightSet\[base\+3u\]==0u/);
