@@ -46,6 +46,7 @@ The output directory must be new. report.json records the actual technique per v
   --route            Also capture a fixed 30 Hz walk, sun switch, cut and turn (up to 1920x1080 pixels)
   --relight-energy N With --route, restore this positive sun radiance from tick 193 (default --energy)
   --recover-edges    Try native restart samples at 67% with --taa --output-history
+  --trim-sun         Trim invisible static index ranges in busy fitted shadow pages (experimental)
   --group-sun        Move fitted shadow maps in larger steps (experimental)
   --contact          Also capture probes plus traced ambient occlusion in contact.png
   --taa              Use temporal anti-aliasing for every mode (native by default)
@@ -71,7 +72,7 @@ struct Options {
     bool taa = false, filterNormals = false, route = false, lastOnly = false, filmic = false;
     bool luminanceShoulder = false;
     unsigned renderPercent = 100;
-    bool outputHistory = false, groupSun = false, recoverEdges = false;
+    bool outputHistory = false, groupSun = false, trimSun = false, recoverEdges = false;
     vec3 walk{0};
     bool contact = false, mips = false, lamps = false, dxr = false, debug = false, json = false;
 };
@@ -132,6 +133,8 @@ Options options(int argc, char** argv) {
             o.recoverEdges = true;
         else if (flag == "--group-sun")
             o.groupSun = true;
+        else if (flag == "--trim-sun")
+            o.trimSun = true;
         else if (flag == "--route")
             o.route = true;
         else if (flag == "--last-only")
@@ -353,6 +356,9 @@ void capture(std::ostream& report, const fs::path& output, const fs::path& shade
                              .repeatable = true};
     gpu::Quality quality{.shadowResolution = 2048, .photometric = true, .shadowPages = 4, .pageSize = 1024};
     quality.temporalScale = scale(o);
+#ifdef SPONZA_ADAPTIVE_BUILD
+    quality.outputPass = o.recoverEdges;
+#endif
     if (o.outputHistory) quality.temporalHistory = gpu::TemporalHistory::output;
     quality.sunCascades = 4;
     quality.sunDistance = 48;
@@ -377,11 +383,15 @@ void capture(std::ostream& report, const fs::path& output, const fs::path& shade
 #endif
     if (o.recoverEdges)
         report << ",\"recoverEdges\":true";
-    if (o.groupSun) {
+    if (o.groupSun || o.trimSun) {
         auto shadows = render::shadows::Options::sun(quality.sunCascades, quality.sunDistance);
-        shadows.groupSunTexels = true;
+        shadows.groupSunTexels = o.groupSun;
+        shadows.trimSunCasters = o.trimSun;
         pipeline.setShadowPages(shadows);
-        report << ",\"groupSun\":true";
+        if (o.groupSun)
+            report << ",\"groupSun\":true";
+        if (o.trimSun)
+            report << ",\"trimSun\":true";
     }
     const render::Perspective camera{
         o.eye, glm::normalize(o.target - o.eye), glm::radians(o.fov), float(o.width) / float(o.height), .04f,

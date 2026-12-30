@@ -1635,6 +1635,134 @@ void fittedReaders() {
     std::cout << shaded << " shadows of " << looked << " lookups kept, " << drawn << " casters drawn instead of " << whole << '\n';
 }
 
+void trimmedRanges() {
+    // All blockers share one draw. Its ends are off screen, and some blockers above
+    // the camera cast onto visible receivers. Hold the page matrix fixed as we turn.
+    Fitted f;
+    require(!f.options.trimSunCasters, "Caster trimming must be opt-in");
+    f.options.trimSunCasters = true;
+    f.options.cascades = 1;
+    f.options.sunDistance = 32;
+    f.readers = Readers::surfaces;
+    f.sun = glm::normalize(vec3(1, 1, .002f));
+    f.camera = Perspective{{0, 1.7f, 0}, glm::normalize(vec3(0, -.12f, -1)), .9f, 16.f / 9, .1f, 400};
+    const auto id = f.add({-34, 6.99f, -6.2f}, {34, 7.01f, -5.8f});
+    std::vector<vec3> centers;
+    for (int k = -33; k <= 33; ++k) {
+        const vec3 center{float(k), 7, -6};
+        centers.push_back(center);
+        const auto first = uint32_t(f.scene.vertices.size());
+        for (auto v : {vec3(-.14f, 0, .1f), vec3(.14f, 0, .1f), vec3(0, 0, -.1f)})
+            f.scene.vertices.emplace_back().position = center + v;
+        for (unsigned j = 0; j < detail::PIECE; j++)
+            f.scene.indices.push_back(first + j % 3);
+    }
+    auto& d = f.scene.draws[id];
+    d.firstIndex = 0;
+    d.indexCount = uint32_t(f.scene.indices.size());
+    engine::render::Draw resident{};
+    auto build = [&] {
+        f.build();
+        for (auto& u : f.set.updates()) {
+            resident = {};
+            for (auto i : u.draws)
+                if (i == id)
+                    resident = u.ranges.empty() ? d : u.ranges[id];
+        }
+    };
+    unsigned checked = 0, offscreen = 0;
+    auto visible = [&](vec3 p) {
+        auto q = f.view.viewProjection * glm::vec4(p, 1);
+        return q.w > 0 && std::abs(q.x) <= q.w && std::abs(q.y) <= q.w && q.z >= 0 && q.z <= q.w;
+    };
+    auto check = [&] {
+        unsigned was = checked;
+        for (unsigned j = 0; j < centers.size(); ++j) {
+            const auto v = centers[j] + vec3(f.instances[id].world[3]);
+            const auto receiver = v - f.sun * (v.y / f.sun.y);
+            if (!visible(receiver) || pick(f, receiver, 1).index < 0 ||
+                glm::dot(receiver - f.camera.eye, f.camera.forward) >= 32)
+                continue;
+            ++checked;
+            offscreen += !visible(v);
+            require(resident.firstIndex <= j * detail::PIECE &&
+                        resident.firstIndex + resident.indexCount >= (j + 1) * detail::PIECE,
+                    "A visible ground shadow lost an index range");
+        }
+        require(checked > was, "No ground shadows sampled");
+    };
+    f.camera.eye.x -= .4f;
+    build();
+    require(resident.indexCount == d.indexCount, "First page should be complete");
+    f.camera.eye.x += .4f;
+    build();
+    check();
+    require(resident.firstIndex > 0 && resident.firstIndex + resident.indexCount < d.indexCount,
+            "The moving page trimmed neither end");
+    auto matrix = f.face(0);
+    const auto previous = resident;
+    build();
+    check();
+    require(!f.set.stats().updates, "Static trimmed page redrew");
+    const auto center = sunSlice(f.camera, f.camera.nearClip, 32).center;
+    f.camera.forward = glm::normalize(vec3(.38f, -.12f, -1));
+    f.camera.eye += center - sunSlice(f.camera, f.camera.nearClip, 32).center;
+    build();
+    require(matrix == f.face(0), "Rotation moved the test page");
+    require(f.set.stats().updates == 1 && resident.firstIndex < previous.firstIndex,
+            "Same matrix hid a newly visible range");
+    check();
+    f.camera.eye.x += .4f;
+    build();
+    check();
+    f.camera.eye.x += .4f;
+    build();
+    check();
+    require(resident.indexCount < d.indexCount, "Failed to reclamp the range");
+    f.readers = Readers::anywhere;
+    build();
+    require(f.set.stats().updates == 1 && resident.indexCount == d.indexCount,
+            "Off-view receivers read an incomplete range");
+    f.readers = Readers::view;
+    f.camera.eye.x += .4f;
+    build();
+    check();
+    f.camera.eye.x += .4f;
+    build();
+    check();
+    require(resident.indexCount < d.indexCount, "Fog reader did not activate trimming");
+    f.options.trimSunCasters = false;
+    build();
+    check();
+    require(resident.indexCount == d.indexCount, "Disabled path left an incomplete range");
+    f.options.trimSunCasters = true;
+    f.camera.eye.x += .4f;
+    build();
+    check();
+    f.camera.eye.x += .4f;
+    build();
+    check();
+    f.instances[id].world[3].x = 16;
+    build();
+    check();
+    f.sun = glm::normalize(vec3(-1, 1, .002f));
+    build();
+    check();
+    require(resident.indexCount < d.indexCount, "Relight did not trim any ranges");
+    f.states[id].otherTriangles = true;
+    build();
+    check();
+    require(resident.indexCount == d.indexCount, "Foreign indices were trimmed");
+    f.states[id].otherTriangles = false;
+    f.states[id].dynamic = true;
+    f.camera.eye.x += .4f;
+    build();
+    check();
+    require(resident.indexCount == d.indexCount, "Deformed geometry was trimmed");
+    require(offscreen >= 10, "Off-screen blocker control not reached");
+    std::cout << checked << " analytical ground shadows checked, including " << offscreen << " off-screen casters\n";
+}
+
 void fittedReaderCache() {
     const auto still = Perspective{{0, 1.7f, 0}, glm::normalize(vec3(0, -.15f, -1)), .9f, 16.f / 9, .1f, 400};
     // (a) A still view fills its pages once, with every caster, and draws nothing more.
@@ -2350,6 +2478,7 @@ int main(int argc, char** argv) try {
         profile(mode != "--profile", mode == "--profile-refined");
         return 0;
     }
+    trimmedRanges();
     negatives();
     limits();
     sunCache();

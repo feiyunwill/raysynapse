@@ -299,6 +299,9 @@ static const bool fieldSplits=bodyPass; // Only bodies ask, shadePanels.
 // Points that differ by more than this in the share of the emitters' light do not stand for a pixel.
 static const float panelSpread=.06;
 struct FieldLight {
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    float blockedSky;
+#endif
     float3 bounce;
     float sky;
 #ifdef FIELD_SPLIT
@@ -363,6 +366,9 @@ FieldLight fieldLight(uint base,float3 p,float3 n,float3 v
     FieldLight light;
     light.bounce=0.;
     light.sky=0.;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    light.blockedSky=0.;
+#endif
 #ifdef FIELD_SPLIT
     light.rest=0.;
     light.lamp=0.;
@@ -660,7 +666,11 @@ float shadePanels(uint base,float3 p,float3 n) {
 #endif
 #if !defined(DIFFUSE_CAPTURE) && !defined(FIELD_ONLY) && !defined(LIGHT_POINTS)
 // The light of fieldLight from the points around a pixel, for a surface with the normal n.
-FieldLight fieldPoints(uint base,PointView view,float3 n) {
+FieldLight fieldPoints(uint base,PointView view,float3 n
+#ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
+                       ,bool testPlane,out bool backed
+#endif
+) {
     uint info=GRID[base+23u],start=GRID[info+28u];
     int2 blocks=int2(int(GRID[info+29u]),int(GRID[info+30u]));
     float4 mean=0.,x=0.,y=0.,z=0.;
@@ -670,10 +680,23 @@ FieldLight fieldPoints(uint base,PointView view,float3 n) {
     float rest=0.,least=1.,most=0.;
     float4 lamp=0.;
 #endif
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    float4 removed=0.;
+#endif
+#if defined(RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE) && defined(BARE_CAMERA) && !defined(RAYSYNAPSE_GRID_FRONT)
+    // Issue adjacent records together. Preserve both layers and accumulation order.
+    [loop] for(uint group=0u;group<8u;group+=2u) [ForceUnroll] for(uint col=0;col<2u;++col) {
+        uint k=group+col;
+#else
     [loop] for(uint k=0u;k<8u;++k) {
+#endif
         float near;
         uint at;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
+        float w=pointWeight(view,start,blocks,k,at,near,testPlane);
+#else
         float w=pointWeight(view,start,blocks,k,at,near);
+#endif
         if(w<=0.) continue;
         mean+=w*float4(fieldHalf(GRID[at+2u]),fieldHalf(GRID[at+3u]));
         x+=w*float4(fieldHalf(GRID[at+4u]),fieldHalf(GRID[at+5u]));
@@ -681,15 +704,28 @@ FieldLight fieldPoints(uint base,PointView view,float3 n) {
         z+=w*float4(fieldHalf(GRID[at+8u]),fieldHalf(GRID[at+9u]));
         uint form=GRID[at+12u];
         shape+=w*float3(uint3(form,form>>11u,form>>22u)&uint3(2047u,2047u,1023u));
+#if defined(FIELD_SPLIT) || defined(RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY)
+        uint hue=GRID[at+11u];
+#endif
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+        if(GRID[base+3u]==0u) {
+            float blocked=f16tof32(hue&65535u);
+            removed+=w*blocked*float4(fieldHalf(GRID[at+3u]).y,fieldHalf(GRID[at+5u]).y,
+                                      fieldHalf(GRID[at+7u]).y,fieldHalf(GRID[at+9u]).y);
+            hue&=0xff000000u;
+        }
+#endif
 #ifdef FIELD_SPLIT
         rest+=w*f16tof32(GRID[at+10u]&0xffffu);
-        uint hue=GRID[at+11u];
         float4 root=float4(uint4(hue,hue>>8u,hue>>16u,hue>>24u)&255u)/255.;
         lamp+=w*root*root;
         if(w>1.e-3) { least=min(least,root.w*root.w); most=max(most,root.w*root.w); }
 #endif
         weights+=w;
     }
+#ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
+    backed=weights>.005;
+#endif
     float scale=1./max(weights,1.e-30);
     shape=shape*scale*float3(1.5/2047.,1.5/2047.,1./1023.)-float3(.5,.5,0.);
     float4 arriving=fieldBend(mean*scale,x*scale,y*scale,z*scale,shape.xxxy,shape.z,n);
@@ -698,6 +734,15 @@ FieldLight fieldPoints(uint base,PointView view,float3 n) {
     arriving.rgb=fieldHorizon(unperturbed,arriving.rgb,dot(view.face,n));
     light.bounce=arriving.rgb;
     light.sky=saturate(arriving.a);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    light.blockedSky=0.;
+    // The directional response is nonlinear. Evaluate the corrected lobe before subtracting.
+    [branch] if(any(removed!=0.)) {
+        float4 m=(float4(mean.w,x.w,y.w,z.w)-removed)*scale;
+        float corrected=fieldBend(m.xxxx,m.yyyy,m.zzzz,m.wwww,shape.yyyy,0.,n).w;
+        light.blockedSky=max(0.,light.sky-saturate(corrected));
+    }
+#endif
 #ifdef FIELD_SPLIT
     light.rest=rest*scale*dot(arriving.rgb,float3(.2126,.7152,.0722));
     light.lamp=lamp.rgb*scale;

@@ -66,7 +66,8 @@ struct PointView {
 };
 // The weight of one of the eight points around a pixel, 0 for an empty one. At is its first word and
 // near runs from 1 on the pixel's own plane to 0 far from it.
-float pointWeight(PointView view,uint start,int2 blocks,uint k,out uint at,out float near) {
+float pointWeight(PointView view,uint start,int2 blocks,uint k,out uint at,out float near,
+                  bool backing=false) {
     // A point stands at (1.5, 1.5) of its block, unless that pixel shows no surface or another one.
     int2 block=clamp(int2(floor((view.pixel-1.5)*.25))+int2(int(k&1u),int((k>>1u)&1u)),int2(0),blocks-1);
     at=start+pointStride*uint((int(k>>2u)*blocks.y+block.y)*blocks.x+block.x);
@@ -81,6 +82,18 @@ float pointWeight(PointView view,uint start,int2 blocks,uint k,out uint at,out f
     float2 beside=saturate(1.-abs(place-view.pixel)*.25);
     near=1./(1.+gap/pointReach);
     // The last term lets the best of several poor points decide where none is good.
+#ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
+    // At a grazing angle a distant wall can have a tiny perpendicular gap.
+    // Compare axial depth at the sample's own pixel. Allow a millimetre of
+    // numerical overlap and taper the weight away from the decal.
+    if(backing) {
+        if(want<=0.) return 0.;
+        float behind=view.parallel?has-want:1./has-1./want;
+        float support=smoothstep(-.002,-.001,behind)*(1.-smoothstep(.03,.05,behind));
+        return support*(beside.x*beside.y+.002)*exp(-gap*gap/(pointReach*pointReach))*
+               facing*facing*facing*facing*smoothstep(.8,.96,facing);
+    }
+#endif
     return (beside.x*beside.y+.002)*exp(-gap*gap/(pointReach*pointReach))*facing*facing*facing*facing+1.e-6*near*near*(.05+facing);
 }
 // The share of the sky that nearby surfaces leave open. 1 where no point lies near the pixel's own

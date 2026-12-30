@@ -8,7 +8,12 @@
 
 // The last lane may be a negative depth: colour the rear surface borrowed.
 uint2 packDetail(float4 v) {
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    // A non-ridge may store a negative sky correction instead of a positive surround.
+    v=clamp(v,float4(0.,0.,-65000.,-65000.),65000.);
+#else
     v=clamp(v,float4(0.,0.,0.,-65000.),65000.);
+#endif
     return uint2(f32tof16(v.x)|(f32tof16(v.y)<<16u),f32tof16(v.z)|(f32tof16(v.w)<<16u));
 }
 float4 unpackDetail(uint2 v) {
@@ -78,6 +83,9 @@ float together(float2 uv,float2 travel,float front,float back) {
 static const float BORROWED=32.; // In the first lane, above any count of remaining frames.
 
 struct Reconstruction {
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    float blockedSky;
+#endif
     float3 color;
     float depth;
     float weight;
@@ -134,6 +142,9 @@ Reconstruction reconstruct(float2 outPixel,int2 home,float3 centre,float4 mv) {
     // Sky has no motion. A mirrored floor refuses its own, for its picture moves
     // on its own. Neither can keep an outline that something else draws on it.
     uint seen=0;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    float removed=0.;
+#endif
     float mirrored=0;
     // The spatial reconstruction, clipping statistics and correspondence
     // test all use the same neighbourhood. Give the closest sample most weight.
@@ -154,6 +165,9 @@ Reconstruction reconstruct(float2 outPixel,int2 home,float3 centre,float4 mv) {
         float2 kernel=saturate(1.-dist*dist);
         float w=kernel.x*kernel.y;
         filtered+=rgb*w;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+        removed+=w*max(0.,-sceneColor.Load(int3(p,0)).a);
+#endif
 #ifdef ATMOSPHERE
         // Use the same spatial footprint for geometry and its missing coverage.
         uncovered+=opticsColor(p).w*w;
@@ -211,6 +225,10 @@ Reconstruction reconstruct(float2 outPixel,int2 home,float3 centre,float4 mv) {
     bool valid=mv.w>0 && mv.z>0;
     Reconstruction result;
     result.color=spatial;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    bool separateSky=frame.finishBloom.w>=8. && frame.finishBloom.w<12. && mv.z!=-2. && mv.z!=0. && mv.w>0.;
+    result.blockedSky=separateSky ? removed/max(1.e-5,total) : 0.;
+#endif
 #ifdef ATMOSPHERE
     result.sky=uncovered/max(1e-5,total);
 #endif
@@ -223,6 +241,9 @@ Reconstruction reconstruct(float2 outPixel,int2 home,float3 centre,float4 mv) {
     bool separate=backNow-mv.w>=max(.005,.015*mv.w);
     result.detail=float4(hit && separate ? 8. : 0.,hit ? 1. : 0.,surround,hit ? backNow : 0.);
     result.weight=0.;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    if(result.detail.x<=1. && result.blockedSky>0.) result.detail.z=-result.blockedSky;
+#endif
     // An outline with something behind it that moves apart, as in any walk.
     // The samples of one output pixel land on both sides of it in turn. Follow
     // the nearer surface from either side, so the outline keeps its coverage.
@@ -281,6 +302,9 @@ Reconstruction reconstruct(float2 outPixel,int2 home,float3 centre,float4 mv) {
     float2 phase=frac(at);
     float3 sum=0,least=1e10,most=0;
     float support=0,locked=0;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    float priorSky=0.;
+#endif
     float3 carried=0;
     float2 held=0.; // Depth of the ridge that a lock keeps, from the sample that counts most.
     float exposureRatio=1.;
@@ -316,6 +340,9 @@ Reconstruction reconstruct(float2 outPixel,int2 home,float3 centre,float4 mv) {
             least=min(least,tap.rgb);
             most=max(most,tap.rgb);
             support+=w;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+            if(prior.x<=1.) priorSky+=w*max(0.,-prior.z)*exposureRatio;
+#endif
             if(coherent && observed) locked+=w;
         }
         // Reproject the lock on the same support as the finer samples. If the
@@ -343,6 +370,14 @@ Reconstruction reconstruct(float2 outPixel,int2 home,float3 centre,float4 mv) {
         }
         result.detail.y=lerp(prior.y,hit ? 1. : 0.,.125);
     }
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+    // The ridge lock owns its surround. On moving and unsupported surfaces use only the current estimate.
+    if(result.detail.x>1.) result.detail.z=surround;
+    else if(separateSky && support>.999 && !contour && !open && max(abs(mv.x)*size.x,abs(mv.y)*size.y)<.125) {
+        result.blockedSky=lerp(result.blockedSky,priorSky/support,.9);
+        result.detail.z=result.blockedSky>0. ? -result.blockedSky : surround;
+    }
+#endif
     if(support<.001) return result;
     // Without the finer grid an outline would blur a little with every linear
     // read. Read it with a cubic, held to the range of the four nearest samples.
@@ -493,7 +528,14 @@ float3 supersample(Reconstruction r,float2 pixel) {
             }
             // Linear reads would blur moving detail a little more in each frame. Where the four samples
             // differ, read a cubic held to their range. A flat area has nothing to lose.
+#ifdef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
+            // The four 4x4 footprints start at bits 0, 1, 5 and 6 of the row-major 5x5 tile.
+            // Only the perimeter needs an extra check. The inner four already determine support.
+            uint outer=0x7a52fu<<uint(i%2+5*(i/2));
+            [branch] if((validMask&outer)==outer && support>.99999 && any(fraction>0.) && any(most-least>.03*most)) {
+#else
             [branch] if(support>.99999 && any(fraction>0.) && any(most-least>.03*most)) {
+#endif
                 float4 wx=catmullWeights(fraction.x),wy=catmullWeights(fraction.y);
                 float3 cubic=0.;
                 bool whole=true;
@@ -511,7 +553,9 @@ float3 supersample(Reconstruction r,float2 pixel) {
 #else
                     int index=i%2+i/2*5+step.x+step.y*5;
                     float4 tap=unpackDetail(tile[index]);
+#ifndef RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE
                     whole=whole && (validMask&(1u<<index))!=0;
+#endif
 #endif
                     cubic+=tap.rgb*weight;
                 }
