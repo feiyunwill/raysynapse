@@ -51,7 +51,7 @@ test('native finish consumers read the sharp physical depth with balanced resour
 
 function foreground(text) {
     assert.match(text, /!thin.features.empty\(\) && packet.temporal.scale == TemporalScale::off && !fsr/);
-    assert.match(text, /!thin.features.empty\(\) && \(packet.temporal.scale != TemporalScale::off \|\| fsr\)/);
+    assert.equal(text.match(/po::foreground\(!thin\.features\.empty\(\), packet\.temporal\.scale != TemporalScale::off, fsr\)/g)?.length, 1);
     assert.match(text, /Feedback::foreground\(frame, viewWidth, viewHeight,\s*!thin\.radialCoverage && !effects\.continuousLighting\)/);
     const shared = readFileSync(new URL('../passes/temporal.hpp', import.meta.url), 'utf8');
     assert.match(shared, /frame\.finishBloom\.w \+= 4\.f/);
@@ -63,13 +63,17 @@ function foreground(text) {
     assert.match(text, /const auto instances = upscaleForeground \? base \+ 3 \* sizeof\(frame\) : resolveBase \+ sizeof\(frame\)/);
     assert.match(text, /SetGraphicsRootConstantBufferView\(FRAME, base \+ 2 \* sizeof\(frame\)\)/);
     assert.match(text, /SetGraphicsRootDescriptorTable\(1, upscale->foreground->table.gpu\(0\)\)/);
-    const composite = text.slice(text.indexOf('"Thin foreground"'), text.indexOf('if (raining) {'));
+    const start = text.indexOf('"Thin foreground"'), end = text.indexOf('const auto drawDrops', start);
+    assert.ok(start >= 0 && end > start, 'the foreground pass must be present before drops');
+    const composite = text.slice(start, end);
     assert.match(composite, /DrawInstanced\(3, 1, 0, 0\);\s*if \(fsr\) \{\s*foregroundDrawn = true;\s*list.SetDescriptorHeaps\(1, heaps\);/);
     assert.ok(!text.includes('SetGraphicsRootShaderResourceView(INSTANCES, resolveBase + sizeof(frame))'), 'all rebinding must respect the private foreground block');
 }
 
 test('native marked foreground is drawn once at output size with private coverage and sharp bindings', () => {
     foreground(record);
+    assert.throws(() => foreground(record.replace(
+        'packet.temporal.scale != TemporalScale::off, fsr)', 'packet.temporal.scale != TemporalScale::off, false)')));
     assert.throws(() => foreground(record.replace(
         'packet.temporal.scale == TemporalScale::off && !fsr', 'packet.temporal.scale == TemporalScale::off')));
     assert.throws(() => foreground(record.replace(
