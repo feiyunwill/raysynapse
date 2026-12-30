@@ -89,6 +89,7 @@ struct Graphics {
     bool resolveOnly = false; // Leave the stock temporal history clear.
     bool scatterSurface = false; // Also keep incident diffuse light and pigment.
     bool rayShadows = false;     // Colour programs read the ray mask of a supported camera.
+    bool dynamicDepthWrite = false; // Opaque camera with an optional full depth prepass.
     bool maskMaximum = false;    // Accumulate reactive and transparency responses in RG8.
 };
 Program graphics(const Context& context, const Graphics& g);
@@ -194,9 +195,11 @@ struct DrawBindings {
         return true;
     }
 
-    void bindPipeline(VkCommandBuffer cmd, VkPipeline next) noexcept {
-        if (needPipeline(next))
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, next);
+    bool bindPipeline(VkCommandBuffer cmd, VkPipeline next) noexcept {
+        if (!needPipeline(next))
+            return false;
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, next);
+        return true;
     }
 
     void bindSet0(VkCommandBuffer cmd, VkPipelineLayout layout, VkDescriptorSet next) noexcept {

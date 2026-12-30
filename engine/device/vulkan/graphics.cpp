@@ -279,11 +279,13 @@ Program graphics(const Context& context, const Graphics& g) {
     VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     blend.attachmentCount = g.depthOnly ? 0 : g.scatterSurface ? 4 : coverage ? 3 : g.dual ? 2 : 1;
     blend.pAttachments = colors.data();
-    VkDynamicState states[4] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkDynamicState states[5] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     uint32_t stateCount = 2;
     if (g.markStencil)
         states[stateCount++] = VK_DYNAMIC_STATE_STENCIL_REFERENCE;
 #ifdef VK_EXT_extended_dynamic_state
+    if (g.dynamicDepthWrite)
+        states[stateCount++] = VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE_EXT;
     // Keep the stride live across shadow, fullscreen and camera pipeline binds.
     if (context.splitLamps)
         states[stateCount++] = VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE_EXT;

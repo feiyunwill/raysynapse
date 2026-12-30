@@ -5,6 +5,7 @@
 #include "test-scene.hpp"
 #include <cstdio>
 #include <string>
+#include <utility>
 
 namespace {
 namespace gpu = engine::gpu;
@@ -14,6 +15,10 @@ using Tier = gpu::OcclusionQuality;
 
 void check(const gpu::Config& config, const fs::path& output, unsigned samples) {
     auto scene = gpu::test::receiverAndBlocker();
+    // Submit the near card first. A camera that fails to restore depth writes
+    // after a full prepass will let the wall overwrite it on the next plain view.
+    std::swap(scene.draws[0], scene.draws[1]);
+    scene.preserveOpaqueOrder = true;
     scene.materials[1].base = {0, 0, 0, 1};
     scene.materials[1].doubleSided = true;
     scene.materials.push_back({.name = "panel", .emissive = {7, 1, 0}});

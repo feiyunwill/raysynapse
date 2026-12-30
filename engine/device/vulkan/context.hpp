@@ -78,6 +78,9 @@ class Context final {
     [[nodiscard]] VkPipelineCache pipelineCache() const noexcept;
     [[nodiscard]] VkInstance instanceHandle() const noexcept { return instance; }
     [[nodiscard]] bool dynamicStride() const noexcept;
+#ifdef VK_EXT_extended_dynamic_state
+    PFN_vkCmdSetDepthWriteEnableEXT setDepthWrite{};
+#endif
     void bindVertex(VkCommandBuffer cmd, uint32_t slot, VkBuffer buffer, VkDeviceSize offset,
                     VkDeviceSize stride) const;
     [[nodiscard]] VkCommandBuffer begin();

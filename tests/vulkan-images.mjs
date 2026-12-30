@@ -723,6 +723,12 @@ function lightPoints(load) {
     const scale = on.height / 2.8;
     const edge = Math.floor(on.width / 2 + side * (.58 - .26) * scale);
     const row = Math.floor(on.height / 2 - .12 * scale);
+    const card = Math.floor(on.width / 2 + side * .58 * scale);
+    for (const image of [off, on]) {
+      const i = 4 * (row * image.width + card);
+      if (Math.max(...image.data.subarray(i, i + 3)) > 2)
+        throw new Error(`${image.path} wall overwrote the near card at (${card},${row})`);
+    }
     let darker = 0;
     for (let y = row - 23; y < row + 23; ++y) {
       for (let gap = 2; gap < 18; ++gap) {

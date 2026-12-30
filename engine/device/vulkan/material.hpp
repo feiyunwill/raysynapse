@@ -53,6 +53,7 @@ struct MaterialPass {
     std::vector<LobeSides> lobes;
     VkPipelineLayout lobeLayout{};
     bool stockDepthOnly = false;
+    bool dynamicDepthWrite = false;
     void build(MaterialShaders&, Graphics, const char* stage, const std::string& fragment,
                VkPipelineLayout lobeLayout = VK_NULL_HANDLE);
     void warm(const render::Scene&, bool packed, bool blend, bool captured = false) const;
@@ -67,7 +68,7 @@ struct MaterialPass {
     void bind(VkCommandBuffer, VkPipelineLayout, const Geometry&, unsigned material,
               bool enableLobes = false) const;
     void bind(VkCommandBuffer, VkPipelineLayout, const Geometry&, unsigned material, bool enableLobes,
-              DrawBindings&) const;
+              DrawBindings&, bool prepassed = false) const;
 };
 Layout materialLayout(VkDevice, VkDescriptorSetLayout, const Geometry&);
 } // namespace engine::gpu::vk

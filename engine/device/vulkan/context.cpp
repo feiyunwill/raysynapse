@@ -419,9 +419,12 @@ void Context::createDevice(const Config& config) {
             dynamic.pNext = const_cast<void*>(request.pNext);
             next.pNext = &dynamic;
             const auto result = vkCreateDevice(physical, &next, nullptr, &made);
-            if (result == VK_SUCCESS)
+            if (result == VK_SUCCESS) {
                 bindVertices = reinterpret_cast<PFN_vkCmdBindVertexBuffers2EXT>(
                     vkGetDeviceProcAddr(made, "vkCmdBindVertexBuffers2EXT"));
+                setDepthWrite = reinterpret_cast<PFN_vkCmdSetDepthWriteEnableEXT>(
+                    vkGetDeviceProcAddr(made, "vkCmdSetDepthWriteEnableEXT"));
+            }
             if (!unsupported(result))
                 return result;
         }

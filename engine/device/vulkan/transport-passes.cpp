@@ -663,7 +663,15 @@ struct TransportPasses::State {
                          .rayShadows = variant.rays};
         if (quality.openSky || quality.weather)
             program.cameraParts = detail::PART_ALL | detail::wholeAir(quality.openSky, quality.weather);
-        solids = pair(program);
+        // Change only the material draw pipelines. Clusters and derived passes
+        // use their own depth state, even when they share these shaders.
+        auto opaqueCamera = [&](Graphics cameraProgram) {
+#ifdef VK_EXT_extended_dynamic_state
+            cameraProgram.dynamicDepthWrite = depthPass && !quality.sampleCutouts && context.setDepthWrite;
+#endif
+            return pair(cameraProgram);
+        };
+        solids = opaqueCamera(program);
         if (quality.upscale && samples == VK_SAMPLE_COUNT_1_BIT) {
             // No optional program is loaded until a view requests FSR.
             auto base = program;
@@ -689,7 +697,7 @@ struct TransportPasses::State {
             auto front = program;
             front.cameraParts = (program.cameraParts ? program.cameraParts : unsigned(detail::PART_ALL)) &
                                 ~detail::PART_PROBES;
-            pointSolids = pair(front);
+            pointSolids = opaqueCamera(front);
             gatheredPoints.configure(front, sceneBindings, quality, pixel, camera);
         }
         if (depthPass) {
@@ -1879,7 +1887,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     bool testing = false, copied = false, clustered = false;
     const auto draw = [&](std::span<const unsigned> ids, VkPipelineLayout layout, const auto& programs,
                           FrameStats::Pass* counts, std::span<const render::Draw> split = {},
-                          DrawBindings* passBound = nullptr) {
+                          DrawBindings* passBound = nullptr, [[maybe_unused]] bool prepassed = false) {
         if (split.empty())
             split = ranges;
         DrawBindings local;
@@ -1917,7 +1925,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                         bound.bindSet1(cmd, layout, materials.at(material));
                     if (&programs == &p.scatterSurface || (fsr && &programs == &p.scaled->scatter))
                         bound.bindSet2(cmd, layout, geometry.lobes->sets.at(material));
-                    programs.bind(cmd, layout, geometry, material, lobes, bound);
+                    programs.bind(cmd, layout, geometry, material, lobes, bound, prepassed);
                 } else { // Outlines use the unshaded geometry of every material.
                     bound.bindSet1(cmd, layout, materials.at(material));
                     bound.bindPipeline(cmd, programs[m.doubleSided]);
@@ -2110,6 +2118,9 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     beginPass(cmd, early || reuseOpaqueDepth ? p.afterDepth : p.scenePass, camera.scene.frame, viewport, {},
               true, p.reversed ? 0.f : 1.f);
     {
+        // Only a complete, unfiltered depth pass covers both solid and alpha-tested
+        // draws. Keep the same depth comparison and preserve all partial paths.
+        const bool prepassed = early && p.holes && !test && !picks && !fsr && !inspect && !effects.jointFiltering;
         DrawBindings opaqueBound;
         detail::drawOpaque(
             opaque, cutOut,
@@ -2119,7 +2130,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                             : p.solids,
             inspect ? p.maskedLayers : p.cutouts,
             [&](auto ids, const State::Sides& pair) {
-                draw(ids, p.sceneLayout, pair, stats ? &stats->opaque : nullptr, {}, &opaqueBound);
+                draw(ids, p.sceneLayout, pair, stats ? &stats->opaque : nullptr, {}, &opaqueBound, prepassed);
             },
             effects.jointFiltering && !inspect ? &p.integrated.value() : nullptr);
     }

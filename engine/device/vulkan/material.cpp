@@ -78,6 +78,7 @@ void MaterialPass::build(MaterialShaders& load, Graphics g, const char* stage, c
     const auto& quality = load.quality;
     const auto& directory = load.directory;
     stock.build(load, g);
+    dynamicDepthWrite = g.dynamicDepthWrite;
     stockDepthOnly = g.depthOnly && g.ps == VK_NULL_HANDLE;
     const bool caster = fragment == "page-ps" || fragment == "light-ps";
     std::string variant;
@@ -186,12 +187,21 @@ void MaterialPass::bind(VkCommandBuffer cmd, VkPipelineLayout layout, const Geom
 }
 
 void MaterialPass::bind(VkCommandBuffer cmd, VkPipelineLayout layout, const Geometry& geometry,
-                        unsigned material, bool enableLobes, DrawBindings& bound) const {
+                        unsigned material, bool enableLobes, DrawBindings& bound, bool prepassed) const {
     const auto& live = geometry.source.materials.at(material);
     const int id = live.shader;
     const bool lobed = enableLobes && usesLobes(live);
     const auto& sides = select(live, lobed, lobed && lobeLayout && geometry.lobes->packed);
-    bound.bindPipeline(cmd, sides.get(live.doubleSided));
+    // A static pipeline invalidates dynamic state. Restore it on every camera bind,
+    // including thin remainders and draws held back until after the scene copy.
+    const bool changed = bound.bindPipeline(cmd, sides.get(live.doubleSided));
+#ifdef VK_EXT_extended_dynamic_state
+    if (changed && dynamicDepthWrite)
+        geometry.owner.setDepthWrite(cmd, prepassed ? VK_FALSE : VK_TRUE);
+#else
+    (void)changed;
+    (void)prepassed;
+#endif
     if (lobed) {
         if (lobeLayout)
             bound.bindSet2(cmd, lobeLayout, geometry.lobes->sets.at(material));
