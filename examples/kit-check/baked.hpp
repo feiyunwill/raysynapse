@@ -114,6 +114,10 @@ struct Check {
     Setup current = stock;
     Values held = own;
     bool tiled = false;
+    // A browser allocation can settle only between calls into Wasm. Keep the
+    // same pipeline for the next attempt and never count the temporary fallback.
+    std::size_t pendingShot = 0;
+    bool waiting = false;
     bool stale = false; // A shot changed the scene or the pipeline for itself. Build both again.
 
     // The four lamps that carry a channel and one without, all over the wall.
@@ -349,6 +353,10 @@ struct Check {
         // A reflection continues from the frame before it. Clusters come to the graphics card with a frame.
         for (int i = 0; i < (f.mirror || tiles(f.setup) ? 4 : 1); ++i)
             pipeline->draw(view, light, fx, policy);
+        if (f.setup == gathered || f.setup == gathered4) {
+            const auto geometry = pipeline->virtualGeometry();
+            waiting = geometry.technique == gpu::GeometryTechnique::levels && geometry.waiting != 0;
+        }
     }
 
     static glm::vec2 pixel(glm::vec3 p, const render::Perspective& camera) {
@@ -583,6 +591,8 @@ struct Check {
     // The same wall with Quality::virtualGeometry. Clusters have no values of their own.
     void makeClusters() {
         const auto says = [this](const std::string& name, unsigned count, const char* reason) {
+            if (waiting)
+                return;
             const auto s = pipeline->virtualGeometry();
             states += (states.empty() ? "" : ",") + std::string(R"({"case":")") + name + R"( by virtual geometry","expected":")" + std::to_string(count) + " draws from clusters. " + reason +
                       R"(","message":")" + std::to_string(s.technique == gpu::GeometryTechnique::clusters ? s.draws : 0) + " draws from clusters. " + s.reason + R"("})";
@@ -633,8 +643,11 @@ struct Check {
         for (const bool back : {false, true}) {
             const std::string name = back ? "clusters-cleared" : "clusters-edited";
             shots.push_back({name, [this, says, name, back] {
-                stale = true;
+                if (!waiting)
+                    stale = true;
                 render({.setup = gathered, .values = none});
+                if (waiting)
+                    return; // Finish allocation before either edit, without recreating the pipeline.
                 const auto& d = scene.draws[draws[closed]];
                 const auto [low, high] = std::ranges::minmax(std::span(scene.indices).subspan(d.firstIndex, d.indexCount));
                 const render::SceneEdit::Range range{low, high - low + 1};
@@ -643,6 +656,8 @@ struct Check {
                     std::fill(scene.baked.begin() + low, scene.baked.end(), step ? render::BakedLight{} : render::bakeLight({0, 0, 0}, .75f));
                     (void)pipeline->edit({.vertices = {&range, 1}});
                     render({.setup = gathered, .values = none});
+                    if (waiting)
+                        throw std::runtime_error("Cluster storage changed during " + name);
                 }
                 says(name, back ? 12 : 11, back ? "" : ONE);
                 stale = true;
@@ -708,7 +723,13 @@ struct Check {
         pipeline.reset();
     }
 
-    void draw(std::size_t shot) { shots.at(shot).draw(); }
+    bool draw(std::size_t shot) {
+        if (waiting && shot != pendingShot)
+            throw std::logic_error("Finish the pending baked shot first");
+        pendingShot = shot;
+        shots.at(shot).draw();
+        return !waiting;
+    }
     std::string describe() const {
         std::ostringstream out;
         out << std::setprecision(9) << R"({"shots":[)";

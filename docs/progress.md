@@ -52,6 +52,8 @@
 
 ## Retain cluster recovery after a visibility change
 
+30 December 2026. Rendering P3.1 and P4.1. The [baked-light comparison](../examples/kit-check/baked.hpp) used to record the triangle fallback before Chromium could complete a cluster allocation. It now yields between attempts and records the draw count after allocation. Run the [browser and native comparisons](../examples/kit-check/README.md) with `--baked`. The expected cluster counts include edits that move one draw to triangles and back.
+
 30 December 2026. Rendering P3.1–P3.2 and P4.5. The [cluster walk](../engine/device/passes/cluster-walk.hpp) controls descent, bounded retries, the second visibility round and indirect argument offsets. Use the [visibility tests](../engine/device/tests/passes/visibility-tests.cpp) and [cluster checks](../engine/device/clusters-tests.cpp) for bounds and order. The 32-bit WebAssembly test previously truncated the oversized queue fixture to zero. Testing the largest representable count then exposed overflow on 64-bit hosts. The planner now bounds counts before multiplication and power-of-two rounding. Both builds exercise the largest representable count. The adapters keep their own command and barrier primitives. The [browser probe](../examples/cull-probe/web.cpp) still reads the device capability through the installed header. Only the implementation includes the private schedule. Recheck the visible objects, shadow casters and empty lists on hardware.
 
 ## Order depth reductions and hidden draws

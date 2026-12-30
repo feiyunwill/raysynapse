@@ -1318,8 +1318,7 @@ std::string bakedText;
 extern "C" EMSCRIPTEN_KEEPALIVE int drawBaked(int shot) try {
     if (!bakedWall)
         bakedWall = std::make_unique<bakedcheck::Check>("/shaders", "/clusters", false);
-    bakedWall->draw(std::size_t(shot));
-    return 1;
+    return bakedWall->draw(std::size_t(shot)) ? 1 : 2;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 0;
@@ -2408,7 +2407,8 @@ int main(int argc, char** argv) try {
     if (baked) {
         bakedcheck::Check check(root / "shaders", root / "clusters", debug);
         for (std::size_t i = 0; i < check.shots.size(); ++i) {
-            check.draw(i);
+            if (!check.draw(i))
+                throw std::runtime_error("Pending cluster allocation in " + check.shots[i].name);
             check.pipeline->capture(out / (check.shots[i].name + ".png"));
         }
         std::ofstream(out / "baked.json") << check.describe();
