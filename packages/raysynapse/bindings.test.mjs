@@ -22,6 +22,11 @@ test('every public option and method is generated, bound or skipped with a reaso
   for (const module of Object.values(modules)) assert.deepEqual(readModel(undefined, module).problems, []);
 });
 
+test('the field header stays in the public binding inventory', () => {
+  const update = changed('engine/device/field.hpp', 'struct FieldFrame {', 'struct NewField {};\nstruct FieldFrame {');
+  assert.ok(readModel(update, modules.options).problems.some((why) => why.includes('NewField is new')));
+});
+
 test('the generated files are current', () => {
   const made = generate();
   for (const [file, text] of Object.entries(made)) assert.ok(text === source(file), `${file} is old. ${again}`);

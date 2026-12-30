@@ -186,9 +186,11 @@ export const otherStructs = {
     LevelProperty: 'a plain value in LevelNode.properties', LevelNode: 'LevelNode in src/scenery.ts', LevelSun: 'Level.sun in src/scenery.ts',
   },
   [shapesOver]: { DebugRecord: 'one line or triangle of DebugTarget.put', DebugLabel: 'DebugWords in src/sheet.ts' },
+  'engine/device/field.hpp': {
+    FieldProgram: 'field programs', FieldRange: 'field programs', FieldNode: 'field programs', FieldCopy: 'field programs', FieldFrame: 'field programs',
+  },
   [pipeline]: {
     ResolveTexture: 'custom resolve', ResolveProgram: 'custom resolve', ResolveFrame: 'custom resolve',
-    FieldProgram: 'field programs', FieldRange: 'field programs', FieldNode: 'field programs', FieldCopy: 'field programs', FieldFrame: 'field programs',
     RasterProfile: 'inside setQuality', ViewProfile: 'inside setQuality', InferredFlag: 'a plain boolean in TypeScript',
     SceneStorage: 'returned by sync, which the frame loop calls', DeviceLimits: 'the page asks for them, up to 1 GB', MaterialMapVersion: 'material maps',
   },
