@@ -66,8 +66,11 @@ struct PointView {
 };
 // The weight of one of the eight points around a pixel, 0 for an empty one. At is its first word and
 // near runs from 1 on the pixel's own plane to 0 far from it.
-float pointWeight(PointView view,uint start,int2 blocks,uint k,out uint at,out float near,
-                  bool backing=false) {
+float pointWeight(PointView view,uint start,int2 blocks,uint k,out uint at,out float near
+#if defined(RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS) || !defined(WEB) || defined(ENGINE_EXPERIMENTAL_VULKAN)
+                  , bool backing=false
+#endif
+) {
     // A point stands at (1.5, 1.5) of its block, unless that pixel shows no surface or another one.
     int2 block=clamp(int2(floor((view.pixel-1.5)*.25))+int2(int(k&1u),int((k>>1u)&1u)),int2(0),blocks-1);
     at=start+pointStride*uint((int(k>>2u)*blocks.y+block.y)*blocks.x+block.x);

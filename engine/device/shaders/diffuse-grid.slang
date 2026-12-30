@@ -704,6 +704,10 @@ FieldLight fieldPoints(uint base,PointView view,float3 n
         z+=w*float4(fieldHalf(GRID[at+8u]),fieldHalf(GRID[at+9u]));
         uint form=GRID[at+12u];
         shape+=w*float3(uint3(form,form>>11u,form>>22u)&uint3(2047u,2047u,1023u));
+#if defined(FIELD_SPLIT) && defined(WEB) && !defined(ENGINE_EXPERIMENTAL_VULKAN)
+        // Keep the original camera WGSL order. Slang preserves the order of these reads.
+        rest+=w*f16tof32(GRID[at+10u]&0xffffu);
+#endif
 #if defined(FIELD_SPLIT) || defined(RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY)
         uint hue=GRID[at+11u];
 #endif
@@ -716,7 +720,9 @@ FieldLight fieldPoints(uint base,PointView view,float3 n
         }
 #endif
 #ifdef FIELD_SPLIT
+#if !defined(WEB) || defined(ENGINE_EXPERIMENTAL_VULKAN)
         rest+=w*f16tof32(GRID[at+10u]&0xffffu);
+#endif
         float4 root=float4(uint4(hue,hue>>8u,hue>>16u,hue>>24u)&255u)/255.;
         lamp+=w*root*root;
         if(w>1.e-3) { least=min(least,root.w*root.w); most=max(most,root.w*root.w); }

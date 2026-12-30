@@ -438,6 +438,14 @@ node tests/vulkan-run.mjs out/vk/device out/vk-proof/overlap-hidden --d3d12 out/
 
 **Decision.** Keep Vulkan experimental. Alternating the worker within one replay reduced camera command recording time, including the wait for the worker. The matched end-to-end comparison still missed the ten percent median limit. The performance gap varied with CPU animation time and long GPU waits. The temporal resolve draw dominated the slow output samples. Investigate temporal history traffic and GPU scheduling at that draw before changing shading or budgets.
 
+## Restore the ordinary grid camera shader
+
+30 December 2026 · P1.4 and P4.1 · [Recovery comparison](#check-for-delayed-jumps-after-a-reset) · [Earlier grid scheduling](#schedule-grid-shading-at-native-resolution)
+
+**Compatibility correction.** The ordinary WebGPU grid camera acquired a constant false backing argument and a different order for two point loads from the optional blend and sky work. The exact camera test reproduced the change with the shader tree from `209de2f7` through `58b012a1`. Omit the argument for the ordinary WebGPU shader and read the rest term before hue there. Keep the existing Vulkan and DXIL paths. No resource, shader contract, lighting setting or test reference changed.
+
+**Retest.** Node 24.21.0 with Slang 2026.24 on Windows. Run `node --test tools/upscaling-camera.test.mjs` with that compiler in `out/tools/slang-2026.24/bin`. All five ordinary WGSL variants match the existing controls after standard loop and whitespace processing, including grid SHA-256 prefix `347e86757951651a`. Biased variants retain the same bindings. A first global load reorder changed two native binaries, so reject it. With the WebGPU guard, default and blend-only DXIL match. The six scheduled Sponza DXIL files for regular, bare and points grid cameras, point lighting, query and filter also match the capture build byte for byte. Together the six affected upscaling suites passed 21 tests with Clang 24 and GLM available. The broader run first exposed the shader mismatch, four incompatible host compiler checks and one missing include. These are compiler and regression checks only. Browser playback, Vulkan device review and release qualification are still separate.
+
 ## Check for delayed jumps after a reset
 
 30 December 2026 · P1.4 and P4.1 · [Stationary reference and rejected alternatives](#compare-stationary-light-against-path-tracing) · [Capture command and thresholds](../examples/sponza-gi/README.md#check-the-frame-after-a-reset)
