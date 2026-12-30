@@ -10,6 +10,7 @@ const known = {
   'bounce.slang': 'cloudLeft',
   'diffuse.slang': 'UNDER_CLOUDS',
   'fog.slang': 'cloudSun(',
+  'transport-light.slang': 'sunReaches(',
   'transport.slang': 'airSunShare(',
   'resolve-input.slang': 'a value for the resolve of a host',
   'atmosphere.slang': 'never with an open sky', 'forward.slang': 'never with an open sky', 'queries.slang': 'never with an open sky',
@@ -61,7 +62,7 @@ test('sky recovery requires a confirmed blocker and preserves the lamp and lock 
   const grid = read('diffuse-grid.slang');
   assert.match(grid, /if\(GRID\[base\+3u\]==0u\)[^}]+hue&=0xff000000u/);
   assert.match(grid, /float corrected=fieldBend\(.*\)\.w;/);
-  assert.match(read('transport.slang'), /blockedSky>0\. && !widened && a.surface.w==0\.[^;]+o.motion.z!=-2\.[^;]+o.hdr.a=-min\(blockedSky,65000\.\)/);
+  assert.match(read('transport-output.slang'), /blockedSky>0\. && !widened && a.surface.w==0\.[^;]+o.motion.z!=-2\.[^;]+o.hdr.a=-min\(blockedSky,65000\.\)/);
 });
 
 test('a negative sky estimate survives packing and never enters colour feedback', () => {
@@ -192,8 +193,8 @@ test('light-point reuse requires a nearby backing surface and the stock D3D12 bl
   assert.match(host, /bool fitView = frame.finishBloom.w >= 8 && frame.finishBloom.w < 12;/);
   assert.match(host, /allowFit = pointsDrawn && !inspect && samples == 1 && !reflecting && fitView;/);
   assert.match(host, /SetGraphicsRoot32BitConstant\(DRAW, 4u, 1\);[^{}]*draw\(run, inspect \? solid : states.blended, transparentStats\);[^{}]*SetGraphicsRoot32BitConstant\(DRAW, 0u, 1\);/);
-  assert.match(read('shaders/transport.slang'), /command.cutDone==4u && a.surface.w<0. && a.detail.w==0. && lightSet\[base\+3u\]==0u/);
-  assert.match(read('shaders/transport.slang'), /if\(backed\) search=false;\s+\}\s+\[branch\] if\(search\) field=fieldLight/);
+  assert.match(read('shaders/transport-lighting.slang'), /command.cutDone==4u && a.surface.w<0. && a.detail.w==0. && lightSet\[base\+3u\]==0u/);
+  assert.match(read('shaders/transport-lighting.slang'), /if\(backed\) search=false;\s+\}\s+\[branch\] if\(search\) field=fieldLight/);
   const points = read('shaders/points.slang');
   assert.match(points, /if\(want<=0\.\) return 0\.;\s+float behind=view.parallel\?has-want:1\.\/has-1\.\/want;/);
   assert.match(points, /smoothstep\(-\.002,-\.001,behind\)\*\(1\.-smoothstep\(\.03,\.05,behind\)\)/);

@@ -837,6 +837,24 @@ Guide: [Hair and fur](../hair.md). Results: [Hair that lets light through](../pr
 
 Guide: [Write your own surface shader](../shaders.md).
 
+**Trace a camera program.** Start at [transport.slang](../../engine/device/shaders/transport.slang). Its entry points share the material defines and the resource layout for the selected camera. To change one material, use the hooks in the guide. To work on the renderer, follow the feature from the entry point.
+
+| What you see | Where to look |
+| --- | --- |
+| A silhouette differs between the light and camera | [Light pass](../../engine/device/shaders/transport-light.slang), [geometry](../../engine/device/shaders/transport-geometry.slang) and [surface coverage](../../engine/device/shaders/transport-surface.slang) |
+| An object loses its shadow or indirect light | [Visibility and contact](../../engine/device/shaders/transport-visibility.slang), [probe and light point selection](../../engine/device/shaders/transport-lighting.slang), [occlusion history](../../engine/device/shaders/transport-occlusion.slang) and [experimental panel integration](../../engine/device/shaders/transport-panel.slang) |
+| A reflection or a transparent edge leaves a trail | [Atmosphere and transmission](../../engine/device/shaders/transport-air.slang) and [motion, coverage and reflection outputs](../../engine/device/shaders/transport-output.slang) |
+
+[compile.cmake](../../engine/device/compile.cmake) names the camera families and their Slang defines. [Staging](../../engine/device/stage.cmake) replays eligible recipes for the selected features. The SDK records the actual relative filenames, including any D3D12 companion for frames with only sun shadows. When `RAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE` adds a D3D12 `points-` front shader, the installed package now stages it with the corresponding camera just as a source build does. If a selected installed program is missing, reinstall the matching device package with its data directory and reconfigure the player.
+
+For a contributor check, put CMake, Ninja and Slang on the path and run the following from the source checkout. Set `SLANGC` to an absolute path to select a local compiler. DXIL also needs DXC on Windows.
+
+```sh
+node --test tools/transport-bindings.test.mjs
+```
+
+The test checks emitted camera bindings, rejects a program without the required field and exercises a failed panel edit and recovery with native Vulkan shader compilation. Inspect the skipped count for missing tools. These checks do not run a player or measure rendering time.
+
 **In TypeScript.** The build of the npm package stages a small shader with `engine_stage_material` for every mix of what one can do, and writes down how each program is compiled. The package carries that list and the shader sources of the engine. `npx raysynapse shaders` reads from the text of a shader what it does, compiles its programs side by side and packs them. They share their lines and short names with the base programs that every page has loaded, so a shader costs little. A fingerprint of the package lies in the file, and a page refuses a file of another version. Finished programs stay in `node_modules/.cache/raysynapse`.
 
 **Units and scale.** The Pipeline grows the world bounds by the declared reach times the draw's largest stretch, so a non-uniform scale such as (0.5, 2, 1) is covered by its long axis.

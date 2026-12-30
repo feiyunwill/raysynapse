@@ -2,9 +2,9 @@
 // Which programs engine/device/stage.cmake builds for a game. Nothing is compiled.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parts as ofBase } from '../packages/raysynapse/pack-shaders.mjs';
@@ -106,6 +106,73 @@ const configure = (folder, ...options) => {
   return Object.fromEntries([...run.stdout.matchAll(/^-- (\w+): (\S+\.(?:dxil|wgsl) .*)$/gm)].map(([, name, files]) => [name, files.trim().split(' ')]));
 };
 
+// The SDK fixture touches the producer's selected files without compiling.
+// Compare the actual final list, including the browser packer's inputs.
+for (const [backend, ext, options] of [
+  ['D3D12', 'dxil', ['-DRAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE=ON']],
+  ['Vulkan', 'spv', ['-DENGINE_VULKAN=ON']],
+  ['WebGPU', 'wgsl', ['-DBROWSER=ON']],
+]) {
+  test(`${backend} matches weather upscaling after SDK relocation and repair`, { skip: !cmake && 'needs CMake' }, t => {
+    const folder = mkdtempSync(join(tmpdir(), 'raysynapse-upscale-staging-'));
+    const source = join(folder, 'source'), installed = join(folder, 'installed'), sdk = join(folder, 'moved');
+    const web = backend === 'WebGPU';
+    const generate = (dir, missing) => {
+      const run = spawnSync('cmake', ['-S', join(project, 'cameras'), '-B', dir, '-DUPSCALE_PROBE=ON', ...options,
+        ...(dir === installed ? [`-DPACKAGE=${sdk}`] : [])], { encoding: 'utf8' });
+      assert.ifError(run.error);
+      if (missing) {
+        assert.notEqual(run.status, 0, 'a missing installed camera must fail during staging');
+        assert.match(run.stderr, /Missing installed UPSCALE_BLEND shader/);
+        assert.ok(run.stderr.includes(missing), run.stderr);
+      } else assert.equal(run.status, 0, run.stderr);
+      return run.stdout;
+    };
+    const files = (dir, list) => readFileSync(join(dir, list), 'utf8').trim().split(/\r?\n/)
+      .filter(path => path.endsWith('.' + ext));
+    const cameras = dir => files(dir, web ? 'probe-upscaling/programs.txt' : 'selected.txt')
+      .filter(path => basename(path).startsWith('upscale-camera-'));
+    try {
+      const output = generate(source);
+      if (backend === 'Vulkan' && output.includes('Camera fixture needs Vulkan 1.1'))
+        return t.skip('needs Vulkan 1.1 headers and loader');
+      renameSync(join(source, 'package'), sdk);
+      generate(installed);
+      const input = (web ? '' : 'weather-') + 'physical-center-pages-ps.' + ext;
+      const plain = 'upscale-camera-' + input, blend = 'upscale-camera-blend-' + input;
+      const expected = cameras(source).map(path => basename(path));
+      for (const name of [plain, blend]) assert.equal(expected.filter(file => file === name).length, 1, name);
+      const check = () => {
+        for (const list of web ? ['selected.txt', 'probe-upscaling/programs.txt'] : ['selected.txt']) {
+          const names = dir => files(dir, list).map(path => basename(path));
+          assert.deepEqual(names(installed), names(source), list);
+        }
+        const selected = cameras(installed);
+        for (const path of selected) {
+          assert.ok(existsSync(path), path);
+          assert.equal(relative(join(sdk, 'programs'), path), web ? join('air', basename(path)) : basename(path));
+        }
+      };
+      check();
+      if (backend === 'D3D12') {
+        const front = 'points-grid-physical-occlusion-center-pages-ps.dxil';
+        for (const dir of [source, installed]) assert.ok(files(dir, 'grid.txt').some(path => basename(path) === front), front);
+      }
+      const file = join(sdk, 'programs', web ? 'air' : '', blend);
+      renameSync(file, file + '.held');
+      try {
+        generate(installed, blend);
+      } finally {
+        renameSync(file + '.held', file);
+      }
+      generate(installed);
+      check();
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+}
+
 test('Atmosphere linear output resolves stage only when both output and atmosphere are staged, in any order', { skip: !cmake && 'needs CMake' }, () => {
   const physical = ['output-meter', 'output-adapt', 'output-vs', 'output-ps',
     'physical-linear-resolve-ps', 'physical-linear-resolve4-ps', 'physical-temporal-linear-resolve-ps', 'physical-temporal-linear-resolve4-ps'];
@@ -144,6 +211,21 @@ test('On Windows the build makes each camera that a pipeline can ask for, and no
   try {
     const source = configure(join(folder, 'source'));
     const installed = configure(join(folder, 'installed'), `-DPACKAGE=${join(folder, 'source', 'package')}`);
+    // The producer records companions. A damaged installed package cannot
+    // silently turn a frame with only sun shadows into a missing program.
+    const sdk = join(folder, 'source', 'package');
+    const bare = join(sdk, 'programs', 'bare-grid-physical-center-pages-ps.dxil');
+    renameSync(bare, bare + '.held');
+    try {
+      const damaged = spawnSync('cmake', ['-S', join(project, 'cameras'), '-B', join(folder, 'installed'),
+        `-DPACKAGE=${sdk}`], { encoding: 'utf8' });
+      assert.notEqual(damaged.status, 0);
+      assert.match(damaged.stderr, /Missing installed GRID shader/);
+      assert.match(damaged.stderr, /bare-grid-physical-center-pages-ps\.dxil/);
+    } finally {
+      renameSync(bare + '.held', bare);
+    }
+    assert.deepEqual(configure(join(folder, 'installed'), `-DPACKAGE=${sdk}`), installed);
     // Programs that light a surface or record one, not those of shadows and depth.
     const shown = files => files.filter(f => /(scene|pages|joint|surface)-ps\.dxil$/.test(f)).sort();
     const camera = /^((?:bare-)?)((?:grid-|baked-|plain-)?)((?:physical|atmosphere|lobes|material|surface)-.*ps)\.dxil$/;

@@ -159,22 +159,27 @@ test('optional cameras observe final air recipes regardless of the public call o
   assert.throws(() => deferredOrder(early, order));
 });
 
-function finalRecipes(text) {
+function finalRecipes(text, profiles = compilation) {
   const assemble = cmakeBody(text, '_engine_upscale_programs'), chosen = cmakeBody(text, '_engine_last_named');
   for (const list of ['cameras', 'blended']) assert.ok(assemble.includes(`_engine_last_named(${list})`));
   assert.match(chosen, /if\(NOT EMSCRIPTEN\)\s*return\(\)/);
-  assert.match(chosen, /list\(REVERSE files\)[^]*cmake_path\(GET file FILENAME name\)\s*if\(NOT name IN_LIST names\)/);
+  assert.match(chosen, /list\(REVERSE files\)[^]*cmake_path\(GET file FILENAME name\)\s*if\(NOT name IN_LIST names\)/, 'last input wins');
   assert.match(chosen, /list\(REVERSE chosen\)\s*set\(\$\{list\} \$\{chosen\} PARENT_SCOPE\)/);
   const variants = cmakeBody(text, '_engine_camera_variants');
-  assert.match(variants, /if\(kind MATCHES "\^UPSCALE" AND EMSCRIPTEN\)\s*cmake_path\(GET name FILENAME name\)/);
+  assert.match(variants, /if\(kind MATCHES "\^UPSCALE" AND EMSCRIPTEN\)\s*cmake_path\(GET name FILENAME name\)/, 'both camera outputs use the basename');
   const air = cmakeBody(text, '_engine_air_programs');
   assert.match(air, /if\(EMSCRIPTEN AND kinds\)\s*set\(kinds WEATHER\)/);
-  assert.match(air, /set\(prefix \$\{name\}-\)\s*if\(EMSCRIPTEN\)\s*set\(prefix air\/\)/);
+  assert.match(profiles, /_engine_camera_profile\(SKY sky- -DSKY=1\)/, 'native sky prefix');
+  assert.match(profiles, /if\(EMSCRIPTEN\)\s*_engine_camera_profile\(WEATHER air\/ -DWEATHER=1\)\s*else\(\)\s*_engine_camera_profile\(WEATHER weather- -DWEATHER=1\)\s*endif\(\)/, 'weather profile for each platform');
+  assert.match(air, /_engine_camera_variants\(\$\{kind\} \$\{target\}-\$\{name\}-cameras \$\{programs\}\)/, 'use the selected air profile');
 }
 test('browser cameras select the last basename; native sky and weather names remain distinct', () => {
   finalRecipes(cmake);
-  assert.throws(() => finalRecipes(cmake.replace('list(REVERSE files)', '')));
-  assert.throws(() => finalRecipes(cmake.replace('kind MATCHES "^UPSCALE" AND EMSCRIPTEN', 'kind STREQUAL "UPSCALE" AND EMSCRIPTEN')));
+  assert.throws(() => finalRecipes(cmake.replace('list(REVERSE files)', '')), /last input wins/);
+  assert.throws(() => finalRecipes(cmake.replace('kind MATCHES "^UPSCALE" AND EMSCRIPTEN', 'kind STREQUAL "UPSCALE" AND EMSCRIPTEN')), /both camera outputs/);
+  for (const prefix of ['air/', 'weather-'])
+    assert.throws(() => finalRecipes(cmake, compilation.replace('WEATHER ' + prefix, 'WEATHER wrong-')), /weather profile/);
+  assert.throws(() => finalRecipes(cmake.replace('_engine_camera_variants(${kind}', '_engine_camera_variants(SKY')), /selected air profile/);
 });
 
 function bindings(code) {

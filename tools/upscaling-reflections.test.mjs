@@ -60,7 +60,7 @@ test('sharp feedback is exposed RGB with physical depth; receivers and virtual c
   assert.match(read('engine/device/shaders/upscaling/fsr31-callbacks.slang'),/outResult\.Store\(p,float4\(color,axialDepth\)\)/);
   assert.match(read('engine/device/reflections.hpp'),/c\.eye = \{source\.eye, source\.gain > 0 \? 1 \/ source\.gain : 0\}/);
   assert.match(read('engine/device/shaders/reflections.slang'),/sum\.rgb\/sum\.a\*reflection\.eye\.w/);
-  const camera=read('engine/device/shaders/transport.slang');
+  const camera=read('engine/device/shaders/transport-output.slang');
   const glass=camera.indexOf('if(traceGlass) {'),guard=camera.indexOf('if(frame.spare[0].y<=0. || frame.occlusion.y==-2.) {');
   const virtual=camera.indexOf('// Virtual colour already carries its own positive axial depth.');
   assert.ok(glass>0&&glass<guard&&guard<virtual);
