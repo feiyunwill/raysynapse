@@ -55,7 +55,10 @@ test('WebGPU commits the field and the reserved snapshot exactly once after full
 test('WebGPU rejects late media failures before mutating another view', () => {
   assert.match(source, /void checkEdits\(\) const {\s*historySubmission\.check\([^;]+;\s*field\.submission\.check\(/);
   assert.match(record, /const bool media = opened \|\| falling \|\| fog\.ready\(\) \|\| \(packet\.volumes && !packet\.volumes->empty\(\)\)/);
-  assert.match(record, /field\.submission\.observe\(gpu, send\);\s*else if \(media \|\| automatic \|\| fsr\)\s*historySubmission\.observe\(gpu, send\)/);
+  assert.match(record, /field\.submission\.observe\(gpu, send\);\s*else\s*historySubmission\.observe\(gpu, send\)/);
+  assert.match(source, /Pipeline::requireHistory\(\) const \{\s*impl_->checkEdits\(\);/);
+  const api = readFileSync(new URL('../engine/device/transport.cpp', import.meta.url), 'utf8');
+  assert.equal([...api.matchAll(/Pipeline::exposure\([^{}]*\) const \{[^{}]*requireHistory\(\);[^{}]*manualReading\(/g)].length, 2);
   assert.ok(record.indexOf('checkEdits();') >= 0 && record.indexOf('checkEdits();') < record.indexOf('queue.WriteBuffer('));
 });
 

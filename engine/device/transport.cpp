@@ -1038,6 +1038,7 @@ std::optional<ExposureReading> Pipeline::manualReading(const History& history) c
 }
 
 std::optional<ExposureReading> Pipeline::exposure() const {
+    requireHistory();
     if (direct.effects.exposure.mode == ExposureMode::manual)
         return manualReading(direct);
     return reading(0);
@@ -1046,6 +1047,7 @@ std::optional<ExposureReading> Pipeline::exposure() const {
 std::optional<ExposureReading> Pipeline::exposure(unsigned target) const {
     if (target >= views.size())
         throw std::invalid_argument("Render target out of range");
+    requireHistory();
     const auto& history = views[target]->history;
     if (history.effects.exposure.mode == ExposureMode::manual)
         return manualReading(history);

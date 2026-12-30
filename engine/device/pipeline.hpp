@@ -934,6 +934,7 @@ class Pipeline final {
     [[nodiscard]] OutputState output() const;
     // The newest exposure the GPU has finished for the window or a render target. Never
     // waits. Manual views report Lighting::exposure. Empty before the first result.
+    // A reported submission failure invalidates both kinds of reading. Recreate the pipeline.
     [[nodiscard]] std::optional<ExposureReading> exposure() const;
     [[nodiscard]] std::optional<ExposureReading> exposure(unsigned target) const;
 
@@ -1633,6 +1634,7 @@ class Pipeline final {
     void applyOutput(const Output& output);
     [[nodiscard]] OutputState outputState() const;
     // Slot 0 is the window, slot 1 + i render target i.
+    void requireHistory() const;
     [[nodiscard]] std::optional<ExposureReading> reading(unsigned slot) const;
     [[nodiscard]] std::optional<ExposureReading> manualReading(const History& history) const;
     [[nodiscard]] double graphicsBytes() const; // In use now, for the profiler. 0 when that is not known.

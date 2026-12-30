@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "../../passes/temporal.hpp"
+#include "../../transport.hpp"
 #include "../../passes/upscale-bridge.hpp"
 #include <cstdio>
 
@@ -49,6 +50,17 @@ void publication() {
 }
 
 void filters() {
+    check(!Feedback::recoversEdges(7) && Feedback::recoversEdges(8) && Feedback::recoversEdges(11) &&
+              !Feedback::recoversEdges(12), "Edge recovery mode boundaries");
+    engine::gpu::detail::Constants scene{};
+    scene.finishBloom.w = 3;
+    scene.spare[0].x = 1;
+    for (bool split : {false, true}) {
+        const auto layer = Feedback::foreground(scene, 641, 479, split);
+        check(layer.finishBloom.w == 7 && scene.finishBloom.w == 3 && scene.spare[0].x == 1 &&
+                  layer.spare[0].x == 0 && layer.reserved[2].z == 641 && layer.reserved[2].w == 479 &&
+                  layer.reserved[3].w == (split ? -1.f : -2.f), "Foreground altered the base camera");
+    }
     const auto mode = [](Feedback filter) {
         float bloom = 3, weight = .75f;
         glm::vec4 size{1, 2, 3, 4};

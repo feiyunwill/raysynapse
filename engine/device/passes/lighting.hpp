@@ -30,14 +30,14 @@ inline constexpr std::array<Program, count> programs{{
 class Bounce {
     unsigned cells, rounds;
     bool coarse;
-    [[nodiscard]] unsigned small() const { return unsigned((cells + 63ull) / 64); }
+    [[nodiscard]] unsigned workgroups() const { return unsigned((cells + 63ull) / 64); }
 
   public:
     Bounce(unsigned cells_, unsigned rounds_, bool coarse_, unsigned limit = 65535)
         : cells(cells_), rounds(rounds_), coarse(coarse_) {
         if ((!cells && rounds) || rounds > 32 || (rounds && coarse))
             throw std::invalid_argument("Invalid diffuse update schedule");
-        if ((rounds || coarse ? cells : small()) > limit)
+        if ((rounds || coarse ? cells : workgroups()) > limit)
             throw std::length_error("Diffuse grid exceeds the compute dispatch limit");
     }
 
@@ -63,12 +63,12 @@ class Bounce {
             }
             return scratch();
         }
-        dispatch(coarse ? wide : seed, coarse ? cells : small());
+        dispatch(coarse ? wide : seed, coarse ? cells : workgroups());
         for (unsigned pair = 0; pair < 2; ++pair) {
-            dispatch(step, small());
-            dispatch(back, small());
+            dispatch(step, workgroups());
+            dispatch(back, workgroups());
         }
-        dispatch(filter, small());
+        dispatch(filter, workgroups());
         return 0;
     }
 };

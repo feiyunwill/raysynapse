@@ -299,7 +299,7 @@ function webFinishOrder(shared, web, bridge) {
 
   assert.match(web, /v\.hdr = image\(extent, HDR, ATTACH, "Camera light", 1, view\.samples\);/, 'camera colour attachment keeps unchanged usage');
   const encodeCall = 'upPart->encode(encoder, c, linear ? linearTarget : output, linear, images.write,';
-  const resolveCall = 'pass("Temporal resolve", bindings, linear ? linearTarget : output,';
+  const resolveCall = 'pass("Temporal resolve", bindings, delivery.linear ? linearTarget : output,';
   const dropsCall = 'falling->drops(queue, encoder, plan, in, feedback, linearTarget);';
   const encodeAt = web.indexOf(encodeCall), resolveAt = web.indexOf(resolveCall), dropsAt = web.indexOf(dropsCall);
   assert.ok(encodeAt > 0 && resolveAt > encodeAt && dropsAt > resolveAt && dropsAt < web.indexOf('mapping.encode('),
@@ -320,6 +320,9 @@ function webFinishOrder(shared, web, bridge) {
 
 test('WebGPU FSR encodes finish before drops on linearTarget, matching temporal resolve', () => {
   webFinishOrder(sharedTransport, webTransport, webBridge);
+  assert.throws(() => webFinishOrder(sharedTransport,
+    webTransport.replace('delivery.linear ? linearTarget : output', 'delivery.linear ? output : linearTarget'),
+    webBridge), /linearTarget/);
   assert.throws(() => webFinishOrder(sharedTransport,
     webTransport.replace('falling->drops(queue, encoder, plan, in, feedback, linearTarget);',
       'falling->drops(queue, encoder, plan, in, feedback, images.hdr.view);'), webBridge), /linearTarget/);

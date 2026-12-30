@@ -36,6 +36,22 @@ class ExposureFrame {
 struct Feedback {
     bool enhanced, splitCoverage, unchangedSurfaces, accumulate, recoverEdges, resetDetail;
 
+    [[nodiscard]] static constexpr bool recoversEdges(float packed) {
+        return packed >= 8 && packed < 12;
+    }
+
+    // Only the output-sized thin layer uses this private coverage packing.
+    template<class Frame>
+    [[nodiscard]] static Frame foreground(const Frame& scene, unsigned width, unsigned height, bool split) {
+        auto frame = scene;
+        frame.finishBloom.w += 4.f;
+        frame.reserved[2].z = float(width);
+        frame.reserved[2].w = float(height);
+        frame.reserved[3].w = split ? -1.f : -2.f;
+        frame.spare[0].x = 0;
+        return frame;
+    }
+
     void configure(float& bloom, float& weight, glm::vec4& dimensions, unsigned width,
                    unsigned height) const {
         const float mode = accumulate ? 28.f : splitCoverage && unchangedSurfaces ? 20.f : 12.f;
