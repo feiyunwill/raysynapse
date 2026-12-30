@@ -4181,7 +4181,19 @@ struct Pipeline::Impl {
                         draw(part, host.colour(reflecting, inspect, true), transparentStats);
                     });
                 } else {
+#ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
+                    // This stock blend has no prepass cutout. The second draw word is unused here.
+                    // Leave the points word zero so ordinary shader variants retain the full lookup.
+                    const bool allowFit = pointsDrawn && !inspect && samples == 1 && !reflecting &&
+                                          frame.finishBloom.w >= 8 && frame.finishBloom.w < 12;
+                    if (allowFit)
+                        list.SetGraphicsRoot32BitConstant(DRAW, 4u, 1);
+#endif
                     draw(run, inspect ? solid : states.blended, transparentStats);
+#ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
+                    if (allowFit)
+                        list.SetGraphicsRoot32BitConstant(DRAW, 0u, 1);
+#endif
                 }
             });
         };

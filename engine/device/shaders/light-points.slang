@@ -217,6 +217,27 @@ float pointSkyTransmission(uint base,Place place,float3 axis,float mean,float na
     float prior=min(fallback,fieldRimTransmission(rim,ratio));
     float original=regular?min(prior,fieldApertureTransmission(aperture,ratio,mean)):1.;
 #ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY
+#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_RIM
+    // When the opening straddles the horizon, test its visible side as well
+    // as its axis. A single obstruction cannot certify the rest of the lobe.
+    // A miss, an inconclusive walk or another emitter keeps the original fit.
+    // Apply the rim to the directional rows before interpolation. Only the
+    // disjoint aperture extension below uses the extra visibility history.
+    [branch] if(!query && id<miss-1u && ratio<.5 && occlusion.temporal.z>0. &&
+                tilt>=.5*width && tilt<width && mean<1./64. && reach>4.*spacing &&
+                pointData[base+3u]==0u && original>0.) {
+        float3 across=n-tilt*d;
+        float3 side=normalize(d+width*across/max(1.e-6,length(across)));
+        float limit=.5*reach;
+        uint other=pointTrace(base,miss,p+.006*n,side,limit,192u,false,true,unused,ignored);
+        if(other<miss-1u) {
+            float disk=fieldSkyRim(tilt,2.*width,narrow,reach,spacing);
+            float trust=(1.-smoothstep(1./128.,1./64.,mean))*skySupport(place,d);
+            float tighter=fieldRimTransmission(lerp(rim,disk,trust),ratio);
+            original=min(original,tighter);
+        }
+    }
+#endif
     if(id<miss-1u && gap>0. && original>0.) {
         float tighter=min(prior,fieldApertureTransmission(min(1.,aperture+gap),ratio,mean));
         blocked=saturate(1.-tighter/original);

@@ -666,7 +666,11 @@ float shadePanels(uint base,float3 p,float3 n) {
 #endif
 #if !defined(DIFFUSE_CAPTURE) && !defined(FIELD_ONLY) && !defined(LIGHT_POINTS)
 // The light of fieldLight from the points around a pixel, for a surface with the normal n.
-FieldLight fieldPoints(uint base,PointView view,float3 n) {
+FieldLight fieldPoints(uint base,PointView view,float3 n
+#ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
+                       ,bool testPlane,out bool backed
+#endif
+) {
     uint info=GRID[base+23u],start=GRID[info+28u];
     int2 blocks=int2(int(GRID[info+29u]),int(GRID[info+30u]));
     float4 mean=0.,x=0.,y=0.,z=0.;
@@ -682,7 +686,11 @@ FieldLight fieldPoints(uint base,PointView view,float3 n) {
     [loop] for(uint k=0u;k<8u;++k) {
         float near;
         uint at;
+#ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
+        float w=pointWeight(view,start,blocks,k,at,near,testPlane);
+#else
         float w=pointWeight(view,start,blocks,k,at,near);
+#endif
         if(w<=0.) continue;
         mean+=w*float4(fieldHalf(GRID[at+2u]),fieldHalf(GRID[at+3u]));
         x+=w*float4(fieldHalf(GRID[at+4u]),fieldHalf(GRID[at+5u]));
@@ -709,6 +717,9 @@ FieldLight fieldPoints(uint base,PointView view,float3 n) {
 #endif
         weights+=w;
     }
+#ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
+    backed=weights>.005;
+#endif
     float scale=1./max(weights,1.e-30);
     shape=shape*scale*float3(1.5/2047.,1.5/2047.,1./1023.)-float3(.5,.5,0.);
     float4 arriving=fieldBend(mean*scale,x*scale,y*scale,z*scale,shape.xxxy,shape.z,n);

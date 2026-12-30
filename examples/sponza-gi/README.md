@@ -164,6 +164,26 @@ node examples/sponza-gi/check.mjs $reuse "$d/sponza.pack" "$d/reuse-dark" --reli
 
 Compare `tiles-day` and `reuse-day`. Off and probe images should match. Look for changes in traced contact around the shaded gallery and openings, including after the light switch. Check the report for hardware probes, traced occlusion and light points. The packed directional fit is approximate. Use the tile build to remove reuse. [Time the walk](#time-the-walk-without-intermediate-image-copies) separately with each player. Both options remain experimental.
 
+### Check transparent lighting and shadow work
+
+Use the same PowerShell session, pack and `@pair` settings as [the contact comparison](#inspect-moving-bright-edges). Build into an empty directory on Windows. The blend option and the shadow switch default off. Run the two switches separately before combining them.
+
+```powershell
+cmake -S examples/sponza-gi -B "$d/blends" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSPONZA_TIMESTAMPS=ON -DRAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY=ON -DRAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE=ON -DRAYSYNAPSE_EXPERIMENTAL_CONTACT_REUSE=ON -DRAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS=ON
+cmake --build "$d/blends" --target sponza-gi --parallel 2
+$blends = "$d/blends/sponza-gi.exe"
+& $blends "$d/sponza.pack" "$d/blend-only" @pair
+& $blends "$d/sponza.pack" "$d/trim-day" @pair --trim-sun
+& $blends "$d/sponza.pack" "$d/trim-dark" @pair --trim-sun --relight-energy 1e-8
+node examples/sponza-gi/check.mjs $blends "$d/sponza.pack" "$d/trim-dark" --relight-baseline "$d/trim-day"
+```
+
+Compare `reuse-day` to `blend-only` for nearby overlays. Check the stone ledge and curtain seams in motion. Compare `blend-only` to `trim-day` for [static caster trimming](../../docs/sun-shadows.md#trim-static-casters). Expect matching images and `trimSun: true` only with the flag. Keep `--group-sun` off. If shadows change, remove `--trim-sun` and preserve both reports. Return to the reuse build to remove the blend approximation. [Measure separately](#time-the-walk-without-intermediate-image-copies) with the same settings. See [measurements and remaining limits](../../docs/progress.md#trim-shadow-work-and-check-lighting-on-blends).
+
+For a separate leakage comparison, repeat that configure command in a fresh build directory with `-DRAYSYNAPSE_EXPERIMENTAL_SKY_RIM=ON` added. Rebuild and repeat both relight runs with the new executable and fresh output directories. Compare the upper arch of `contact-192.png` with `contact-193.png` and `contact-194.png` as sunlight returns. Compare open surfaces and the floor as well. A small dip remains in the arch at 193. Return to the blend build to remove the second visibility check.
+
+
+
 ### Check a lossless change
 
 Repeat the command in a second build with the same settings, naming the new directory `scaled-new`. Compare the two runs before interpreting timings.

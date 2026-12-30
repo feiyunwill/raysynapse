@@ -183,3 +183,60 @@ test('directional contact reuse needs a filled receiver, valid histories and no 
   assert.match(query, /field=fieldLight\(base,p,n,v,1.e9\)/);
   assert.match(query, /FieldLight seen=fieldLight\(base,at,facing,-d,.9\*distance\)/);
 });
+
+test('light-point reuse requires a nearby backing surface and the stock D3D12 blend', () => {
+  const read = path => readFileSync(new URL('../' + path, folder), 'utf8');
+  assert.match(read('CMakeLists.txt'), /option\(RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS "[^"]+" OFF\)/);
+  assert.match(read('compile.cmake'), /EXPERIMENTAL_BLEND_POINTS AND shaderTarget STREQUAL "dxil" AND\s+NOT RAYSYNAPSE_EXPERIMENTAL_PANEL_GI AND name MATCHES "\^grid-physical/);
+  const host = read('d3d12/transport.cpp');
+  assert.match(host, /allowFit = pointsDrawn && !inspect && samples == 1 && !reflecting &&\s+frame.finishBloom.w >= 8 && frame.finishBloom.w < 12/);
+  assert.match(host, /SetGraphicsRoot32BitConstant\(DRAW, 4u, 1\);[^{}]*draw\(run, inspect \? solid : states.blended, transparentStats\);[^{}]*SetGraphicsRoot32BitConstant\(DRAW, 0u, 1\);/);
+  assert.match(read('shaders/transport.slang'), /command.cutDone==4u && a.surface.w<0. && a.detail.w==0. && lightSet\[base\+3u\]==0u/);
+  assert.match(read('shaders/transport.slang'), /if\(backed\) search=false;\s+\}\s+\[branch\] if\(search\) field=fieldLight/);
+  const points = read('shaders/points.slang');
+  assert.match(points, /if\(want<=0\.\) return 0\.;\s+float behind=view.parallel\?has-want:1\.\/has-1\.\/want;/);
+  assert.match(points, /smoothstep\(-\.002,-\.001,behind\)\*\(1\.-smoothstep\(\.03,\.05,behind\)\)/);
+  assert.match(points, /smoothstep\(\.8,\.96,facing\)/);
+  assert.match(read('shaders/diffuse-grid.slang'), /backed=weights>\.005/);
+  // A 2 m gap at grazing incidence passes the old perpendicular 3 cm test.
+  assert.ok(.01 * 2 < .03);
+  const ramp = (a, b, x) => {
+    const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  };
+  for (const parallel of [false, true]) {
+    const key = d => parallel ? d : 1 / d;
+    const support = (wanted, z, facing) => {
+      if (wanted <= 0 || z <= 0) return 0;
+      const gap = parallel ? z - wanted : 1 / z - 1 / wanted;
+      return ramp(-.002, -.001, gap) * (1 - ramp(.03, .05, gap)) * ramp(.8, .96, facing);
+    };
+    assert.equal(support(key(5), key(5.016), 1), 1);
+    assert.ok(Math.abs(support(key(5), key(5.04), 1) - .5) < 1e-10);
+    for (const [d, z, facing] of [[5, 7, 1], [5, 4.99, 1], [5, 5, .8], [5, 0, 1], [-1, 5, 1]])
+      assert.equal(support(key(d), z ? key(z) : 0, facing), 0);
+  }
+});
+
+test('the narrow sky rim trial needs two witnessed hits in the sky-history pass', () => {
+  const read = path => readFileSync(new URL('../' + path, folder), 'utf8');
+  assert.match(read('CMakeLists.txt'), /option\(RAYSYNAPSE_EXPERIMENTAL_SKY_RIM "[^"]+" OFF\)/);
+  assert.match(read('compile.cmake'), /list\(APPEND options -DRAYSYNAPSE_EXPERIMENTAL_SKY_HISTORY=1\)\s+if\(RAYSYNAPSE_EXPERIMENTAL_SKY_RIM AND name STREQUAL "point-probes"\)/);
+  const s = read('shaders/light-points.slang');
+  const begin = s.indexOf('#ifdef RAYSYNAPSE_EXPERIMENTAL_SKY_RIM');
+  const code = s.slice(begin, s.indexOf('#endif', begin));
+  assert.match(code, /!query && id<miss-1u && ratio<\.5 && occlusion.temporal.z>0/);
+  assert.match(code, /tilt>=\.5\*width && tilt<width && mean<1\.\/64\. && reach>4\.\*spacing/);
+  assert.match(code, /pointData\[base\+3u\]==0u/);
+  assert.match(code, /float limit=\.5\*reach;[\s\S]*side,limit,192u,false,true/);
+  assert.match(code, /if\(other<miss-1u\) \{[\s\S]*skySupport\(place,d\)[\s\S]*original=min\(original,tighter\)/);
+  assert.doesNotMatch(code, /blocked\s*=/);
+  // D and the component of the normal perpendicular to it form the sample plane.
+  // The second ray must turn towards the lit hemisphere, including near the edge.
+  for (const width of [.01, .12, .524, .8])
+    for (const ratio of [.5, .9, .999]) {
+      const tilt = width * ratio;
+      const second = (tilt + width * Math.sqrt(1 - tilt * tilt)) / Math.sqrt(1 + width * width);
+      assert.ok(second > tilt && second <= 1);
+    }
+});

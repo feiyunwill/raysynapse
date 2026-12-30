@@ -1248,8 +1248,19 @@ Result psScene(Varying i,bool front:SV_IsFrontFace
     bool search=command.points==0;
 #endif
     [branch] if(useField) {
+#ifdef RAYSYNAPSE_EXPERIMENTAL_BLEND_POINTS
+        uint base=uint(-frame.bounce.w);
+        bool testPlane=search && command.cutDone==4u && a.surface.w<0. && a.detail.w==0. && lightSet[base+3u]==0u;
+        [branch] if(!search || testPlane) {
+            bool backed;
+            field=fieldPoints(base,pointView,matteNormal(s),testPlane,backed);
+            if(backed) search=false;
+        }
+        [branch] if(search) field=fieldLight(base,i.position,matteNormal(s),v);
+#else
         [branch] if(search) field=fieldLight(uint(-frame.bounce.w),i.position,matteNormal(s),v);
         else field=fieldPoints(uint(-frame.bounce.w),pointView,matteNormal(s));
+#endif
     }
     diffuse*=field.sky;
 #endif
