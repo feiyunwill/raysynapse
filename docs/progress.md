@@ -1163,6 +1163,22 @@ DLSS remains off by default. A game can supply NVIDIA’s signed files to try it
 
 At full size, with particles or with a second camera in the HUD, the picture can be less steady. Switching to Off left memory with NVIDIA’s library until shutdown. All 20 desktop runs closed cleanly.
 
+## Release alpha 14
+
+30 December 2026 · Adoption P0.1 · P3.5 · [v0.1.0-alpha.14](https://github.com/georgevibing/raysynapse/releases/tag/v0.1.0-alpha.14) · [Release guide](releases.md#maintain-a-release)
+
+The six files use `db56dccc`. Native Vulkan is supported. Windows defaults to Direct3D 12 and browsers use WebGPU only. The project remains a developer alpha. [Branch CI](https://github.com/georgevibing/raysynapse/actions/runs/52782282237) passed. The parked Linux software WebGPU job lost its device at frame 5. The owner requested publication before [tag CI](https://github.com/georgevibing/raysynapse/actions/runs/52789877480) finished. [npm publication](https://github.com/georgevibing/raysynapse/actions/runs/52795422720) follows the GitHub release.
+
+| Check | Result |
+| --- | --- |
+| Windows RTX 4090, `tests/vulkan-run.mjs` with Direct3D 12, window and timing | 45 checks including 486 SPIR-V modules and 918 image pairs. Separate ray profiles passed 59, 24 and 16 pairs. Studio passed 114 Direct3D 12 and 64 hardware Chromium WebGPU comparisons including repeat and recovery. |
+| Streamed shadows, `kit-check --scroll` | Before the fix WebGPU differed from a redraw at 36,602 pixels with offscreen casters and one pixel during motion. Track tile geometry from warmup and hold the final camera through the blend. All 36 pairs matched exactly on both players with unchanged limits. |
+| Other kit checks | All six groups passed on each player after a WebGPU clusters rerun. One turn missed the expected skipped visibility check despite matching pixels. The receiver diagnostic still misses zero specks, with the same counts as alpha 13 across 14 cases per player. |
+| Build and distribution | 120 portable tests in the checkout, 117 from the source archive, 19 Windows vcpkg and Conan steps. Both Vulkan CMake options produced identical first frames from a relocated SDK. Packaged viewer, missing WebGPU guidance and TypeScript example passed. |
+| Contribution suite | The combined run failed on guide length and GPU queue time. The corrected manual, all recipes on Windows and hardware Chromium, the Hills build and remaining site checks passed separately. The earlier Chromium run timed out after 55 recipes. |
+
+Physical Linux GPUs, Android builds and devices, physical HDR and Safari remain untested for this release. See [device coverage](devices.md#where-it-runs).
+
 ## Release alpha 13
 
 29 December 2026 · Adoption P0.1 · [v0.1.0-alpha.13](https://github.com/georgevibing/raysynapse/releases/tag/v0.1.0-alpha.13) · [Release checklist](releases.md#maintain-a-release)
