@@ -4,7 +4,7 @@
 
 ## Check native operation ownership
 
-31 December 2026. Rendering P3.3–P3.5. Run `node --test tools/architecture.test.mjs` to check the [native operation register](../tools/architecture-native.json). A moved command, extra call or missing declaration names its file, scope and operation. The integration control caught the Vulkan field descriptor update before its registration. Review the matching code and test before accepting a new operation. These source checks cannot establish runtime order, resource identity or timing. Use the hardware comparisons for those.
+31 December 2026. Rendering P3.3–P3.5. Run `node --test tools/architecture.test.mjs` to check the [native operation register](../tools/architecture-native.json). A moved command, extra call or missing declaration names its file, scope and operation. The integration control caught the Vulkan field descriptor update before its registration. An embedded JavaScript control also injects a queue submission into an existing WebGPU material update. Review the matching code and test before accepting a new operation. These source checks cannot establish runtime order, resource identity or timing. Use the hardware comparisons for those.
 
 ## Exercise the camera policy from a consumer
 

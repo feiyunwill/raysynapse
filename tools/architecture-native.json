@@ -990,6 +990,11 @@
     "SceneColour::encode": "Draw End SetBindGroup SetPipeline",
     "SceneColour::measure": "Draw End SetBindGroup SetPipeline"
   },
+  "engine/device/webgpu/map-scene.hpp": {
+    "MapScene::Submission::Submission": "finish",
+    "MapScene::Submission::submitted": "finish",
+    "MapScene::Submission::~Submission": "finish"
+  },
   "engine/device/webgpu/open-sky.hpp": {
     "OpenSkyPass::covers": "CreateBindGroupLayout*3 CreatePipelineLayout",
     "OpenSkyPass::create": "CreateBindGroupLayout CreateBuffer CreatePipelineLayout CreateRenderPipeline*2 CreateSampler*2 CreateView*6 GetQueue WriteTexture",

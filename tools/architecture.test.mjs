@@ -104,6 +104,9 @@ test('ARC-05: native references survive aliases, conditional constructors and JS
     ['webgpu/list.cpp', 'EM_JS(void, submit_frame, (), { gpu.queue.submit([]); });', /submit_frame.*submit/],
     ['webgpu/list.mjs', 'const issue = pass["dispatchWorkgroups"].bind(pass);', /dispatchWorkgroups/],
     ['webgpu/list.js', 'const { drawIndexed: issue } = pass; issue(3);', /drawIndexed/],
+    ['webgpu/list.cpp', 'void A::draw() { EM_ASM_INT({ if (ready) pass.draw(3); return 1; }); }', /A::draw.*draw/],
+    ['webgpu/list.cpp', 'EM_ASYNC_JS(void, submit_frame, (), { gpu.queue.submit([]); });', /submit_frame.*submit/],
+    ['webgpu/list.cpp', 'void A::draw() { MAIN_THREAD_EM_ASM({ cmd.finish(); }); }', /A::draw.*finish/],
     ['webgpu/list.mjs', 'encoder?.copyBufferToTexture(a,b,c);', /copyBufferToTexture/],
   ]) {
     const errors = guard([['engine/device/' + file, text]]).join('\n');
@@ -140,8 +143,13 @@ test('ARC-05: adding a native command to each existing stock lowering fails inde
     assert.ok(files.has(path));
     modified.set(path, files.get(path) + '\n' + statement);
   }
+  const path = 'engine/device/webgpu/map-scene.hpp';
+  const commit = 'Module.mapRetirement.commit($0, false);';
+  assert.ok(files.get(path).includes(commit));
+  modified.set(path, files.get(path).replace(commit, 'Module.preinitializedWebGPUDevice.queue.submit([]); ' + commit));
   const issues = violations(modified);
-  assert.equal(issues.length, 4, issues.join('\n'));
+  assert.ok(issues.some(issue => issue.includes(path) && issue.includes('+submit')));
+  assert.equal(issues.length, 5, issues.join('\n'));
   for (const op of ['Dispatch', 'vkCmdDraw', 'Draw', 'dispatchWorkgroups'])
     assert.ok(issues.some(issue => issue.includes('ARC-05') && issue.includes(op)), op);
 });
@@ -151,6 +159,11 @@ test('ARC-02/05: only shared submission can publish a view and only the adapter 
     const path = 'engine/device/' + api + '/transport.cpp';
     for (const code of ['bool Pipeline::submit() {}', 'activeSky.lightAge = 0;', 'activeLayer = layer;'])
       assert.match(guard([[path, code]]).join('\n'), /ARC-02.*publish camera results/);
+  }
+  for (const macro of ['EM_ASM_INT', 'EM_ASM_PTR', 'MAIN_THREAD_EM_ASM_DOUBLE', 'MAIN_THREAD_ASYNC_EM_ASM']) {
+    const input = 'void run() { ' + macro + '({ return currentSize(); }); }';
+    const failure = guard([['engine/device/view.cpp', input]]).join('\n');
+    assert.match(failure, /ARC-05.*EM_ASM/);
   }
   const warn = guard([['engine/device/transport.cpp', '#include <emscripten/emscripten.h>\nvoid warn() { emscripten_log(1, "warn"); }']]).join('\n');
   assert.match(warn, /ARC-05.*native include/);

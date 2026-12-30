@@ -83,7 +83,7 @@ function withoutBorrowedHandles(code) {
       .replace(/\b(?:ID3D12(?:Device|CommandQueue|GraphicsCommandList)|WGPU(?:Device|Queue|RenderPassEncoder)Impl)\*\s+\w+\s*=\s*nullptr;/g, ''));
 }
 
-const native = /\b(?:Vk[A-Z]\w*|VK_\w+|D3D12\w*|ID3D12\w+|(?:I?DXGI|WGPU)\w+|wgpu|vk(?=\s*::)|EM_(?:ASM|JS))\b|(?:\.|->)\s*(?:setBindGroup|dispatchWorkgroups|beginRenderPass|beginComputePass)\s*\(/;
+const native = /\b(?:Vk[A-Z]\w*|VK_\w+|D3D12\w*|ID3D12\w+|(?:I?DXGI|WGPU)\w+|wgpu|vk(?=\s*::)|(?:(?:MAIN_THREAD|MAIN_THREAD_ASYNC)_)?EM_(?:ASM(?:_\w+)?|(?:ASYNC_)?JS(?:_DEPS)?))\b|(?:\.|->)\s*(?:setBindGroup|dispatchWorkgroups|beginRenderPass|beginComputePass)\s*\(/;
 const sdk = /^(?:vulkan\/|webgpu\/|emscripten\/|d3d12|dxgi|windows\.h)/i;
 const stripComments = text => text.replace(/\\\r?\n/g, '').replace(
   /R"(\w*)\([^]*?\)\1"|"(?:\\.|[^"\\\n])*"|(?<!\w)'(?:\\.|[^'\\\n])*'|\x60(?:\\.|[^\\\x60])*\x60|\/\/[^\n]*|\/\*[^]*?\*\//g,
@@ -91,7 +91,7 @@ const stripComments = text => text.replace(/\\\r?\n/g, '').replace(
 
 // Keep native references even when taken by address or assigned to an alias.
 // C++ adapter APIs use PascalCase members, unlike portable commands. Include
-// the browser API in JS modules and embedded EM_JS functions.
+// the browser API in modules, Emscripten functions and inline scripts.
 const browser = new Set([
   'requestAdapter requestDevice configure unconfigure getCurrentTexture getPreferredCanvasFormat',
   'createBuffer createTexture createView createSampler createBindGroup createBindGroupLayout createPipelineLayout',
@@ -125,13 +125,17 @@ function vulkanSlot(file, before, name) {
 // Approximate named scopes instead of binding a review to line numbers or
 // body hashes. Loops, initializers and nested lambdas stay with their owner.
 function enclosing(head, parent) {
+  // Inline scripts borrow their C++ owner's name. Stop treating members
+  // as JS calls as soon as the macro's braced body closes.
+  if (/\b(?:(?:MAIN_THREAD|MAIN_THREAD_ASYNC)_)?EM_ASM(?:_INT|_DOUBLE|_PTR)?\s*\(\s*$/.test(head))
+    return { ...parent, function: true, js: true };
   if (parent.function) return parent;
   const type = head.match(/\b(?:class|struct)\s+([\w:]+)\s*(?:final\s*)?(?::(?!:)[^()]*)?$/);
-  const name = type?.[1] ?? head.match(/\bEM_JS\s*\([^,]+,\s*(\w+)/)?.[1] ??
+  const name = type?.[1] ?? head.match(/\bEM_(?:ASYNC_)?JS\s*\([^,]+,\s*(\w+)/)?.[1] ??
     head.match(/\b(?:const|let|var|auto)\s+(\w+)\s*=[^;]*=>\s*$/)?.[1] ??
     head.match(/(?<!\w)((?:\w+::)*~?\w+)\s*\(/)?.[1];
   if (!name || /^(if|while|for|switch|catch|alignas|decltype|sizeof|return)$/.test(name)) return parent;
-  return { name: parent.name ? parent.name + '::' + name : name, function: !type, js: /\bEM_JS\b/.test(head) };
+  return { name: parent.name ? parent.name + '::' + name : name, function: !type, js: /\bEM_(?:ASYNC_)?JS\b/.test(head) };
 }
 
 function nativeOperations(file, code) {
