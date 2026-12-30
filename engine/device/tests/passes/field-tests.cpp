@@ -4,6 +4,7 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <memory>
 
 namespace {
 using namespace engine::gpu;
@@ -311,17 +312,17 @@ void compute(Policy mode) {
     constexpr FieldProgram program{1, 257};
     fp::Schedule owner;
     fp::Lease flight;
-    fp::Compute commands;
+    auto commands = std::make_unique<fp::Compute>();
     const auto root = mode == Policy::retainAfterResolve;
     const fp::Kernel kernel{10, 11, {12, 13}, pair, root ? 0u : 14u, 5, 16, {257 * 16, 257 * 16}};
     fp::Transfer pages{{14, 64 * 256}, {}, 0, 15, {2, 3}, {}};
     const auto empty = owner.prepare(program, {}, mode, pair);
-    commands.prepare(owner, empty, pair, kernel, pages, flight);
+    commands->prepare(owner, empty, pair, kernel, pages, flight);
     require(flight.state() == rhi::QueueState::recorded && flight.size() == (root ? 4u : 3u),
             "Bypass must retain the resolve buffers and any clear page");
     unsigned calls = 0;
     const auto count = [&](const fp::Step&, const rhi::Dispatch&) { ++calls; };
-    commands.record(owner, empty, pair, count);
+    commands->record(owner, empty, pair, count);
     require(!calls && flight.abandon(), "Drop bypass without dispatch");
 
     const auto pause = owner.prepare(program, {values, 0, true, {}, {21, 64, 2}}, mode, pair, 2);
@@ -347,7 +348,7 @@ void compute(Policy mode) {
         auto stale = pages;
         change(stale);
         reject("Field resolve or copy slot differs from the prepared recording",
-               [&] { commands.prepare(owner, pause, pair, kernel, stale, flight); });
+               [&] { commands->prepare(owner, pause, pair, kernel, stale, flight); });
         require(!flight.size() && !calls, "Work encoded before field consumer preflight");
     };
     wrong([](auto& transfer) { transfer.copySlot.reset(); });
@@ -355,11 +356,11 @@ void compute(Policy mode) {
     wrong([](auto& transfer) { transfer.resolve.state = 4; });
     wrong([](auto& transfer) { transfer.resolve.inputs = 1; });
     if (mode == Policy::implicitBeforeResolve) {
-        reject("Invalid field readback allocation", [&] { commands.prepare(owner, pause, pair, kernel, pages, flight); });
+        reject("Invalid field readback allocation", [&] { commands->prepare(owner, pause, pair, kernel, pages, flight); });
         pages.snapshot.bytes += 4;
     }
-    commands.prepare(owner, pause, pair, kernel, pages, flight);
-    commands.record(owner, pause, pair, count);
+    commands->prepare(owner, pause, pair, kernel, pages, flight);
+    commands->record(owner, pause, pair, count);
     const auto domain = flight.ticket().domain;
     flight.require(rhi::Import<rhi::Buffer>{{{domain, 5, 1}}, 16});
     require(!calls && flight.abandon(), "Pause must admit snapshot without dispatch");
@@ -372,26 +373,26 @@ void compute(Policy mode) {
         auto resized = kernel;
         --(i == 0 ? resized.inputCapacity : resized.stateCapacity[i - 1]);
         reject("Field buffers are shorter than the declared program",
-               [&] { commands.prepare(owner, work, pair, resized, pages, flight); });
+               [&] { commands->prepare(owner, work, pair, resized, pages, flight); });
         require(!flight.size(), "Short field storage retained a partial table");
     }
     stale.bound.states[1] = 77;
-    reject("Stale or aliased field resources", [&] { commands.prepare(owner, work, pair, stale, pages, flight); });
+    reject("Stale or aliased field resources", [&] { commands->prepare(owner, work, pair, stale, pages, flight); });
     stale = kernel;
     stale.maximum = 4;
     reject("Invalid compute program or dispatch dimensions",
-           [&] { commands.prepare(owner, work, pair, stale, pages, flight); });
+           [&] { commands->prepare(owner, work, pair, stale, pages, flight); });
     stale = kernel;
     stale.tables[1] = 0;
-    reject("Invalid, foreign or expired RHI import", [&] { commands.prepare(owner, work, pair, stale, pages, flight); });
+    reject("Invalid, foreign or expired RHI import", [&] { commands->prepare(owner, work, pair, stale, pages, flight); });
     auto shortPage = pages;
     shortPage.parameters.bytes = root ? 15 : 64 * 256 - 1;
-    reject("Invalid field upload allocation", [&] { commands.prepare(owner, work, pair, kernel, shortPage, flight); });
+    reject("Invalid field upload allocation", [&] { commands->prepare(owner, work, pair, kernel, shortPage, flight); });
     require(flight.state() == rhi::QueueState::idle && !flight.size(), "Abandon the entire rejected batch");
 
-    commands.prepare(owner, work, pair, kernel, pages, flight);
-    reject("Stale or foreign field recording", [&] { commands.record(owner, work, {2, {3, 5}}, count); });
-    commands.record(owner, work, pair, [&](const fp::Step& step, const rhi::Dispatch& command) {
+    commands->prepare(owner, work, pair, kernel, pages, flight);
+    reject("Stale or foreign field recording", [&] { commands->record(owner, work, {2, {3, 5}}, count); });
+    commands->record(owner, work, pair, [&](const fp::Step& step, const rhi::Dispatch& command) {
         require(command.pipeline.object == 10 && command.layout.object == 11 &&
                     command.table.object == 12 + calls % 2 && command.groups == rhi::Groups{5} &&
                     command.bindings.size() == (root ? 3u : 4u) && step.dispatch.words[2] == calls &&
@@ -411,7 +412,7 @@ void compute(Policy mode) {
 void graphCompute(Policy mode) {
     fp::Schedule owner;
     fp::Lease flight;
-    fp::Compute commands;
+    auto commands = std::make_unique<fp::Compute>();
     const FieldRange add[]{{0, 65, FieldAccess::atomic}};
     const unsigned after[]{1};
     const FieldNode nodes[]{{4, 65, add, after}, {4, 1, add}};
@@ -419,9 +420,9 @@ void graphCompute(Policy mode) {
     const bool root = mode == Policy::retainAfterResolve;
     const fp::Kernel kernel{10, 11, {12, 0}, arena, root ? 0u : 14u, 2, 16, {65 * 16, 0}};
     const fp::Transfer pages{{14, 3 * 256}, {}, root ? 256u : 0u, 15, {2, 3}, {}};
-    commands.prepare(owner, work, arena, kernel, pages, flight);
+    commands->prepare(owner, work, arena, kernel, pages, flight);
     unsigned calls = 0;
-    commands.record(owner, work, arena, [&](const fp::Step& step, const rhi::Dispatch& command) {
+    commands->record(owner, work, arena, [&](const fp::Step& step, const rhi::Dispatch& command) {
         require(step.node == 1 - calls && command.groups.x == 1 + calls && command.table.object == 12 &&
                     fp::Compute::dynamicOffset(command) == pages.offset + 256 * calls &&
                     command.bindings.back().access == rhi::BindingAccess::storageReadWrite &&
