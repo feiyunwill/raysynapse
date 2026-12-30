@@ -1,3 +1,4 @@
+#include "../passes/submission.hpp"
 #include "../transport.hpp"
 #include "../passes/weather.hpp"
 #include "../passes/rays.hpp"
@@ -54,6 +55,11 @@
 #include <atomic>
 
 namespace engine::gpu {
+void passes::warn(const char* message) {
+    // Browser players treat stderr as a failed frame.
+    emscripten_log(EM_LOG_CONSOLE | EM_LOG_WARN, "%s", message);
+}
+
 using namespace engine::webgpu;
 namespace fp = passes::field;
 namespace st = passes::stream;
@@ -2880,7 +2886,6 @@ fn gone(p: vec3<f32>) -> f32 {
     // Each view is one submission. Queue writes to the shared frame, instance
     // and light buffers stay ordered with it, so views need no extra copies.
     std::set<int> layersMade;   // Of PictureLayer, whose programs were all there in some frame.
-    PictureLayer lastLayer{};   // In the last picture.
     bool record(const Packet& packet, const Lighting& lights, const Effects& asked, FrameStats::Totals* stats) {
         checkEdits();
         watch.errors();
@@ -2893,7 +2898,6 @@ fn gone(p: vec3<f32>) -> f32 {
         auto effects = asked;
         if (wanted > Finish::layers && !repeatable && !layersMade.contains(wanted))
             effects.finish.debug = 0;
-        lastLayer = PictureLayer(effects.finish.debug);
         layer = {};
         if (field.program.enabled())
             field.checkSubmission();
@@ -4730,36 +4734,27 @@ void Pipeline::resize(unsigned w, unsigned h) {
     width = w;
     height = h;
 }
-bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects& effects,
-                      FrameStats::Totals* stats) {
+passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& light, const Effects& effects,
+                                        unsigned, FrameStats::Totals* stats) {
+    using Pending = passes::Submission::Pending;
     if (!impl_->record(packet, light, effects, stats)) {
-        if (packet.upscalePrepared && impl_->cameraPending()) {
-            auto& history = packet.target == UINT32_MAX ? direct : views.at(packet.target)->history;
-            history.upscale->state.preparing = true;
-            history.upscale->state.reason = UpscaleReason::notPrepared;
-            history.upscale->state.detail = "The browser is compiling the camera programs for this view";
-        }
-        return false;
+        if (packet.upscalePrepared && impl_->cameraPending())
+            return Pending{Pending::Source::camera, UpscaleReason::none,
+                           "The browser is compiling the camera programs for this view"};
+        return Pending{};
     }
-    activeDiffuse = !packet.diffuseOffset ? DiffuseTechnique::off
-                    : packet.diffuseField ? DiffuseTechnique::probes : DiffuseTechnique::surface;
-    activePoints = impl_->lastPoints;
-    activeContact = impl_->lastContact;
-    activeRays = passes::rays::shadows(effects.rayShadows.enabled, "A browser cannot trace rays yet", false, 0);
-    activeContactLamps = impl_->lastContactLamps;
-    activeScatter = impl_->lastScatter;
-    activeLayer = impl_->lastLayer;
-    activeDiffuseBytes = impl_->lastDiffuseTail;
-    if (!impl_->smoke.jobs.empty())
-        volumeLayer = impl_->smoke.layerScale;
-    volumeStorage = impl_->volumes.ready() ? impl_->volumes.bytes() : 0;
-    activeSky.bytes = impl_->openSky ? impl_->openSky->memory() : 0;
-    activeWeather.bytes = impl_->falling ? impl_->falling->memory() : 0;
-    activeSky.lightAge = impl_->openSky ? float(impl_->openSky->age()) : 0.f;
-    activeSky.cloudsComing = activeSky.asked != render::SkyTier::off && impl_->openSky && impl_->openSky->waits();
-    cloudsShown = activeSky.asked != render::SkyTier::off && impl_->openSky && impl_->openSky->cloudy() ? 60 : cloudsShown - (cloudsShown > 0);
-    if (const auto why = activeSky.cloudsComing ? impl_->openSky->fault() : std::string(); !why.empty())
-        activeSky.cloudsComing = false, activeSky.reason = "Clouds cannot run here. " + why;
-    return true;
+    const auto& sky = impl_->openSky;
+    return passes::Submission::Picture{
+        .diffuseBytes = impl_->lastDiffuseTail,
+        .points = impl_->lastPoints,
+        .contact = impl_->lastContact,
+        .lamps = impl_->lastContactLamps,
+        .rays = passes::rays::shadows(effects.rayShadows.enabled, "A browser cannot trace rays yet", false, 0),
+        .scatter = impl_->lastScatter,
+        .volumeScale = impl_->smoke.jobs.empty() ? std::nullopt : std::optional{impl_->smoke.layerScale},
+        .volumeBytes = impl_->volumes.ready() ? impl_->volumes.bytes() : 0,
+        .weatherBytes = impl_->falling ? impl_->falling->memory() : 0,
+        .sky = {sky ? sky->memory() : 0, sky ? float(sky->age()) : 0.f,
+                sky && sky->waits(), sky && sky->cloudy(), sky && sky->waits() ? sky->fault() : std::string{}}};
 }
 } // namespace engine::gpu

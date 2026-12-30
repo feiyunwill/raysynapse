@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+#include "../passes/submission.hpp"
+#include <iostream>
 #include "../passes/rays.hpp"
 #include "../passes/deform.hpp"
 #include "transport-passes.hpp"
@@ -24,6 +26,10 @@
 #include <cstdio>
 
 namespace engine::gpu {
+void passes::warn(const char* message) {
+    std::clog << message << '\n';
+}
+
 namespace {
 // Validate the public contract before creating any resources. Do not silently drop
 // an effect that would change the picture. Geometry and visibility have their
@@ -460,15 +466,14 @@ std::optional<ExposureReading> Pipeline::reading(unsigned slot) const {
     return impl_->watch.run([&] { return impl_->passes->reading(slot); });
 }
 
-bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects& effects,
-                      FrameStats::Totals* stats) try {
+passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& light, const Effects& effects,
+                                        unsigned slot, FrameStats::Totals* stats) try {
     impl_->watch.require();
     if (impl_->extension)
         impl_->extension->preflight(packet.field);
     auto& g = *impl_->geometry;
     const bool directView = packet.target == UINT32_MAX;
     impl_->followDisplay(directView);
-    const auto slot = directView ? 0u : packet.target + 1;
     if (packet.hidden.active()) {
         // Decide from the actual raster extent. A smaller temporal view can
         // still fit on a device which cannot hold the full output pyramid.
@@ -556,38 +561,31 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
         packet.camera, packet.captureFront(), packet.panes, &packet.hidden, packet.mirror, packet.mirrorDraws,
         vk::VolumeWork{packet.volumes, packet.lamps, &impl_->scene}, impl_->extension.get(),
         packet.field, packet.weather, picks, enlarged ? &scale : nullptr, &packet.temporal, flightPlan);
-    if (packet.volumes && !packet.volumes->empty())
-        volumeLayer = impl_->passes->volumeLayer();
-    const auto* sky = impl_->passes->sky();
-    const bool opened = activeSky.asked != render::SkyTier::off && sky;
-    activeSky.bytes = sky ? sky->memory() : 0;
-    activeSky.lightAge = sky ? float(sky->age()) : 0.f;
-    activeSky.cloudsComing = opened && sky->waits();
-    cloudsShown = opened && sky->cloudy() ? 60 : cloudsShown - (cloudsShown > 0);
-    activeWeather.bytes = impl_->passes->weatherBytes();
-    volumeStorage = impl_->passes->volumeBytes();
     g.skin.committed();
-    activeDiffuse = !packet.diffuseOffset ? DiffuseTechnique::off
-                    : packet.diffuseField ? DiffuseTechnique::probes
-                                          : DiffuseTechnique::surface;
-    activeScatter = impl_->passes->scatterMode();
-    activePoints = impl_->passes->points();
-    activeDiffuseBytes = packet.diffuseOffset && packet.diffuseField && !packet.diffuseReuse
-                             ? detail::probeSnapshotBytes(packet.diffuseCells)
-                             : 0;
-    activeDiffuseBytes = std::max(activeDiffuseBytes, impl_->passes->pointBytes());
-    activeContact = impl_->passes->contactShadows();
-    activeContactLamps = impl_->passes->contactLamps();
     if (g.deformation)
         g.deformation->committed();
     impl_->beside = impl_->beside || directView;
-    activeLayer = PictureLayer(effects.finish.debug);
     if (directView)
         impl_->lastPicture = impl_->passes->displaySerial();
-    activeRays = impl_->passes->rayShadows();
+    auto rays = impl_->passes->rayShadows();
     if (effects.rayShadows.enabled && !impl_->quality.rayShadows)
-        activeRays.reason = "Quality::rayShadows is off";
-    return true;
+        rays.reason = "Quality::rayShadows is off";
+    const auto* sky = impl_->passes->sky();
+    const auto probeBytes = packet.diffuseOffset && packet.diffuseField && !packet.diffuseReuse
+                                ? detail::probeSnapshotBytes(packet.diffuseCells)
+                                : 0;
+    return passes::Submission::Picture{
+        .diffuseBytes = std::max<std::uint64_t>(probeBytes, impl_->passes->pointBytes()),
+        .points = impl_->passes->points(),
+        .contact = impl_->passes->contactShadows(),
+        .lamps = impl_->passes->contactLamps(),
+        .rays = std::move(rays),
+        .scatter = impl_->passes->scatterMode(),
+        .volumeScale = packet.volumes && !packet.volumes->empty() ? std::optional{impl_->passes->volumeLayer()} : std::nullopt,
+        .volumeBytes = impl_->passes->volumeBytes(),
+        .weatherBytes = impl_->passes->weatherBytes(),
+        .sky = {sky ? sky->memory() : 0, sky ? float(sky->age()) : 0.f,
+                sky && sky->waits(), sky && sky->cloudy(), {}}};
 } catch (const DeviceLost& e) {
     impl_->watch.stop(e);
 }

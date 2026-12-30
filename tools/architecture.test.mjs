@@ -68,6 +68,17 @@ test('ARC-02/05: a new stock operation reuses a command without adapter changes'
   assert.deepEqual(guard([...operation, [owner[0], '#include "../graph/work.hpp"\nvoid light(List& list) { list.issue(); }']], [], [owner]), []);
 });
 
+test('ARC-02/05: only shared submission can publish a view and only the adapter can log a browser warning', () => {
+  for (const api of ['webgpu', 'd3d12', 'vulkan']) {
+    const path = 'engine/device/' + api + '/transport.cpp';
+    for (const code of ['bool Pipeline::submit() {}', 'activeSky.lightAge = 0;', 'activeLayer = layer;'])
+      assert.match(guard([[path, code]]).join('\n'), /ARC-02.*publish camera results/);
+  }
+  const warn = guard([['engine/device/transport.cpp', '#include <emscripten/emscripten.h>\nvoid warn() { emscripten_log(1, "warn"); }']]).join('\n');
+  assert.match(warn, /ARC-05.*native include/);
+  assert.match(warn, /ARC-05.*emscripten_log/);
+});
+
 test('ARC-04/05: the borrowed frame contract permits declarations but no new native calls', () => {
   const entry = exceptions.find(e => e.symbol === 'LastPass::Frame');
   const code = files.get(entry.file);

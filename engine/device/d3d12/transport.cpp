@@ -1,3 +1,5 @@
+#include "../passes/submission.hpp"
+#include <iostream>
 #include "../transport.hpp"
 #include "../camera-names.hpp"
 #include "../passes/stream.hpp"
@@ -56,6 +58,10 @@
 #include <unordered_map>
 
 namespace engine::gpu {
+void passes::warn(const char* message) {
+    std::clog << message << '\n';
+}
+
 namespace mx = passes::mixed;
 namespace tx = passes::transparency;
 namespace mr = passes::material;
@@ -5288,48 +5294,35 @@ void Pipeline::resize(unsigned w, unsigned h) {
     width = w;
     height = h;
 }
-bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects& effects,
-                      FrameStats::Totals* stats) {
+passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& light, const Effects& effects,
+                                        unsigned slot, FrameStats::Totals* stats) {
+    using Pending = passes::Submission::Pending;
     if (!impl_->record(packet, light, effects, stats, customResolve || fieldProgram.enabled())) {
-        const unsigned slot = packet.target == UINT32_MAX ? 0 : 1 + packet.target;
-        const auto* failedView = packet.upscalePrepared && slot < impl_->upscales.size() ? &impl_->upscales[slot] : nullptr;
-        if (failedView && failedView->lastVendorError != UpscaleReason::none) {
-            auto& history = packet.target == UINT32_MAX ? direct : views.at(packet.target)->history;
-            auto& state = history.upscale->state;
-            state.preparing = false;
-            state.reason = failedView->lastVendorError;
-            state.detail = failedView->lastVendorDetail;
-            auto& available = failedView->lastVendorProvider == 0 ? state.support.dlss : state.support.fsrRuntime;
-            available.available = false; available.reason = failedView->lastVendorError; available.detail = failedView->lastVendorDetail;
-        } else if (packet.upscalePrepared && impl_->raster->states.upscaleCameras) {
-            auto& history = packet.target == UINT32_MAX ? direct : views.at(packet.target)->history;
-            auto& state = history.upscale->state;
+        const auto* failed = packet.upscalePrepared && slot < impl_->upscales.size() ? &impl_->upscales[slot] : nullptr;
+        if (failed && failed->lastVendorError != UpscaleReason::none)
+            return Pending{failed->lastVendorProvider == 0 ? Pending::Source::dlss : Pending::Source::fsrRuntime,
+                           failed->lastVendorError, failed->lastVendorDetail};
+        if (packet.upscalePrepared && impl_->raster->states.upscaleCameras) {
             const auto& camera = *impl_->raster->states.upscaleCameras;
-            state.preparing = camera.reason() == UpscaleReason::none;
-            state.reason = state.preparing ? UpscaleReason::notPrepared : camera.reason();
-            state.detail = state.preparing ? "The graphics driver is compiling the camera programs for this view" : camera.detail();
+            return Pending{Pending::Source::camera, camera.reason(),
+                           camera.reason() == UpscaleReason::none
+                               ? "The graphics driver is compiling the camera programs for this view" : camera.detail()};
         }
-        return false;
+        return Pending{};
     }
-    activeDiffuse = packet.diffuseOffset ? impl_->diffuse.active() : DiffuseTechnique::off;
-    activePoints = impl_->lastPoints;
-    activeContact = impl_->lastContact;
-    activeRays = impl_->lastRays;
-    activeContactLamps = impl_->lastContactLamps;
-    activeScatter = impl_->lastScatter;
-    activeLayer = PictureLayer(effects.finish.debug);
-    if (!impl_->smoke.jobs.empty())
-        volumeLayer = impl_->smoke.layerScale;
-    volumeStorage = impl_->volumes.ready() ? impl_->volumes.bytes() : 0;
-    activeSky.bytes = impl_->openSky.memory();
-    activeWeather.bytes = impl_->falling.memory();
-    activeSky.lightAge = float(impl_->openSky.age());
-    activeSky.cloudsComing = activeSky.asked != render::SkyTier::off && impl_->openSky.waits();
-    cloudsShown = activeSky.asked != render::SkyTier::off && impl_->openSky.cloudy() ? 60 : cloudsShown - (cloudsShown > 0);
-    if (const auto why = impl_->openSky.fault(); activeSky.cloudsComing && !why.empty())
-        activeSky.cloudsComing = false, activeSky.reason = "Clouds cannot run here. " + why;
-    activeDiffuseBytes = impl_->diffuse.bytes() + impl_->lastDiffuseTail;
-    return true;
+    const auto& sky = impl_->openSky;
+    return passes::Submission::Picture{
+        .diffuse = packet.diffuseOffset ? impl_->diffuse.active() : DiffuseTechnique::off,
+        .diffuseBytes = impl_->diffuse.bytes() + impl_->lastDiffuseTail,
+        .points = impl_->lastPoints,
+        .contact = impl_->lastContact,
+        .lamps = impl_->lastContactLamps,
+        .rays = impl_->lastRays,
+        .scatter = impl_->lastScatter,
+        .volumeScale = impl_->smoke.jobs.empty() ? std::nullopt : std::optional{impl_->smoke.layerScale},
+        .volumeBytes = impl_->volumes.ready() ? impl_->volumes.bytes() : 0,
+        .weatherBytes = impl_->falling.memory(),
+        .sky = {sky.memory(), float(sky.age()), sky.waits(), sky.cloudy(), sky.fault()}};
 }
 bool Pipeline::pollField(uint64_t tag, std::span<glm::vec4> destination) {
     impl_->requireUsable();

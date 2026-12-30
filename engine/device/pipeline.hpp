@@ -59,6 +59,9 @@ struct Environment;
 struct SkyPicture;
 }
 namespace engine::gpu {
+namespace passes {
+struct Submission;
+}
 // Application-authored photometric resolve. Borrowed only during construction.
 // Supply one tightly packed image, or one or more matching mip chains.
 struct ResolveTexture {
@@ -1449,6 +1452,10 @@ class Pipeline final {
     LightPointState activePoints;
     bool activeContact = false;
     RayShadowState activeRays;
+    struct EnvironmentReport {
+        OpenSkyState sky;
+        WeatherState weather;
+    };
     OpenSkyState activeSky;
     WeatherState activeWeather;
     bool weatherReserved = false; // Quality::weather.
@@ -1457,7 +1464,8 @@ class Pipeline final {
     detail::ShelterPlan shelterPlan;
     std::vector<detail::WeatherEye> weatherEyes; // The camera of the window and then of each target.
     std::vector<glm::vec2> shelterLeans;         // The way of what last fell in it.
-    void prepareWeather(Packet& packet, const Effects& effects, unsigned target, glm::uvec2 size, bool cut);
+    void prepareWeather(Packet& packet, const Effects& effects, unsigned target, glm::uvec2 size, bool cut,
+                        WeatherState& report);
     float skyEye = 0;       // Height of the camera that the sun and moon of the open sky are seen from.
     bool skyWindow = false; // It is that of the window.
     detail::SkyTiers skyTiers;
@@ -1565,7 +1573,8 @@ class Pipeline final {
     void checkShaders(const render::Scene&) const;
     void checkProfile(const render::ViewInput&, const Lighting&, const Effects&) const;
     // The light of a frame, with the sun or moon of the open sky while it is on. `eye` is the height of the camera.
-    [[nodiscard]] Lighting skyLighting(const Lighting& given, const Effects& effects, glm::vec3 eye, unsigned target, render::SkyTier asked);
+    [[nodiscard]] Lighting skyLighting(const Lighting& given, const Effects& effects, glm::vec3 eye, unsigned target,
+                                       render::SkyTier asked, OpenSkyState& report);
     render::Bend lastBend{};
     struct History {
         std::unique_ptr<upscaling::View> upscale;
@@ -1684,7 +1693,8 @@ class Pipeline final {
         }
         const auto tier = effects.openSky.tier;
         effects.openSky.tier = skyTiers.choose(target == UINT32_MAX ? 0 : target + 1, tier, bool(batch));
-        const Lighting lighting = skyLighting(given, effects, input.camera.eye, target, tier);
+        EnvironmentReport report;
+        const Lighting lighting = skyLighting(given, effects, input.camera.eye, target, tier, report.sky);
         checkShaders(active.source());
         // The window keeps the store of bounce light. A view beside it reads the window's probes. A grid
         // fits only one view, so without probes it draws the light that any pipeline has.
@@ -1971,7 +1981,7 @@ class Pipeline final {
                 active.output().plainSpots = reconstructedList && shadowOptions.lights.empty() && !automaticPages;
             }
             if (weatherReserved)
-                prepareWeather(active.output(), effects, target, {w, h}, hostCut);
+                prepareWeather(active.output(), effects, target, {w, h}, hostCut, report.weather);
             if (shadowSet) {
                 const bool tiled = prepareShadows(active.output(), lighting, effects, input.camera, target);
                 if (!detail::needsSunMap(output.shadowWords, effects, output.diffuseOffset))
@@ -1985,7 +1995,7 @@ class Pipeline final {
             if (skinningSetup)
                 preparePose(output, effects);
             render::Zone recording("Record commands");
-            const bool submitted = submit(packet, lighting, effects, stats);
+            const bool submitted = submit(packet, lighting, effects, stats, std::move(report));
             recording.end();
             drew = submitted;
             if (submitted) {
@@ -2123,6 +2133,9 @@ class Pipeline final {
 
     void chargeViewStorage(RasterStorage& storage) const noexcept;
     void reportTemporal(TemporalState& state) const noexcept;
-    bool submit(const Packet& packet, const Lighting& light, const Effects& effects, FrameStats::Totals* stats);
+    passes::Submission encodeView(const Packet& packet, const Lighting& light, const Effects& effects,
+                                  unsigned slot, FrameStats::Totals* stats);
+    bool submit(const Packet& packet, const Lighting& light, const Effects& effects, FrameStats::Totals* stats,
+                EnvironmentReport&& report);
 };
 } // namespace engine::gpu

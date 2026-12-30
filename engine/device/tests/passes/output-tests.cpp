@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "../../passes/bloom.hpp"
 #include "../../passes/output.hpp"
+#include "../../passes/submission.hpp"
 #include "../../transport.hpp"
 #include <iostream>
 
@@ -215,9 +216,58 @@ void composition() {
     rejects([&] { po::marks(marks, [&](unsigned, auto) { ++seen; }); });
     require(seen == 2, "Malformed outline was partially recorded");
 }
+void submittedViews() {
+    using Result = passes::Submission;
+    using Source = Result::Pending::Source;
+    UpscaleState state{};
+    state.active = UpscaleActive::fsr31;
+    state.historyFrames = 7;
+    state.support.dlss.available = state.support.fsrRuntime.available = true;
+    Result surface{Result::Pending{}};
+    surface.pending.report(state);
+    require(!surface.picture && state.reason == UpscaleReason::none && state.historyFrames == 7,
+            "An absent surface published a picture or changed its history");
+    Result camera{Result::Pending{Source::camera, UpscaleReason::none, "Compiling"}};
+    camera.pending.report(state);
+    require(!camera.picture && state.preparing && state.reason == UpscaleReason::notPrepared &&
+                state.detail == "Compiling" && state.active == UpscaleActive::fsr31,
+            "The pending camera lost the last active provider");
+    Result::Pending{Source::camera, UpscaleReason::programMissing, "No camera"}.report(state);
+    require(!state.preparing && state.reason == UpscaleReason::programMissing && state.support.dlss.available,
+            "A camera refusal changed a vendor capability");
+    Result::Pending{Source::dlss, UpscaleReason::evaluationFailed, "DLSS"}.report(state);
+    require(!state.support.dlss.available && state.support.fsrRuntime.available &&
+                state.support.dlss.detail == "DLSS" && state.historyFrames == 7, "Wrong vendor retired");
+    Result::Pending{Source::fsrRuntime, UpscaleReason::memoryRefused, "Runtime"}.report(state);
+    require(!state.support.fsrRuntime.available && state.support.fsrRuntime.detail == "Runtime" &&
+                state.support.dlss.detail == "DLSS", "Second refusal overwrote the first provider");
+
+    Result accepted{Result::Picture{}};
+    auto& picture = accepted.picture.value();
+    require(picture.technique(true, true) == DiffuseTechnique::probes &&
+                picture.technique(true, false) == DiffuseTechnique::surface,
+            "Stock diffuse selection disagrees with the packet");
+    picture.diffuse = DiffuseTechnique::hardwareProbes;
+    require(picture.technique(false, true) == DiffuseTechnique::off &&
+                picture.technique(true, true) == DiffuseTechnique::hardwareProbes, "Lost actual probe selection");
+    OpenSkyState sky{};
+    unsigned recent = 0;
+    picture.sky = {1024, 3, true, true, {}};
+    picture.sky.publish(sky, recent);
+    require(recent == 0 && !sky.cloudsComing, "Disabled sky reported pending clouds or underflowed history");
+    sky.asked = engine::render::SkyTier::medium;
+    picture.sky.publish(sky, recent);
+    require(recent == 60 && sky.cloudsComing && sky.lightAge == 3 && sky.bytes == 1024, "Lost sky accounting");
+    picture.sky.cloudy = false;
+    picture.sky.fault = "Rejected";
+    picture.sky.publish(sky, recent);
+    require(recent == 59 && !sky.cloudsComing && sky.reason.ends_with("Rejected"), "Cloud failure did not settle");
+}
+
 } // namespace
 
 int main() try {
+    submittedViews();
     bloomSchedule();
     mapping();
     extensions();

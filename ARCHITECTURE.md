@@ -53,7 +53,7 @@ Pass declarations determine what must happen. The backend decides how legal enco
 
 Distinguish a logical resource version, its physical device generation and every in-flight use. Reject stale, foreign and expired handles. Retain storage referenced by views, descriptors, dynamic tables, bindings, uploads and pipelines through the final reader. Borrow only for the documented interval. Own deferred inputs, join workers on every exit and prevent callbacks from reaching a destroyed session.
 
-Track queue acceptance, view acceptance, presentation and completion separately. A skipped picture can still submit useful work. A presentation failure cannot release submitted buffers early. Quarantine uncertain completions. Preserve per-view history, HUD retry and the active technique report. Require native completion evidence before recycling in-flight objects.
+The [common submission path](engine/device/transport.cpp) selects the view slot and publishes camera results. Each adapter returns either a completed picture or the reason a picture is still pending through the [submission contract](engine/device/passes/submission.hpp). Keep warning delivery in the device adapter. Track queue acceptance, view acceptance, presentation and completion separately. A skipped picture can still submit useful work. A presentation failure cannot release submitted buffers early. Quarantine uncertain completions. Preserve per-view history, HUD retry and the active technique report. Require native completion evidence before recycling in-flight objects.
 
 ### ARC-05 · Portable operations and exceptions
 

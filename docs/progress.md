@@ -24,6 +24,8 @@
 
 ## Share bloom and display preparation
 
+31 December 2026. Rendering P1.4 and P3.3–P3.5. The [submission result](../engine/device/passes/submission.hpp) distinguishes a camera waiting for programs, a refused provider and a new picture. Sky and weather queries now keep the last submitted values when preparation is interrupted. Run `ctest -R engine-output-schedule-tests` to check the selected provider, cloud state and retry. The [architecture checks](../tools/architecture.test.mjs) reject separate camera publication in a backend and browser logging in shared code.
+
 30 December 2026. Rendering P1.1–P1.2 and P1.5. The [bloom plan](../engine/device/passes/bloom.hpp) selects levels and dispatches. The [output plan](../engine/device/passes/output.hpp) selects the linear intermediate, finishing constants and overlay order. The adapters keep their existing metering order. A shared recorder orders the foreground, weather, focus, display mapping, overlays and host callback. When a Vulkan queue accepts the picture but presentation fails, its resources and reconstruction still advance to the accepted serial. The next camera resets its history. Vulkan capture requires the latest write to match the successful window draw. A pre-submit refusal leaves that picture available. Run `ctest -R engine-output-schedule-tests` in a test build. Check HDR output, callback failure, HUD composition, capture and presentation timing on hardware.
 
 ## Share history and reconstruction decisions

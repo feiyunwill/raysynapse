@@ -1,38 +1,5 @@
 [
   {
-    "rule": "ARC-02",
-    "file": "engine/device/d3d12/transport.cpp",
-    "symbol": "Pipeline::submit",
-    "operation": "frame submission",
-    "owner": "d3d12 submission",
-    "reason": "Existing transport owns the frame sequence.",
-    "safety": "Keep submission, presentation and completion distinct.",
-    "test": "engine/device/d3d12/failure-tests.cpp",
-    "trigger": "Remove when the shared frame executor owns submission."
-  },
-  {
-    "rule": "ARC-02",
-    "file": "engine/device/webgpu/transport.cpp",
-    "symbol": "Pipeline::submit",
-    "operation": "frame submission",
-    "owner": "webgpu submission",
-    "reason": "Existing transport owns the frame sequence.",
-    "safety": "Keep submission, presentation and completion distinct.",
-    "test": "engine/device/tests.cpp",
-    "trigger": "Remove when the shared frame executor owns submission."
-  },
-  {
-    "rule": "ARC-02",
-    "file": "engine/device/vulkan/transport.cpp",
-    "symbol": "Pipeline::submit",
-    "operation": "frame submission",
-    "owner": "vulkan submission",
-    "reason": "Existing transport owns the frame sequence.",
-    "safety": "Keep submission, presentation and completion distinct.",
-    "test": "engine/device/vulkan/state-tests.cpp",
-    "trigger": "Remove when the shared frame executor owns submission."
-  },
-  {
     "rule": "ARC-05",
     "file": "engine/device/last-pass.hpp",
     "symbol": "LastPass::Frame",
@@ -42,16 +9,5 @@
     "safety": "Borrow for draw only. Leave the pass open. The renderer owns submission.",
     "test": "engine/device/vulkan/output-tests.cpp",
     "trigger": "Review on any change to the frame fields or recording state."
-  },
-  {
-    "rule": "ARC-05",
-    "file": "engine/device/transport.cpp",
-    "symbol": "Pipeline::prepareShadows",
-    "operation": "browser fallback warning",
-    "owner": "Shadow selection",
-    "reason": "Browser hosts treat errors on stderr as failed frames.",
-    "safety": "Only the unused shadow pages warning may use the browser log directly.",
-    "test": "engine/device/tests.cpp",
-    "trigger": "Remove when diagnostics belong to the device adapter."
   }
 ]

@@ -26,6 +26,7 @@ const owners = new Map([
   ['engine/device/passes/focus-graph.hpp', 'Focus blur'],
   ['engine/device/passes/focus.cpp', 'Focus blur'],
   ['engine/device/passes/frame-imports.hpp', 'Frame submission'],
+  ['engine/device/passes/submission.hpp', 'Frame submission'],
   ['engine/device/passes/field.hpp', 'Persistent fields'],
   ['engine/device/passes/field-order.hpp', 'Persistent fields'],
   ['engine/device/passes/field.cpp', 'Persistent fields'],
@@ -113,13 +114,14 @@ function sourceEdges(files, report, observe, passOwners) {
       const target = include(file, path, files);
       if (target) refs.push(target);
       else if (sdk.test(path) && allowed[here] &&
-          !(file === device + 'last-pass.hpp' && path === 'vulkan/vulkan_core.h') &&
-          !(file === device + 'transport.cpp' && path === 'emscripten/emscripten.h'))
+          !(file === device + 'last-pass.hpp' && path === 'vulkan/vulkan_core.h'))
         report('ARC-05', file, 'move the native include ' + path + ' to its adapter');
     }
     const api = backends.includes(here);
     if (api) {
-      if (/\bPipeline::submit\s*\(/.test(code)) observe('ARC-02', file, 'Pipeline::submit', 'frame submission');
+      if (/\bPipeline::submit\s*\(/.test(code) ||
+          /\b(?:activeDiffuse(?:Bytes)?|activePoints|activeContact(?:Lamps)?|activeLayer|activeRays|activeSky|activeWeather|activeScatter|cloudsShown)(?:\s*\.\s*\w+)*\s*=(?!=)/.test(code))
+        report('ARC-02', file, 'publish camera results only in the common submission path');
       if (/\brun\s*\(\s*(?:focus\.)?(?:GATHER|gather)\s*,/.test(code)) {
         const method = code.match(/\bvoid\s+((?:Focus::Camera::)?(?:encode|record))\s*\(/)?.[1];
         const symbol = /\bclass\s+FocusPass\b/.test(code) ? 'FocusPass::' + method : method;
@@ -133,11 +135,6 @@ function sourceEdges(files, report, observe, passOwners) {
     if (file === device + 'last-pass.hpp' && /class\s+LastPass\b/.test(body) && /struct\s+Frame\b/.test(body)) {
       observe('ARC-05', file, 'LastPass::Frame', 'borrowed callback handles');
       body = withoutBorrowedHandles(body);
-    }
-    if (file === device + 'transport.cpp' && /\bPipeline::prepareShadows\s*\(/.test(body) &&
-        body.includes('emscripten_log(EM_LOG_CONSOLE | EM_LOG_WARN, "%s", reason);')) {
-      observe('ARC-05', file, 'Pipeline::prepareShadows', 'browser fallback warning');
-      body = body.replace('emscripten_log(EM_LOG_CONSOLE | EM_LOG_WARN, "%s", reason);', '');
     }
     const hit = native.exec(body.replace(/"(?:\\.|[^"\\\n])*"/g, ''));
     if (hit) report('ARC-05', file, 'move ' + hit[0] + ' behind a native adapter');

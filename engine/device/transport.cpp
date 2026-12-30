@@ -1,11 +1,7 @@
 #include "transport.hpp"
+#include "passes/submission.hpp"
 #include "../render/sun-tiles.hpp"
 #include "raster-options.hpp"
-#ifdef __EMSCRIPTEN__
-#include <emscripten/emscripten.h>
-#else
-#include <iostream>
-#endif
 #include "terrain-layers.hpp"
 #include "../materials/sky.hpp"
 #include "../render/atmosphere.hpp"
@@ -55,6 +51,38 @@ std::optional<PictureLayer> pictureLayerNamed(std::string_view name) noexcept {
             return entry.layer;
     return {};
 }
+bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects& effects,
+                      FrameStats::Totals* stats, EnvironmentReport&& report) {
+    // Bind this attempt to one view before any queue work. A driver may
+    // accept a prefix and still have no new camera picture to publish.
+    const bool window = packet.target == UINT32_MAX;
+    auto& history = window ? direct : views.at(packet.target)->history;
+    auto result = encodeView(packet, light, effects, window ? 0u : packet.target + 1, stats);
+    if (!result.picture) {
+        if (packet.upscalePrepared)
+            result.pending.report(history.upscale->state);
+        return false;
+    }
+
+    auto& picture = *result.picture;
+    activeDiffuse = picture.technique(packet.diffuseOffset != 0, packet.diffuseField);
+    activeDiffuseBytes = picture.diffuseBytes;
+    activePoints = picture.points;
+    activeContact = picture.contact;
+    activeContactLamps = picture.lamps;
+    activeRays = std::move(picture.rays);
+    activeScatter = picture.scatter;
+    activeLayer = PictureLayer(effects.finish.debug);
+    if (picture.volumeScale)
+        volumeLayer = *picture.volumeScale;
+    volumeStorage = picture.volumeBytes;
+    report.weather.bytes = picture.weatherBytes;
+    picture.sky.publish(report.sky, cloudsShown);
+    activeSky = std::move(report.sky);
+    activeWeather = std::move(report.weather);
+    return true;
+}
+
 bool Pipeline::shows(PictureLayer layer) const {
     if (!*pictureLayerName(layer))
         return false;
@@ -1233,12 +1261,7 @@ bool Pipeline::prepareShadows(Packet& packet, const Lighting& light, const Effec
         constexpr auto reason =
             "Quality::shadowPages reserved but unused. Set Quality::sunCascades with Quality::sunDistance, "
             "call Pipeline::setShadowPages or Pipeline::setSunCascades, or set shadowPages to zero. Using the sun map.";
-#ifdef __EMSCRIPTEN__
-        // Browser hosts treat stderr as a failed frame. Report this recoverable choice as a warning.
-        emscripten_log(EM_LOG_CONSOLE | EM_LOG_WARN, "%s", reason);
-#else
-        std::clog << reason << '\n';
-#endif
+        passes::warn(reason);
         pagesSelected = true;
     }
     render::shadows::Options fallback;
@@ -1311,7 +1334,8 @@ bool Pipeline::prepareShadows(Packet& packet, const Lighting& light, const Effec
     return tiled;
 }
 
-void Pipeline::prepareWeather(Packet& packet, const Effects& effects, unsigned target, glm::uvec2 size, bool cut) {
+void Pipeline::prepareWeather(Packet& packet, const Effects& effects, unsigned target, glm::uvec2 size, bool cut,
+                              WeatherState& report) {
     auto& work = packet.weather;
     const auto& weather = effects.weather;
     const auto slot = target == UINT32_MAX ? 0u : 1 + target;
@@ -1341,10 +1365,10 @@ void Pipeline::prepareWeather(Packet& packet, const Effects& effects, unsigned t
     work.header = detail::groundHeader(effects.groundWater, weather, numbers, lean);
     work.medium = detail::weatherMedium(detail::weatherAir(weather, numbers, work.drops.count > 0, effects.openSky.enabled() ? &effects.openSky.air : nullptr), packet.camera, {});
     work.misty = shown && detail::weatherInAir(work.medium.air);
-    activeWeather.numbers = numbers;
-    activeWeather.drops = work.drops.drops;
-    activeWeather.sheltered = work.shelter != nullptr;
-    activeWeather.reason = weather.precipitation <= 0 || work.drops.count ? ""
+    report.numbers = numbers;
+    report.drops = work.drops.drops;
+    report.sheltered = work.shelter != nullptr;
+    report.reason = weather.precipitation <= 0 || work.drops.count ? ""
                            : packet.camera.orthographic()                 ? "Drops need a perspective camera"
                            : !shown                                       ? "This view shows a measurement or a layer of its surfaces"
                                                                           : "WeatherLook::detail is zero, so rain is in the air alone";
@@ -1552,11 +1576,12 @@ void Pipeline::checkShaders(const render::Scene& scene) const {
     detail::checkShaders(scene, shaderCount);
 }
 
-Lighting Pipeline::skyLighting(const Lighting& given, const Effects& effects, glm::vec3 eye, unsigned target, render::SkyTier asked) {
-    activeSky.asked = asked, activeSky.tier = effects.openSky.tier;
-    activeSky.reason = asked == activeSky.tier ? "" : "The sky has one tier for all views of a frame, that of the window";
+Lighting Pipeline::skyLighting(const Lighting& given, const Effects& effects, glm::vec3 eye, unsigned target,
+                               render::SkyTier asked, OpenSkyState& report) {
+    report.asked = asked, report.tier = effects.openSky.tier;
+    report.reason = asked == report.tier ? "" : "The sky has one tier for all views of a frame, that of the window";
     if (!effects.openSky.enabled()) {
-        activeSky.light = {};
+        report.light = {};
         return given;
     }
     // Every view of a frame has the sun of the window, or shadow pages that they share would differ.
@@ -1564,10 +1589,10 @@ Lighting Pipeline::skyLighting(const Lighting& given, const Effects& effects, gl
     if (window || !skyWindow)
         skyEye = eye.y;
     skyWindow |= window;
-    activeSky.light = render::openSkyLight(effects.openSky, skyEye);
+    report.light = render::openSkyLight(effects.openSky, skyEye);
     auto lighting = given;
-    lighting.direction = activeSky.light.direction;
-    lighting.radiance = activeSky.light.radiance;
+    lighting.direction = report.light.direction;
+    lighting.radiance = report.light.radiance;
     if (weatherReserved && effects.weather.any()) { // Thick weather spreads the sun over the whole sky, where clouds let it through.
         const auto numbers = render::weather::derive(effects.weather);
         const auto light = detail::weatherLight(detail::weatherAir(effects.weather, numbers, false, &effects.openSky.air), skyEye, lighting.direction, lighting.radiance);
