@@ -6,6 +6,7 @@
 #include "../contact-shadows.hpp"
 #include "../graph/plan.hpp"
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <span>
 #include <stdexcept>
@@ -18,6 +19,7 @@ using Image = std::uint64_t;
 struct Inputs {
     Image depth, color, motion;
     std::array<Image, 2> history; // Previous, then current for the stock resolve.
+    bool operator==(const Inputs&) const = default;
 };
 
 struct View {
@@ -32,10 +34,20 @@ struct Dispatch {
     bool clear;
 };
 
+// Compute uses an integer first word, while the fragment shader stores it
+// in a float. Round up to one representable step without moving exact bases.
+constexpr std::uint64_t coverageStart(std::uint64_t bytes) {
+    const auto step = (std::max)(std::uint64_t{4}, std::bit_floor(bytes) >> 23);
+    if (bytes > UINT64_MAX - (step - 1))
+        throw std::length_error("Contact address overflow");
+    return (bytes + (step - 1)) & ~(step - 1);
+}
+
 // Depth is sampled only after depth rendering ends. Clear initializes the
 // exact light-buffer tail that the marches update and the camera consumes.
 // No barriers are needed between marches that write apart or use atomics.
 struct Contacts {
+    static constexpr rhi::ImageRange depthRange{.aspects = rhi::Aspect::depth};
     std::span<const detail::ContactFrame> frames;
     rhi::ByteRange coverage{};
     std::array<Dispatch, 2 + detail::contactSlots> work{};
@@ -113,6 +125,19 @@ struct Depth {
     graph::Store store;
     graph::Access solid; // Depth test for opaque draws with matching coverage.
     float clear;
+    bool sampled; // Restore graphics bindings after the depth-reading compute passes.
+};
+
+// Dedicated depth, mip 0, layer 0. Keep the sampled view as well as the
+// parent, since a cached descriptor can be stale even with a valid image.
+// The light prefix includes the live light list and any point-light field.
+struct Binding {
+    Image depth, sampled;
+    rhi::Extent extent;
+    unsigned samples;
+    std::uint64_t lights, capacity, prefix;
+    glm::vec4 fragment; // Camera constants, in words and pixels.
+    bool operator==(const Binding&) const = default;
 };
 
 struct Output {
@@ -162,7 +187,7 @@ class Camera {
         return {prepass || ready ? graph::Load::load : graph::Load::clear,
                 keep || view.occlusion || view.upscale ? graph::Store::store : graph::Store::discard,
                 prepass && matchingCoverage && !view.upscale ? graph::Access::depthRead : graph::Access::depthWrite,
-                clear};
+                clear, prepass};
     }
 
     // A snapshot samples this camera's attachments. It must not replace the
@@ -188,9 +213,119 @@ class Camera {
     }
 
   private:
+    friend class Recording;
     Inputs images;
     [[nodiscard]] bool aliasesScene(Image id) const {
         return id == images.depth || id == images.color || id == images.motion;
+    }
+};
+
+// A fixed chain on one queue. Each recording imports the native owners'
+// dedicated images and the shared light allocation. A later recording can
+// reuse the same addresses, but can never consume this recording's coverage.
+// The native frame slot (WebGPU command buffer) pins the objects through GPU
+// completion, including an unseen or separately submitted scene prefix.
+class Sequence {
+  public:
+    Sequence() = default;
+    Sequence(const Sequence&) = delete;
+    Sequence& operator=(const Sequence&) = delete;
+
+  private:
+    friend class Recording;
+    std::uint64_t latest = 0;
+};
+
+class Recording {
+  public:
+    Recording(Sequence& queue, const Camera& plan, Binding resources)
+        : owner(queue), camera(plan), bound(resources) {
+        if (camera.contacts.count) {
+            const auto& view = camera.view;
+            const auto coverage = camera.contacts.coverage;
+            if (bound.depth != camera.images.depth || !bound.sampled || bound.samples != view.samples ||
+                bound.extent.width < view.raster.width || bound.extent.height < view.raster.height)
+                throw std::invalid_argument("Contact depth does not match the camera attachment");
+            if (!bound.lights || camera.aliasesScene(bound.lights) || bound.lights == camera.images.history[0] ||
+                bound.lights == camera.images.history[1] || !coverage.fits(bound.capacity) ||
+                coverage.offset != bound.prefix || view.traced)
+                throw std::invalid_argument("Contact coverage overlaps live camera storage");
+            // A rounded float address would make the fragment shader load a
+            // different word from the one initialized by the compute shader.
+            if (double(bound.fragment.x) * 4 != double(coverage.offset) ||
+                double(bound.fragment.y) != view.raster.width ||
+                double(bound.fragment.w) != (camera.contacts.frames.front().lamp.z == 2 ? view.raster.height : 0u))
+                throw std::invalid_argument("Camera samples the wrong contact coverage");
+        }
+        if (owner.latest == UINT64_MAX)
+            throw std::overflow_error("Camera recording versions exhausted");
+        version = ++queue.latest;
+    }
+    Recording(const Recording&) = delete;
+    Recording& operator=(const Recording&) = delete;
+    Recording(Sequence&, const Camera&&, Binding) = delete;
+
+    // Stored depth -> sampled depth. The clear produces the entire range,
+    // including the case with no marches. An interrupted writer is unusable.
+    template<class Encode>
+    bool shade(bool stored, Binding current, Encode encode) {
+        check(Phase::initial);
+        if (!camera.contacts.count)
+            return false;
+        if (!stored || current != bound)
+            throw std::invalid_argument("Contact dispatch lacks the selected depth or light buffer");
+        phase = Phase::interrupted;
+        encode(camera.contacts);
+        phase = Phase::covered;
+        return true;
+    }
+
+    // Storage writes -> fragment reads, sampled depth -> loaded attachment.
+    // Without contacts no coverage is reserved, written or required.
+    [[nodiscard]] Depth opaque(Inputs images, Binding current, bool ready, bool keep, bool matching = false) {
+        check(camera.contacts.count ? Phase::covered : Phase::initial);
+        if (images != camera.images || (camera.contacts.count && current != bound))
+            throw std::invalid_argument("Opaque camera consumes stale attachments or coverage");
+        phase = Phase::scene;
+        return camera.opaque(ready, keep, matching);
+    }
+
+    // A provider can submit scene work separately and resume on a new list.
+    void split() {
+        check(Phase::scene);
+        phase = Phase::prefix;
+    }
+
+    [[nodiscard]] Output output(Inputs images, Image target) {
+        check(phase == Phase::prefix ? Phase::prefix : Phase::scene);
+        if (images != camera.images)
+            throw std::invalid_argument("Composite no longer reads the recorded scene");
+        const auto result = camera.output(target);
+        phase = Phase::composite;
+        return result;
+    }
+
+    // The submission owner handles acceptance and completion. A browser
+    // prefix closes this attempt without publishing a history or output.
+    void seal(bool publish) {
+        if (publish)
+            check(Phase::composite);
+        else if (version != owner.latest || (phase != Phase::initial && phase != Phase::scene))
+            throw std::logic_error("Cannot submit this camera prefix");
+        phase = Phase::closed;
+    }
+
+  private:
+    enum class Phase { initial, interrupted, covered, scene, prefix, composite, closed };
+    const Sequence& owner;
+    const Camera& camera;
+    const Binding bound;
+    std::uint64_t version;
+    Phase phase = Phase::initial;
+
+    void check(Phase expected) const {
+        if (version != owner.latest || phase != expected)
+            throw std::logic_error("Stale or out-of-order camera recording");
     }
 };
 

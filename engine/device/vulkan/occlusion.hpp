@@ -66,10 +66,9 @@ class Contacts {
     VkDeviceSize prepare(const Effects&, detail::Constants&, VkExtent2D, bool reverse,
                          std::span<const uint32_t> lights, std::span<const uint32_t> pages, unsigned first,
                          VkDeviceSize limit, unsigned flight = 0);
-    void bind(const Image& depth, const Buffer& lights);
     [[nodiscard]] bool enabled() const { return active; }
     [[nodiscard]] unsigned lamps() const { return plan.count - unsigned(plan.sun); }
     [[nodiscard]] const detail::ContactPlan& selected() const { return plan; }
-    void encode(VkCommandBuffer, const Image& depth, const passes::mixed::Contacts&) const;
+    void encode(VkCommandBuffer, const Image& depth, const Buffer& lights, const passes::mixed::Contacts&);
 };
 } // namespace engine::gpu::vk

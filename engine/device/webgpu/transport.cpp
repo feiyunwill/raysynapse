@@ -196,6 +196,7 @@ struct Pipeline::Impl final : MapScene {
     }
     webgpu::LightPointPass lightPoints;
     webgpu::ContactPass contacts; // Quality::contactShadows.
+    mx::Sequence cameraOrder;
     unsigned diffuseDraws = 0; // Quality::diffuseDraws, or fewer where a buffer cannot hold them.
     // Room for what the largest view so far keeps there.
     void reserveLight(uint64_t bytes) {
@@ -2968,7 +2969,7 @@ fn gone(p: vec3<f32>) -> f32 {
         const auto atPoints = pointWork.selected;
         const bool points = pointWork.bytes != 0;
         // The shade of the view lies behind its light points.
-        const auto contactBegin = pointsBegin + pointWork.bytes;
+        const auto contactBegin = mx::coverageStart(pointsBegin + pointWork.bytes);
         auto touching = contacts.ready(camera.samples) && camera.depth ? detail::contactShown(effects, uniforms, packet.shadowWords)
                                                                      : detail::ContactLights{};
         const auto contactEnd = [&](bool lamps) {
@@ -3062,14 +3063,29 @@ fn gone(p: vec3<f32>) -> f32 {
                 raysAtPoints && packet.mirror.index == UINT32_MAX);
         const bool occluding = !shadeAtPoints && occlusion.ready() && occlusion.running();
         const auto imageId = [](const wgpu::Texture& t) { return reinterpret_cast<std::uintptr_t>(t.Get()); };
+        const auto cameraInputs = [&] {
+            return mx::Inputs{imageId(images.depth.texture), imageId(images.hdr.texture), imageId(images.motion.texture),
+                              {imageId(images.history[1 - images.write].texture), imageId(images.history[images.write].texture)}};
+        };
+        // WebGPU texture metadata is immutable. Query it once, then compare
+        // live handle identities without crossing into JavaScript again.
+        const auto contactCapacity = contact ? localData.GetSize() : 0;
+        const auto depthExtent = contact ? rhi::Extent{images.depth.texture.GetWidth(), images.depth.texture.GetHeight()}
+                                         : rhi::Extent{};
+        const auto contactSamples = contact ? images.depth.texture.GetSampleCount() : 0;
+        const auto contactBinding = [&]() -> mx::Binding {
+            if (!contact) return {};
+            return {imageId(images.depth.texture), reinterpret_cast<std::uintptr_t>(images.depth.view.Get()),
+                    depthExtent, contactSamples, reinterpret_cast<std::uintptr_t>(localData.Get()), contactCapacity,
+                    contactBegin, uniforms.contact};
+        };
         const mx::Camera mixed(
             {.slot = outputSlot, .samples = camera.samples, .raster = {packet.temporal.width, packet.temporal.height},
              .output = {viewWidth, viewHeight}, .reverse = reverse, .points = points,
              .occlusion = occluding, .current = occlusion.current(),
              .upscale = fsr, .spatial = spatial, .linear = linear},
-            {imageId(images.depth.texture), imageId(images.hdr.texture), imageId(images.motion.texture),
-             {imageId(images.history[1 - images.write].texture), imageId(images.history[images.write].texture)}},
-            contact ? &contactPlan : nullptr, contact ? localData.GetSize() : 0);
+            cameraInputs(), contact ? &contactPlan : nullptr, contactCapacity);
+        mx::Recording cameraWork(cameraOrder, mixed, contactBinding());
         const bool reflectionCut = packet.effectCut || (fsr && packet.view.reset);
         const bool reflections = reflect.ready() && profile.screenReflections && effects.reflections > 0 &&
                                  effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
@@ -3113,6 +3129,7 @@ fn gone(p: vec3<f32>) -> f32 {
         // all dependent views. Do not retry using unconfirmed history.
         const bool media = opened || falling || fog.ready() || (packet.volumes && !packet.volumes->empty());
         const auto sendUnseen = [&] {
+            cameraWork.seal(false);
             const auto prefix = [&] {
                 const auto begun = encoder.Finish();
                 queue.Submit(1, &begun);
@@ -3645,10 +3662,13 @@ fn gone(p: vec3<f32>) -> f32 {
         lastDiffuseTail = std::max(pointWork.bytes, snapshotBytes);
         // Occlusion and contact shadows need the depth of every surface, also of one that cannot shade after
         // it yet.
-        if (mixed.drawDepth(depthDrawn))
+        if (mixed.drawDepth(depthDrawn)) {
             depthPass(true, atPoints.occlusion || mixed.contacts.count);
-        if (mixed.contacts.count)
-            contacts.encode(queue, encoder, mixed.view.slot, mixed.view.samples, images.depth.view, localData, mixed.contacts);
+            depthDrawn = true;
+        }
+        cameraWork.shade(depthDrawn, contactBinding(), [&](const auto& work) {
+            contacts.encode(queue, encoder, mixed.view.slot, mixed.view.samples, images.depth.view, localData, work);
+        });
         if (points)
             lightPoints.encode(queue, encoder, outputSlot, camera.samples, images.depth.view, localData,
                                detail::pointFrame(uniforms.vp, glm::vec3(uniforms.eyeTime), packet.temporal.width,
@@ -3675,7 +3695,7 @@ fn gone(p: vec3<f32>) -> f32 {
         const bool smoky = smoke.any();
         const bool cloudy = opened && pictured && openSky->marched();
         const bool split = needColour || blurs || smoky || cloudy || (fsr && !packet.transparent.empty());
-        const auto opaqueDepth = mixed.opaque(depthDrawn, split);
+        const auto opaqueDepth = cameraWork.opaque(cameraInputs(), contactBinding(), depthDrawn, split);
         pass(split ? "Opaque" : "Opaque and transparent", shading, images.hdr.view, images.motion.view,
              images.depth.view,
              [&](auto& cmds) {
@@ -3918,7 +3938,7 @@ fn gone(p: vec3<f32>) -> f32 {
             outputImage = imageId(surfaceImage);
             output = surfaceImage.CreateView();
         }
-        const auto delivery = mixed.output(outputImage);
+        const auto delivery = cameraWork.output(cameraInputs(), outputImage);
         std::shared_ptr<passes::FrameImports> imports;
         if (defocused || field.program.enabled())
             imports = std::make_shared<passes::FrameImports>();
@@ -4052,6 +4072,7 @@ fn gone(p: vec3<f32>) -> f32 {
             hiding.close(queue, packet.hidden, hiddenWork);
         showing = {}; // The shadow pages of the next frame draw every object.
         timed.seal(encoder);
+        cameraWork.seal(true);
         const auto send = [&] {
             if (imports) imports->submitting();
             ScenePass::submit(encoder);

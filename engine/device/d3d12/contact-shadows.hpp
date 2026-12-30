@@ -45,7 +45,8 @@ class ContactPass {
             z.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMS;
         } else {
             z.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-            z.Texture2D.MipLevels = 1;
+            z.Texture2D.MostDetailedMip = plan.depthRange.firstMip;
+            z.Texture2D.MipLevels = plan.depthRange.mipCount;
         }
         context.gpu->CreateShaderResourceView(&depth, &z, heap.cpu(at));
         constexpr auto pixel = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;

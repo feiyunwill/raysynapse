@@ -148,11 +148,114 @@ void readers() {
     require(two.first && two.again(true, false) && !two.again(false, false), "Glass saw stale opaque color");
     require(blend.blendedDistance && blend.first && !blend.again(false, false), "Blended reader copy");
 }
+
+void handoff() {
+    const mx::View view{.slot = 1, .samples = 4, .raster = {257, 129}, .output = {513, 257}, .reverse = true};
+    const mx::Inputs images{1, 2, 3, {4, 5}};
+    detail::ContactPlan plan{};
+    plan.frames[0].layout = {16, 257, 129, 0};
+    plan.frames[0].lamp.z = 2;
+    constexpr auto bytes = 64 + 257 * 129 * 8;
+    const mx::Binding binding{1, 10, {513, 257}, 4, 11, bytes, 64, {16, 257, 0, 129}};
+    const mx::Camera camera(view, images, &plan, bytes);
+    mx::Sequence queue;
+    unsigned calls = 0;
+    const auto write = [&](const mx::Contacts& work) {
+        require(work.coverage == rhi::ByteRange{64, bytes - 64} && work.dispatches().size() == 1 &&
+                    work.dispatches().front().clear, "Changed contact coverage or skipped the empty light list");
+        ++calls;
+    };
+    const auto invalid = [&](auto damage) {
+        auto bad = binding;
+        damage(bad);
+        refuse([&] {
+            mx::Recording attempt(queue, camera, bad);
+            attempt.shade(true, bad, write);
+        });
+    };
+    invalid([](auto& b) { b.lights = 1; });
+    invalid([](auto& b) { b.lights = 4; });
+    invalid([](auto& b) { b.depth = 2; });
+    invalid([](auto& b) { b.sampled = 0; });
+    invalid([](auto& b) { b.extent.width = 256; });
+    invalid([](auto& b) { b.samples = 1; });
+    invalid([](auto& b) { b.prefix += 4; });
+    invalid([](auto& b) { --b.capacity; });
+    invalid([](auto& b) { ++b.fragment.x; });
+    invalid([](auto& b) { b.fragment.w = 0; });
+    // The camera shader converts the float address back to whole words.
+    // An odd point-block count can leave the light tail between two floats.
+    constexpr std::uint64_t raw = (128ull << 20) + 8;
+    constexpr auto safe = mx::coverageStart(raw);
+    static_assert(safe == raw + 8 && mx::coverageStart(safe) == safe && mx::coverageStart(68) == 68);
+    const auto large = [&](std::uint64_t offset) {
+        auto wide = binding;
+        auto shifted = plan;
+        shifted.frames[0].layout.x = unsigned(offset / 4);
+        wide.prefix = offset;
+        wide.capacity = offset + bytes - 64;
+        wide.fragment.x = float(offset / 4);
+        const mx::Camera big(view, images, &shifted, wide.capacity);
+        mx::Recording attempt(queue, big, wide);
+        attempt.seal(false); // An acquired view may still be waiting for its programs.
+    };
+    refuse([&] { large(raw); });
+    large(safe);
+    refuse([] { (void)mx::coverageStart(UINT64_MAX); });
+    mx::Recording first(queue, camera, binding);
+    refuse([&] { (void)first.opaque(images, binding, true, true); });
+    refuse([&] { first.shade(false, binding, write); });
+    auto other = binding;
+    ++other.sampled;
+    refuse([&] { first.shade(true, other, write); });
+    require(!calls, "Invalid import reached a contact writer");
+    refuse([&] {
+        first.shade(true, binding, [&](const auto&) {
+            if (!calls)
+                throw std::logic_error("Interrupted contact dispatch");
+        });
+    });
+    refuse([&] { (void)first.opaque(images, binding, true, true); });
+    refuse([&] { first.seal(false); });
+    mx::Recording retry(queue, camera, binding);
+    retry.shade(true, binding, write);
+    refuse([&] { retry.shade(true, binding, write); });
+    refuse([&] { (void)retry.output(images, 6); });
+    other = binding;
+    ++other.lights;
+    refuse([&] { (void)retry.opaque(images, other, false, false); });
+    const auto depth = retry.opaque(images, binding, false, true, true);
+    require(depth.load == graph::Load::load && depth.store == graph::Store::store &&
+                depth.solid == graph::Access::depthRead, "Lost loaded depth at the contact handoff");
+    retry.seal(false);
+    refuse([&] { (void)retry.output(images, 6); });
+    mx::Recording stale(queue, camera, binding);
+    stale.shade(true, binding, write);
+    mx::Recording next(queue, camera, binding);
+    refuse([&] { (void)stale.opaque(images, binding, true, false); });
+    next.shade(true, binding, write);
+    (void)next.opaque(images, binding, true, false);
+    next.split();
+    refuse([&] { next.seal(true); });
+    auto swapped = images;
+    std::swap(swapped.history[0], swapped.history[1]);
+    refuse([&] { (void)next.output(swapped, 6); });
+    require(!next.output(images, 6).presents(), "Offscreen resolve became presentation");
+    next.seal(true);
+    refuse([&] { next.seal(true); });
+    const mx::Camera off(view, images, nullptr, 0);
+    mx::Recording plain(queue, off, {});
+    require(!plain.shade(false, {}, write) && calls == 3, "Disabled contacts touched coverage");
+    require(plain.opaque(images, {}, false, false).load == graph::Load::clear, "Unexpected contact load");
+    (void)plain.output(images, 6);
+    plain.seal(true);
+}
 } // namespace
 
 int main() try {
     views();
     contacts();
+    handoff();
     readers();
     std::cout << "Mixed camera recording, coverage and copy checks passed\n";
 } catch (const std::exception& e) {

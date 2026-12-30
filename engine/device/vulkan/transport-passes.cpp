@@ -170,6 +170,7 @@ struct TransportPasses::State {
     std::unique_ptr<Visibility> visibility;
     Pass windowOverlay, feedOverlay;
     std::unique_ptr<Contacts> contacts;
+    mx::Sequence cameraOrder;
     std::unique_ptr<RayShadowPass> rays;
     SetLayout sunBindings, sceneBindings, resolveBindings, skyBindings;
     Layout sunLayout, sceneLayout, resolveLayout, skyLayout, lobeLayout;
@@ -1662,8 +1663,6 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const auto& materials = monitors ? p.feeds.monitors.sets : geometry.current();
     if (rayBytes)
         p.rays->bind(camera.scene.depth, *lights, materials);
-    if (contactBytes)
-        p.contacts->bind(camera.scene.depth, *lights);
     const auto& feedback = fsr ? upscale->feedback() : camera.history[camera.write];
     if (p.weather)
         p.weather->prepare(view, weather, effects, light, frame, geometry, activeInstances, *lights, sceneSet,
@@ -1674,15 +1673,25 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const bool linear = p.mapping && p.mapping->prepare(view, effects, frame, camera.color, camera.history,
                                                        drops, high, camera.write, feedback.view);
     const auto imageId = [](const Image& image) { return std::bit_cast<std::uint64_t>(image.image); };
+    const auto cameraInputs = [&] {
+        return mx::Inputs{imageId(camera.scene.depth), imageId(camera.scene.a), imageId(camera.scene.b),
+                          {imageId(camera.history[1 - camera.write]), imageId(camera.history[camera.write])}};
+    };
+    const auto contactBinding = [&]() -> mx::Binding {
+        if (!contactBytes) return {};
+        const auto& z = camera.scene.depth;
+        return {imageId(z), std::bit_cast<std::uint64_t>(z.view), {z.extent.width, z.extent.height},
+                unsigned(p.samples), std::bit_cast<std::uint64_t>(lights->buffer), lights->size, shadow, frame.contact};
+    };
     const mx::Camera mixed(
         {.slot = view, .samples = unsigned(p.samples), .raster = {viewport.width, viewport.height},
          .output = {extent.width, extent.height}, .reverse = p.reversed, .points = bool(pointBytes),
          .traced = bool(rayBytes), .occlusion = p.occlusion && camera.field.active(), .current = camera.field.current(),
          .upscale = fsr, .spatial = upscale && !fsr, .linear = linear},
-        {imageId(camera.scene.depth), imageId(camera.scene.a), imageId(camera.scene.b),
-         {imageId(camera.history[1 - camera.write]), imageId(camera.history[camera.write])}},
-        contactBytes ? &p.contacts->selected() : nullptr, lights->size);
-    const auto delivery = mixed.output(imageId(view ? camera.color : display()));
+        cameraInputs(), contactBytes ? &p.contacts->selected() : nullptr, lights->size);
+    mx::Recording cameraWork(p.cameraOrder, mixed, contactBinding());
+    const auto destination = imageId(view ? camera.color : display());
+    (void)mixed.output(destination); // Known at preflight, before recording the scene.
     const bool fogged = p.fog && camera.medium->prepare(*p.fog, p.context, eye, viewport, light, effects,
                                                         effectCut || !camera.valid, frame.reserved[1].x,
                                                         *lights, sceneSet, p.air, p.weather.get(), flight);
@@ -2080,9 +2089,11 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         }
     });
     if (early) {
-        if (mixed.drawDepth(reuseEarlyDepth)) {
+        bool depthStored = reuseEarlyDepth;
+        if (mixed.drawDepth(depthStored)) {
             p.timing.pass("Depth");
             drawDepth(false);
+            depthStored = true;
         }
         if (pointBytes) {
             p.timing.pass("Light points");
@@ -2100,21 +2111,21 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             p.timing.pass("Ray shadows");
             p.rays->encode(cmd);
         }
-        if (mixed.contacts.count) {
+        cameraWork.shade(depthStored, contactBinding(), [&](const auto& work) {
             p.timing.pass("Contact shadows");
-            p.contacts->encode(cmd, camera.scene.depth, mixed.contacts);
-        } else
-            restoreDepth(cmd, camera.scene.depth);
+            p.contacts->encode(cmd, camera.scene.depth, *lights, work);
+        });
 #ifdef ENGINE_STUDIO_BENCHMARK
         if (p.studio && (rayBytes || contactBytes))
             p.studio->mark(cmd, StudioTimer::shaded);
 #endif
-    } else if (reuseOpaqueDepth) {
-        restoreDepth(cmd, camera.scene.depth);
     }
-    p.timing.pass("Opaque");
     const bool matchingCoverage = p.context.setDepthWrite && p.holes && !test && !picks && !inspect && !effects.jointFiltering;
-    const auto opaqueDepth = mixed.opaque(reuseOpaqueDepth, copy || smoke || blur || cloudy, matchingCoverage);
+    const auto opaqueDepth = cameraWork.opaque(cameraInputs(), contactBinding(), reuseOpaqueDepth,
+                                               copy || smoke || blur || cloudy, matchingCoverage);
+    if (opaqueDepth.load == graph::Load::load)
+        restoreDepth(cmd, camera.scene.depth);
+    p.timing.pass("Opaque");
     beginPass(cmd, opaqueDepth.load == graph::Load::load ? p.afterDepth : p.scenePass, camera.scene.frame,
               viewport, {}, true, opaqueDepth.clear);
     {
@@ -2337,6 +2348,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &memory, 0, nullptr, 0, nullptr);
     }
+    const auto delivery = cameraWork.output(cameraInputs(), destination);
     if (delivery.linear && delivery.resolve != mx::Resolve::stock) {
         upscale->finish(cmd, p.mapping->beginLinear(cmd, view, camera.write));
         vkCmdEndRenderPass(cmd);
@@ -2452,6 +2464,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         if (custom)
             extension->submitted();
     };
+    cameraWork.seal(true);
     flightImports.submitting();
     p.timing.submitChecked(delivery.presents() ? display().image : VK_NULL_HANDLE, extent, accepted,
                            [&] { flightImports.rejected(); });

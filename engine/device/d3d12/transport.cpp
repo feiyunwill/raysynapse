@@ -1107,6 +1107,7 @@ struct Pipeline::Impl {
     d3d12::LightPointPass lightPoints; // Quality::diffuseGrid or ambientOcclusion.
     LightPointState lastPoints;
     d3d12::ContactPass contacts; // Quality::contactShadows.
+    mx::Sequence cameraOrder;
     bool lastContact = false;
     unsigned lastContactLamps = 0;
     d3d12::RayShadowPass rayShadows; // Quality::rayShadows, on a card that can trace.
@@ -3027,7 +3028,7 @@ struct Pipeline::Impl {
         const auto atPoints = pointWork.selected;
         const bool points = pointWork.bytes != 0;
         // The shade of the view lies behind its light points.
-        const auto contactBegin = pointsBegin + pointWork.bytes;
+        const auto contactBegin = mx::coverageStart(pointsBegin + pointWork.bytes);
         const auto touching = contacts.created() && !rays && states.paged ? detail::contactShown(effects, frame, packet.shadowWords)
                                                                            : detail::ContactLights{};
         const auto traced = rayShadows.created() && !rays && states.paged ? detail::raysShown(effects, frame, packet.shadowWords)
@@ -3114,14 +3115,25 @@ struct Pipeline::Impl {
             return reinterpret_cast<std::uintptr_t>(surface(*raster, attachment, offscreen).Get());
         };
         auto& depth = offscreen ? *offscreen->images[TargetView::DEPTH].Get() : *raster->window.depth.Get();
+        const auto cameraInputs = [&] {
+            return mx::Inputs{reinterpret_cast<std::uintptr_t>(&depth), sceneImage(HDR), sceneImage(MOTION),
+                              {sceneImage(HISTORY0 + 1 - historyWrite), sceneImage(HISTORY0 + historyWrite)}};
+        };
+        const auto depthDesc = contact ? depth.GetDesc() : D3D12_RESOURCE_DESC{};
+        const auto contactCapacity = contact ? localData->GetDesc().Width : 0;
+        const auto contactBinding = [&]() -> mx::Binding {
+            if (!contact) return {};
+            const auto id = reinterpret_cast<std::uintptr_t>(&depth); // The SRV is made from this resource.
+            return {id, id, {UINT(depthDesc.Width), depthDesc.Height}, depthDesc.SampleDesc.Count,
+                    reinterpret_cast<std::uintptr_t>(localData.Get()), contactCapacity, contactBegin, frame.contact};
+        };
         const mx::Camera mixed(
             {.slot = outputSlot, .samples = samples, .raster = {packet.temporal.width, packet.temporal.height},
              .output = {viewWidth, viewHeight}, .reverse = reverse, .points = points, .traced = tracing,
              .occlusion = !shadeAtPoints && occlusion.ready() && occlusion.running(), .current = occlusion.current(),
              .upscale = fsr, .spatial = spatial, .linear = linear},
-            {reinterpret_cast<std::uintptr_t>(&depth), sceneImage(HDR), sceneImage(MOTION),
-             {sceneImage(HISTORY0 + 1 - historyWrite), sceneImage(HISTORY0 + historyWrite)}},
-            contact ? &contactPlan : nullptr, contact ? localData->GetDesc().Width : 0);
+            cameraInputs(), contact ? &contactPlan : nullptr, contactCapacity);
+        mx::Recording cameraWork(cameraOrder, mixed, contactBinding());
         const bool scatters = colour && !effects.disableLobes && detail::anyScattering(packet.opaque, scene);
         const bool blurs = scatters && scatter.ready() && detail::scatterShown(effects) &&
                            scatterFits(outputSlot, viewWidth, viewHeight);
@@ -3931,10 +3943,10 @@ struct Pipeline::Impl {
         if (contact || traced.any())
             timer.mark(list, StudioTimestamps::SHADE_START);
 #endif
-        if (mixed.contacts.count) {
+        cameraWork.shade(depthDrawn || (early && !inspect && whole), contactBinding(), [&](const auto& work) {
             const TimedPass pass(list, "Contact shadows");
-            contacts.record(context, list, mixed.view.slot, flightIndex, mixed.view.samples, depth, *localData.Get(), mixed.contacts);
-        }
+            contacts.record(context, list, mixed.view.slot, flightIndex, mixed.view.samples, depth, *localData.Get(), work);
+        });
         if (traced.any()) {
             const TimedPass pass(list, "Trees for shadow rays");
             rayShadows.scene.update(list, geometry, tracing);
@@ -3995,7 +4007,8 @@ struct Pipeline::Impl {
                 list.SetGraphicsRootShaderResourceView(states.occlusionField, cameraField);
             }
         }
-        if (mixed.prepass)
+        const auto opaqueDepth = cameraWork.opaque(cameraInputs(), contactBinding(), depthDrawn, true);
+        if (opaqueDepth.sampled)
             restore(reflecting);
         pointsDrawn = atPoints.probes;
         lastPoints = atPoints;
@@ -4313,6 +4326,7 @@ struct Pipeline::Impl {
             input.milliseconds = float(upscale->sample.elapsed(packet.view.eyeTime.w) * 1000.);
             input.reset = packet.view.reset;
             const auto beforeSerial = context.latest();
+            cameraWork.split();
             d3d12::UpscalePart::VendorProgress progress{};
             bool accepted = false;
             try {
@@ -4361,7 +4375,7 @@ struct Pipeline::Impl {
         // Offscreen views never touch the swap chain. presentTargets acquires it once per frame.
         const UINT index = offscreen ? 0 : display.acquire();
         auto& target = offscreen ? *offscreen->images[TargetView::COLOR].Get() : display.surface(index);
-        const auto delivery = mixed.output(reinterpret_cast<std::uintptr_t>(&target));
+        const auto delivery = cameraWork.output(cameraInputs(), reinterpret_cast<std::uintptr_t>(&target));
         const auto idle = delivery.presents() ? PRESENTING : READ;
         auto& feedback = fsr ? *upPart->result() : *surface(*raster, spatial ? HDR : HISTORY0 + historyWrite, offscreen).Get();
         transition(list, target, idle, DRAWING);
@@ -4566,6 +4580,7 @@ struct Pipeline::Impl {
         timer.mark(list, StudioTimestamps::FRAME_END);
 #endif
         timed.close(list);
+        cameraWork.seal(true);
         try {
             if (culling)
                 hiding.close(packet.hidden, hiddenWork);

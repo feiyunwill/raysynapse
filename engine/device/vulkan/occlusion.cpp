@@ -285,16 +285,7 @@ VkDeviceSize Contacts::prepare(const Effects& effects, detail::Constants& frame,
         throw std::invalid_argument("Vulkan contact shadow storage overlaps the light list");
     plan = detail::contactView(frame, effects, wanted, lights, pages, extent.width, extent.height, reverse,
                                first / 4);
-    for (unsigned i = 0; i < (std::max)(plan.count, 1u); ++i)
-        uniforms[flight].write(&plan.frames[i], sizeof(detail::ContactFrame), size_t(i * stride));
     return end(wanted.lamps);
-}
-
-void Contacts::bind(const Image& depth, const Buffer& lights) {
-    for (unsigned i = 0; i < (std::max)(plan.count, 1u); ++i) {
-        bindTexture(device, sets[activeSlot][i], 1, depth.view);
-        bindBuffer(device, sets[activeSlot][i], 3, storage, lights);
-    }
 }
 
 void beginDepth(VkCommandBuffer cmd, VkRenderPass depthPass, VkFramebuffer frame, VkExtent2D extent,
@@ -313,12 +304,25 @@ void beginDepth(VkCommandBuffer cmd, VkRenderPass depthPass, VkFramebuffer frame
     vkCmdSetScissor(cmd, 0, 1, &pass.renderArea);
 }
 
-void Contacts::encode(VkCommandBuffer cmd, const Image& depth, const passes::mixed::Contacts& work) const {
+void Contacts::encode(VkCommandBuffer cmd, const Image& depth, const Buffer& lights,
+                      const passes::mixed::Contacts& work) {
+    for (unsigned i = 0; i < work.frames.size(); ++i) {
+        uniforms[activeSlot].write(&work.frames[i], sizeof(detail::ContactFrame), size_t(i * stride));
+        bindTexture(device, sets[activeSlot][i], 1, depth.view);
+        bindBuffer(device, sets[activeSlot][i], 3, storage, lights);
+    }
+    // Only the checked tail changes. The light list and point field retain
+    // their own producer scopes and are never part of a contact dispatch.
+    const VkBufferMemoryBarrier ready{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, nullptr,
+                                      VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                                      VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, lights.buffer,
+                                      work.coverage.offset, work.coverage.size};
     for (const auto& step : work.dispatches()) {
         dispatch(cmd, layout, step.clear ? clear : march, sets[activeSlot][step.frame], step.x, step.y);
-        publish(cmd);
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             0, 0, nullptr, 1, &ready, 0, nullptr);
     }
-    restoreDepth(cmd, depth);
 }
 
 void restoreDepth(VkCommandBuffer cmd, const Image& depth) {
@@ -326,7 +330,8 @@ void restoreDepth(VkCommandBuffer cmd, const Image& depth) {
     VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     barrier.image = depth.image;
     barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    constexpr auto range = passes::mixed::Contacts::depthRange;
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, range.firstMip, range.mipCount, range.firstLayer, range.layerCount};
     barrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     barrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     barrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
