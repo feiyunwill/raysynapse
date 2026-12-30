@@ -24,7 +24,11 @@ function cmakeBody(text, name) {
 }
 function rainWeb(text) {
   const call = 'falling->drops(queue, encoder, plan, in, feedback, linearTarget)';
-  assert.match(text, /const auto feedback = fsr \? upPart->resultView\(\)\s*:\s*spatial \? images\.hdr\.view\s*:\s*images\.history\[images\.write\]\.view;/);
+  const selected = between(text, 'const auto [feedback, feedbackTexture]', ';');
+  assert.match(selected, /fsr\s*\?\s*std::pair\{upPart->resultView\(\), upPart->resultTexture\(\)\}/);
+  assert.match(selected, /spatial\s*\?\s*std::pair\{images\.hdr\.view, images\.hdr\.texture\}/);
+  assert.match(selected, /:\s*std::pair\{images\.history\[images\.write\]\.view, images\.history\[images\.write\]\.texture\}/);
+  assert.ok(text.includes('upPart->encode(encoder'));
   assert.ok(text.includes(call));
   assert.ok(text.indexOf('upPart->encode(encoder') < text.indexOf(call));
   assert.ok(text.indexOf(call) < text.indexOf('mapping.encode(queue, encoder, finalPass'));
@@ -42,7 +46,7 @@ function rainNative(text) {
 }
 test('rain consumes the sharp RGB/depth result before output mapping on both backends', () => {
   rainWeb(web); rainNative(native);
-  assert.throws(() => rainWeb(web.replace('const auto feedback = fsr ? upPart->resultView()', 'const auto feedback = fsr ? images.history[images.write].view')));
+  assert.throws(() => rainWeb(web.replace('std::pair{upPart->resultView()', 'std::pair{images.history[images.write].view')));
   const leave = 'transition(list, feedback, READ, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);';
   assert.throws(() => rainNative(native.replace(leave, '')));
   assert.throws(() => rainNative(native.replace('falling.drops(', `${leave} falling.drops(`)));
