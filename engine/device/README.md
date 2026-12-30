@@ -141,7 +141,7 @@ node tests/vulkan-webgpu.mjs out/studio-vk out/studio-web out/proofs-web-vk "NVI
 
 The [runner](../../tests/vulkan-webgpu.mjs) compares the packed scene and rig, runs both players and checks the actual browser device before loading each player. It refuses software and ambiguous adapters. Look in `hardware.json` for each device and for the three simulated preflight rejections without payload requests. `images.log` reports the largest channel difference. Preserve a failed folder and use a new name to retry.
 
-With native Ninja, Slang writes a dependency file for each compiled shader. Changing an included file rebuilds its readers. If your compiler rejects `-depfile`, use the pinned toolchain and reconfigure in a fresh directory. Check an incremental build with `node --test tools/shader-includes.test.mjs`.
+With Ninja, Slang tracks the includes used by each DXIL, SPIR-V and WGSL program. A change to a shared file rebuilds its readers. A material edit that changes the required passes also reruns CMake. Other generators use broader file lists. If Slang rejects `-depfile`, use the pinned toolchain and reconfigure in a fresh directory. Run `node --test tools/shader-includes.test.mjs tools/transport-bindings.test.mjs` to check incremental edits, failed compilation and recovery.
 
 ## Add effects and batching
 

@@ -12,7 +12,7 @@ const compiler = fileURLToPath(new URL('../engine/device/compile.cmake', import.
 const available = ['cmake', 'ninja', 'slangc'].every(tool =>
   !spawnSync(tool, [tool === 'slangc' ? '-version' : '--version']).error);
 
-test('native Ninja rebuilds only shaders using a changed include', {skip: !available}, () => {
+test('Ninja rebuilds only shaders using a changed nested include on all three targets', {skip: !available}, () => {
   const root = mkdtempSync(join(tmpdir(), 'shader include '));
   const run = (...args) => {
     const result = spawnSync('cmake', args, {cwd: root, encoding: 'utf8'});
@@ -31,17 +31,19 @@ endforeach()
     writeFileSync(join(root, 'constant.slang'), 'float4 fragmentMain():SV_Target0{return float4(1,0,0,1);}\n');
     writeFileSync(join(root, 'included.slang'),
       '#include "values.slang"\nfloat4 fragmentMain():SV_Target0{return float4(r,0,0,1);}\n');
-    writeFileSync(join(root, 'values.slang'), '#include "red.slang"\n');
-    for (const format of ['spv', 'dxil']) {
+    mkdirSync(join(root, 'shared'));
+    writeFileSync(join(root, 'values.slang'), '#include "shared/red.slang"\n');
+    const red = join(root, 'shared/red.slang');
+    for (const format of ['wgsl', 'spv', 'dxil']) {
       const file = name => join(root, format, 'shaders', name + '.' + format);
       const time = name => statSync(file(name), {bigint: true}).mtimeNs;
       const build = () => run('--build', format, '-j', '2');
-      writeFileSync(join(root, 'red.slang'), 'static const float r = .5;\n');
-      run('-S', '.', '-B', format, '-G', 'Ninja', '-DENGINE_VULKAN=' +
+      writeFileSync(red, 'static const float r = .5;\n');
+      run('-S', '.', '-B', format, '-G', 'Ninja', '-DEMSCRIPTEN=' + (format === 'wgsl' ? 'ON' : 'OFF'), '-DENGINE_VULKAN=' +
         (format === 'spv' ? 'ON' : 'OFF'));
       build();
       const constant = time('constant'), first = readFileSync(file('included'));
-      writeFileSync(join(root, 'red.slang'), 'static const float r = .25;\n');
+      writeFileSync(red, 'static const float r = .25;\n');
       build();
       assert.notDeepEqual(readFileSync(file('included')), first);
       const changed = time('included');

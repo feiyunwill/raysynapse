@@ -2,12 +2,13 @@
 // Which programs engine/device/stage.cmake builds for a game. No shader compiler is needed.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parts as ofBase } from '../packages/raysynapse/pack-shaders.mjs';
+import { abilities, gather } from '../packages/raysynapse/cli/shaders.mjs';
 
 const project = fileURLToPath(new URL('staging', import.meta.url));
 const cmake = spawnSync('cmake', ['--version']).status === 0;
@@ -67,6 +68,46 @@ test('A browser gets no such cameras', { skip: !cmake && 'needs CMake' }, () => 
   assert(none.length > 8);
   assert.deepEqual(last, none);
 });
+
+for (const ext of ['dxil', 'spv', 'wgsl']) {
+  test(`A targeted ${ext} player rebuild retires obsolete material choices`, { skip: !cmake && 'needs CMake' }, () => {
+    const folder = mkdtempSync(join(tmpdir(), 'raysynapse-edit-'));
+    const staged = ext === 'wgsl' ? join(folder, 'edit-shaders') : join(folder, 'player-Release/shaders');
+    const source = join(folder, 'paint.slang'), header = join(folder, 'shared/color.slang');
+    const run = (...args) => {
+      const step = spawnSync('cmake', args, { encoding: 'utf8' });
+      assert.equal(step.status, 0, step.stdout + step.stderr);
+    };
+    const build = (text, features) => {
+      writeFileSync(header, text);
+      if (features !== undefined) run('-S', project, '-B', folder, '-DCMAKE_BUILD_TYPE=Release', `-DEDIT_MATERIAL=${ext}`,
+        `-DFEATURES=${features}`, `-DBROWSER=${ext === 'wgsl'}`, `-DENGINE_VULKAN=${ext === 'spv'}`);
+      run('--build', folder, '--target', 'edit', '--config', 'Release');
+      const files = readdirSync(staged).filter(name => name.includes('material-paint-')).sort();
+      assert.deepEqual(files, readFileSync(join(folder, 'selected.txt'), 'utf8').split(/\r?\n/).sort());
+      const has = suffix => files.includes('material-paint-' + suffix);
+      const can = abilities(gather(source));
+      assert.equal(has('scene-vs.' + ext), can.vertex);
+      assert.equal(has('lobes-scene-ps.' + ext), can.lobes);
+      assert.equal(has('behind.txt'), can.behind);
+      assert.equal(has('pictures.txt'), Boolean(can.pictures));
+      assert.equal(has(ext === 'dxil' ? 'cut-depth-ps.dxil' : 'solid.txt'), !can.discards && !can.behind);
+      return files;
+    };
+    try {
+      mkdirSync(join(folder, 'shared'));
+      writeFileSync(source, '#include "shared/color.slang"\n');
+      const vertex = '// raysynapse: lobes\nvoid materialVertex() {}';
+      const moving = build(vertex, 'VERTEX;LOBES');
+      build('behind(); hostPicture1();', '');
+      // Only a nested include changes. The player build must discover it.
+      build('/* behind();\n discard; hostPicture0(); */');
+      assert.deepEqual(build(vertex, 'VERTEX;LOBES'), moving);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+}
 
 // A batch line can fail at 8192 characters even when CreateProcess accepts it.
 test('The build copies very many programs in commands that Windows can run', { skip: !cmake && 'needs CMake' }, () => {

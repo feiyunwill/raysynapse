@@ -207,19 +207,19 @@ function(engine_shader output directory name source entry stage)
         set(shaderTarget spirv)
     endif()
     set(file "${directory}/${name}.${format}")
-    # Track actual includes for native Ninja builds. A change to a single
+    # Track actual includes for Ninja builds. A change to a single
     # cloud kernel should not recompile every material and ray variant.
     set(depOptions)
     set(depCommand)
     set(shaderOutput "${file}")
     set(_compile_source "${source}")
     set(_compile_include "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../..")
-    if(CMAKE_GENERATOR STREQUAL "Ninja" AND NOT EMSCRIPTEN)
+    if(CMAKE_GENERATOR STREQUAL "Ninja")
         # Slang escapes drive letters in the target name. Keep the output
         # relative so CMake and Ninja agree on the left side of the depfile.
         file(RELATIVE_PATH shaderOutput "${CMAKE_CURRENT_BINARY_DIR}" "${file}")
         set(deps "${source}")
-        if(ENGINE_STABLE_SHADER_INPUTS AND NOT DEFINED RaySynapse_DEVICE_BACKEND AND
+        if(NOT EMSCRIPTEN AND ENGINE_STABLE_SHADER_INPUTS AND NOT DEFINED RaySynapse_DEVICE_BACKEND AND
            NOT EXISTS "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/stock.cmake" AND
            IS_DIRECTORY "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/shaders")
             file(REAL_PATH "${CMAKE_CURRENT_FUNCTION_LIST_DIR}" _device_dir)
@@ -258,6 +258,9 @@ function(engine_shader output directory name source entry stage)
         get_filename_component(folder "${source}" DIRECTORY)
         file(GLOB deps CONFIGURE_DEPENDS "${folder}/*.slang" "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/shaders/*.slang"
             "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../materials/*.slang")
+    endif()
+    if(IS_ABSOLUTE "${SLANGC}")
+        list(APPEND deps "${SLANGC}")
     endif()
     cmake_path(GET file PARENT_PATH place) # A name can begin with a folder.
     set(options -target "${shaderTarget}" -matrix-layout-column-major -O2 ${flags} ${ARGN})

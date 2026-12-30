@@ -88,41 +88,39 @@ for (const [backend, extension, inspect] of [
     const stock = readFileSync(shaded);
     check(stock);
     assert.throws(() => check(readFileSync(plain)), /missing occlusion field/);
-    if (backend === 'Vulkan') {
-      // Ninja tracks the selected Slang includes. The ordinary program must
-      // ignore this file, including an invalid edit while the trial is off.
-      const untouched = stamp(plain), original = stamp(shaded);
-      writeFileSync(panel, '#error "panel edit test"\n');
-      build();
-      assert.equal(stamp(shaded), original);
-      // Editing the history decoder must not invalidate an ordinary camera.
-      // The panel module is still broken while the regular decoder recovers.
-      const history = join(dir, 'transport-occlusion.slang');
-      writeFileSync(history, '#error "history edit test"\n');
-      build(/history edit test/);
-      writeFileSync(history, read('transport-occlusion.slang'));
-      build();
-      assert.equal(stamp(plain), untouched);
-      assert.notEqual(stamp(shaded), original);
-      assert.deepEqual(readFileSync(shaded), stock);
-      configure(true);
-      build(/panel edit test/);
-      const text = read('transport-panel.slang');
-      writeFileSync(panel, text);
-      build();
-      const trial = readFileSync(shaded);
-      check(trial);
-      assert.notDeepEqual(trial, stock);
-      const compiled = stamp(shaded);
-      writeFileSync(panel, text + '\n// second edit\n');
-      build();
-      assert.notEqual(stamp(shaded), compiled);
-      assert.deepEqual(readFileSync(shaded), trial);
-      configure(false);
-      build();
-      assert.deepEqual(readFileSync(shaded), stock);
-      assert.equal(stamp(plain), untouched);
-    }
+    // Ninja tracks the selected Slang includes. The ordinary program must
+    // ignore this file, including an invalid edit while the trial is off.
+    const untouched = stamp(plain), original = stamp(shaded);
+    writeFileSync(panel, '#error "panel edit test"\n');
+    build();
+    assert.equal(stamp(shaded), original);
+    // Editing the history decoder must not invalidate an ordinary camera.
+    // The panel module is still broken while the regular decoder recovers.
+    const history = join(dir, 'transport-occlusion.slang');
+    writeFileSync(history, '#error "history edit test"\n');
+    build(/history edit test/);
+    writeFileSync(history, read('transport-occlusion.slang'));
+    build();
+    assert.equal(stamp(plain), untouched);
+    assert.notEqual(stamp(shaded), original);
+    assert.deepEqual(readFileSync(shaded), stock);
+    configure(true);
+    build(/panel edit test/);
+    const text = read('transport-panel.slang');
+    writeFileSync(panel, text);
+    build();
+    const trial = readFileSync(shaded);
+    check(trial);
+    assert.notDeepEqual(trial, stock);
+    const compiled = stamp(shaded);
+    writeFileSync(panel, text + '\n// second edit\n');
+    build();
+    assert.notEqual(stamp(shaded), compiled);
+    assert.deepEqual(readFileSync(shaded), trial);
+    configure(false);
+    build();
+    assert.deepEqual(readFileSync(shaded), stock);
+    assert.equal(stamp(plain), untouched);
     rmSync(dir, { recursive: true });
   });
 }

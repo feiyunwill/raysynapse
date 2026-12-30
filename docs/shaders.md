@@ -215,7 +215,8 @@ material.displacement = .25f; // In mesh units, like the function. Culling and s
 
 | Message | What to do |
 | --- | --- |
-| A compiler error in your `.slang` file | Fix the named line. The build stops before the player links, and `npx raysynapse shaders` keeps the file of before |
+| A compiler error in your `.slang` file | Fix the named line and rebuild. The player keeps its last linked shaders. `npx raysynapse shaders` keeps the previous `shaders.json` |
+| A C++ player still shows an old material after an edit | Run `cmake --build <build-dir> --target my_player`, then restart the player or reload the page. A successful rebuild removes obsolete material markers and programs. Give each native player its own shader directory |
 | "The surface shaders were compiled for another version" | Run `npx raysynapse shaders` again after an update of the package |
 | "... asks for the surface shader ..., which this game does not have" | Correct the name in `material.shader`, or compile the new file |
 | A shader file is missing at startup | Add `engine_stage_material` with the same name and rebuild. For compact or hard shadow pages also list the filter and call `engine_stage_page_filters` |
