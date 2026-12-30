@@ -2,6 +2,7 @@
 #include "volumes.hpp"
 #include "pages.hpp"
 #include "../fog.hpp"
+#include "../passes/volume.hpp"
 
 namespace engine::gpu::vk {
 namespace {
@@ -19,8 +20,6 @@ constexpr auto sampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 constexpr auto pressureFormat = VK_FORMAT_R32G32_SFLOAT;
 constexpr auto bendFormat = VK_FORMAT_R16G16_SFLOAT;
 constexpr auto depthFormatLayer = VK_FORMAT_R32_SFLOAT;
-constexpr unsigned sweeps = 9; // Odd, so the final pressure occupies image zero.
-constexpr unsigned turns = 4;
 constexpr VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
 struct Kernel {
@@ -65,16 +64,6 @@ void cell(VkDevice device, VkDescriptorSet set, uint32_t slot, const Image& imag
     w.descriptorType = texture;
     w.pImageInfo = &info;
     vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
-}
-
-bool hasValidFollow(const detail::VolumeJob& job, size_t lampCount) noexcept {
-    const unsigned count = unsigned(job.view.follow.x);
-    if (!count)
-        return false;
-    for (unsigned i = 0; i < count; ++i)
-        if (job.view.own[int(i)] >= lampCount)
-            return false;
-    return true;
 }
 
 struct Region {
@@ -126,10 +115,10 @@ struct VolumePass::State {
     detail::VolumeFrame gas;
     VkExtent2D size{}, scaled{};
     unsigned activeFlight = 0;
-    size_t lampCount = 0;
+    passes::volume::Schedule schedule;
+    passes::volume::Composition composition;
     uint64_t serial = 0;
     bool advancing = false;
-    bool followLamps = false;
 
     State(Context& ctx, const Config& config, const Quality& quality, const Pages* shadow,
           std::span<const Buffer, flights> frames, const Image& sun)
@@ -153,7 +142,7 @@ struct VolumePass::State {
         const auto align = [&](uint32_t length) { return (length + alignment - 1) / alignment * alignment; };
         stepStride = align(sizeof(detail::VolumeStep));
         viewStride = align(sizeof(detail::VolumeView));
-        stride = viewStride + turns * stepStride;
+        stride = viewStride + passes::volume::turns * stepStride;
         for (unsigned k = 0; k < flights; ++k)
             constants[k] = Buffer(ctx, VkDeviceSize(stride) * quality.volumes,
                                   VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
@@ -502,8 +491,7 @@ void VolumePass::prepare(const VolumeWork& work, const detail::Constants& consta
     p.shares = skyShares;
     p.gas.jobs.clear();
     p.advancing = false;
-    p.followLamps = false;
-    p.lampCount = work.lamps.size();
+    p.schedule = {};
     if (!work.plan || work.plan->empty())
         return;
     if (!work.scene)
@@ -514,7 +502,8 @@ void VolumePass::prepare(const VolumeWork& work, const detail::Constants& consta
                                          light.ambient + p.distant * effects.environmentScale, fogged, shown,
                                          work.plan->reduced()),
                      work.lamps);
-    bool anyActive = false;
+    p.schedule.prepare(p.gas, p.regions.size(), work.lamps.size());
+    bool anyActive = p.schedule.follows();
     bool needsSync = false;
     for (const auto& job : p.gas.jobs) {
         const auto& s = p.regions.at(job.slot);
@@ -522,7 +511,7 @@ void VolumePass::prepare(const VolumeWork& work, const detail::Constants& consta
         const bool patternCopy =
             job.voxels && !job.steps.empty() && s.painted != work.plan->patternVersion(job.slot);
         needsSync |= regionResize || patternCopy;
-        if (regionResize || !job.steps.empty() || hasValidFollow(job, work.lamps.size()) || job.visible)
+        if (regionResize || !job.steps.empty() || job.visible)
             anyActive = true;
     }
     if (!anyActive) {
@@ -541,24 +530,19 @@ void VolumePass::prepare(const VolumeWork& work, const detail::Constants& consta
         p.context.wait(p.serial);
     if (p.gas.any())
         p.resize(extent, color, flight);
-    for (const auto& job : p.gas.jobs)
-        if (hasValidFollow(job, work.lamps.size()))
-            p.followLamps = true;
-    p.advancing = p.followLamps;
+    p.advancing = p.schedule.follows();
     auto& ubo = p.constants[flight];
     for (const auto& job : p.gas.jobs) {
         auto& s = p.regions.at(job.slot);
         if (s.cells != job.cells)
             s = p.create(job.slot, job.cells);
-        if (job.steps.size() > turns)
-            throw std::logic_error("Too many Vulkan volume steps");
         const auto at = job.slot * p.stride;
         ubo.write(&job.view, sizeof(job.view), at);
         for (unsigned i = 0; i < job.steps.size(); ++i)
             ubo.write(&job.steps[i], sizeof(detail::VolumeStep),
                       at + p.viewStride + i * p.stepStride);
         p.paint(s, job, *work.plan);
-        s.pending = s.now ^ (unsigned(job.steps.size()) % 2);
+        s.pending = passes::volume::latest(job, s.now);
         const auto& f = s.sets[flight];
         bindBuffer(p.context.device, f.follow, 15, storage, lights);
         bindBuffer(p.context.device, f.illuminate, 5, storage, lights);
@@ -575,7 +559,7 @@ void VolumePass::prepare(const VolumeWork& work, const detail::Constants& consta
     p.context.wait();
     p.serial = 0;
     p.advancing = false;
-    p.followLamps = false;
+    p.schedule = {};
     p.gas.jobs.clear();
     p.layers = {};
     for (auto& region : p.regions)
@@ -636,64 +620,54 @@ void VolumePass::step(VkCommandBuffer cmd) {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kernel.layout, 0, 1, &set, 1, &offset);
         vkCmdDispatch(cmd, groups.x, groups.y, groups.z);
     };
-    // Finish the same kernel for every active simulation before the next
-    // dependency. A view can advance up to four fixed steps at once.
-    for (unsigned turn = 0; turn < turns; ++turn) {
-        const auto over = [&](const Kernel& kernel, auto select) {
-            bool bound = false;
-            for (const auto& job : p.gas.jobs) {
-                if (turn >= job.steps.size() || (&kernel == &p.voxels && !job.voxels))
-                    continue;
-                if (!bound)
-                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kernel.program);
-                bound = true;
+    using passes::volume::Pass;
+    for (const auto& batch : p.schedule.simulation()) {
+        const auto compute = [&](const Kernel& kernel, auto select) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kernel.program);
+            batch.each(p.gas, [&](unsigned, const auto& job) {
                 const auto& s = p.regions[job.slot];
-                run(kernel, select(s.sets[flight], s.now ^ (turn & 1u)), turn, job.cells / 4u);
-            }
-            if (bound)
-                publish(cmd);
-            return bound;
+                run(kernel, select(s.sets[flight], s), batch.constants(job), batch.groups(job));
+            });
         };
-        if (!turn)
-            over(p.voxels, [](const Region::FlightSets& f, unsigned) { return f.voxels; });
-        if (!over(p.advect, [](const Region::FlightSets& f, unsigned i) { return f.advect[i]; }))
+        switch (batch.pass) {
+        case Pass::voxels:
+            compute(p.voxels, [](const auto& f, const Region&) { return f.voxels; });
             break;
-        over(p.diverge, [](const Region::FlightSets& f, unsigned i) { return f.diverge[i]; });
-        for (unsigned j = 0; j < sweeps; ++j)
-            over(p.pressure, [j](const Region::FlightSets& f, unsigned) { return f.press[j & 1u]; });
-        over(p.project, [](const Region::FlightSets& f, unsigned) { return f.project; });
-    }
-    bool anySteps = false;
-    for (const auto& job : p.gas.jobs) {
-        if (job.steps.empty())
+        case Pass::advect:
+            compute(p.advect, [&](const auto& f, const Region& s) { return f.advect[batch.gas(s.now)]; });
+            break;
+        case Pass::diverge:
+            compute(p.diverge, [&](const auto& f, const Region& s) { return f.diverge[batch.gas(s.now)]; });
+            break;
+        case Pass::pressure:
+            compute(p.pressure, [&](const auto& f, const Region&) { return f.press[batch.target]; });
+            break;
+        case Pass::project:
+            compute(p.project, [](const auto& f, const Region&) { return f.project; });
+            break;
+        case Pass::fly:
+            compute(p.fly, [](const auto& f, const Region& s) { return f.fly[s.pending]; });
+            continue; // Measures are independent. Publish both together.
+        case Pass::measure:
+            batch.each(p.gas, [&](unsigned, const auto& job) {
+                const auto& s = p.regions[job.slot];
+                const auto n = batch.groups(job);
+                dispatch(cmd, p.measure.layout, p.measure.program, s.sets[flight].measure[s.pending], n.x, n.y, n.z);
+            });
+            break;
+        case Pass::settle:
+            batch.each(p.gas, [&](unsigned, const auto& job) {
+                dispatch(cmd, p.settle.layout, p.settle.program, p.regions[job.slot].sets[flight].settle, 1, 1);
+            });
+            break;
+        case Pass::follow:
+            batch.each(p.gas, [&](unsigned, const auto& job) {
+                dispatch(cmd, p.follow.layout, p.follow.program, p.regions[job.slot].sets[flight].follow, 1, 1);
+                publish(cmd); // More than one fire may target the same lamp.
+            });
             continue;
-        anySteps = true;
-        const auto& s = p.regions[job.slot];
-        const auto& f = s.sets[flight];
-        if (job.view.sparks.x > 0) {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.fly.program);
-            run(p.fly, f.fly[s.pending], unsigned(job.steps.size() - 1),
-                {(unsigned(job.view.sparks.x) + 63) / 64, 1, 1});
         }
-        const auto n = (job.cells + 7u) / 8u;
-        dispatch(cmd, p.measure.layout, p.measure.program, f.measure[s.pending], n.x, n.y, n.z);
-    }
-    if (anySteps) {
         publish(cmd);
-        for (const auto& job : p.gas.jobs)
-            if (!job.steps.empty())
-                dispatch(cmd, p.settle.layout, p.settle.program, p.regions[job.slot].sets[flight].settle, 1,
-                         1);
-        publish(cmd);
-    }
-    if (p.followLamps) {
-        for (const auto& job : p.gas.jobs) {
-            if (!hasValidFollow(job, p.lampCount))
-                continue;
-            dispatch(cmd, p.follow.layout, p.follow.program, p.regions[job.slot].sets[flight].follow, 1, 1);
-            // More than one fire may target the same lamp.
-            publish(cmd);
-        }
     }
     publish(cmd, stage | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 }
@@ -727,13 +701,11 @@ void VolumePass::shine(VkCommandBuffer cmd) const {
     prior.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(cmd, stage | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, stage, 0, 1, &prior, 0, nullptr,
                          0, nullptr);
-    for (const auto& job : p.gas.jobs) {
-        if (!job.visible)
-            continue;
-        const auto n = (job.cells + 7u) / 8u;
+    p.schedule.lighting().each(p.gas, [&](unsigned, const auto& job) {
+        const auto n = p.schedule.lighting().groups(job);
         dispatch(cmd, p.illuminate.layout, p.illuminate.program, p.regions[job.slot].sets[flight].illuminate,
                  n.x, n.y, n.z);
-    }
+    });
     publish(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 }
 
@@ -742,15 +714,9 @@ void VolumePass::draw(VkCommandBuffer cmd, size_t begin, size_t end) {
     const unsigned flight = p.activeFlight;
     auto& layer = p.layers;
     const auto& jobs = p.gas.jobs;
-    std::vector<detail::VolumeRect> here;
-    size_t first = end;
-    for (size_t i = begin; i < end; ++i)
-        if (jobs[i].visible) {
-            if (first == end)
-                first = i;
-            here.push_back(jobs[i].rect);
-        }
-    detail::joinRects(here);
+    auto& composition = p.composition;
+    composition.prepare(p.gas, begin, end, layer.layered);
+    const auto& here = composition.here;
     if (here.empty())
         return;
     const auto use = [&](const Kernel& kernel, VkDescriptorSet set) {
@@ -766,48 +732,38 @@ void VolumePass::draw(VkCommandBuffer cmd, size_t begin, size_t end) {
     if (!layer.layered) {
         // Blended surfaces do not write depth, so all groups in this view
         // can use the same near/far checkerboard of the underlying surfaces.
-        std::vector<detail::VolumeRect> all;
-        for (const auto& job : jobs)
-            if (job.visible)
-                all.push_back(job.rect);
-        detail::joinRects(all);
         beginPass(cmd, p.layerPass, layer.first, p.scaled, {}, false, -1);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layer.program);
-        use(p.layer, p.regions[jobs[first].slot].sets[flight].layer);
-        for (const auto& rect : all)
+        use(p.layer, p.regions[jobs[composition.first].slot].sets[flight].layer);
+        for (const auto& rect : composition.all)
             fill(rect.over(across));
         vkCmdEndRenderPass(cmd);
         layer.layered = true;
     }
     // March back to front into light and transmittance, accumulating the
     // heat offset separately. This group is composited before the next glass.
-    size_t speaker = begin;
-    bool haze = false;
     beginPass(cmd, p.marchPass, layer.smoke, p.scaled, {0, 0, 0, 1}, true, -1);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.march.program);
     for (size_t i = begin; i < end; ++i) {
         const auto& job = jobs[i];
         if (!job.visible)
             continue;
-        if (!haze || job.view.up.w > 0)
-            speaker = i;
-        haze |= job.view.up.w > 0;
         use(p.march, p.regions[job.slot].sets[flight].march);
         fill(job.rect.over(across));
     }
     vkCmdEndRenderPass(cmd);
-    if (haze) {
+    if (composition.haze) {
         beginPass(cmd, p.scenePass, layer.haze, p.size, {}, false, -1);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.copy.program);
         use(p.copy, p.picture[flight]);
         const glm::ivec2 bounds{int(p.size.width), int(p.size.height)};
         for (const auto& rect : here)
-            fill({glm::max(rect.low - 26, glm::ivec2(0)), glm::min(rect.high + 26, bounds)});
+            fill(composition.behind(rect, bounds));
         vkCmdEndRenderPass(cmd);
     }
     beginPass(cmd, p.joinPass, layer.over[flight], p.size, {}, false, -1);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.join.program);
-    use(p.join, p.regions[jobs[speaker].slot].sets[flight].join);
+    use(p.join, p.regions[jobs[composition.speaker].slot].sets[flight].join);
     for (const auto& rect : here)
         fill(rect);
     // Sparks may travel beyond the bounding box of the gas.

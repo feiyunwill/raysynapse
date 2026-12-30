@@ -229,6 +229,10 @@ if(BUILD_TESTING)
     add_executable(engine-field-schedule-tests device/passes/field.cpp device/graph/plan.cpp
                    device/tests/passes/field-tests.cpp)
     target_link_libraries(engine-field-schedule-tests PRIVATE engine::render)
+    foreach(family IN ITEMS sky volume)
+        add_executable(engine-${family}-schedule-tests device/tests/passes/${family}-tests.cpp)
+        target_link_libraries(engine-${family}-schedule-tests PRIVATE engine::render)
+    endforeach()
     add_executable(engine-visibility-schedule-tests device/tests/passes/visibility-tests.cpp)
     target_link_libraries(engine-visibility-schedule-tests PRIVATE engine::render)
     add_executable(engine-stream-tests device/tests/passes/stream-tests.cpp)
@@ -249,7 +253,8 @@ if(BUILD_TESTING)
     endif()
     foreach(test IN ITEMS engine-rhi-storage-tests engine-rhi-recording-tests engine-render-graph-tests engine-marker-tests
                           engine-focus-schedule-tests engine-field-schedule-tests engine-forward-schedule-tests
-                          engine-particle-schedule-tests engine-stream-tests engine-visibility-schedule-tests)
+                          engine-particle-schedule-tests engine-stream-tests engine-visibility-schedule-tests
+                          engine-sky-schedule-tests engine-volume-schedule-tests)
         target_compile_features(${test} PRIVATE cxx_std_23)
         if(EMSCRIPTEN)
             target_compile_options(${test} PRIVATE -fexceptions)

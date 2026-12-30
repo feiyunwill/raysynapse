@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "open-sky.hpp"
+#include "../passes/sky.hpp"
 #include "cloud-layer.hpp"
 #include "sky-graph.hpp"
 #include "../../materials/environment.hpp"
@@ -26,10 +27,6 @@ constexpr auto readers =
     compute | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
 constexpr unsigned stride = 256, rest = detail::skyTiles;
 static_assert(sizeof(detail::SkyLightStep) <= stride);
-
-glm::uvec3 cells(glm::uvec2 size) {
-    return {(size.x + 7) / 8, (size.y + 7) / 8, 1};
-}
 
 struct Kernel {
     SetLayout bindings;
@@ -152,6 +149,7 @@ struct OpenSkyPass::State {
     VkSampleCountFlagBits samples;
     bool reversed{};
     detail::SkyWork work;
+    passes::sky::Schedule schedule;
     bool blank = true, galaxyNew = false, pending = false;
     unsigned newest{}, next{};
     VkExtent2D viewport{};
@@ -375,12 +373,12 @@ void OpenSkyPass::State::plan(unsigned slot, const render::OpenSky& sky, const r
     if (inputs.ready && !graph)
         graph = std::make_unique<SkyGraph>(context, config);
     work.plan(slot, sky, camera, inputs);
+    schedule.prepare(work, newest, blank);
     viewport = {inputs.size.x, inputs.size.y};
     const auto& now = work.now;
     const auto& clouds = work.clouds;
-    const auto& shineNow = now.shine;
     const auto d = context.device;
-    next = newest ^ (now.turns & 1);
+    next = schedule.newest();
     frames.write(&now.frame, sizeof(now.frame));
     std::array<std::byte, stride * detail::SkyWork::STEPS> blocks{};
     for (unsigned i = 0; i < work.light.size(); ++i)
@@ -422,17 +420,19 @@ void OpenSkyPass::State::plan(unsigned slot, const render::OpenSky& sky, const r
     bindTexture(d, sphere.sets[0], 7, clouds.on ? graph->view(clouds.whole[1]) : none.view);
     bindTexture(d, sphere.sets[0], 9, clouds.on ? graph->view(clouds.whole[0]) : none.view);
     bindTexture(d, sphere.sets[0], 10, skyMap);
-    for (unsigned i = shineNow.first; i < shineNow.first + shineNow.count; ++i)
-        bindStorageImage(d, tile.sets[i], 8, atlases[shineNow.next].view);
-    if (shineNow.blend) {
-        bindTexture(d, blend.sets[0], 3, atlases[shineNow.older].view);
-        bindTexture(d, blend.sets[0], 4, atlases[shineNow.newer].view);
+    for (const auto& op : schedule.lighting()) {
+        if (op.pass == passes::sky::Light::tile)
+            bindStorageImage(d, tile.sets[op.snapshot], 8, atlases[op.output].view);
+        if (op.pass == passes::sky::Light::blend) {
+            bindTexture(d, blend.sets[0], 3, atlases[now.shine.older].view);
+            bindTexture(d, blend.sets[0], 4, atlases[now.shine.newer].view);
+        }
     }
 }
 
 void OpenSkyPass::State::encode(VkCommandBuffer cmd) {
-    const auto& now = work.now;
-    const auto& light = now.shine;
+    using passes::sky::Air;
+    using passes::sky::Light;
     if (blank) {
         for (const Image* map : {&through, &again[0], &again[1], &view, &haze, &none})
             clear(cmd, *map);
@@ -446,44 +446,55 @@ void OpenSkyPass::State::encode(VkCommandBuffer cmd) {
     }
     if (galaxyNew)
         clear(cmd, galaxy);
-    if (now.air)
-        generate(cmd, beam, cells(detail::skyThroughSize), through);
-    unsigned current = newest;
-    for (unsigned i = 0; i < now.turns; ++i) {
-        current ^= 1;
-        generate(cmd, scatter, detail::skyAgainGroups, again[current], current);
-    }
-    if (now.strips)
-        generate(cmd, milky, cells({now.galaxy.x, now.strips * detail::skyGalaxyStrip}), galaxy);
-    moveImage(cmd, view, sampled, VK_IMAGE_LAYOUT_GENERAL);
-    moveImage(cmd, haze, sampled, VK_IMAGE_LAYOUT_GENERAL);
-    paint.run(cmd, cells(detail::skyViewSize));
-    moveImage(cmd, view, VK_IMAGE_LAYOUT_GENERAL, sampled);
-    moveImage(cmd, haze, VK_IMAGE_LAYOUT_GENERAL, sampled);
-    if (graph)
-        graph->run(cmd, work.clouds.list.before);
-    const auto groups = cells(glm::uvec2(work.tile));
-    if (blank)
-        for (unsigned i = 0; i < atlases.size(); ++i)
-            generate(cmd, table, groups, atlases[i], i);
-    if (light.whole) {
-        constexpr unsigned edge = detail::skyCube;
-        generate(cmd, sphere, {edge / 8, edge / 8, 6}, cube, 0, 0, 6);
-        for (unsigned i = 1; i < levels.size(); ++i) {
-            const auto across = ((edge >> i) + 7) / 8;
-            generate(cmd, smaller, {across, across, 6}, cube, i - 1, i, 6);
+    for (const auto& op : schedule.atmosphere()) {
+        switch (op.pass) {
+        case Air::through:
+            generate(cmd, beam, op.groups, through);
+            break;
+        case Air::scatter:
+            generate(cmd, scatter, op.groups, again[op.target], op.target);
+            break;
+        case Air::galaxy:
+            generate(cmd, milky, op.groups, galaxy);
+            break;
+        case Air::view:
+            moveImage(cmd, view, sampled, VK_IMAGE_LAYOUT_GENERAL);
+            moveImage(cmd, haze, sampled, VK_IMAGE_LAYOUT_GENERAL);
+            paint.run(cmd, op.groups);
+            moveImage(cmd, view, VK_IMAGE_LAYOUT_GENERAL, sampled);
+            moveImage(cmd, haze, VK_IMAGE_LAYOUT_GENERAL, sampled);
+            break;
         }
     }
-    for (unsigned i = light.first; i < light.first + light.count; ++i)
-        generate(cmd, tile, groups, atlases[light.next], i);
-    if (light.whole) {
-        slopes.run(cmd, {1, 1, 1});
-        share(cmd);
+    if (graph)
+        graph->run(cmd, work.clouds.list.before);
+    for (const auto& op : schedule.lighting()) {
+        switch (op.pass) {
+        case Light::table:
+            generate(cmd, table, op.groups, atlases[op.output], op.output);
+            break;
+        case Light::whole:
+            generate(cmd, sphere, op.groups, cube, 0, 0, 6);
+            break;
+        case Light::smaller:
+            generate(cmd, smaller, op.groups, cube, op.input, op.output, 6);
+            break;
+        case Light::tile:
+            generate(cmd, tile, op.groups, atlases[op.output], op.snapshot);
+            break;
+        case Light::lobes:
+            slopes.run(cmd, op.groups);
+            share(cmd);
+            break;
+        case Light::blend:
+            generate(cmd, blend, op.groups, shown);
+            break;
+        case Light::shine:
+            shine.run(cmd, op.groups);
+            share(cmd);
+            break;
+        }
     }
-    if (light.blend)
-        generate(cmd, blend, cells({4 * work.tile, 3 * work.tile}), shown);
-    shine.run(cmd, {1, 1, 1});
-    share(cmd);
 }
 
 OpenSkyPass::OpenSkyPass(Context& ctx, const Config& cfg, const Quality& quality, VkRenderPass target,

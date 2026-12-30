@@ -2,6 +2,8 @@
 
 Give the renderer a box, say where gas comes in, and a fire burns there. The flame licks around logs, leans in the wind, tears when somebody runs through it, lights its own smoke and drives the lamps beside it. One call a frame, up to sixteen fires, on Windows and in the browser.
 
+The [volume schedule](../engine/device/passes/volume.hpp) separates simulation from lighting and the final transparent layers. Each active simulation step includes nine pressure sweeps. A change to the distance order of two fires must keep each simulation in its own slot. Run `ctest -R engine-volume-schedule-tests --output-on-failure` in a test build for the dispatch checks.
+
 ## Turn it on
 
 **Fire is off** until you reserve room for it, because each fire takes graphics memory. In `CMakeLists.txt` add `engine_stage_volumes(game)` after `engine_stage_fog(game)`. In `prepared()` of `raster.hpp` add `q.volumes = 4;` for up to four fires at once. In your loop set the same field before creating the Pipeline. Then call `pipeline->setVolumes` once a frame, after `setLights` and before `draw`. An empty list puts every fire out at once. Remove the field to give the memory back.

@@ -1,7 +1,6 @@
 #pragma once
 // Compute passes as data: the programs that there are, the images and buffers they share and what one view does with
-// them. Both devices run the same list, webgpu/sky-graph.hpp and d3d12/sky-graph.hpp, so a new pass needs no code in
-// either. The clouds of Quality::openSky are made of these. GPU-free, so the portable tests check each list.
+// them. D3D12, Vulkan and WebGPU lower the same list for the clouds of Quality::openSky.
 
 #include <glm/glm.hpp>
 #include <algorithm>
@@ -151,29 +150,45 @@ void skyUses(const SkyProgram& program, const SkyPass& pass, Each&& each) {
 
 // What is wrong with a list, or nothing. `given`: the first items, which the device sets itself.
 inline std::string skyListFault(const SkyList& list, std::span<const SkyProgram> programs, std::span<const SkyItem> items, std::uint32_t given) {
+    if (given > items.size())
+        return "missing external sky items";
+    const auto fits = [](glm::uvec3 origin, glm::uvec3 extent, glm::uvec3 bounds) {
+        return glm::all(glm::lessThanEqual(origin, bounds)) && glm::all(glm::lessThanEqual(extent, bounds - origin));
+    };
     for (const auto* passes : {&list.before, &list.after})
         for (const auto& pass : *passes) {
+            if (pass.count > pass.uses.size() || glm::any(glm::equal(pass.groups, glm::uvec3(0))))
+                return "invalid sky binding count or empty dispatch";
+            if (pass.program == SkyPass::COPY || pass.program == SkyPass::PLACE || pass.program == SkyPass::FILL) {
+                const auto source = pass.uses[0].id, target = pass.uses[1].id;
+                if (pass.count != 2 || target < given || target >= items.size() ||
+                    (pass.program != SkyPass::FILL && (source == target || source >= items.size())))
+                    return "invalid sky transfer bindings";
+            }
             if (pass.program == SkyPass::COPY) {
                 const auto &from = items[pass.uses[0].id], &to = items[pass.uses[1].id];
-                if (!from.wanted() || !to.wanted() || from.format != to.format || glm::any(glm::greaterThan(pass.groups + glm::uvec3(0, 0, pass.layer), from.size)) ||
-                    glm::any(glm::greaterThan(pass.origin + pass.groups, to.size)))
+                if (!from.wanted() || !to.wanted() || from.format != to.format ||
+                    !fits({0, 0, pass.layer}, pass.groups, from.size) || !fits(pass.origin, pass.groups, to.size))
                     return std::string("copy to ") + to.name;
                 continue;
             }
             if (pass.program == SkyPass::FILL) {
                 const auto& to = items[pass.uses[1].id];
-                if (pass.uses[1].id < given || !to.wanted() || to.shape != SkyShape::flat || pass.groups != to.size || pass.uses[0].id % 512 ||
-                    pass.uses[0].id + std::size_t(SkyList::row(to.size.x, to.format)) * to.size.y > list.constants.size())
+                if (!to.wanted() || to.shape != SkyShape::flat || pass.groups != to.size || pass.uses[0].id % 512 ||
+                    to.size.x > (UINT32_MAX - 255u) / skyTexelBytes(to.format) ||
+                    pass.uses[0].id + std::uint64_t(SkyList::row(to.size.x, to.format)) * to.size.y > list.constants.size())
                     return std::string("filling of ") + to.name;
                 continue;
             }
             if (pass.program == SkyPass::PLACE) {
                 const auto &from = items[pass.uses[0].id], &to = items[pass.uses[1].id];
                 const auto level = pass.uses[1].level;
+                if (level >= 32 || pass.groups.x > (UINT32_MAX - 255u) / skyTexelBytes(to.format))
+                    return "invalid sky transfer level or width";
                 const auto size = level < to.levels ? glm::max(glm::uvec3(1), glm::uvec3(to.size.x >> level, to.size.y >> level, to.shape == SkyShape::volume ? to.size.z >> level : to.size.z)) : glm::uvec3(0);
                 if (!from.wanted() || from.shape != SkyShape::numbers || !to.wanted() || to.shape == SkyShape::numbers ||
-                    glm::any(glm::greaterThan(pass.origin + pass.groups, size)) ||
-                    std::uint64_t(SkyList::row(pass.groups.x, to.format)) * pass.groups.y * pass.groups.z > from.size.x)
+                    !fits(pass.origin, pass.groups, size) ||
+                    SkyList::row(pass.groups.x, to.format) > from.size.x / pass.groups.y / pass.groups.z)
                     return std::string("numbers placed into ") + to.name;
                 continue;
             }
@@ -181,7 +196,8 @@ inline std::string skyListFault(const SkyList& list, std::span<const SkyProgram>
                 return "a program that is not there";
             const auto& program = programs[pass.program];
             std::string fault;
-            std::vector<SkyUse> written, seen;
+            std::array<SkyUse, SkyPass{}.uses.size()> written, seen;
+            std::size_t writes = 0, reads = 0;
             std::uint32_t wants = 0;
             skyUses(program, pass, [&](const SkyBinding& bind, const SkyUse& use) {
                 ++wants;
@@ -201,13 +217,16 @@ inline std::string skyListFault(const SkyList& list, std::span<const SkyProgram>
                         fault = item.name;
                 } else if (bind.kind == SkyBind::writes)
                     fault = "writes what it is given";
-                (bind.kind == SkyBind::writes ? written : seen).push_back(use);
+                if (bind.kind == SkyBind::writes)
+                    written[writes++] = use;
+                else
+                    seen[reads++] = use;
             });
             if (pass.count != wants)
                 fault = "count of bindings";
-            for (const auto& w : written)
-                for (const auto& s : seen)
-                    if (w.id == s.id && (w.level == s.level || s.level == SkyUse::ALL))
+            for (const auto& w : std::span(written).first(writes))
+                for (const auto& s : std::span(seen).first(reads))
+                    if (w.id < items.size() && w.id == s.id && (w.level == s.level || s.level == SkyUse::ALL || w.level == SkyUse::ALL))
                         fault = std::string("reads and writes ") + items[w.id].name;
             if (glm::any(glm::equal(pass.groups, glm::uvec3(0))) || glm::any(glm::greaterThan(pass.groups, glm::uvec3(65535))))
                 fault = "size";

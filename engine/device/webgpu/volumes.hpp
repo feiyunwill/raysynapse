@@ -4,7 +4,7 @@
 // read them. Everything here exists only with Quality::volumes. See docs/volumes.md.
 
 #include "../hud.hpp"
-#include "../volume.hpp"
+#include "../passes/volume.hpp"
 #include "scene-pass.hpp"
 #include "timing.hpp"
 #include <array>
@@ -129,7 +129,7 @@ class VolumePass {
         repeating = gpu.CreateSampler(&wrap);
         slots.resize(count);
         const BufferDescriptor frames{.label = "Volume constants", .usage = BufferUsage::Uniform | BufferUsage::CopyDst,
-                                      .size = count * (VIEW + 4 * STEP)};
+                                      .size = count * (VIEW + gpu::passes::volume::turns * STEP)};
         constants = gpu.CreateBuffer(&frames);
         const BufferDescriptor off{.label = "No fog", .usage = BufferUsage::Storage, .size = 64};
         noFog = gpu.CreateBuffer(&off);
@@ -145,6 +145,7 @@ class VolumePass {
     // Makes what the jobs need. False when the browser had no memory for what an earlier frame asked for. Then
     // nothing is kept and the plan has to shrink.
     bool reserve(const wgpu::Queue& queue, const engine::gpu::detail::VolumeFrame& frame, const engine::gpu::detail::VolumePlan& plan) {
+        schedule.prepare(frame, slots.size());
         if (std::exchange(*full, false)) {
             for (auto& s : slots)
                 drop(s);
@@ -178,67 +179,57 @@ class VolumePass {
     // The steps of the gas and the lamps that follow it. Before anything reads the lights.
     void step(const wgpu::Queue& queue, const wgpu::CommandEncoder& encoder, const engine::gpu::detail::VolumeFrame& frame, const Inputs& in) {
         upload(queue, frame);
-        const bool steps = std::ranges::any_of(frame.jobs, [](const auto& j) { return !j.steps.empty(); });
-        if (!steps && !frame.follows)
+        if (schedule.simulation().empty())
             return;
         const wgpu::ComputePassDescriptor label{.label = "Fire and smoke"};
         auto pass = beginPass(encoder, label);
-        const auto over = [&](std::size_t turn, const wgpu::ComputePipeline& program, auto&& group, auto&& when) {
-            bool any = false;
-            for (std::size_t j = 0; j < frame.jobs.size(); ++j) {
-                const auto& job = frame.jobs[j];
-                if (turn >= job.steps.size() || !when(job))
-                    continue;
-                if (!any)
-                    pass.SetPipeline(program);
-                any = true;
-                const auto offset = std::uint32_t(offsets[j] + VIEW + turn * STEP);
-                pass.SetBindGroup(0, group(slots[job.slot]), 1, &offset);
-                pass.DispatchWorkgroups(job.cells.x / 4, job.cells.y / 4, job.cells.z / 4);
+        using gpu::passes::volume::Pass;
+        for (const auto& batch : schedule.simulation()) {
+            const auto run = [&](const wgpu::ComputePipeline& program, auto bindings, bool stepConstants = true) {
+                pass.SetPipeline(program);
+                batch.each(frame, [&](unsigned j, const auto& job) {
+                    auto& s = slots[job.slot];
+                    const auto offset = std::uint32_t(offsets[j] + (stepConstants ? VIEW + batch.constants(job) * STEP : 0));
+                    pass.SetBindGroup(0, bindings(s, job), 1, &offset);
+                    const auto n = batch.groups(job);
+                    pass.DispatchWorkgroups(n.x, n.y, n.z);
+                });
+            };
+            switch (batch.pass) {
+            case Pass::voxels:
+                run(voxels, [](Slot& s, const auto&) { return s.groups.voxels; });
+                break;
+            case Pass::advect:
+                run(advect, [&](Slot& s, const auto&) { return s.groups.advect[batch.gas(s.now)]; });
+                break;
+            case Pass::diverge:
+                run(diverge, [&](Slot& s, const auto&) { return s.groups.diverge[batch.gas(s.now)]; });
+                break;
+            case Pass::pressure:
+                run(press, [&](Slot& s, const auto&) { return s.groups.pressure[batch.target]; });
+                break;
+            case Pass::project:
+                run(project, [](Slot& s, const auto&) { return s.groups.project; });
+                break;
+            case Pass::fly:
+                run(fly, [](Slot& s, const auto& job) { return s.groups.fly[gpu::passes::volume::latest(job, s.now)]; });
+                break;
+            case Pass::measure:
+                run(measure, [](Slot& s, const auto& job) { return s.groups.measure[gpu::passes::volume::latest(job, s.now)]; }, false);
+                break;
+            case Pass::settle:
+                run(settle, [](Slot& s, const auto&) { return s.groups.settle; }, false);
+                break;
+            case Pass::follow:
+                run(followLamps, [&](Slot& s, const auto&) {
+                    return group(followLayout, {view(13), {.binding = 14, .buffer = s.flames}, {.binding = 15, .buffer = in.lights}});
+                }, false);
+                break;
             }
-        };
-        const auto always = [](const engine::gpu::detail::VolumeJob&) { return true; };
-        for (std::size_t turn = 0; turn < 4; ++turn) {
-            if (!turn)
-                over(0, voxels, [](Slot& s) { return s.groups.voxels; }, [](const auto& j) { return j.voxels; });
-            over(turn, advect, [](Slot& s) { return s.groups.advect[s.now]; }, always);
-            over(turn, diverge, [](Slot& s) { return s.groups.diverge[s.now]; }, always);
-            for (int i = 0; i < SWEEPS; ++i) // Odd, so the last one leaves its result in pressure[0].
-                over(turn, press, [to = i % 2](Slot& s) { return s.groups.pressure[to]; }, always);
-            over(turn, project, [](Slot& s) { return s.groups.project; }, always);
-            for (const auto& job : frame.jobs)
-                if (turn < job.steps.size())
-                    slots[job.slot].now ^= 1;
         }
-        for (std::size_t j = 0; j < frame.jobs.size(); ++j) {
-            const auto& job = frame.jobs[j];
-            if (job.steps.empty() || job.view.sparks.x <= 0)
-                continue;
-            const auto offset = std::uint32_t(offsets[j] + VIEW + (job.steps.size() - 1) * STEP);
-            pass.SetPipeline(fly);
-            pass.SetBindGroup(0, slots[job.slot].groups.fly[slots[job.slot].now], 1, &offset);
-            pass.DispatchWorkgroups((unsigned(job.view.sparks.x) + 63) / 64);
-        }
-        for (const bool settles : {false, true})
-            for (std::size_t j = 0; j < frame.jobs.size(); ++j) {
-                const auto& job = frame.jobs[j];
-                if (job.steps.empty())
-                    continue;
-                auto& s = slots[job.slot];
-                const auto offset = std::uint32_t(offsets[j]);
-                pass.SetPipeline(settles ? settle : measure);
-                pass.SetBindGroup(0, settles ? s.groups.settle : s.groups.measure[s.now], 1, &offset);
-                const auto n = (job.cells + 7u) / 8u;
-                settles ? pass.DispatchWorkgroups(1) : pass.DispatchWorkgroups(n.x, n.y, n.z);
-            }
-        for (std::size_t j = 0; j < frame.jobs.size(); ++j) {
-            if (frame.jobs[j].view.follow.x <= 0)
-                continue;
-            auto& s = slots[frame.jobs[j].slot];
-            const auto offset = std::uint32_t(offsets[j]);
-            pass.SetPipeline(followLamps);
-            pass.SetBindGroup(0, group(followLayout, {view(13), {.binding = 14, .buffer = s.flames}, {.binding = 15, .buffer = in.lights}}), 1, &offset);
-            pass.DispatchWorkgroups(1);
+        for (const auto& job : frame.jobs) {
+            auto& current = slots[job.slot].now;
+            current = gpu::passes::volume::latest(job, current);
         }
         pass.End();
     }
@@ -256,10 +247,7 @@ class VolumePass {
         const wgpu::ComputePassDescriptor label{.label = "Light on smoke"};
         auto pass = beginPass(encoder, label);
         pass.SetPipeline(light);
-        for (std::size_t j = 0; j < frame.jobs.size(); ++j) {
-            const auto& job = frame.jobs[j];
-            if (!job.visible)
-                continue;
+        schedule.lighting().each(frame, [&](unsigned j, const auto& job) {
             auto& s = slots[job.slot];
             std::vector<wgpu::BindGroupEntry> entries{{.binding = 0, .buffer = in.frame}, {.binding = 3, .textureView = in.sunMap},
                                                       {.binding = 5, .buffer = in.lights}, view(13),
@@ -275,9 +263,9 @@ class VolumePass {
             const wgpu::BindGroupDescriptor desc{.layout = lightLayout, .entryCount = entries.size(), .entries = entries.data()};
             const auto offset = std::uint32_t(offsets[j]);
             pass.SetBindGroup(0, gpu.CreateBindGroup(&desc), 1, &offset);
-            const auto n = (job.cells + 7u) / 8u;
+            const auto n = schedule.lighting().groups(job);
             pass.DispatchWorkgroups(n.x, n.y, n.z);
-        }
+        });
         pass.End();
     }
 
@@ -296,14 +284,10 @@ class VolumePass {
     // Puts jobs [begin, end) of the frame over the scene, between two render passes.
     void draw(const wgpu::CommandEncoder& encoder, const engine::gpu::detail::VolumeFrame& frame, std::size_t begin, std::size_t end, const Inputs& in,
               const Scene& scene) {
-        std::vector<engine::gpu::detail::VolumeRect> all, here;
-        for (std::size_t j = 0; j < frame.jobs.size(); ++j) {
-            all.push_back(frame.jobs[j].rect);
-            if (j >= begin && j < end)
-                here.push_back(frame.jobs[j].rect);
-        }
-        engine::gpu::detail::joinRects(all);
-        engine::gpu::detail::joinRects(here);
+        composition.prepare(frame, begin, end, layered);
+        const auto& all = composition.all;
+        const auto& here = composition.here;
+        const bool haze = composition.haze;
         if (here.empty())
             return;
         const int across = int(frame.layerScale);
@@ -333,7 +317,6 @@ class VolumePass {
             pass.End();
             layered = true;
         }
-        bool haze = false;
         {
             auto pass = targets("Smoke layer", {fresh(images[1].view, {0, 0, 0, 1}), fresh(images[2].view)}, layer);
             pass.SetPipeline(marchState);
@@ -341,7 +324,6 @@ class VolumePass {
                 const auto& job = frame.jobs[j];
                 if (!job.visible)
                     continue;
-                haze |= job.view.up.w > 0;
                 auto& s = slots[job.slot];
                 const auto offset = offsetOf(j);
                 pass.SetBindGroup(0, group(marchLayout, {{.binding = 0, .buffer = in.frame}, {.binding = 12, .buffer = scene.fog ? scene.fog : noFog},
@@ -358,16 +340,12 @@ class VolumePass {
             pass.SetPipeline(sceneState);
             pass.SetBindGroup(0, group(sceneLayout, {{.binding = 14, .textureView = scene.colour}}));
             for (auto r : here) { // A margin for what the heat pulls in.
-                r = {glm::max(r.low - 26, glm::ivec2(0)), glm::min(r.high + 26, glm::ivec2(scene.size))};
+                r = composition.behind(r, glm::ivec2(scene.size));
                 fill(pass, r);
             }
             pass.End();
         }
-        // Any job of the group says how large the layer is. The one with haze says that it is there.
-        std::size_t speaks = begin;
-        for (std::size_t j = begin; j < end; ++j)
-            if (frame.jobs[j].visible && (!haze || frame.jobs[j].view.up.w > 0))
-                speaks = j;
+        const auto speaks = composition.speaker;
         const wgpu::RenderPassColorAttachment onto{.view = scene.colour, .loadOp = wgpu::LoadOp::Load, .storeOp = wgpu::StoreOp::Store};
         auto pass = targets("Smoke over the scene", {onto}, scene.size);
         const auto offset = offsetOf(speaks);
@@ -396,7 +374,6 @@ class VolumePass {
   private:
     static constexpr auto PRESSURE = wgpu::TextureFormat::RG32Float, LAYER_DEPTH = wgpu::TextureFormat::R32Float;
     static constexpr std::uint64_t STEP = (sizeof(engine::gpu::detail::VolumeStep) + 255) / 256 * 256, VIEW = (sizeof(engine::gpu::detail::VolumeView) + 255) / 256 * 256;
-    static constexpr int SWEEPS = 9;
     struct Groups {
         wgpu::BindGroup voxels, project, settle;
         std::array<wgpu::BindGroup, 2> advect, diverge, pressure, measure, fly;
@@ -526,6 +503,8 @@ class VolumePass {
     wgpu::Sampler linear, repeating;
     wgpu::Buffer constants, noFog;
     std::vector<Slot> slots;
+    gpu::passes::volume::Schedule schedule;
+    gpu::passes::volume::Composition composition;
     std::array<Image, 4> images; // Depth, light and bend of the layer, and the scene behind it.
     glm::uvec2 layerSize{0}, copySize{0};
     std::uint64_t layerBytes = 0;

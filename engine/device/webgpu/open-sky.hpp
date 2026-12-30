@@ -9,7 +9,7 @@
 #include "scene-pass.hpp"
 #include "sky-graph.hpp"
 #include "../hud.hpp"
-#include "../sky-work.hpp"
+#include "../passes/sky.hpp"
 #include "timing.hpp"
 #include <array>
 #include <vector>
@@ -200,6 +200,7 @@ class OpenSkyPass final : public OpenSkyPart {
     void plan(unsigned slot, const render::OpenSky& sky, const render::Perspective& camera, Inputs in) override {
         in.ready = work.clouds.wants(sky) && graph.want([this](ComputePrograms& to, const Load& load) { covers(to, load); });
         work.plan(slot, sky, camera, in);
+        schedule.prepare(work, newest, blank);
     }
     // First in the frame of a view: whatever else reads the light of the sky comes after it.
     void encode(const wgpu::Queue& queue, const wgpu::CommandEncoder& encoder) override {
@@ -212,27 +213,32 @@ class OpenSkyPass final : public OpenSkyPart {
             pass.SetBindGroup(0, bindings);
             pass.DispatchWorkgroups(groups.x, groups.y, groups.z);
         };
-        const auto cells = [](glm::uvec2 size) { return glm::uvec3((size.x + 7) / 8, (size.y + 7) / 8, 1); };
         const wgpu::BindGroupEntry smoothly{.binding = 1, .sampler = smooth}, turning{.binding = 2, .sampler = around};
-        if (now.air)
-            run(runs.through, programs.group(kinds.through, {place(0, frames), place(8, through)}), cells(gpu::detail::skyThroughSize));
-        for (unsigned i = 0; i < now.turns; ++i) {
-            const auto& last = again[newest];
-            newest = 1 - newest;
-            run(runs.again, programs.group(kinds.again, {place(0, frames), smoothly, place(3, through), place(4, last), place(8, again[newest])}),
-                gpu::detail::skyAgainGroups);
+        using gpu::passes::sky::Air;
+        using gpu::passes::sky::Light;
+        for (const auto& op : schedule.atmosphere()) {
+            switch (op.pass) {
+            case Air::through:
+                run(runs.through, programs.group(kinds.through, {place(0, frames), place(8, through)}), op.groups);
+                break;
+            case Air::scatter:
+                run(runs.again, programs.group(kinds.again, {place(0, frames), smoothly, place(3, through), place(4, again[op.source]), place(8, again[op.target])}), op.groups);
+                break;
+            case Air::galaxy:
+                if (galaxySize != now.galaxy) {
+                    bytes -= 4ull * galaxySize.x * galaxySize.y;
+                    galaxySize = now.galaxy;
+                    galaxy = texture({galaxySize.x, galaxySize.y, 1}, 1, "Milky way", wgpu::TextureUsage::None, wgpu::TextureFormat::RGBA8Unorm).CreateView();
+                    group = seen(none, none);
+                }
+                run(runs.galaxy, programs.group(kinds.galaxy, {place(0, frames), place(8, galaxy)}), op.groups);
+                break;
+            case Air::view:
+                run(runs.view, programs.group(kinds.view, {place(0, frames), smoothly, place(3, through), place(4, again[op.source]), place(8, view), place(9, haze)}), op.groups);
+                break;
+            }
         }
-        if (now.strips && galaxySize != now.galaxy) { // It gets dark for the first time, or the quality is another.
-            bytes -= 4ull * galaxySize.x * galaxySize.y;
-            galaxySize = now.galaxy;
-            galaxy = texture({galaxySize.x, galaxySize.y, 1}, 1, "Milky way", wgpu::TextureUsage::None, wgpu::TextureFormat::RGBA8Unorm).CreateView();
-            group = seen(none, none);
-        }
-        if (now.strips)
-            run(runs.galaxy, programs.group(kinds.galaxy, {place(0, frames), place(8, galaxy)}),
-                cells({galaxySize.x, now.strips * gpu::detail::skyGalaxyStrip}));
-        run(runs.view, programs.group(kinds.view, {place(0, frames), smoothly, place(3, through), place(4, again[newest]), place(8, view), place(9, haze)}),
-            cells(gpu::detail::skyViewSize));
+        newest = schedule.newest();
         const auto& clouds = work.clouds;
         graph.give(gpu::detail::CLOUD_AGAIN, again[newest]);
         graph.begin(queue, clouds.items, clouds.list);
@@ -259,34 +265,41 @@ class OpenSkyPass final : public OpenSkyPart {
             pass.SetBindGroup(0, bindings, 1, &offset);
             pass.DispatchWorkgroups(groups.x, groups.y, groups.z);
         };
-        constexpr unsigned REST = gpu::detail::skyTiles;
-        if (blank) {
-            for (const auto& each : atlases)
-                step(runs.table, programs.group(kinds.table, {constants, place(8, each)}), REST, cells(glm::uvec2(tile)));
-            blank = false;
+        wgpu::BindGroup tiles;
+        for (const auto& op : schedule.lighting()) {
+            switch (op.pass) {
+            case Light::table:
+                step(runs.table, programs.group(kinds.table, {constants, place(8, atlases[op.output])}), op.snapshot, op.groups);
+                blank = false;
+                break;
+            case Light::whole: {
+                const wgpu::BindGroupEntry rest{.binding = 6, .buffer = steps, .size = sizeof(gpu::detail::SkyLightStep)};
+                step(runs.whole, programs.group(kinds.whole, {place(0, frames), smoothly, turning, place(3, view), place(4, haze), place(5, through), rest,
+                                                              place(7, clouds.on ? graph.view(clouds.whole[1]) : none), place(8, levels[0]),
+                                                              place(9, clouds.on ? graph.view(clouds.whole[0]) : none), place(10, galaxy)}),
+                     op.snapshot, op.groups);
+                break;
+            }
+            case Light::smaller:
+                run(runs.smaller, programs.group(kinds.smaller, {place(3, levels[op.input]), place(8, levels[op.output])}), op.groups);
+                break;
+            case Light::tile:
+                if (op.first)
+                    tiles = programs.group(kinds.tile, {constants, {.binding = 2, .sampler = smooth}, place(3, whole), place(8, atlases[op.output])});
+                step(runs.tile, tiles, op.snapshot, op.groups);
+                break;
+            case Light::lobes:
+                step(runs.lobes, programs.group(kinds.lobes, {constants, place(3, levels[4]), place(8, lobes)}), op.snapshot, op.groups);
+                break;
+            case Light::blend:
+                step(runs.blend, programs.group(kinds.blend, {constants, place(3, atlases[shine.older]), place(4, atlases[shine.newer]), place(8, shown)}),
+                     op.snapshot, op.groups);
+                break;
+            case Light::shine:
+                step(runs.shine, programs.group(kinds.shine, {constants, place(3, lobes), place(8, distant)}), op.snapshot, op.groups);
+                break;
+            }
         }
-        if (shine.whole) {
-            const auto edge = gpu::detail::skyCube;
-            const wgpu::BindGroupEntry rest{.binding = 6, .buffer = steps, .size = sizeof(gpu::detail::SkyLightStep)};
-            step(runs.whole, programs.group(kinds.whole, {place(0, frames), smoothly, turning, place(3, view), place(4, haze), place(5, through), rest,
-                                                          place(7, clouds.on ? graph.view(clouds.whole[1]) : none), place(8, levels[0]),
-                                                          place(9, clouds.on ? graph.view(clouds.whole[0]) : none), place(10, galaxy)}),
-                 REST, {edge / 8, edge / 8, 6});
-            for (unsigned level = 1; level < gpu::detail::skyCubeLevels; ++level)
-                run(runs.smaller, programs.group(kinds.smaller, {place(3, levels[level - 1]), place(8, levels[level])}),
-                    {((edge >> level) + 7) / 8, ((edge >> level) + 7) / 8, 6});
-        }
-        if (shine.count) {
-            const auto bindings = programs.group(kinds.tile, {constants, {.binding = 2, .sampler = smooth}, place(3, whole), place(8, atlases[shine.next])});
-            for (unsigned i = shine.first; i < shine.first + shine.count; ++i)
-                step(runs.tile, bindings, i, cells(glm::uvec2(tile)));
-        }
-        if (shine.whole)
-            step(runs.lobes, programs.group(kinds.lobes, {constants, place(3, levels[4]), place(8, lobes)}), REST, {1, 1, 1});
-        if (shine.blend)
-            step(runs.blend, programs.group(kinds.blend, {constants, place(3, atlases[shine.older]), place(4, atlases[shine.newer]), place(8, shown)}),
-                 REST, {(4 * tile + 7) / 8, (3 * tile + 7) / 8, 1});
-        step(runs.shine, programs.group(kinds.shine, {constants, place(3, lobes), place(8, distant)}), REST, {1, 1, 1});
         pass.End();
     }
     // The clear air of the view that begin() started, behind the froxels of `air`.
@@ -477,6 +490,7 @@ class OpenSkyPass final : public OpenSkyPart {
     std::array<wgpu::TextureView, 3> atlases;
     wgpu::Buffer frames, parts, steps, lobes, distant, overs;
     gpu::detail::SkyWork work;
+    gpu::passes::sky::Schedule schedule;
     std::uint64_t bytes = 0;
     unsigned tile = 0, newest = 0;
     bool blank = false; // The atlases have no table yet.

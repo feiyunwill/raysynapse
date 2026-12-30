@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#include "../sky-work.hpp"
+
+namespace engine::gpu::passes::sky {
+
+// Each scattering turn consumes the previous output. The cube reduction
+// similarly reads one level and writes the next. The native recorder decides
+// when the final scattering index can become the next frame's input.
+enum class Air { through, scatter, galaxy, view };
+struct AirStep {
+    Air pass;
+    glm::uvec3 groups;
+    unsigned source = 0, target = 0;
+};
+
+enum class Light { table, whole, smaller, tile, lobes, blend, shine };
+struct LightStep {
+    Light pass;
+    glm::uvec3 groups;
+    unsigned input = 0, output = 0;
+    unsigned snapshot = detail::skyTiles;
+    bool first = true, last = true; // One transition around a run of disjoint writes.
+};
+
+// SkyWork owns the persistent cadence and per-view history. This translation
+// is bounded and borrows no memory from the previous view or command slot.
+class Schedule {
+  public:
+    void prepare(const detail::SkyWork& work, unsigned current, bool blank) {
+        airCount = lightCount = 0;
+        const auto& now = work.now;
+        const auto& light = now.shine;
+        const auto& clouds = work.clouds;
+        if (current > 1 || now.turns > 3 || !work.tile || work.tile > 65535 * 2 ||
+            light.first > detail::skyTiles || light.count > detail::skyTiles - light.first ||
+            light.next >= 3 || light.older >= 3 || light.newer >= 3)
+            throw std::invalid_argument("Invalid sky scattering or atlas interval");
+        const auto strips = now.galaxy.y / detail::skyGalaxyStrip;
+        if (now.strips && (!now.galaxy.x || now.strip > strips || now.strips > strips - now.strip ||
+                           now.galaxy.x > 65535 * 8 || now.strips > 65535 * 8 / detail::skyGalaxyStrip))
+            throw std::invalid_argument("Invalid sky galaxy strips");
+        if (clouds.items.size() < detail::CLOUD_WHOLE + 3 || clouds.flashes > 1)
+            throw std::invalid_argument("Incomplete cloud resources");
+        for (const auto at : clouds.whole)
+            if (at < detail::CLOUD_WHOLE || at >= detail::CLOUD_WHOLE + 3 ||
+                (clouds.on && !clouds.items[at].wanted()))
+                throw std::invalid_argument("Invalid sky history");
+        if (const auto why = detail::skyListFault(clouds.list, detail::clouds::programs,
+                                                  clouds.items, detail::CLOUD_GIVEN); !why.empty())
+            throw std::invalid_argument("Invalid cloud passes: " + why);
+
+        if (now.air)
+            air[airCount++] = {Air::through, cells(detail::skyThroughSize)};
+        for (unsigned i = 0; i < now.turns; ++i) {
+            air[airCount++] = {Air::scatter, detail::skyAgainGroups, current, 1 - current};
+            current = 1 - current;
+        }
+        if (now.strips)
+            air[airCount++] = {Air::galaxy, cells({now.galaxy.x, now.strips * detail::skyGalaxyStrip})};
+        air[airCount++] = {Air::view, cells(detail::skyViewSize), current};
+
+        const auto tile = cells(glm::uvec2(work.tile));
+        if (blank)
+            for (unsigned i = 0; i < 3; ++i)
+                lights[lightCount++] = {Light::table, tile, 0, i, detail::skyTiles, i == 0, i == 2};
+        if (light.whole) {
+            lights[lightCount++] = {Light::whole, cells(glm::uvec2(detail::skyCube), 6)};
+            for (unsigned level = 1; level < detail::skyCubeLevels; ++level)
+                lights[lightCount++] = {Light::smaller, cells(glm::uvec2(detail::skyCube >> level), 6),
+                                        level - 1, level};
+        }
+        for (unsigned i = 0; i < light.count; ++i)
+            lights[lightCount++] = {Light::tile, tile, 0, light.next, light.first + i,
+                                    i == 0, i + 1 == light.count};
+        if (light.whole)
+            lights[lightCount++] = {Light::lobes, {1, 1, 1}};
+        if (light.blend)
+            lights[lightCount++] = {Light::blend, cells({4 * work.tile, 3 * work.tile})};
+        lights[lightCount++] = {Light::shine, {1, 1, 1}};
+    }
+
+    [[nodiscard]] std::span<const AirStep> atmosphere() const { return std::span(air).first(airCount); }
+    [[nodiscard]] std::span<const LightStep> lighting() const { return std::span(lights).first(lightCount); }
+    [[nodiscard]] unsigned newest() const {
+        if (!airCount)
+            throw std::logic_error("Sky frame has not been prepared");
+        return atmosphere().back().source;
+    }
+
+  private:
+    static glm::uvec3 cells(glm::uvec2 size, unsigned depth = 1) {
+        return {(size.x + 7) / 8, (size.y + 7) / 8, depth};
+    }
+
+    std::array<AirStep, 6> air{};
+    std::array<LightStep, 3 + detail::skyCubeLevels + detail::skyTiles + 3> lights{};
+    unsigned airCount = 0, lightCount = 0;
+};
+
+} // namespace engine::gpu::passes::sky

@@ -6,7 +6,7 @@
 // with Quality::openSky. See docs/open-sky.md.
 
 #include "../hud.hpp"
-#include "../sky-work.hpp"
+#include "../passes/sky.hpp"
 #include "geometry.hpp"
 #include "pipeline.hpp"
 #include "sky-graph.hpp"
@@ -190,6 +190,7 @@ class OpenSkyPass {
         graph.next();
         in.ready = work.clouds.wants(sky) && graph.want(context, cover);
         work.plan(slot, sky, camera, in);
+        schedule.prepare(work, newest, blank);
     }
 
     // The frame of plan() never reached the graphics card, and nothing is on its way any more. The sky goes on from the one before.
@@ -224,7 +225,6 @@ class OpenSkyPass {
             list.SetComputeRootConstantBufferView(0, frames);
         };
         with(false);
-        const auto cells = [](glm::uvec2 size) { return glm::uvec3((size.x + 7) / 8, (size.y + 7) / 8, 1); };
         const auto run = [&](const Pipeline& program, UINT at, glm::uvec3 groups) {
             list.SetPipelineState(program.Get());
             list.SetComputeRootDescriptorTable(2, heap.gpu(at * PER_TABLE));
@@ -245,33 +245,40 @@ class OpenSkyPass {
                 barrier(*whole.Get(), level + face * detail::skyCubeLevels, from, to);
             flush(list);
         };
-        if (now.air) {
-            turn({through.Get()}, READS, WRITES);
-            run(runs.through, THROUGH, cells(detail::skyThroughSize));
-            turn({through.Get()}, WRITES, READS);
-        }
-        for (unsigned i = 0; i < now.turns; ++i) {
-            const unsigned last = newest;
-            newest = 1 - newest;
-            turn({again[newest].Get()}, READS, WRITES);
-            // One dispatch writes all blocks of a column. The very first one reads zeros.
-            run(runs.again, first ? AGAIN_FIRST : AGAIN + last, detail::skyAgainGroups);
-            turn({again[newest].Get()}, WRITES, READS);
-            first = false;
-        }
-        if (now.strips) {
-            if (galaxySize != now.galaxy) { // It gets dark for the first time. No list has used these tables yet.
-                if (galaxy)
-                    context.drain(); // Or the quality is another, and a submitted frame may still read the old picture.
-                milkyWay(*context.gpu.Get(), texture(context, now.galaxy, 1, 1, L"Milky way", DXGI_FORMAT_R8G8B8A8_UNORM), now.galaxy);
+        using passes::sky::Air;
+        using passes::sky::Light;
+        for (const auto& op : schedule.atmosphere()) {
+            switch (op.pass) {
+            case Air::through:
+                turn({through.Get()}, READS, WRITES);
+                run(runs.through, THROUGH, op.groups);
+                turn({through.Get()}, WRITES, READS);
+                break;
+            case Air::scatter:
+                turn({again[op.target].Get()}, READS, WRITES);
+                // The first dispatch reads zeros instead of an uninitialized block.
+                run(runs.again, first ? AGAIN_FIRST : AGAIN + op.source, op.groups);
+                turn({again[op.target].Get()}, WRITES, READS);
+                first = false;
+                break;
+            case Air::galaxy:
+                if (galaxySize != now.galaxy) {
+                    if (galaxy)
+                        context.drain(); // A submitted frame may still read the old picture.
+                    milkyWay(*context.gpu.Get(), texture(context, now.galaxy, 1, 1, L"Milky way", DXGI_FORMAT_R8G8B8A8_UNORM), now.galaxy);
+                }
+                turn({galaxy.Get()}, READS, WRITES);
+                run(runs.galaxy, GALAXY, op.groups);
+                turn({galaxy.Get()}, WRITES, READS);
+                break;
+            case Air::view:
+                turn({view.Get(), haze.Get()}, READS, WRITES);
+                run(runs.view, VIEW + op.source, op.groups);
+                turn({view.Get(), haze.Get()}, WRITES, READS);
+                break;
             }
-            turn({galaxy.Get()}, READS, WRITES);
-            run(runs.galaxy, GALAXY, cells({galaxySize.x, now.strips * detail::skyGalaxyStrip}));
-            turn({galaxy.Get()}, WRITES, READS);
         }
-        turn({view.Get(), haze.Get()}, READS, WRITES);
-        run(runs.view, VIEW + newest, cells(detail::skyViewSize));
-        turn({view.Get(), haze.Get()}, WRITES, READS);
+        newest = schedule.newest();
         const auto& clouds = work.clouds;
         graph.give(detail::CLOUD_AGAIN, again[newest].Get());
         graph.begin(context, clouds.items, clouds.list, clouds.on ? 5 : 0, owner); // Tables for the view, its mirrors, what lies over it and lightning.
@@ -281,51 +288,61 @@ class OpenSkyPass {
         } else if (!clouds.on && !clouds.items[detail::CLOUD_WHOLE].wanted()) {
             seen = {}; // No frame has read these for a long time.
         }
-        constexpr UINT REST = detail::skyTiles;
-        if (blank) {
-            turn({atlases[0].Get(), atlases[1].Get(), atlases[2].Get()}, READS, WRITES);
-            for (UINT i = 0; i < 3; ++i)
-                step(runs.table, TILE + i, REST, cells(glm::uvec2(tile)));
-            turn({atlases[0].Get(), atlases[1].Get(), atlases[2].Get()}, WRITES, READS);
-            blank = false;
-        }
-        if (shine.whole) {
-            constexpr auto edge = detail::skyCube;
-            with(true);
-            turnLevel(0, READS, WRITES);
-            const UINT at = WHOLE + (galaxy ? WHOLES : 0) + (clouds.on ? 1 + clouds.whole[1] - detail::CLOUD_WHOLE : 0);
-            if (clouds.on)
-                follow(context);
-            step(runs.whole, at, REST, {edge / 8, edge / 8, 6});
-            turnLevel(0, WRITES, READS);
-            with(false);
-            for (UINT level = 1; level < detail::skyCubeLevels; ++level) {
-                turnLevel(level, READS, WRITES);
-                run(runs.smaller, SMALLER + level - 1, {((edge >> level) + 7) / 8, ((edge >> level) + 7) / 8, 6});
-                turnLevel(level, WRITES, READS);
-            }
-        }
-        if (shine.count) { // Each step has a tile of its own.
-            turn({atlases[shine.next].Get()}, READS, WRITES);
-            for (UINT i = shine.first; i < shine.first + shine.count; ++i)
-                step(runs.tile, TILE + shine.next, i, cells(glm::uvec2(tile)));
-            turn({atlases[shine.next].Get()}, WRITES, READS);
-        }
         // Buffers are back in the common state at the start of each list.
         constexpr auto common = D3D12_RESOURCE_STATE_COMMON, compute = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-        if (shine.whole) {
-            turn({lobes.Get()}, common, WRITES);
-            step(runs.lobes, LOBES, REST, {1, 1, 1});
+        if (!shine.whole)
+            turn({lobes.Get()}, common, compute);
+        for (const auto& op : schedule.lighting()) {
+            switch (op.pass) {
+            case Light::table:
+                if (op.first)
+                    turn({atlases[0].Get(), atlases[1].Get(), atlases[2].Get()}, READS, WRITES);
+                step(runs.table, TILE + op.output, op.snapshot, op.groups);
+                if (op.last) {
+                    turn({atlases[0].Get(), atlases[1].Get(), atlases[2].Get()}, WRITES, READS);
+                    blank = false;
+                }
+                break;
+            case Light::whole: {
+                with(true);
+                turnLevel(0, READS, WRITES);
+                const UINT at = WHOLE + (galaxy ? WHOLES : 0) + (clouds.on ? 1 + clouds.whole[1] - detail::CLOUD_WHOLE : 0);
+                if (clouds.on)
+                    follow(context);
+                step(runs.whole, at, op.snapshot, op.groups);
+                turnLevel(0, WRITES, READS);
+                with(false);
+                break;
+            }
+            case Light::smaller:
+                turnLevel(op.output, READS, WRITES);
+                run(runs.smaller, SMALLER + op.input, op.groups);
+                turnLevel(op.output, WRITES, READS);
+                break;
+            case Light::tile:
+                if (op.first)
+                    turn({atlases[op.output].Get()}, READS, WRITES);
+                step(runs.tile, TILE + op.output, op.snapshot, op.groups);
+                if (op.last)
+                    turn({atlases[op.output].Get()}, WRITES, READS);
+                break;
+            case Light::lobes:
+                turn({lobes.Get()}, common, WRITES);
+                step(runs.lobes, LOBES, op.snapshot, op.groups);
+                turn({lobes.Get()}, WRITES, compute);
+                break;
+            case Light::blend:
+                turn({shown.Get()}, READS, WRITES);
+                step(runs.blend, BLEND + 3 * shine.older + shine.newer, op.snapshot, op.groups);
+                turn({shown.Get()}, WRITES, READS);
+                break;
+            case Light::shine:
+                turn({distant.Get()}, common, WRITES);
+                step(runs.shine, SHINE, op.snapshot, op.groups);
+                turn({distant.Get()}, WRITES, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                break;
+            }
         }
-        turn({lobes.Get()}, shine.whole ? WRITES : common, compute);
-        if (shine.blend) {
-            turn({shown.Get()}, READS, WRITES);
-            step(runs.blend, BLEND + 3 * shine.older + shine.newer, REST, {(4 * tile + 7) / 8, (3 * tile + 7) / 8, 1});
-            turn({shown.Get()}, WRITES, READS);
-        }
-        turn({distant.Get()}, common, WRITES);
-        step(runs.shine, SHINE, REST, {1, 1, 1});
-        turn({distant.Get()}, WRITES, D3D12_RESOURCE_STATE_COPY_SOURCE);
     }
     // The clear air of the view that encode() started, behind the froxels of `air`, which is open for unordered writes.
     // The caller binds its own heap again.
@@ -663,6 +680,7 @@ class OpenSkyPass {
     std::unordered_map<const void*, Resource> uploads, farUploads, channels; // The last one holds the pieces of a bolt.
     std::vector<D3D12_RESOURCE_BARRIER> waiting;
     detail::SkyWork work;
+    passes::sky::Schedule schedule;
     GpuAddress frames = 0; // The constants of the view being recorded.
     std::uint64_t bytes = 0;
     unsigned tile = 0, newest = 0;

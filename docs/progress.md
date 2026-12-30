@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Share scattering and pressure work
+
+30 December 2026. Rendering P2.2 and P4.4. The three adapters use a [sky schedule](../engine/device/passes/sky.hpp) for scattering and atlas updates and a [volume schedule](../engine/device/passes/volume.hpp) for simulation and transparent groups. The D3D12 adapter orders successive lamp writes that can hit the same light. CPU tests cover scattering turns, tile bounds, persistent slots and pressure order. Check camera cuts, overlapping volumes, dropped pictures and live lighting on each device before drawing conclusions about visual quality.
+
 ## Order depth reductions and hidden draws
 
 30 December 2026. Rendering P3.1–P3.2 and P4.5. The [visibility schedule](../engine/device/passes/visibility.hpp) checks level placement against the available storage and distinguishes predicted, recovery and full visibility work. Its [CPU controls](../engine/device/tests/passes/visibility-tests.cpp) cover one and four samples, stale argument versions, empty and full lists and mirrored cameras. Native adapters still own resource transitions. Moving occluders and shadow casters require hardware comparison.

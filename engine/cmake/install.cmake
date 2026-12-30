@@ -32,6 +32,7 @@ install(DIRECTORY ${_rs_dirs} DESTINATION "${_rs_headers}"
         REGEX "device/(d3d12|webgpu|vulkan)/focus[.]hpp$" EXCLUDE
         REGEX "device/d3d12/field[.]hpp$" EXCLUDE
         REGEX "device/webgpu/submission-check[.]hpp$" EXCLUDE
+        REGEX "device/(d3d12|webgpu)/(open-sky|volumes)[.]hpp$" EXCLUDE
         REGEX "device/vulkan/(test-scene|test-sky|hdr-tests|cluster-panel|reflection-scene)[.]hpp$" EXCLUDE
         REGEX "input/(backend|table|hid|hid-windows).hpp$|physics/internal.hpp$|save/(pack|storage).hpp$|navigation/(map|walkers|tile|notes|sort|test-scenes).hpp$|text/test-font.hpp$" EXCLUDE)
 if(TARGET engine-sound) # The library contains two readers of sound files.

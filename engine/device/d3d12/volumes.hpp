@@ -4,7 +4,7 @@
 // Quality::volumes. See docs/volumes.md.
 
 #include "../hud.hpp"
-#include "../volume.hpp"
+#include "../passes/volume.hpp"
 #include "pipeline.hpp"
 #include <array>
 #include <cstring>
@@ -180,6 +180,7 @@ class VolumePass {
     // Makes what the jobs need. False when the graphics card has no room: nothing is kept and the plan has to
     // shrink. Waits for the card when it replaces something.
     bool reserve(Context& context, const detail::VolumeFrame& frame) {
+        schedule.prepare(frame, slots.size());
         for (const auto& job : frame.jobs) {
             auto& s = slots[job.slot];
             if (!job.renew || s.cells == job.cells)
@@ -225,126 +226,99 @@ class VolumePass {
             if (job.voxels && !job.steps.empty())
                 paint(context, list, job.slot, plan);
         list.SetComputeRootSignature(stepRoot.Get());
-        const auto over = [&](std::size_t turn, const Pipeline& program, auto&& table, auto&& when) {
-            bool any = false;
-            for (std::size_t j = 0; j < frame.jobs.size(); ++j) {
-                const auto& job = frame.jobs[j];
-                if (turn >= job.steps.size() || !when(job))
-                    continue;
-                if (!any)
-                    list.SetPipelineState(program.Get());
-                any = true;
-                list.SetComputeRootConstantBufferView(0, addresses[j].steps + turn * STEP);
-                list.SetComputeRootDescriptorTable(1, heap.gpu(job.slot * PER_SLOT + 5 * table(slots[job.slot])));
-                list.Dispatch(job.cells.x / 4, job.cells.y / 4, job.cells.z / 4);
-            }
-            return any;
-        };
-        const auto always = [](const detail::VolumeJob&) { return true; };
-        const auto solid = [&](const detail::VolumeJob& j) { return j.voxels; };
-        // The same pass of every volume together, so they share one barrier.
-        const auto change = [&](std::size_t turn, auto&& which, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to, auto&& when) {
-            for (const auto& job : frame.jobs)
-                if (turn < job.steps.size() && when(job))
-                    which(slots[job.slot], [&](ID3D12Resource* r) { barrier(r, from, to); });
-            flush(list);
-        };
-        for (std::size_t turn = 0; turn < 4; ++turn) {
-            if (std::ranges::none_of(frame.jobs, [&](const auto& j) { return turn < j.steps.size(); }))
-                break;
-            if (!turn) {
-                const auto map = [](Slot& s, auto&& each) { each(s.solids.Get()); };
-                change(0, map, READS, WRITES, solid);
-                over(0, voxels, [](const Slot&) { return 0u; }, solid);
-                change(0, map, WRITES, READS, solid);
-            }
-            const auto carried = [](Slot& s, auto&& each) { each(s.velocity[1].Get()), each(s.gas[1 - s.now].Get()); };
-            change(turn, carried, READS, WRITES, always);
-            over(turn, advect, [](const Slot& s) { return 1 + s.now; }, always);
-            change(turn, carried, WRITES, READS, always);
-            const auto pressure = [](int k) { return [k](Slot& s, auto&& each) { each(s.pressure[k].Get()); }; };
-            change(turn, pressure(1), READS, WRITES, always);
-            over(turn, diverge, [](const Slot& s) { return 3 + s.now; }, always);
-            change(turn, pressure(1), WRITES, READS, always);
-            for (int i = 0; i < SWEEPS; ++i) { // Odd, so the last one leaves its result in pressure[0].
-                const int to = i % 2;
-                change(turn, pressure(to), READS, WRITES, always);
-                over(turn, press, [to](const Slot&) { return 5u + unsigned(to); }, always);
-                change(turn, pressure(to), WRITES, READS, always);
-            }
-            const auto flow = [](Slot& s, auto&& each) { each(s.velocity[0].Get()); };
-            change(turn, flow, READS, WRITES, always);
-            over(turn, project, [](const Slot&) { return 7u; }, always);
-            change(turn, flow, WRITES, READS, always);
-            for (const auto& job : frame.jobs)
-                if (turn < job.steps.size())
-                    slots[job.slot].now ^= 1;
-        }
-        const auto flies = [](const detail::VolumeJob& j) { return !j.steps.empty() && j.view.sparks.x > 0; };
-        if (std::ranges::any_of(frame.jobs, flies)) {
-            list.SetPipelineState(fly.Get());
-            const auto turnAll = [&](D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
-                for (const auto& job : frame.jobs)
-                    if (flies(job))
-                        barrier(slots[job.slot].sparks.Get(), from, to);
-                flush(list);
+        using passes::volume::Pass;
+        for (const auto& batch : schedule.simulation()) {
+            const auto run = [&](const Pipeline& program, auto table, auto outputs) {
+                const auto change = [&](D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
+                    batch.each(frame, [&](unsigned, const auto& job) {
+                        outputs(slots[job.slot], [&](ID3D12Resource* resource) { barrier(resource, from, to); });
+                    });
+                    flush(list);
+                };
+                change(READS, WRITES);
+                list.SetPipelineState(program.Get());
+                batch.each(frame, [&](unsigned j, const auto& job) {
+                    auto& s = slots[job.slot];
+                    list.SetComputeRootConstantBufferView(0, addresses[j].steps + batch.constants(job) * STEP);
+                    list.SetComputeRootDescriptorTable(1, heap.gpu(job.slot * PER_SLOT + 5 * table(s, job)));
+                    if (batch.pass == Pass::fly)
+                        list.SetComputeRootUnorderedAccessView(2, s.sparks->GetGPUVirtualAddress());
+                    const auto n = batch.groups(job);
+                    list.Dispatch(n.x, n.y, n.z);
+                });
+                change(WRITES, READS);
             };
-            turnAll(READS, WRITES);
-            for (std::size_t j = 0; j < frame.jobs.size(); ++j) {
-                const auto& job = frame.jobs[j];
-                if (!flies(job))
-                    continue;
-                auto& s = slots[job.slot];
-                list.SetComputeRootConstantBufferView(0, addresses[j].steps + (job.steps.size() - 1) * STEP);
-                list.SetComputeRootDescriptorTable(1, heap.gpu(job.slot * PER_SLOT + 5 * (1 + s.now)));
-                list.SetComputeRootUnorderedAccessView(2, s.sparks->GetGPUVirtualAddress());
-                list.Dispatch((UINT(job.view.sparks.x) + 63) / 64, 1, 1);
-            }
-            turnAll(WRITES, READS);
-        }
-        // Add up the light of the flames that changed.
-        const auto stepped = [](const detail::VolumeJob& j) { return !j.steps.empty(); };
-        if (std::ranges::any_of(frame.jobs, stepped)) {
-            list.SetComputeRootSignature(sumRoot.Get());
-            for (const bool settles : {false, true}) {
+            const auto pressure = [&](Slot& s, auto each) { each(s.pressure[batch.target].Get()); };
+            switch (batch.pass) {
+            case Pass::voxels:
+                run(voxels, [](Slot&, const auto&) { return 0u; }, [](Slot& s, auto each) { each(s.solids.Get()); });
+                break;
+            case Pass::advect:
+                run(advect, [&](Slot& s, const auto&) { return 1 + batch.gas(s.now); },
+                    [&](Slot& s, auto each) { each(s.velocity[1].Get()), each(s.gas[1 - batch.gas(s.now)].Get()); });
+                break;
+            case Pass::diverge:
+                run(diverge, [&](Slot& s, const auto&) { return 3 + batch.gas(s.now); }, pressure);
+                break;
+            case Pass::pressure:
+                run(press, [&](Slot&, const auto&) { return 5 + batch.target; }, pressure);
+                break;
+            case Pass::project:
+                run(project, [](Slot&, const auto&) { return 7u; }, [](Slot& s, auto each) { each(s.velocity[0].Get()); });
+                break;
+            case Pass::fly:
+                run(fly, [](Slot& s, const auto& job) { return 1 + passes::volume::latest(job, s.now); },
+                    [](Slot& s, auto each) { each(s.sparks.Get()); });
+                break;
+            case Pass::measure:
+            case Pass::settle: {
+                const bool settles = batch.pass == Pass::settle;
+                if (!settles)
+                    list.SetComputeRootSignature(sumRoot.Get());
                 list.SetPipelineState((settles ? settle : measure).Get());
-                for (std::size_t j = 0; j < frame.jobs.size(); ++j) {
-                    const auto& job = frame.jobs[j];
-                    if (!stepped(job))
-                        continue;
+                batch.each(frame, [&](unsigned j, const auto& job) {
                     auto& s = slots[job.slot];
                     list.SetComputeRootConstantBufferView(0, addresses[j].view);
-                    list.SetComputeRootDescriptorTable(1, heap.gpu(job.slot * PER_SLOT + LIT + 3 * s.now));
+                    list.SetComputeRootDescriptorTable(1, heap.gpu(job.slot * PER_SLOT + LIT + 3 * passes::volume::latest(job, s.now)));
                     list.SetComputeRootUnorderedAccessView(2, s.sums->GetGPUVirtualAddress());
-                    if (!settles) {
-                        const auto n = (job.cells + 7u) / 8u;
-                        list.Dispatch(n.x, n.y, n.z);
-                        barrier(s.sums.Get());
-                    } else {
+                    if (settles) {
                         barrier(s.flames.Get(), READS, WRITES);
                         flush(list);
                         list.SetComputeRootUnorderedAccessView(3, s.flames->GetGPUVirtualAddress());
-                        list.Dispatch(1, 1, 1);
-                        barrier(s.sums.Get());
-                        barrier(s.flames.Get(), WRITES, READS);
                     }
-                }
+                    const auto n = batch.groups(job);
+                    list.Dispatch(n.x, n.y, n.z);
+                    barrier(s.sums.Get());
+                    if (settles)
+                        barrier(s.flames.Get(), WRITES, READS);
+                });
                 flush(list);
+                break;
+            }
+            case Pass::follow: {
+                transition(list, *in.lights, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, WRITES);
+                list.SetComputeRootSignature(followRoot.Get());
+                list.SetPipelineState(followLamps.Get());
+                bool previous = false;
+                batch.each(frame, [&](unsigned j, const auto& job) {
+                    if (previous) { // Multiple volumes can write the same lamp.
+                        barrier(in.lights);
+                        flush(list);
+                    }
+                    previous = true;
+                    list.SetComputeRootConstantBufferView(0, addresses[j].view);
+                    list.SetComputeRootShaderResourceView(1, slots[job.slot].flames->GetGPUVirtualAddress());
+                    list.SetComputeRootUnorderedAccessView(2, in.lights->GetGPUVirtualAddress());
+                    list.Dispatch(1, 1, 1);
+                });
+                transition(list, *in.lights, WRITES, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                break;
+            }
             }
         }
-        if (frame.follows) {
-            transition(list, *in.lights, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, WRITES);
-            list.SetComputeRootSignature(followRoot.Get());
-            list.SetPipelineState(followLamps.Get());
-            for (std::size_t j = 0; j < frame.jobs.size(); ++j) {
-                if (frame.jobs[j].view.follow.x <= 0)
-                    continue;
-                list.SetComputeRootConstantBufferView(0, addresses[j].view);
-                list.SetComputeRootShaderResourceView(1, slots[frame.jobs[j].slot].flames->GetGPUVirtualAddress());
-                list.SetComputeRootUnorderedAccessView(2, in.lights->GetGPUVirtualAddress());
-                list.Dispatch(1, 1, 1);
-            }
-            transition(list, *in.lights, WRITES, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        for (const auto& job : frame.jobs) {
+            auto& current = slots[job.slot].now;
+            current = passes::volume::latest(job, current);
         }
     }
 
@@ -388,9 +362,7 @@ class VolumePass {
         if (in.pageAtlas)
             barrier(in.pageAtlas, pixel, READS);
         const auto lit = [&](auto&& each) {
-            for (std::size_t j = 0; j < frame.jobs.size(); ++j)
-                if (frame.jobs[j].visible)
-                    each(j, frame.jobs[j], slots[frame.jobs[j].slot]);
+            schedule.lighting().each(frame, [&](unsigned j, const auto& job) { each(j, job, slots[job.slot]); });
         };
         lit([&](std::size_t, const auto&, Slot& s) {
             for (auto& t : s.light)
@@ -410,7 +382,7 @@ class VolumePass {
             list.SetComputeRootConstantBufferView(1, addresses[j].view);
             list.SetComputeRootDescriptorTable(5, heap.gpu(job.slot * PER_SLOT + LIT + 3 * s.now));
             list.SetComputeRootShaderResourceView(6, s.flames->GetGPUVirtualAddress());
-            const auto n = (job.cells + 7u) / 8u;
+            const auto n = schedule.lighting().groups(job);
             list.Dispatch(n.x, n.y, n.z);
         });
         lit([&](std::size_t, const auto&, Slot& s) {
@@ -450,14 +422,10 @@ class VolumePass {
     }
     // Puts jobs [begin, end) of the frame over the scene. The caller binds its own state again afterwards.
     void draw(List& list, const detail::VolumeFrame& frame, std::size_t begin, std::size_t end, const Inputs& in, const Scene& scene) {
-        std::vector<detail::VolumeRect> all, here;
-        for (std::size_t j = 0; j < frame.jobs.size(); ++j) {
-            all.push_back(frame.jobs[j].rect);
-            if (j >= begin && j < end)
-                here.push_back(frame.jobs[j].rect);
-        }
-        detail::joinRects(all);
-        detail::joinRects(here);
+        composition.prepare(frame, begin, end, layered);
+        const auto& all = composition.all;
+        const auto& here = composition.here;
+        const bool haze = composition.haze;
         if (here.empty())
             return;
         const UINT first = viewBase(in);
@@ -513,12 +481,10 @@ class VolumePass {
         list.OMSetRenderTargets(2, &lit, TRUE, nullptr);
         list.SetPipelineState(marchState.Get());
         list.SetGraphicsRootDescriptorTable(3, heap.gpu(sharedBase())); // The layer's depth.
-        bool haze = false;
         for (std::size_t j = begin; j < end; ++j) {
             const auto& job = frame.jobs[j];
             if (!job.visible)
                 continue;
-            haze |= job.bends();
             list.SetGraphicsRootConstantBufferView(1, addresses[j].view);
             list.SetGraphicsRootDescriptorTable(4, heap.gpu(job.slot * PER_SLOT + DRAWN + 4 * slots[job.slot].now));
             fill(job.rect.over(across));
@@ -535,7 +501,7 @@ class VolumePass {
             list.SetPipelineState(sceneState.Get());
             list.SetGraphicsRootDescriptorTable(3, heap.gpu(first + 3));
             for (auto r : here) { // A margin for what the heat pulls in.
-                r = {glm::max(r.low - 26, glm::ivec2(0)), glm::min(r.high + 26, glm::ivec2(scene.size))};
+                r = composition.behind(r, glm::ivec2(scene.size));
                 fill(r);
             }
             barrier(scene.colour, pixel, target);
@@ -545,17 +511,13 @@ class VolumePass {
         view(scene.size);
         list.OMSetRenderTargets(1, &scene.target, FALSE, nullptr);
         list.SetPipelineState(joinState.Get());
-        // Any job of the group says how large the layer is. The one with haze says that it is there.
-        std::size_t speaks = begin;
-        for (std::size_t j = begin; j < end; ++j)
-            if (frame.jobs[j].visible && (!haze || frame.jobs[j].bends()))
-                speaks = j;
+        const auto speaks = composition.speaker;
         list.SetGraphicsRootConstantBufferView(1, addresses[speaks].view);
         list.SetGraphicsRootDescriptorTable(3, heap.gpu(first + 2));
         list.SetGraphicsRootDescriptorTable(4, heap.gpu(sharedBase() + (haze ? WITH_COPY : 0)));
         for (const auto& r : here)
             fill(r);
-        if (sparkling(frame, begin, end)) {
+        if (composition.sparks) {
             const D3D12_RECT whole{0, 0, LONG(scene.size.x), LONG(scene.size.y)}; // Sparks leave the box.
             list.RSSetScissorRects(1, &whole);
             list.SetPipelineState(sparkState.Get());
@@ -577,7 +539,6 @@ class VolumePass {
     // Two join tables. Adding haze for the first time never changes a descriptor a submitted frame may read.
     static constexpr UINT LIT = 40, DRAWN = LIT + 6, PER_SLOT = DRAWN + 8, WITH_COPY = 4, SHARED = 8, PER_VIEW = 4;
     static constexpr UINT64 STEP = (sizeof(detail::VolumeStep) + 255) / 256 * 256, VIEW = (sizeof(detail::VolumeView) + 255) / 256 * 256;
-    static constexpr int SWEEPS = 9;
     struct Slot {
         glm::uvec3 cells{0};
         std::array<Resource, 2> velocity, gas, pressure, light;
@@ -586,10 +547,6 @@ class VolumePass {
         std::uint64_t painted = ~std::uint64_t(0);
         UINT now = 0; // Which gas is the latest.
     };
-    [[nodiscard]] static bool sparkling(const detail::VolumeFrame& frame, std::size_t begin, std::size_t end) {
-        return std::any_of(frame.jobs.begin() + std::ptrdiff_t(begin), frame.jobs.begin() + std::ptrdiff_t(end),
-                           [](const auto& j) { return j.visible && j.view.sparks.x > 0; });
-    }
     [[nodiscard]] UINT sharedBase() const { return UINT(slots.size()) * PER_SLOT; }
     [[nodiscard]] UINT viewBase(const Inputs& in) const { return sharedBase() + SHARED + (in.view * FRAME_COUNT + in.flight) * PER_VIEW; }
 
@@ -794,6 +751,8 @@ class VolumePass {
     Pipeline layerState, marchState, sceneState, joinState, sparkState;
     Descriptors heap, targets;
     std::vector<Slot> slots;
+    passes::volume::Schedule schedule;
+    passes::volume::Composition composition;
     std::array<Resource, 4> images; // Depth, light and bend of the layer, and the scene behind it.
     Resource noFog;
     glm::uvec2 layerSize{0}, copySize{0};

@@ -10,6 +10,8 @@ For renderer contributors, the [private hardware example](../../tools/staging/ha
 
 To [enable layered focus](../../docs/game-optics.md#reserve-the-layers-in-your-own-pipeline), set `Quality::focusBlur` and stage the output and focus programs. Read `Pipeline::focusBlur()` after the draw. The three backend-specific `focus.hpp` files are private and no longer installed. Rebuild consumers against a clean SDK and use the pipeline API. The common [schedule](passes/focus.hpp) owns the seven dispatches and final composite.
 
+Use the public pipeline settings for [sky and clouds](../../docs/open-sky.md) and [fire and smoke](../../docs/volumes.md). The D3D12 and WebGPU headers named `open-sky.hpp` and `volumes.hpp` inside backend directories are implementation details and are excluded from the SDK. The shared [sky](passes/sky.hpp) and [volume](passes/volume.hpp) schedules own the work for a view. Keep the current scattering and gas indices valid until submission.
+
 For [persistent fields](../../docs/fields.md), start with [the probe example](../../examples/fields/README.md). The [field schedule](passes/field.cpp) records state updates and a tagged snapshot. Poll submitted tags before reusing them. A fourth pending copy is refused. A WebGPU camera wait permits a retry with the same tag. A reported submission failure requires a fresh pipeline and a restored field. Rebuild against a clean SDK and use `Pipeline` for field work. The private D3D12 field implementation no longer ships as a header.
 
 | API | Supply each frame | Rendering |
