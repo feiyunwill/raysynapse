@@ -106,7 +106,6 @@ class CullPass {
     // Queue writes precede this submission and follow every earlier one.
     void encode(const wgpu::Queue& queue, const wgpu::CommandEncoder& encoder,
                 const glm::mat4& viewProjection, size_t instanceCount) {
-        recorded = false;
         if (!onGpu())
             throw std::logic_error("GPU culling unavailable");
         if (dirty) {
@@ -125,31 +124,9 @@ class CullPass {
         pass.SetBindGroup(0, resources);
         pass.DispatchWorkgroups(gpu::cull::groups(count), 1, 1);
         pass.End();
-        recorded = true;
     }
 
-    // Same pipeline and material policy as ScenePass::draw. Later draws rebind
-    // their own vertex, index, pipeline and material state.
-    void draw(const wgpu::RenderPassEncoder& pass, const wgpu::Buffer& vertices, const wgpu::Buffer& indices,
-              std::span<const SurfaceMaterial> materials, const Sides& sides) {
-        if (!recorded)
-            return;
-        pass.SetVertexBuffer(0, vertices);
-        pass.SetIndexBuffer(indices, wgpu::IndexFormat::Uint32);
-        unsigned active = UINT32_MAX;
-        for (const auto& run : plan.runs) {
-            const auto& m = materials[run.material];
-            const unsigned side = m.doubleSided ? 1u : 0u;
-            if (active != side) {
-                pass.SetPipeline(sides[side]);
-                active = side;
-            }
-            pass.SetBindGroup(1, m.maps);
-            for (uint32_t i = run.first; i < run.first + run.count; ++i)
-                pass.DrawIndexedIndirect(args, uint64_t(i) * sizeof(gpu::cull::Indexed));
-        }
-        recorded = false;
-    }
+    [[nodiscard]] const gpu::cull::Plan& selected() const noexcept { return plan; }
 
   private:
     wgpu::ComputePipeline pipeline;
@@ -160,6 +137,6 @@ class CullPass {
     std::vector<unsigned> kept;
     gpu::cull::Plan plan;
     size_t capacity = 0;
-    bool dirty = true, recorded = false, warned = false;
+    bool dirty = true, warned = false;
 };
 } // namespace engine::webgpu

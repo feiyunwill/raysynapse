@@ -211,6 +211,7 @@ if(BUILD_TESTING)
     # Private hardware contracts use the standard library only. Keep them
     # runnable when the SDK, shader compiler and GPU are absent.
     add_executable(engine-rhi-import-tests device/tests/rhi/imports-tests.cpp)
+    add_executable(engine-rhi-graphics-tests device/tests/rhi/graphics-tests.cpp)
     add_executable(engine-rhi-compute-tests device/rhi/compute.cpp device/tests/rhi/compute-tests.cpp)
     add_executable(engine-rhi-storage-tests device/tests/rhi/storage-tests.cpp)
     add_executable(engine-rhi-recording-tests device/tests/rhi/recording-tests.cpp)
@@ -255,7 +256,7 @@ if(BUILD_TESTING)
         add_test(NAME engine-dispatch-mirrors COMMAND engine-dispatch-mirrors
                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
     endif()
-    foreach(test IN ITEMS engine-rhi-import-tests engine-rhi-compute-tests
+    foreach(test IN ITEMS engine-rhi-import-tests engine-rhi-compute-tests engine-rhi-graphics-tests
                           engine-rhi-storage-tests engine-rhi-recording-tests engine-render-graph-tests engine-marker-tests
                           engine-focus-schedule-tests engine-field-schedule-tests engine-forward-schedule-tests
                           engine-particle-schedule-tests engine-stream-schedule-tests engine-visibility-schedule-tests

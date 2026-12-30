@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "geometry.hpp"
 #include "capture.hpp"
-#include "../passes/forward.hpp"
-#include "../../render/encode.hpp"
+#include "../passes/forward-draw.hpp"
 #include "cull.hpp"
 #include "hud.hpp"
 #include "pass-timing.hpp"
@@ -70,6 +69,7 @@ struct Device::Impl {
     vk::Views views;
     std::unique_ptr<vk::HudPass> hud;
     fw::Display forward;
+    fw::Lease flight;
 
     Impl(render::Scene& scene, const Config& cfg)
         : context(cfg), geometry(context, scene, cfg), config(cfg), offscreen(!cfg.window && !cfg.vulkanSurface),
@@ -198,13 +198,26 @@ struct Device::Impl {
         if (view.extent != rhi::Extent{size.width, size.height})
             throw std::logic_error("Vulkan forward target no longer matches the prepared view");
         context.wait();
-        geometry.upload(view.instances);
-        constants.write(&view.uniforms, sizeof(view.uniforms));
+        fw::retire(flight, context.submittedSerial());
         const auto arguments = [this] { return commands(); };
         view.cull(arguments, [&] {
             const auto ids = culling->prepare(packet, geometry.skin.firstDraw());
             return fw::Selection{ids, culling->indirect()};
         });
+        const auto id = [](auto handle) { return std::bit_cast<uint64_t>(handle); };
+        const auto& materials = view.monitors ? views.monitors.sets : geometry.current();
+        const fw::Mesh mesh{geometry.draws, geometry.runs, {id(geometry.vertices.buffer), geometry.vertexBytes},
+                            {id(geometry.indices.buffer), geometry.indexBytes}, id(layout.value)};
+        fw::Batch batch(view, mesh, culling ? &culling->selected() : nullptr, [&](bool blended, unsigned slot) {
+            const bool side = geometry.twoSided.at(slot) != 0;
+            return fw::Material{side, id(pipelines[2 * unsigned(blended) + side].value), id(materials.at(slot))};
+        });
+        batch.bind(flight, {id(constants.buffer), constants.size},
+                   {id(geometry.instances.buffer), geometry.instances.size});
+        geometry.upload(view.instances);
+        constants.write(&view.uniforms, sizeof(view.uniforms));
+        if (view.indirect())
+            culling->upload(view.uniforms.viewProjection);
         const auto cmd = timing.begin();
         view.dispatch(arguments, [&] {
             timing.pass("Cull");
@@ -214,37 +227,29 @@ struct Device::Impl {
         vk::beginPass(cmd, displayFrame ? display : sample, target.frame, size, view.clear);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &frame, 0, nullptr);
         geometry.use(cmd);
-        const auto& materials = view.monitors ? views.monitors.sets : geometry.current();
         unsigned previous = UINT32_MAX, material = UINT32_MAX;
-        const auto emit = [&](std::span<const unsigned> ids, bool blended, bool indirect) {
-            const auto bind = [&](unsigned, unsigned slot) {
-                const unsigned program = (blended ? 2u : 0u) + geometry.twoSided[slot];
-                if (previous != program) {
-                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[program]);
-                    previous = program;
-                }
-                if (material != slot) {
-                    material = slot;
-                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1,
-                                            &materials[slot], 0, nullptr);
-                }
-            };
-            // Indirect draws already correspond one-to-one to the GPU culling plan.
-            if (indirect) {
-                for (size_t i = 0; i < ids.size(); ++i) {
-                    bind(ids[i], geometry.draws[ids[i]].material);
-                    culling->draw(cmd, i);
-                }
-            } else {
-                render::encodeInstances(geometry.draws, ids, geometry.runs, bind,
-                                        [&](unsigned id, unsigned first, unsigned count, unsigned copies) {
-                                            vkCmdDrawIndexed(cmd, count, copies, first, 0, id);
-                                        });
+        batch.record(arguments, [&](const rhi::GraphicsBinding& state) {
+            const auto program = state.pipeline.handle.id.slot;
+            const auto slot = state.material.handle.id.slot;
+            if (previous != program) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[program]);
+                previous = program;
             }
-        };
-        view.draw(arguments, emit);
+            if (material != slot) {
+                material = slot;
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &materials[slot], 0, nullptr);
+            }
+        }, [&](rhi::Indexed call) {
+            vkCmdDrawIndexed(cmd, call.indexCount, call.instanceCount, call.firstIndex, 0, call.firstInstance);
+        }, [&](const rhi::Indirect& run) {
+            // Preserve the single-command path without multiDrawIndirect.
+            for (unsigned i = 0; i < run.count; ++i)
+                vkCmdDrawIndexedIndirect(cmd, culling->argumentBuffer().buffer, run.offset(i), 1, run.stride);
+        });
         vkCmdEndRenderPass(cmd);
+        flight.submitting();
         submit(displayFrame ? target.color.image : VK_NULL_HANDLE, size, [&](bool) {
+            flight.submitted({flight.ticket().domain, context.submittedSerial()});
             geometry.skin.committed();
             if (!displayFrame)
                 forward.recorded(view);

@@ -1,5 +1,5 @@
 #include "../transport.hpp"
-#include "../passes/forward.hpp"
+#include "../passes/forward-draw.hpp"
 #include "../passes/stream.hpp"
 #include "map-scene.hpp"
 #include "submission-check.hpp"
@@ -25,6 +25,8 @@ struct Device::Impl : MapScene {
         submitted.observe(gpu, [&] { ScenePass::submit(encoder); });
     }
     wgpu::BindGroup resources;
+    wgpu::PipelineLayout sceneLayout;
+    std::uint64_t submissionSerial = 0;
     Sides opaque, transparent;
     CullPass culling; // Config::gpuCulling only
     // Display inputs kept as handles. The textures are already owned by material groups.
@@ -56,7 +58,7 @@ struct Device::Impl : MapScene {
         resources = group(frameLayout, {bind(0, frame), bind(1, instances), bind(2, wrap)});
         const auto vs = shader(config.shaderDirectory, "forward-vs");
         const auto ps = shader(config.shaderDirectory, "forward-ps");
-        const auto sceneLayout = pipelineLayout({frameLayout, materialLayout});
+        sceneLayout = pipelineLayout({frameLayout, materialLayout});
         constexpr std::array targets{OUTPUT};
         const Program program{sceneLayout, vs, ps, targets};
         opaque = pipelines(program);
@@ -176,6 +178,20 @@ struct Device::Impl : MapScene {
     void encode(fw::View& view, const wgpu::TextureView& target, const wgpu::TextureView& depthView,
                 const char* label) {
         const st::Frame upload(skin, view.instances, draws.size(), vertices.GetSize(), instances.GetSize());
+        const auto id = [](const auto& native) { return reinterpret_cast<std::uintptr_t>(native.Get()); };
+        const auto& tables = view.monitors ? outputs->monitor : materials;
+        const fw::Mesh mesh{draws, instanceRuns, {id(vertices), vertices.GetSize()}, {id(indices), indices.GetSize()},
+                            id(sceneLayout)};
+        fw::Batch batch(view, mesh, &culling.selected(), [&](bool blended, unsigned slot) {
+            const auto& m = tables.at(slot);
+            const auto& prepared = (blended ? transparent : opaque)[m.doubleSided];
+            if (!prepared)
+                throw std::runtime_error("Missing WebGPU forward program");
+            const wgpu::RenderPipeline& pipeline = prepared;
+            return fw::Material{m.doubleSided, id(pipeline), id(m.maps)};
+        });
+        auto flight = std::make_shared<fw::Lease>();
+        batch.bind(*flight, {id(frame), frame.GetSize()}, {id(instances), instances.GetSize()});
         for (const auto& range : upload.skin)
             queue.WriteBuffer(vertices, range.offset, range.bytes.data(), range.bytes.size());
         writeFrame(std::as_bytes(std::span(&view.uniforms, 1)), upload.instances);
@@ -195,26 +211,32 @@ struct Device::Impl : MapScene {
                       [&] { culling.encode(queue, encoder, view.uniforms.viewProjection, view.instances.size()); });
         auto pass = encoder.BeginRenderPass(&desc);
         pass.SetBindGroup(0, resources);
-        // Only a non-monitor target can sample the feeds. Restore the scene
-        // materials before submitting, even when a native draw fails.
-        if (view.monitors)
-            materials.swap(outputs->monitor);
-        try {
-            view.draw([&] { return commands(); }, [&](std::span<const unsigned> ids, bool blended, bool indirect) {
-                if (indirect)
-                    culling.draw(pass, vertices, indices, materials, opaque);
-                else
-                    draw(pass, ids, blended ? transparent : opaque);
-            });
-        } catch (...) {
-            if (view.monitors)
-                materials.swap(outputs->monitor);
-            throw;
-        }
-        if (view.monitors)
-            materials.swap(outputs->monitor);
+        pass.SetVertexBuffer(0, vertices);
+        pass.SetIndexBuffer(indices, wgpu::IndexFormat::Uint32);
+        unsigned previous = UINT32_MAX;
+        batch.record([&] { return commands(); }, [&](const rhi::GraphicsBinding& state) {
+            const auto program = state.pipeline.handle.id.slot;
+            if (previous != program) {
+                pass.SetPipeline((program < 2 ? opaque : transparent)[program % 2]);
+                previous = program;
+            }
+            pass.SetBindGroup(1, tables[state.material.handle.id.slot].maps);
+        }, [&](rhi::Indexed call) {
+            pass.DrawIndexed(call.indexCount, call.instanceCount, call.firstIndex, 0, call.firstInstance);
+        }, [&](const rhi::Indirect& run) {
+            for (unsigned i = 0; i < run.count; ++i)
+                pass.DrawIndexedIndirect(culling.argumentBuffer(), run.offset(i));
+        });
         pass.End();
+        flight->submitting();
         send(encoder);
+        const rhi::Ticket accepted{flight->ticket().domain, ++submissionSerial};
+        flight->submitted(accepted);
+        queue.OnSubmittedWorkDone(wgpu::CallbackMode::AllowSpontaneous,
+            [flight, accepted](wgpu::QueueWorkDoneStatus status, wgpu::StringView) {
+                if (status != wgpu::QueueWorkDoneStatus::Success || !flight->complete(accepted))
+                    flight->quarantine();
+            });
     }
 
     void renderTo(unsigned id, const render::FramePacket<>& packet, const Lighting& lighting) {

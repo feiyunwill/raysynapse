@@ -65,6 +65,7 @@ file(RENAME "${work}/original" "${prefix}" NO_REPLACE)
 set(device "${prefix}/include/engine/device")
 foreach(private IN ITEMS rhi graph passes tests
                          d3d12/focus.hpp webgpu/focus.hpp vulkan/focus.hpp
+                         d3d12/cull.hpp webgpu/cull.hpp vulkan/cull.hpp
                          d3d12/field.hpp webgpu/submission-check.hpp
                          d3d12/open-sky.hpp webgpu/open-sky.hpp d3d12/volumes.hpp webgpu/volumes.hpp
                          d3d12/weather.hpp webgpu/weather.hpp d3d12/fog.hpp webgpu/fog.hpp

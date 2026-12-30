@@ -115,25 +115,12 @@ class CullPass {
         recorded = true;
     }
 
-    // Same pipeline and material policy as Geometry::draw. One ExecuteIndirect per
-    // material run. The caller's later draws set their own state and root constant.
-    void draw(List& list, const Geometry& geometry, const Descriptors& heap, UINT materialRoot,
-              const std::array<Pipeline, 2>& states) {
-        if (!recorded)
-            return;
-        ID3D12PipelineState* previous = nullptr;
-        for (const auto& run : plan.runs) {
-            auto* state = states[geometry.twoSided.at(run.material) ? 1 : 0].Get();
-            if (state != previous) {
-                list.SetPipelineState(state);
-                previous = state;
-            }
-            list.SetGraphicsRootDescriptorTable(materialRoot,
-                                                heap.gpu(geometry.materialOffset.at(run.material)));
-            list.ExecuteIndirect(commands.Get(), run.count, args.Get(),
-                                 UINT64(run.first) * sizeof(cull::RootIndexed), nullptr, 0);
-        }
-        transition(list, *args.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON);
+    [[nodiscard]] const cull::Plan& selected() const noexcept { return plan; }
+    [[nodiscard]] ID3D12CommandSignature* drawSignature() const noexcept { return commands.Get(); }
+
+    void finish(List& list) {
+        if (recorded)
+            transition(list, *args.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON);
         recorded = false;
     }
 

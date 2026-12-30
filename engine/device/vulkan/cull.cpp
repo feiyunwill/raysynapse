@@ -75,29 +75,32 @@ std::span<const unsigned> CullPass::prepare(const render::FramePacket<>& packet,
                              "Culling on the CPU because the packet exceeds indirect command capacity");
             warned = true;
         }
-        cull::filter(packet.view.viewProjection, packet.instances, table, packet.opaque, selected);
-        return selected;
+        cull::filter(packet.view.viewProjection, packet.instances, table, packet.opaque, survivors);
+        return survivors;
     }
     const auto count = plan.commands.size();
     if (!count)
         return {};
-    const auto frame = cull::params(packet.view.viewProjection, count, cull::FIRST_INSTANCE_ID, capacity);
-    params.write(&frame, sizeof(frame));
+    if (count != packet.opaque.size()) {
+        survivors.clear();
+        survivors.reserve(count);
+        for (const auto& command : plan.commands)
+            survivors.push_back(command.id);
+        active = true;
+        return survivors;
+    }
+    active = true;
+    return packet.opaque;
+}
+
+void CullPass::upload(const glm::mat4& viewProjection) {
+    const auto prepared = cull::params(viewProjection, plan.commands.size(), cull::FIRST_INSTANCE_ID, capacity);
+    params.write(&prepared, sizeof(prepared));
     if (dirty) {
         bounds.write(table.data(), table.size() * sizeof(cull::Bounds));
         dirty = false;
     }
-    commands.write(plan.commands.data(), count * sizeof(cull::Command));
-    if (count != packet.opaque.size()) {
-        selected.clear();
-        selected.reserve(count);
-        for (const auto& command : plan.commands)
-            selected.push_back(command.id);
-        active = true;
-        return selected;
-    }
-    active = true;
-    return packet.opaque;
+    commands.write(plan.commands.data(), plan.commands.size() * sizeof(cull::Command));
 }
 
 void CullPass::encode(VkCommandBuffer cmd) const {
@@ -117,12 +120,5 @@ void CullPass::encode(VkCommandBuffer cmd) const {
                                       plan.commands.size() * sizeof(cull::Indexed)};
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 0,
                          nullptr, 1, &ready, 0, nullptr);
-}
-
-void CullPass::draw(VkCommandBuffer cmd, size_t index) const {
-    if (!active || index >= plan.commands.size())
-        throw std::out_of_range("Invalid Vulkan indirect draw index");
-    // One command per binding works even without multiDrawIndirect.
-    vkCmdDrawIndexedIndirect(cmd, arguments.buffer, index * sizeof(cull::Indexed), 1, sizeof(cull::Indexed));
 }
 } // namespace engine::gpu::vk

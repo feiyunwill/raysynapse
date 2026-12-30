@@ -1,5 +1,5 @@
 #include "../device.hpp"
-#include "../passes/forward.hpp"
+#include "../passes/forward-draw.hpp"
 #include "slot.hpp"
 #include "geometry.hpp"
 #include "pipeline.hpp"
@@ -71,6 +71,7 @@ struct Device::Impl {
     unsigned width = 0, height = 0;
     size_t cursor = 0;
     fw::Display forward;
+    std::array<fw::Lease, d3d12::FRAME_COUNT> flights;
     glm::vec4 offscreenClear{};
     bool vsync = true;
     std::filesystem::path shaderDirectory;
@@ -89,6 +90,8 @@ struct Device::Impl {
         std::array<d3d12::UploadRing, d3d12::FRAME_COUNT> rings;
         std::vector<Feed> feeds;
         d3d12::Descriptors rtv, dsv, monitor;
+        std::array<std::array<fw::Lease, 4 * maxTargets>, d3d12::FRAME_COUNT> flights;
+        unsigned recordings = 0;
         bool open = false;
         size_t cursor = 0;
     };
@@ -159,9 +162,26 @@ struct Device::Impl {
         return {reinterpret_cast<uintptr_t>(culling.argumentBuffer()), culling.commandCount()};
     }
 
+    auto prepare(fw::View& view, const d3d12::Descriptors& active) {
+        const auto id = [](const auto& native) { return reinterpret_cast<std::uintptr_t>(native.Get()); };
+        const fw::Mesh mesh{geometry.draws, geometry.instanceRuns, {id(geometry.vertices), geometry.vbv.SizeInBytes},
+                            {id(geometry.indices), geometry.ibv.SizeInBytes}, id(pipeline.root)};
+        return fw::Batch(view, mesh, &culling.selected(), [this, &active, id](bool blended, unsigned material) {
+            const bool side = geometry.twoSided.at(material) != 0;
+            const auto& states = blended ? pipeline.transparent : pipeline.opaque;
+            return fw::Material{side, id(states[side]), active.gpu(geometry.materialOffset.at(material)).ptr};
+        });
+    }
+
+    static void bind(auto& batch, fw::Lease& lease, ID3D12Resource& buffer, UINT64 offset) {
+        const auto object = reinterpret_cast<std::uintptr_t>(&buffer);
+        const auto bytes = buffer.GetDesc().Width;
+        batch.bind(lease, {object, bytes, offset}, {object, bytes, offset + sizeof(Uniforms)});
+    }
+
     // Both output paths share a root layout. Each view consumes the upload
     // owned by its native flight slot.
-    void draw(fw::View& view, d3d12::List& list, const d3d12::Descriptors& active,
+    void draw(fw::View& view, auto& batch, d3d12::List& list, const d3d12::Descriptors& active,
               D3D12_GPU_VIRTUAL_ADDRESS base, D3D12_CPU_DESCRIPTOR_HANDLE color, D3D12_CPU_DESCRIPTOR_HANDLE z) {
         d3d12::viewport(list, view.extent.width, view.extent.height);
         list.OMSetRenderTargets(1, &color, FALSE, &z);
@@ -173,16 +193,25 @@ struct Device::Impl {
         list.SetGraphicsRootConstantBufferView(d3d12::FRAME, base);
         list.SetGraphicsRootShaderResourceView(d3d12::INSTANCES, base + sizeof(view.uniforms));
         geometry.bind(list);
-        view.draw([&] { return commands(); }, [&](std::span<const unsigned> ids, bool blended, bool indirect) {
-            if (indirect) {
-                culling.draw(list, geometry, active, d3d12::MATERIAL, pipeline.opaque);
-                return;
+        unsigned previous = UINT32_MAX;
+        const bool indirect = view.indirect();
+        batch.record([&] { return commands(); }, [&](const rhi::GraphicsBinding& state) {
+            const auto program = state.pipeline.handle.id.slot;
+            if (previous != program) {
+                const auto& states = program < 2 ? pipeline.opaque : pipeline.transparent;
+                list.SetPipelineState(states[program % 2].Get());
+                previous = program;
             }
-            const auto& states = blended ? pipeline.transparent : pipeline.opaque;
-            geometry.draw(
-                list, active, ids, d3d12::DRAW, d3d12::MATERIAL,
-                [&](unsigned, unsigned, unsigned side) { return d3d12::Binding{states[side].Get()}; });
+            list.SetGraphicsRootDescriptorTable(d3d12::MATERIAL, {state.material.object});
+        }, [&](rhi::Indexed call) {
+            list.SetGraphicsRoot32BitConstant(d3d12::DRAW, call.firstInstance, 0);
+            list.DrawIndexedInstanced(call.indexCount, call.instanceCount, call.firstIndex, 0, call.firstInstance);
+        }, [&](const rhi::Indirect& run) {
+            list.ExecuteIndirect(culling.drawSignature(), run.count, culling.argumentBuffer(),
+                                 run.arguments.range.offset, nullptr, 0);
         });
+        if (indirect)
+            culling.finish(list);
     }
 
     // Slot::begin and the display ring allocate exactly the requested instance
@@ -200,11 +229,15 @@ struct Device::Impl {
                   [&] { return culling.prepare(geometry, view.opaque, skin.firstDraw()); },
                   [&] { return culling.survivors(view.uniforms.viewProjection, view.instances, view.opaque); });
         auto& slot = slots[cursor];
+        const auto* current = maps.active();
+        const auto& active = current ? current->heap : heap;
+        auto work = prepare(view, active);
         const auto batch = uploads(view.instances, geometry.draws.size());
         slot.stageVertices(context, skin, batch.skin);
         auto& list = slot.begin(context, view.uniforms, batch.instances);
-        const auto* current = maps.active();
-        const auto& active = current ? current->heap : heap;
+        auto& flight = flights[cursor];
+        fw::retire(flight, slot.serial);
+        bind(work, flight, *slot.upload.Get(), 0);
         const auto base = slot.upload->GetGPUVirtualAddress();
         slot.updateVertices(list, geometry, batch.skin);
         view.dispatch([&] { return commands(); }, [&] {
@@ -214,13 +247,15 @@ struct Device::Impl {
         const auto index = display.acquire();
         auto& target = display.surface(index);
         d3d12::transition(list, target, d3d12::PRESENT, d3d12::RENDER);
-        draw(view, list, active, base, rtvs.cpu(index), dsv.cpu(0));
+        draw(view, work, list, active, base, rtvs.cpu(index), dsv.cpu(0));
         d3d12::transition(list, target, d3d12::RENDER, d3d12::PRESENT);
         try {
             if (maps.pending()) {
                 slot.serial = context.submit(*current->batch->list.Get());
             }
+            flight.submitting();
             slot.serial = context.submit(list);
+            flight.submitted({flight.ticket().domain, slot.serial});
             if (!originals.empty())
                 maps.submitted(cursor);
         } catch (...) {
@@ -260,6 +295,9 @@ struct Device::Impl {
             d3d12::check(slot.allocator->Reset(), "Reset display allocator");
             d3d12::check(slot.list->Reset(slot.allocator.Get(), nullptr), "Reset display commands");
         }
+        for (auto& flight : v.flights[v.cursor])
+            fw::retire(flight, slot.serial);
+        v.recordings = 0;
         v.rings[v.cursor].reset();
         v.open = true;
         // Commit the revision copied here, not the one current at present(). This list must
@@ -361,9 +399,12 @@ struct Device::Impl {
         auto& v = *views;
         auto& feed = v.feeds[id];
         auto view = forward.target(id, feed.identity, packet, lighting, geometry.draws.size());
+        const auto& active = view.monitors ? v.monitor : heap;
+        auto work = prepare(view, active);
         const auto batch = uploads(view.instances, geometry.draws.size(), v.open);
         auto& list = open(v, batch.skin);
         const auto upload = v.rings[v.cursor].allocate(context, sizeof(view.uniforms) + batch.instances.size_bytes());
+        bind(work, v.flights[v.cursor].at(v.recordings), *upload.buffer, upload.offset);
         std::memcpy(upload.cpu, &view.uniforms, sizeof(view.uniforms));
         if (!batch.instances.empty())
             std::memcpy(upload.cpu + sizeof(view.uniforms), batch.instances.data(), batch.instances.size_bytes());
@@ -382,7 +423,8 @@ struct Device::Impl {
         }
         auto& image = *feed.color.Get();
         transition(list, image, SAMPLED, RENDER);
-        draw(view, list, view.monitors ? v.monitor : heap, upload.gpu, v.rtv.cpu(id), v.dsv.cpu(id));
+        draw(view, work, list, active, upload.gpu, v.rtv.cpu(id), v.dsv.cpu(id));
+        ++v.recordings;
         feed.defined = true;
         transition(list, image, RENDER, SAMPLED);
         forward.recorded(view);
@@ -406,7 +448,12 @@ struct Device::Impl {
             v.hud.draw(context, list, v.rings[v.cursor], color, width, height, hud.quads(), hud.glyphSheet());
             transition(list, target, RENDER, PRESENT);
             v.open = false;
+            const auto imports = std::span(v.flights[v.cursor]).first(v.recordings);
+            for (auto& flight : imports)
+                flight.submitting();
             v.slots[v.cursor].serial = context.submit(list);
+            for (auto& flight : imports)
+                flight.submitted({flight.ticket().domain, v.slots[v.cursor].serial});
             const auto stats = forward.submitted(hud);
             v.cursor = (v.cursor + 1) % v.slots.size();
             display.present(context, vsync);

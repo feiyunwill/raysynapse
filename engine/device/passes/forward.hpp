@@ -89,10 +89,7 @@ class View {
     void draw(Snapshot commands, Emit emit) {
         if (phase != Phase::direct && phase != Phase::arguments)
             throw std::logic_error("Forward draw requires a ready view");
-        // The CPU fallback also borrows storage from the culler. Another
-        // selection may have overwritten it or freed the underlying vector.
-        if (version && version != storage->version)
-            throw std::logic_error("Stale forward culling selection");
+        checkSelection();
         const bool useArguments = indirect();
         if (useArguments)
             check(commands());
@@ -106,12 +103,20 @@ class View {
 
   private:
     friend class Display;
+    template<class> friend class Batch;
     enum class Phase { choose, direct, write, arguments, encoding, drawn, recorded };
     View(const render::FramePacket<>&, const Lighting&, rhi::Extent, size_t draws, bool culling,
-         Arguments* backing, rhi::Image destination = {}, bool useMonitors = false);
+         rhi::Identity upload, Arguments* backing, rhi::Image destination = {}, bool useMonitors = false);
     void prepare(Commands);
     void check(Commands) const;
+    void checkSelection() const {
+        // The CPU fallback also borrows storage from the culler. Another
+        // selection may have overwritten it or freed the underlying vector.
+        if (version && version != storage->version)
+            throw std::logic_error("Stale forward culling selection");
+    }
 
+    const rhi::Identity upload;
     const rhi::Image output;
     Arguments* storage;
     rhi::Buffer buffer{};
@@ -144,7 +149,7 @@ class Display {
     [[nodiscard]] View window(const render::FramePacket<>&, const Lighting&, rhi::Extent, size_t draws,
                               bool culling);
     [[nodiscard]] View target(unsigned id, rhi::Image image, const render::FramePacket<>&, const Lighting&,
-                              size_t draws) const;
+                              size_t draws);
     void recorded(View& view);
     [[nodiscard]] std::span<const uint8_t> drawn() const noexcept { return {pictures.data(), active.count}; }
 

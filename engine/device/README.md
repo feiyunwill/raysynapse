@@ -8,6 +8,8 @@ For native C++, the [installed device example](../../examples/installed/README.m
 
 For renderer contributors, the [private hardware example](../../tools/staging/hardware/README.md) checks upload, indexed drawing, asynchronous readback and recovery without loading an application. The [graph tests](tests/graph/tests.cpp) exercise resource ordering with a CPU encoder. These interfaces are internal to the source build.
 
+The [forward draw plan](passes/forward-draw.hpp) checks the selected mesh, programs, instance ranges and indirect command buffer. The [RHI graphics encoder](rhi/graphics.hpp) supplies the indexed ranges or indirect offsets to each adapter. Use `Device` for these draws. The three backend-specific `cull.hpp` files are private and no longer installed. Rebuild consumers against a clean SDK.
+
 To [enable layered focus](../../docs/game-optics.md#reserve-the-layers-in-your-own-pipeline), set `Quality::focusBlur` and stage the output and focus programs. Read `Pipeline::focusBlur()` after the draw. The three backend-specific `focus.hpp` files are private and no longer installed. Rebuild consumers against a clean SDK and use the pipeline API. The common [schedule](passes/focus.hpp) owns the seven dispatches and final composite.
 
 The private [compute encoder](rhi/compute.hpp) checks the resource views, buffer ranges and layout of each dispatch in the focus and field plans. A [frame recording](passes/frame-imports.hpp) associates those bindings with the queue submission. Keep the native objects alive until their fence or WebGPU callback completes. Abandoning an unsent list releases its bindings. Failure after queue acceptance requires a completion signal or device teardown.

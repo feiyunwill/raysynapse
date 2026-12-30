@@ -152,10 +152,10 @@ std::span<const render::Vertex> SkinUpload::bindPose() const {
 namespace passes::forward {
 
 View::View(const render::FramePacket<>& packet, const Lighting& lighting, rhi::Extent size, size_t draws,
-           bool culling, Arguments* backing, rhi::Image destination, bool useMonitors)
+           bool culling, rhi::Identity frame, Arguments* backing, rhi::Image destination, bool useMonitors)
     : uniforms(makeUniforms(packet, lighting, size.width, size.height, draws, culling)), extent(size),
       clear(lighting.clear), instances(packet.instances), opaque(packet.opaque), transparent(packet.transparent),
-      monitors(useMonitors), output(destination), storage(backing),
+      monitors(useMonitors), upload(frame), output(destination), storage(backing),
       phase(packet.gpuDriven ? Phase::choose : Phase::direct) {}
 
 void Display::bindArguments(std::uint64_t object, std::uint64_t bytes, unsigned stride) {
@@ -228,18 +228,20 @@ View Display::window(const render::FramePacket<>& packet, const Lighting& light,
                      bool culling) {
     if (recordedCount)
         throw std::logic_error("Present the recorded views before rendering to the window");
-    return View(packet, light, extent, draws, culling, &storage);
+    const auto owner = session.domain();
+    return View(packet, light, extent, draws, culling, {owner, 3, session.issue(owner)}, &storage);
 }
 
 View Display::target(unsigned id, rhi::Image image, const render::FramePacket<>& packet, const Lighting& light,
-                     size_t draws) const {
+                     size_t draws) {
     if (id >= active.count || image != active.images[id])
         throw std::invalid_argument("Invalid or stale render target");
     if (recordedCount >= 4 * maxTargets)
         throw std::logic_error("Present before recording more views");
     const auto& shape = active.shapes[id];
     // A monitor never samples its own attachment. It uses the original scene materials.
-    return View(packet, light, {shape.width, shape.height}, draws, false, nullptr, image,
+    const auto owner = session.domain();
+    return View(packet, light, {shape.width, shape.height}, draws, false, {owner, 3, session.issue(owner)}, nullptr, image,
                 active.monitors && shape.material == UINT32_MAX);
 }
 

@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Validate indexed draws on the forward path
+
+30 December 2026. Rendering P1.5, P3.1 and P3.3–P3.5. [Forward views](../engine/device/passes/forward-draw.hpp) share the indexed and indirect call sequence. The adapter supplies the selected native allocation and program. Run `ctest -R "engine-(rhi-graphics|forward-schedule)-tests"` in a test build. Native and WebAssembly controls include argument stride, run length, overlapping uploads and a missing program on the last draw. Repeat the indirect and multiple-view comparisons on each API.
+
 ## Validate focus and field bindings before dispatch
 
 30 December 2026. Rendering P2.3 and P3.3–P3.5. The [RHI compute encoder](../engine/device/rhi/compute.cpp) checks the program, descriptor table, dispatch limits and resource identities used by the [focus](../engine/device/passes/focus.cpp) and [field](../engine/device/passes/field.cpp) schedules. Run `ctest -R "engine-(rhi-|focus-schedule|field-schedule)"` in a test build. Native and WebAssembly tests cover stale bindings, a refused late dispatch, a lost signal, callback failure and reuse after completion. Recheck hardware captures and queue retirement after integration.

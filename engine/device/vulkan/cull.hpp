@@ -15,11 +15,12 @@ class CullPass {
     // Returns one material lookup ID per indirect command or one ID per direct draw.
     [[nodiscard]] std::span<const unsigned> prepare(const render::FramePacket<>& packet,
                                                     unsigned firstSkinDraw);
+    void upload(const glm::mat4& viewProjection);
     void encode(VkCommandBuffer) const;
     [[nodiscard]] bool indirect() const { return active; }
     [[nodiscard]] const Buffer& argumentBuffer() const noexcept { return arguments; }
     [[nodiscard]] size_t commandCount() const noexcept { return plan.commands.size(); }
-    void draw(VkCommandBuffer, size_t index) const;
+    [[nodiscard]] const cull::Plan& selected() const noexcept { return plan; }
 
   private:
     const render::Scene* scene;
@@ -33,7 +34,7 @@ class CullPass {
     VkDescriptorSet set{};
     cull::Plan plan;
     std::vector<cull::Bounds> table;
-    std::vector<unsigned> selected;
+    std::vector<unsigned> survivors;
     bool active = false, dirty = true, warned = false;
 };
 } // namespace engine::gpu::vk

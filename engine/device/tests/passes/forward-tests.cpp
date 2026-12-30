@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "../../passes/forward.hpp"
-#include "../../cull.hpp"
+#include "../../passes/forward-draw.hpp"
 #include <algorithm>
 #include <iostream>
 
@@ -86,6 +85,78 @@ void direct() {
     require(display.canCapture(), "Refusal cleared the previous capture");
     display.resized();
     require(!display.canCapture(), "Stale capture after resize");
+}
+
+void graphics(unsigned stride) {
+    namespace rhi = gpu::rhi;
+    fw::Display display;
+    const auto indirect = stride != 0;
+    auto frame = packet();
+    frame.opaque = {0, 1, 2, 3};
+    frame.transparent = {3};
+    frame.gpuDriven = indirect;
+    const render::Draw ranges[]{{0, 0, 0, 3, {}, {}}, {1, 0, 0, 3, {}, {}},
+                                {2, 0, 3, 3, {}, {}}, {3, 1, 6, 3, {}, {}}};
+    const fw::Mesh mesh{ranges, true, {1, 9 * sizeof(render::Vertex)}, {2, 9 * 4}, 13};
+    gpu::cull::Plan plan;
+    require(plan.build(ranges, frame.opaque, true, 4), "Prepare culling list");
+    if (indirect)
+        display.bindArguments(55, 4 * stride, stride);
+    const auto snapshot = [&] { return fw::Commands{55, plan.commands.size()}; };
+    auto view = display.window(frame, {}, {97, 63}, 4, indirect);
+    view.cull(snapshot, [&] { return fw::Selection{frame.opaque, true}; });
+    unsigned writes = 0, binds = 0, directCalls = 0, indirectCalls = 0;
+    bool available = false;
+    const auto programs = [&](bool blended, unsigned slot) {
+        return fw::Material{slot == 1, blended && !available ? 0u : 20 + 2 * unsigned(blended) + slot, 30 + slot};
+    };
+    // A missing final program, stale cull range and short frame all fail
+    // before staging, dispatch or the first direct draw. The same view retries.
+    reject<std::invalid_argument>([&] { (void)fw::Batch(view, mesh, &plan, programs); });
+    available = true;
+    if (indirect) {
+        plan.runs.back().count = 2;
+        reject<std::invalid_argument>([&] { (void)fw::Batch(view, mesh, &plan, programs); });
+        plan.runs.back().count = 1;
+        plan.commands.back().firstIndex = 0;
+        reject<std::invalid_argument>([&] { (void)fw::Batch(view, mesh, &plan, programs); });
+        plan.commands.back().firstIndex = 6;
+    }
+    fw::Batch batch(view, mesh, &plan, programs);
+    fw::Lease lease;
+    constexpr auto bytes = 4 * sizeof(render::Instance);
+    reject<std::invalid_argument>([&] { batch.bind(lease, {8, sizeof(gpu::Uniforms)}, {9, bytes - 1}); });
+    reject<std::invalid_argument>([&] { batch.bind(lease, {1, sizeof(gpu::Uniforms)}, {9, bytes}); });
+    require(lease.state() == rhi::QueueState::idle, "Failed preflight occupied a flight");
+    batch.bind(lease, {8, sizeof(gpu::Uniforms)}, {9, bytes});
+    view.dispatch(snapshot, [&] { ++writes; });
+    batch.record(snapshot, [&](const rhi::GraphicsBinding& state) {
+        const unsigned expected[]{0, 1, 3};
+        require(binds < 3 && state.pipeline.handle.id.slot == expected[binds] &&
+                    state.material.handle.id.slot == unsigned(binds != 0),
+                "Material order or transparent pipeline changed");
+        ++binds;
+    }, [&](rhi::Indexed call) {
+        const auto i = indirect ? 3u : directCalls;
+        const rhi::Indexed expected[]{{0, 3, 0, 2}, {3, 3, 2, 1}, {6, 3, 3, 1}, {6, 3, 3, 1}};
+        require(i < 4 && call.firstIndex == expected[i].firstIndex && call.indexCount == 3 &&
+                    call.instanceCount == expected[i].instanceCount && call.firstInstance == expected[i].firstInstance,
+                "Direct indexed instance run changed");
+        ++directCalls;
+    }, [&](const rhi::Indirect& run) {
+        require(run.arguments.buffer.object == 55 && run.stride == stride && run.version == 1 &&
+                    run.count == (indirectCalls ? 1u : 2u) && run.offset(0) == 2 * stride * indirectCalls,
+                "Wrong indirect byte offset or draw count");
+        ++indirectCalls;
+    });
+    require(writes == unsigned(indirect) && binds == 3 && directCalls == (indirect ? 1u : 4u) &&
+                indirectCalls == (indirect ? 2u : 0u),
+            "Forward path lost a draw");
+    lease.submitting();
+    require(lease.submitted({lease.ticket().domain, 9}), "Rejected accepted submission");
+    reject<std::logic_error>([&] { fw::retire(lease, 8); });
+    fw::retire(lease, 9);
+    require(!lease.size() && lease.state() == rhi::QueueState::idle, "Forward resources did not retire");
 }
 
 void culling() {
@@ -297,6 +368,9 @@ void views() {
 
 int main() try {
     direct();
+    graphics(0);
+    graphics(20);
+    graphics(24);
     culling();
     arguments();
     views();
