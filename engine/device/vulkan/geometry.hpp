@@ -68,6 +68,7 @@ struct Geometry {
                         std::span<const VkImageView> monitors = {}) const;
     void upload(std::span<const render::Instance> values);
     void use(VkCommandBuffer) const;
+    void bindMesh(VkCommandBuffer) const;
     void bindLight(VkCommandBuffer) const;
 };
 struct SceneEditSummary {

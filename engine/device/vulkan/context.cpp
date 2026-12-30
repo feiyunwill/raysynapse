@@ -786,6 +786,7 @@ VkCommandBuffer Context::beginSlot(unsigned slot) {
     // Discard any recording abandoned before acquisition, for example on a rejected draw.
     recording = false;
     active = slot;
+    inserted = VK_NULL_HANDLE;
     auto& flight = flights[active];
     verify(vkResetCommandPool(device, flight.pool, 0), "vkResetCommandPool");
     VkCommandBufferBeginInfo info{};
@@ -793,6 +794,30 @@ VkCommandBuffer Context::beginSlot(unsigned slot) {
     info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     verify(vkBeginCommandBuffer(flight.commands, &info), "vkBeginCommandBuffer");
     recording = true;
+    return flight.commands;
+}
+
+void Context::reserveSplit() {
+    auto& flight = flights[active];
+    if (flight.spare)
+        return;
+    const VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr,
+                                                  flight.pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+    VkCommandBuffer spare{};
+    verify(vkAllocateCommandBuffers(device, &allocation, &spare), "Allocate Vulkan continuation");
+    flight.spare = spare;
+}
+
+VkCommandBuffer Context::split(VkCommandBuffer middle) {
+    auto& flight = flights[active];
+    if (!recording || inserted || !middle || !flight.spare || acquired != UINT32_MAX)
+        throw std::logic_error("Invalid Vulkan command buffer split");
+    verify(vkEndCommandBuffer(flight.commands), "Finish Vulkan commands before shadow pages");
+    const VkCommandBufferBeginInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
+                                         VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
+    verify(vkBeginCommandBuffer(flight.spare, &info), "Begin Vulkan commands after shadow pages");
+    std::swap(flight.commands, flight.spare);
+    inserted = middle;
     return flight.commands;
 }
 
@@ -895,8 +920,11 @@ void Context::submit() {
         diagnostics->inspect();
     VkSubmitInfo info{};
     info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    info.commandBufferCount = 1;
-    info.pCommandBuffers = &flight.commands;
+    // The slot pool is reset only after its fence. The page recorder follows
+    // the same rule for its independent pool, including abandoned frames.
+    const VkCommandBuffer batch[]{flight.spare, inserted, flight.commands};
+    info.commandBufferCount = inserted ? 3 : 1;
+    info.pCommandBuffers = inserted ? batch : &flight.commands;
     const VkPipelineStageFlags transfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
     if (index != UINT32_MAX) {
         info.waitSemaphoreCount = 1;

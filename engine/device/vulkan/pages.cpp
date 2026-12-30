@@ -2,7 +2,11 @@
 #include "pages.hpp"
 #include "clusters.hpp"
 #include "material.hpp"
+#include "page-order.hpp"
 #include "../../render/encode.hpp"
+#include <exception>
+#include <semaphore>
+#include <thread>
 
 namespace engine::gpu::vk {
 namespace {
@@ -77,6 +81,68 @@ void change(VkCommandBuffer cmd, const Image& image, unsigned first, unsigned co
 }
 } // namespace
 
+// A worker only records complete page passes. It never submits, waits on a
+// device fence, or shares a command pool with the camera recording thread.
+struct Pages::Worker {
+    struct Slot {
+        Owner<VkCommandPool, vkDestroyCommandPool> pool;
+        VkCommandBuffer commands{};
+    };
+    std::array<Slot, Context::maxFlights> slots;
+    Slot* current{};
+    Pages* pages{};
+    const Geometry* geometry{};
+    const detail::Constants* frame{};
+    bool lobes{};
+    std::exception_ptr error;
+    std::binary_semaphore start{0}, done{0};
+    std::thread thread{[this] { run(); }};
+
+    ~Worker() {
+        pages = nullptr;
+        start.release();
+        thread.join();
+    }
+
+    void reserve(Context& ctx, unsigned flight) {
+        current = &slots[flight];
+        if (current->commands)
+            return;
+        const VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr,
+                                           VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, ctx.family};
+        auto owner =
+            decltype(Slot::pool)::make(ctx.device, "Create shadow command pool", vkCreateCommandPool, &pool);
+        const VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr,
+                                                     owner, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+        VkCommandBuffer cmd{};
+        check(vkAllocateCommandBuffers(ctx.device, &allocation, &cmd), "Allocate shadow commands");
+        current->pool = std::move(owner);
+        current->commands = cmd;
+    }
+
+    void run() {
+        for (;;) {
+            start.acquire();
+            if (!pages)
+                return;
+            try {
+                const auto cmd = current->commands;
+                check(vkResetCommandPool(current->pool.device, current->pool, 0),
+                      "Reset shadow command pool");
+                const VkCommandBufferBeginInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
+                                                    VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
+                check(vkBeginCommandBuffer(cmd, &info), "Begin shadow commands");
+                geometry->bindMesh(cmd);
+                pages->encode(cmd, *frame, *geometry, lobes, nullptr);
+                check(vkEndCommandBuffer(cmd), "End shadow commands");
+            } catch (...) {
+                error = std::current_exception();
+            }
+            done.release();
+        }
+    }
+};
+
 struct Pages::State {
     static constexpr unsigned flights = Context::maxFlights;
     VkDevice device;
@@ -89,6 +155,10 @@ struct Pages::State {
     Pool pool;
     Pass clear, load;
     MaterialPass programs;
+    PageOrder order;
+    bool groupCasters{};
+    bool serial{};
+    std::unique_ptr<Worker> worker;
     ClusterDraw collected;
     struct Layer {
         View view;
@@ -102,6 +172,7 @@ struct Pages::State {
 
     State(Context& ctx, const Config& config, const Quality& quality, const Geometry& geometry)
         : device(ctx.device) {
+        groupCasters = !config.debugShaders;
         for (unsigned k = 0; k < flights; ++k) {
             tables[k] = Buffer(ctx, render::shadows::MAX_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
             matrices[k] =
@@ -217,8 +288,63 @@ void Pages::prepare(std::span<const uint32_t> words, std::span<const render::sha
 bool Pages::changed() const {
     return !state->changes.empty();
 }
-void Pages::encode(VkCommandBuffer cmd, const render::FramePacket<1>&, const detail::Constants& frame,
-                   const Geometry& geometry, bool lobes, ClusterPass* picks) {
+Pages::Recording::Recording(Context& ctx, Pages* pages, const detail::Constants& frame,
+                            const Geometry& geometry, bool lobes) {
+    if (!pages || geometry.runs || geometry.source.preserveOpaqueOrder)
+        return;
+    auto& p = *pages->state;
+    if (p.serial || !p.groupCasters || p.changes.empty())
+        return;
+    size_t count = 0;
+    for (const auto& page : p.changes)
+        count += (page.clears() ? page.draws.size() : 0) + page.movers.size();
+    if (count < 512)
+        return;
+    // beginSlot has already retired this slot on the queue. If optional
+    // recording resources are unavailable, keep encoding on the caller.
+    try {
+        if (!p.worker)
+            p.worker = std::make_unique<Worker>();
+        ctx.reserveSplit();
+        p.worker->reserve(ctx, p.activeSlot);
+    } catch (const std::system_error&) {
+        p.serial = true;
+    } catch (const OutOfMemory&) {
+        p.serial = true;
+    } catch (const std::bad_alloc&) {
+        p.serial = true;
+    }
+    if (p.serial)
+        return;
+    pending = p.worker.get();
+    pending->pages = pages;
+    pending->frame = &frame;
+    pending->geometry = &geometry;
+    pending->lobes = lobes;
+    pending->start.release();
+}
+
+VkCommandBuffer Pages::Recording::commands() const {
+    return pending ? pending->current->commands : VK_NULL_HANDLE;
+}
+
+Pages::Recording::~Recording() {
+    if (pending) {
+        pending->done.acquire();
+        pending->error = nullptr;
+    }
+}
+
+void Pages::Recording::finish() {
+    if (auto* worker = std::exchange(pending, nullptr)) {
+        worker->done.acquire();
+        if (worker->error)
+            std::rethrow_exception(std::exchange(worker->error, nullptr));
+    }
+}
+
+void Pages::encode(VkCommandBuffer cmd, const detail::Constants& frame, const Geometry& geometry, bool lobes,
+                   ClusterPass* picks) {
     auto& p = *state;
     if (p.changes.empty())
         return;
@@ -258,6 +384,8 @@ void Pages::encode(VkCommandBuffer cmd, const render::FramePacket<1>&, const det
             if (picks) {
                 picks->page(changeIndex, !clear);
                 ids = p.collected.draw(cmd, *picks, geometry, materials, ids, {p.programs, lobes});
+            } else if (p.groupCasters && !geometry.runs && !geometry.source.preserveOpaqueOrder) {
+                ids = p.order.group(ids, ranges, geometry.source.materials, lobes);
             }
             DrawBindings bound;
             render::encodeInstances(

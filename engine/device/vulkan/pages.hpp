@@ -7,6 +7,8 @@ namespace engine::gpu::vk {
 // the changed layers and the static and moving caster lists for each.
 class ClusterPass;
 class Pages {
+    struct Worker;
+
   public:
     Pages(Context&, const Config&, const Quality&, const Geometry&);
     ~Pages();
@@ -15,8 +17,21 @@ class Pages {
     void rebind(const Buffer& instances, unsigned flight) noexcept;
     void prepare(std::span<const uint32_t>, std::span<const render::shadows::Update>, unsigned flight = 0);
     [[nodiscard]] bool changed() const;
-    void encode(VkCommandBuffer, const render::FramePacket<1>&, const detail::Constants&, const Geometry&,
-                bool lobes, ClusterPass* picks);
+    void encode(VkCommandBuffer, const detail::Constants&, const Geometry&, bool lobes, ClusterPass* picks);
+
+    // The packet and its material tables are borrowed only until finish(),
+    // or the guard's destructor if camera recording throws.
+    class Recording {
+        Worker* pending{};
+
+      public:
+        Recording(Context&, Pages*, const detail::Constants&, const Geometry&, bool lobes);
+        Recording(const Recording&) = delete;
+        Recording& operator=(const Recording&) = delete;
+        ~Recording();
+        [[nodiscard]] VkCommandBuffer commands() const;
+        void finish();
+    };
 
   private:
     struct State;

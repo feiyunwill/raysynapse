@@ -1736,7 +1736,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const bool custom =
         extension && extension->prepare(frame, light.ambient, effects.resolve, field, camera.scene.a.view,
                                         camera.scene.b.view, camera.history[1 - camera.write].view);
-    const auto cmd = flightPlan.waitedAll ? p.timing.begin() : p.timing.beginSlot(flight);
+    auto cmd = flightPlan.waitedAll ? p.timing.begin() : p.timing.beginSlot(flight);
+    Pages::Recording pageRecording(p.context, picks || last ? nullptr : p.pages, constants, geometry, lobes);
 #ifdef ENGINE_STUDIO_BENCHMARK
     if (p.studio)
         p.studio->begin(cmd);
@@ -1861,7 +1862,12 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         overlay->upload(cmd);
     if (p.pages && p.pages->changed()) {
         p.timing.pass("Shadow pages");
-        p.pages->encode(cmd, packet, frame, geometry, lobes, picks);
+        if (const auto middle = pageRecording.commands()) {
+            cmd = p.timing.split(middle);
+            geometry.bindMesh(cmd);
+        } else {
+            p.pages->encode(cmd, frame, geometry, lobes, picks);
+        }
     }
     bool testing = false, copied = false, clustered = false;
     const auto draw = [&](std::span<const unsigned> ids, VkPipelineLayout layout, const auto& programs,
@@ -2406,6 +2412,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (p.studio)
         p.studio->mark(cmd, StudioTimer::end);
 #endif
+    pageRecording.finish();
     p.timing.submit(view ? VK_NULL_HANDLE : display().image, extent);
     const auto serial = p.context.submittedSerial();
 #ifdef ENGINE_STUDIO_BENCHMARK

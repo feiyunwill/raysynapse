@@ -19,6 +19,40 @@ struct Casters : render::ScenePolicy {
     }
 };
 
+// Only depth is reordered. Keep an authored-order control with the same
+// blockers and alpha test, then compare the receivers on each backend.
+void manyCasters(const gpu::Config& config, const fs::path& output, bool preserve) {
+    auto scene = gpu::test::receiverAndBlocker();
+    scene.preserveOpaqueOrder = preserve;
+    scene.materials.push_back({.name = "cut", .base = {.3f, .8f, .2f, .2f}});
+    scene.materials.back().cutoff = .5f;
+    scene.materials.back().doubleSided = true;
+    for (unsigned i = 0; i < 640; ++i) {
+        glm::mat4 world(1);
+        world[0][0] = world[1][1] = .025f;
+        world[3] = {-.35f + .055f * (i % 32), -.8f + .08f * (i / 32), .35f, 1};
+        scene.nodes.push_back({"tile", -1, world});
+        scene.draws.push_back({i + 2, 1 + i % 2, 0, 6, {-1, -1, 0}, {1, 1, 0}});
+    }
+    scene.updateWorld();
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .photometric = true,
+                            .shadowPages = 1,
+                            .pageSize = 512,
+                            .virtualGeometry = 0,
+                            .occlusionCulling = false,
+                            .sunCache = false});
+    pipeline.setShadowPages(render::shadows::Options::sun(1, 5));
+    for (unsigned i = 0; i < 5; ++i)
+        pipeline.draw(gpu::test::camera(config),
+                      {.ambient = glm::vec3(.08f), .direction = {1, .21f + .01f * i, 1}},
+                      {.extent = 3, .indirect = 0, .reflections = 0}, Casters{});
+    if (pipeline.shadowStats().draws < 512)
+        throw std::runtime_error("Large shadow page did not exercise the grouped path");
+    pipeline.capture(output / (preserve ? "page-authored.png" : "page-grouped.png"));
+}
+
 void check(const gpu::Config& config, const fs::path& output, gpu::PageFilter filter) {
     auto scene = gpu::test::receiverAndBlocker();
     // Keep an independent, stationary shadow visible throughout the motion.
@@ -154,6 +188,8 @@ int main(int argc, char** argv) try {
     const auto config = gpu::test::captureConfig(argc, argv);
     check(config, argv[2], gpu::PageFilter::soft);
     check(config, argv[2], gpu::PageFilter::hard);
+    manyCasters(config, argv[2], false);
+    manyCasters(config, argv[2], true);
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Shadow page test failed. %s\n", error.what());

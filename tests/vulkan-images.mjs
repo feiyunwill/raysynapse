@@ -1387,6 +1387,7 @@ function state(folder, load) {
 
 function pages(load) {
   const get = name => load('page-' + name);
+  compare(get('authored'), get('grouped'), 0);
   const off = get('off'), on = get('on'), hard = get('hard'), moved = get('moved');
   // Both planes are .65 m in front of the receiver. Project each shadow
   // independently of the page scheduler and of the backend's light transform.

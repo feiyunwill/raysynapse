@@ -82,6 +82,10 @@ class Context final {
                     VkDeviceSize stride) const;
     [[nodiscard]] VkCommandBuffer begin();
     [[nodiscard]] VkCommandBuffer beginSlot(unsigned slot);
+    // Reserve a second primary on this slot. A split places one independently
+    // recorded primary between the two, all covered by the same queue fence.
+    void reserveSplit();
+    [[nodiscard]] VkCommandBuffer split(VkCommandBuffer middle);
     void markPass(const char* name) {
         if (diagnostics && recording)
             diagnostics->pass(flights[active].commands, name);
@@ -127,6 +131,7 @@ class Context final {
     struct Flight {
         VkCommandPool pool = VK_NULL_HANDLE;
         VkCommandBuffer commands = VK_NULL_HANDLE;
+        VkCommandBuffer spare = VK_NULL_HANDLE;
         VkFence completed = VK_NULL_HANDLE;
         VkSemaphore available = VK_NULL_HANDLE;
         std::uint64_t serial = 0;
@@ -135,6 +140,7 @@ class Context final {
     };
     std::array<Flight, maxFlights> flights{};
     unsigned active = 0;
+    VkCommandBuffer inserted = VK_NULL_HANDLE;
     std::uint64_t nextSerial = 1;
     std::uint64_t lastSerial = 0;
     bool recording = false;

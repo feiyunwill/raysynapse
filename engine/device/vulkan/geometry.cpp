@@ -385,6 +385,10 @@ void Geometry::upload(std::span<const render::Instance> values) {
 void Geometry::use(VkCommandBuffer cmd) const {
     if (deformation)
         deformation->encode(cmd, vertices);
+    bindMesh(cmd);
+}
+
+void Geometry::bindMesh(VkCommandBuffer cmd) const {
     owner.bindVertex(cmd, 0, vertices.buffer, 0, sizeof(render::Vertex));
     vkCmdBindIndexBuffer(cmd, indices.buffer, 0, VK_INDEX_TYPE_UINT32);
 }
