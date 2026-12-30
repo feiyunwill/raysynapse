@@ -1,4 +1,5 @@
 #include "upscale-part.hpp"
+#include "../passes/upscale-bridge.hpp"
 #include "upscale/cloud-mask.hpp"
 #include "upscale/vendor-part.hpp"
 #include "pipeline.hpp"
@@ -14,12 +15,7 @@ constexpr auto pixel = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr auto compute = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 constexpr auto writable = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 constexpr UINT CLOUD_BASE = 16, CLOUD_SLOTS = CloudMask::SLOTS;
-struct BridgeConstants {
-    std::array<unsigned, 2> render, output;
-    unsigned fromFsr, photometric;
-    std::array<unsigned, 2> padding{};
-};
-static_assert(sizeof(BridgeConstants) == 32);
+using BridgeConstants = passes::bridge::Constants;
 struct Refused : std::runtime_error { using std::runtime_error::runtime_error; };
 // Constructed exactly once by the optional Pipeline factory. This object
 // remains immutable after creation and survives replacement of every view.
@@ -160,7 +156,7 @@ class Bridge final : public UpscalePart {
         list.SetGraphicsRootSignature(shared->finishRoot.Get());
         list.SetPipelineState(linear ? shared->linearProgram.Get() : shared->displayProgram.Get());
         list.SetGraphicsRootConstantBufferView(0, frame);
-        const BridgeConstants c{{render.width, render.height}, {output.width, output.height}, unsigned(fromFsr), unsigned(photometric), {}};
+        const auto c = passes::bridge::prepare(render, output, fromFsr, photometric);
         list.SetGraphicsRoot32BitConstants(1, sizeof(c) / 4, &c, 0);
         list.SetGraphicsRootDescriptorTable(2, heap.gpu(first));
         if (linear)
@@ -179,7 +175,7 @@ class Bridge final : public UpscalePart {
         list.SetGraphicsRootSignature(shared->finishRoot.Get());
         list.SetPipelineState(program);
         list.SetGraphicsRootConstantBufferView(0, frame);
-        const BridgeConstants c{{images->render.width, images->render.height}, {images->output.width, images->output.height}, 1, unsigned(photometric), {}};
+        const auto c = passes::bridge::prepare(images->render, images->output, true, photometric);
         list.SetGraphicsRoot32BitConstants(1, sizeof(c) / 4, &c, 0);
         list.SetGraphicsRootDescriptorTable(2, images->heap.gpu(first));
         const D3D12_VIEWPORT viewport{0, 0, float(images->render.width), float(images->render.height), 0, 1};
@@ -344,10 +340,11 @@ class Bridge final : public UpscalePart {
         ID3D12DescriptorHeap* heaps[]{images->heap.get()}; list.SetDescriptorHeaps(1, heaps);
         list.SetComputeRootSignature(shared->composeRoot.Get()); list.SetPipelineState(shared->snapshotProgram.Get());
         list.SetComputeRootConstantBufferView(0, frame);
-        const BridgeConstants c{{images->render.width, images->render.height}, {images->output.width, images->output.height}, 1, unsigned(photometric), {}};
+        const auto c = passes::bridge::prepare(images->render, images->output, true, photometric);
         list.SetComputeRoot32BitConstants(1, sizeof(c) / 4, &c, 0);
         list.SetComputeRootDescriptorTable(2, images->heap.gpu(0)); list.SetComputeRootDescriptorTable(3, images->heap.gpu(6));
-        list.Dispatch((images->render.width + 7) / 8, (images->render.height + 7) / 8, 1);
+        const auto grid = passes::bridge::groups(c.render);
+        list.Dispatch(grid.width, grid.height, 1);
         transition(list, *images->snapshot.Get(), writable, compute);
         transition(list, *inputs.color.Get(), compute, drawing);
         transition(list, *inputs.motion.Get(), compute, drawing);
@@ -411,10 +408,11 @@ class Bridge final : public UpscalePart {
             ID3D12DescriptorHeap* heaps[]{images->heap.get()}; list.SetDescriptorHeaps(1, heaps);
             list.SetComputeRootSignature(shared->composeRoot.Get()); list.SetPipelineState(shared->composeProgram.Get());
             list.SetComputeRootConstantBufferView(0, frame);
-            const BridgeConstants c{{images->render.width, images->render.height}, {images->output.width, images->output.height}, 1, unsigned(photometric), {}};
+            const auto c = passes::bridge::prepare(images->render, images->output, true, photometric);
             list.SetComputeRoot32BitConstants(1, sizeof(c) / 4, &c, 0);
             list.SetComputeRootDescriptorTable(2, images->heap.gpu(0)); list.SetComputeRootDescriptorTable(3, images->heap.gpu(2));
-            list.Dispatch((images->render.width + 7) / 8, (images->render.height + 7) / 8, 1);
+            const auto grid = passes::bridge::groups(c.render);
+            list.Dispatch(grid.width, grid.height, 1);
         }
         transition(list, *images->color.Get(), writable, compute);
         transition(list, *images->result.Get(), compute, writable);

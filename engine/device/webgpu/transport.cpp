@@ -6,6 +6,8 @@
 #include "../passes/pages.hpp"
 #include "../passes/lighting.hpp"
 #include "../passes/transparency.hpp"
+#include "../passes/temporal.hpp"
+#include "../passes/upscale-bridge.hpp"
 #include "../lobe-packing.hpp"
 #include <map>
 #include <set>
@@ -404,9 +406,7 @@ struct Pipeline::Impl final : MapScene {
         } stock;
         UpscaleReason stockReason = UpscaleReason::none;
         std::string stockFault; // A fallback history refusal never replaces a provider's detail.
-        float gain = 1;
-        std::array<float, 2> jitter{};
-        double seconds = 0;
+        passes::temporal::Sample sample;
         wgpu::Texture inputColor, inputReflection;
         std::optional<Upscale> request;
         unsigned edits = 0; // upscaling::View::edits, as this view last saw them.
@@ -2894,14 +2894,17 @@ fn gone(p: vec3<f32>) -> f32 {
         const unsigned viewHeight = target ? target->shape.height : size.height;
         Lighting exposed = lights;
         wgpu::TextureView linearTarget;
-        float historyScale = 1;
+        passes::temporal::ExposureFrame exposure;
+        struct PendingReadback {
+            webgpu::OutputPass& pass;
+            ~PendingReadback() { pass.abandon(); }
+        } readback{mapping};
         if (mapping.ready()) {
             // Every frame of the view, so the history scale stays current across paths.
             mapping.poll([&](unsigned at, std::uint32_t generation, const ExposureReading& reading) {
                 track.read(at, generation, reading);
             });
-            exposed.exposure = track.begin(outputSlot, lights.exposure, packet.hostCut, automatic);
-            historyScale = track.historyScale(outputSlot, exposed.exposure);
+            exposed.exposure = exposure.begin(track, outputSlot, lights.exposure, packet.hostCut, automatic);
         }
         auto uniforms = detail::constants(packet, exposed, effects, sun.resolution, skin.firstDraw());
         if (fsr) { uniforms.spare[0].x = packet.upscaleDetailBias; uniforms.spare[0].y = 1; }
@@ -2909,13 +2912,9 @@ fn gone(p: vec3<f32>) -> f32 {
         if (defocused)
             uniforms.optics.y = 0; // The resolve then draws the motion streaks alone.
         if (packet.temporal.scale != TemporalScale::off) {
-            const bool entering = packet.temporal.splitCoverage && packet.unchangedSurfaces;
-            const float historyMode = packet.accumulate ? 28.f : entering ? 20.f : 12.f;
-            uniforms.finishBloom.w += images.temporal.supersampled ? historyMode : packet.recoverEdges ? 8.f : 4.f;
-            if (packet.resetDetail)
-                uniforms.temporal.x = 0.f;
-            uniforms.reserved[2].z = float(viewWidth);
-            uniforms.reserved[2].w = float(viewHeight);
+            const passes::temporal::Feedback historyFilter{images.temporal.supersampled, packet.temporal.splitCoverage,
+                packet.unchangedSurfaces, packet.accumulate, packet.recoverEdges, packet.resetDetail};
+            historyFilter.configure(uniforms.finishBloom.w, uniforms.temporal.x, uniforms.reserved[2], viewWidth, viewHeight);
         }
         uniforms.direction.w = float(packet.shadeOffset);
         uniforms.scene.x = float(camera.samples);
@@ -3020,14 +3019,14 @@ fn gone(p: vec3<f32>) -> f32 {
                          pyramid);
             const auto pre = exposed.exposure;
             // Positive while adapting: the resolve then extracts bloom at the displayed gain.
-            uniforms.temporal.w = automatic && !packet.hostCut ? historyScale : -historyScale;
+            uniforms.temporal.w = automatic && !packet.hostCut ? exposure.scale : -exposure.scale;
             const bool hdrView = !target && hdrActive;
             finalPass = detail::outputFrame(effects.exposure,
                                             {uniforms.finishTone, detail::finishEnabled(effects.finish),
                                              pyramid ? .25f * effects.finish.bloom : 0.f, effects.finish.sharpen},
                                             pre, packet.hostCut, outputSlot, viewWidth, viewHeight, hdrView,
                                             hdrView ? state.peak / state.paperWhite : 1.f, 1.f,
-                                            track.views[outputSlot].frames, kept);
+                                            exposure.frames(), kept);
         }
         const bool accumulate = packet.view.sampling == render::Sampling::temporal;
         // Traced points keep a history. Only a fresh field can run before the camera pass.
@@ -3761,8 +3760,8 @@ fn gone(p: vec3<f32>) -> f32 {
         if (fsr && reflectionHistoryValid)
             upPart->reflectionMask(encoder, images.write);
         if (fsr && opened && pictured) upPart->clouds(encoder, packet.view.reset);
-        const bool compositeMasks = fsr && (needColour || smoky || cloudy);
-        if (compositeMasks || (fsr && reflections)) upPart->snapshot(encoder, images.write);
+        const auto maskPlan = passes::bridge::masks(fsr, needColour, cloudy, smoky, reflections);
+        if (maskPlan.snapshot) upPart->snapshot(encoder, images.write);
         if (cloudy) // Glass, blended surfaces and smoke come after it, in front of all clouds.
             openSky->over(encoder, shading, images.hdr.view, images.motion.view, images.depth.view, viewSize, camera.samples, reverse);
         webgpu::VolumePass::Scene behind;
@@ -3885,18 +3884,11 @@ fn gone(p: vec3<f32>) -> f32 {
             pause();
         }
         if (fsr && cameraPending()) return sendUnseen();
-        if (compositeMasks) upPart->composite(encoder, images.write);
-        if (fsr && reflections) upPart->reflectionSnapshot(encoder, images.write);
-        if (fsr && smoky) {
-            // Gas has no rigid surface velocity. Its projected boxes conservatively
-            // cover equal-colour smoke and heat; sparks can leave those boxes.
-            for (const auto& job : smoke.jobs) if (job.visible) {
-                const auto low = job.view.sparks.x > 0 ? glm::ivec2(0) : job.rect.low;
-                const auto high = job.view.sparks.x > 0 ? glm::ivec2(viewSize) : job.rect.high;
-                if (high.x > low.x && high.y > low.y)
-                    upPart->reactive(encoder, {unsigned(low.x), unsigned(low.y), unsigned(high.x-low.x), unsigned(high.y-low.y)});
-            }
-        }
+        if (maskPlan.composite) upPart->composite(encoder, images.write);
+        if (maskPlan.saveReflection) upPart->reflectionSnapshot(encoder, images.write);
+        if (maskPlan.volumes)
+            passes::bridge::reactive(smoke, viewSize, passes::bridge::Coverage::draw,
+                                     [&](auto rect) { upPart->reactive(encoder, rect); });
         if (mixed.ambient == mx::Occlusion::next)
             drawOcclusion();
         const auto feedback = fsr ? upPart->resultView() : images.history[images.write].view;
@@ -3928,24 +3920,13 @@ fn gone(p: vec3<f32>) -> f32 {
         const auto& bindings = field.program.enabled() ? field.resolve[images.write][fieldPlan.result]
                                : useCustom             ? extension.groups[images.write]
                                                        : images.resolve[images.write];
+        passes::temporal::Sample currentSample;
         if (delivery.resolve == mx::Resolve::upscale) {
-            upscaling::fsr31::Constants c;
             const auto render = packet.upscale.render;
-            const auto half = packet.camera.halfExtent();
-            float near = packet.clipPlanes.x, far = packet.clipPlanes.y;
-            if (reverse) std::swap(near, far);
-            const float q = far / (near - far);
-            c.deviceToViewDepth = {-q, q * near, half.x, half.y};
-            c.tanHalfFov = half.x;
-            // Scene motion already cancels projection jitter, in current-to-previous
-            // top-left UV. Do not remove jitter from these vectors a second time.
-            c.jitter = {packet.view.jitter.x * render.width, packet.view.jitter.y * render.height};
-            c.previousJitter = upscale->jitter;
-            c.jitterPhaseCount = float(packet.upscalePhaseCount);
-            c.deltaTime = float(std::clamp(double(packet.view.eyeTime.w) - upscale->seconds, 0., 1.));
-            c.deltaPreExposure = uniforms.reserved[1].x / upscale->gain;
-            c.invertedDepth = reverse;
-            c.reset = packet.view.reset;
+            currentSample = passes::temporal::Sample::from(glm::vec2(packet.view.jitter), render.width, render.height,
+                                                          packet.view.eyeTime.w, uniforms.reserved[1].x);
+            const auto c = passes::temporal::camera(currentSample, upscale->sample, packet.clipPlanes,
+                packet.camera.halfExtent(), packet.upscalePhaseCount, reverse, packet.view.reset);
             upscaleSubmission.ticket = upPart->encode(encoder, c, linear ? linearTarget : output, linear, images.write,
                                                       linear ? mapping.viewState(outputSlot) : wgpu::BindGroup{});
         } else if (delivery.resolve == mx::Resolve::spatial) {
@@ -4059,13 +4040,11 @@ fn gone(p: vec3<f32>) -> f32 {
             historySubmission.observe(gpu, send);
         else
             send();
+        exposure.submitted(track);
         if (upscaleSubmission.ticket.value) {
             upPart->submitted(upscaleSubmission.ticket);
             upscaleSubmission.ticket = {};
-            upscale->gain = uniforms.reserved[1].x;
-            upscale->jitter = {packet.view.jitter.x * packet.upscale.render.width,
-                               packet.view.jitter.y * packet.upscale.render.height};
-            upscale->seconds = packet.view.eyeTime.w;
+            upscale->sample = currentSample;
         }
         timed.sent();
         if (field.program.enabled())

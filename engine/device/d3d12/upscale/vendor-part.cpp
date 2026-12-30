@@ -1,4 +1,5 @@
 #include "vendor-part.hpp"
+#include "../../passes/upscale-bridge.hpp"
 #include "cloud-mask.hpp"
 #include "transport-owner.hpp"
 #include "vendor-state.hpp"
@@ -31,12 +32,8 @@ struct Constants {
     unsigned invertedDepth = 0;
     std::array<unsigned, 3> padding{};
 };
-struct BridgeConstants {
-    std::array<unsigned, 2> render, output;
-    unsigned fromFsr, photometric;
-    std::array<unsigned, 2> padding{};
-};
-static_assert(sizeof(Constants) == 48 && sizeof(BridgeConstants) == 32);
+using BridgeConstants = passes::bridge::Constants;
+static_assert(sizeof(Constants) == 48);
 
 class Programs {
   public:
@@ -191,6 +188,10 @@ class Part final : public UpscalePart {
         failure = why == Reason::none ? Reason::evaluationFailed : why;
         diagnostic = detail;
     }
+    BridgeConstants bridgeValues() const {
+        return passes::bridge::prepare({selection.render.width, selection.render.height},
+                                       {settings.output.width, settings.output.height}, true, programs->photometric);
+    }
     void maskDraw(List& list, ID3D12PipelineState* program, UINT first, GpuAddress frame,
                   std::array<unsigned, 4> rectangle, bool saveReflection = false) {
         ID3D12DescriptorHeap* heaps[]{images->heap.get()};
@@ -198,8 +199,7 @@ class Part final : public UpscalePart {
         list.SetGraphicsRootSignature(programs->finishRoot.Get());
         list.SetPipelineState(program);
         list.SetGraphicsRootConstantBufferView(0, frame);
-        const BridgeConstants c{{selection.render.width, selection.render.height},
-                                {settings.output.width, settings.output.height}, 1, unsigned(programs->photometric), {}};
+        const auto c = bridgeValues();
         list.SetGraphicsRoot32BitConstants(1, UINT(sizeof(c) / 4), &c, 0);
         list.SetGraphicsRootDescriptorTable(2, images->heap.gpu(first));
         const D3D12_VIEWPORT viewport{0, 0, float(selection.render.width), float(selection.render.height), 0, 1};
@@ -261,11 +261,11 @@ class Part final : public UpscalePart {
         ID3D12DescriptorHeap* heaps[]{images->heap.get()}; list.SetDescriptorHeaps(1, heaps);
         list.SetComputeRootSignature(programs->composeRoot.Get()); list.SetPipelineState(programs->snapshot.Get());
         list.SetComputeRootConstantBufferView(0, frame);
-        const BridgeConstants c{{selection.render.width, selection.render.height},
-                                {settings.output.width, settings.output.height}, 1, unsigned(programs->photometric), {}};
+        const auto c = bridgeValues();
         list.SetComputeRoot32BitConstants(1, UINT(sizeof(c) / 4), &c, 0);
         list.SetComputeRootDescriptorTable(2, images->heap.gpu(0)); list.SetComputeRootDescriptorTable(3, images->heap.gpu(11));
-        list.Dispatch((selection.render.width + 7) / 8, (selection.render.height + 7) / 8, 1);
+        const auto grid = passes::bridge::groups(c.render);
+        list.Dispatch(grid.width, grid.height, 1);
         transition(list, *images->snapshot.Get(), writable, compute);
         transition(list, *inputs.color.Get(), compute, drawing);
         transition(list, *inputs.motion.Get(), compute, drawing);
@@ -504,7 +504,11 @@ class Part final : public UpscalePart {
     bool evaluateVendor(List& scene, ID3D12CommandAllocator& sceneAllocator, Frame frame, GpuAddress address, UINT index,
                         VendorProgress* progress = nullptr, List* transfer = nullptr) override {
         if (!vendorActive() || index >= images->flights.size()) throw std::logic_error("Vendor view not prepared");
-        const bool amd = selection.provider != UpscaleActive::dlss;
+        const auto split = passes::bridge::split(selection.provider, bool(images->reactive),
+                                                  bool(images->composition), bool(images->biasHint));
+        const bool amd = split == passes::bridge::Split::reactiveAndComposition;
+        const auto bridge = bridgeValues();
+        const auto grid = passes::bridge::groups(bridge.render);
         const auto read = amd ? compute : pixel;
         transition(scene, *inputs.color.Get(), pixel, compute);
         transition(scene, *inputs.motion.Get(), pixel, compute);
@@ -515,11 +519,9 @@ class Part final : public UpscalePart {
             ID3D12DescriptorHeap* heaps[]{images->heap.get()}; scene.SetDescriptorHeaps(1, heaps);
             scene.SetComputeRootSignature(programs->composeRoot.Get()); scene.SetPipelineState(programs->compose.Get());
             scene.SetComputeRootConstantBufferView(0, address);
-            const BridgeConstants bridge{{selection.render.width, selection.render.height},
-                                         {settings.output.width, settings.output.height}, 1, unsigned(programs->photometric), {}};
             scene.SetComputeRoot32BitConstants(1, UINT(sizeof(bridge) / 4), &bridge, 0);
             scene.SetComputeRootDescriptorTable(2, images->heap.gpu(0)); scene.SetComputeRootDescriptorTable(3, images->heap.gpu(2));
-            scene.Dispatch((selection.render.width + 7) / 8, (selection.render.height + 7) / 8, 1);
+            scene.Dispatch(grid.width, grid.height, 1);
         }
         transition(scene, *inputs.color.Get(), compute, pixel);
         transition(scene, *inputs.motion.Get(), compute, pixel);
@@ -533,13 +535,13 @@ class Part final : public UpscalePart {
                 transition(scene, *images->biasHint.Get(), compute, writable);
             }
             Constants c{{selection.render.width, selection.render.height}, {settings.output.width, settings.output.height}};
-            c.padding[0] = amd ? 0u : 1u;
+            c.padding[0] = unsigned(split);
             ID3D12DescriptorHeap* heaps[]{images->heap.get()}; scene.SetDescriptorHeaps(1, heaps);
             scene.SetComputeRootSignature(programs->masksRoot.Get()); scene.SetPipelineState(programs->masks.Get());
             scene.SetComputeRoot32BitConstants(0, UINT(sizeof(c) / 4), &c, 0);
             scene.SetComputeRootDescriptorTable(1, images->heap.gpu(7));
             scene.SetComputeRootDescriptorTable(2, images->heap.gpu(8));
-            scene.Dispatch((selection.render.width + 7) / 8, (selection.render.height + 7) / 8, 1);
+            scene.Dispatch(grid.width, grid.height, 1);
             if (amd) {
                 transition(scene, *images->reactive.Get(), writable, compute);
                 transition(scene, *images->composition.Get(), writable, compute);
@@ -651,7 +653,7 @@ class Part final : public UpscalePart {
             list.SetGraphicsRootSignature(programs->finishRoot.Get());
             list.SetPipelineState(linear ? programs->linear.Get() : programs->display.Get());
             list.SetGraphicsRootConstantBufferView(0, frame);
-            const BridgeConstants bridge{c.render, c.output, 1, unsigned(programs->photometric), {}};
+            const auto bridge = bridgeValues();
             list.SetGraphicsRoot32BitConstants(1, UINT(sizeof(bridge) / 4), &bridge, 0);
             list.SetGraphicsRootDescriptorTable(2, images->heap.gpu(3));
             if (linear)

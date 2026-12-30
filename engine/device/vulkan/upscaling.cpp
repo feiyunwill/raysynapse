@@ -1,41 +1,23 @@
 // SPDX-License-Identifier: MIT
 #include "upscaling.hpp"
+#include "../passes/reconstruction.hpp"
 #include <algorithm>
 #include <array>
-#include <cmath>
 
 namespace engine::gpu::vk {
 namespace {
+namespace reconstruction = passes::reconstruction;
 namespace graph = upscaling::fsr31;
 using R = graph::Resource;
 using F = graph::Format;
-using K = graph::ExtentKind;
 using P = graph::Pass;
 using B = graph::BindingKind;
 using Extent = upscaling::Extent;
 using Tier = UpscaleFormatTier;
 constexpr unsigned passCount = std::size(graph::passes);
 
-constexpr unsigned divUp(unsigned n, unsigned d) {
-    return (n + d - 1) / d;
-}
 Extent sizeOf(VkExtent2D size) {
     return {size.width, size.height};
-}
-std::array<int32_t, 2> ints(Extent size) {
-    return {int32_t(size.width), int32_t(size.height)};
-}
-Extent imageSize(K kind, Extent render, Extent display) {
-    if (kind == K::output)
-        return display;
-    if (kind == K::one)
-        return {1, 1};
-    const auto divisor = kind == K::half          ? 2u
-                         : kind == K::quarter     ? 4u
-                         : kind == K::eighth      ? 8u
-                         : kind == K::sixtyFourth ? 64u
-                                                  : 1u;
-    return {std::max(1u, render.width / divisor), std::max(1u, render.height / divisor)};
 }
 VkFormat imageFormat(F format) {
     switch (format) {
@@ -64,25 +46,6 @@ VkDescriptorType typeOf(B kind) {
 }
 bool external(R name) {
     return name == R::color || name == R::motion || name == R::depth || name == R::masks || name == R::result;
-}
-
-void validate(const graph::Constants& c) {
-    const auto positive = [](float x) { return x > 0 && std::isfinite(x); };
-    const auto bounded = [](float x) { return std::abs(x) <= 1; };
-    for (float v : c.deviceToViewDepth)
-        if (!std::isfinite(v))
-            throw std::invalid_argument("Invalid FSR depth constants");
-    if (!c.deviceToViewDepth[1] || !c.deviceToViewDepth[2] || !c.deviceToViewDepth[3] ||
-        !std::all_of(c.jitter.begin(), c.jitter.end(), bounded) ||
-        !std::all_of(c.previousJitter.begin(), c.previousJitter.end(), bounded) ||
-        c.motionVectorScale != std::array<float, 2>{1, 1} ||
-        c.motionVectorJitterCancellation != std::array<float, 2>{} || !positive(c.tanHalfFov) ||
-        !positive(c.jitterPhaseCount) || !positive(c.deltaPreExposure) || !positive(c.viewSpaceToMeters) ||
-        !(c.deltaTime >= 0 && c.deltaTime <= 1) || c.reset > 1 || c.invertedDepth > 1 ||
-        !std::isfinite(c.frameIndex) || c.frameIndex < 0 || !std::isfinite(c.velocityFactor) ||
-        !std::isfinite(c.reactivenessScale) || !std::isfinite(c.shadingChangeScale) ||
-        !std::isfinite(c.accumulationAddedPerFrame) || !std::isfinite(c.minDisocclusionAccumulation))
-        throw std::invalid_argument("Invalid FSR frame constants");
 }
 
 // Build the layout and count descriptor slots from the same manifest as the
@@ -165,54 +128,46 @@ struct Resources {
     };
     using Groups = std::array<VkDescriptorSet, 3>;
     VkDevice device;
-    Extent render, display, scene{};
+    Extent scene{};
+    reconstruction::Schedule schedule;
     uint64_t bytes;
     Buffer constants, reduction;
-    unsigned mipCount;
     std::vector<Owned> owned;
     std::array<View, 3> mipViews;
     Pool pool;
     std::array<std::array<Groups, passCount>, 2> sets{};
     VkImage result{};
-    unsigned previous = 0;
-    float age = 0, pendingAge = 0;
-    bool hadFrame = false, resetPending = true, recorded = false;
+    reconstruction::History history;
+    float pendingAge = 0;
+    bool recorded = false;
 
     Resources(Context& context, const Programs& programs, Tier tier, Extent r, Extent d)
-        : device(context.device), render(r), display(d),
+        : device(context.device), schedule(r, d),
           bytes(upscaling::memory(r, d, tier, false).internalBytes),
           constants(context, sizeof(graph::Constants), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT),
           reduction(context, sizeof(graph::ReductionConstants), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT),
-          mipCount(upscaling::reductionMipCount(r)), pool(programs.pool(device)) {
-        const graph::ReductionConstants spd{.mipCount = mipCount,
-                                            .numWorkGroups = divUp(r.width, 64) * divUp(r.height, 64),
-                                            .renderSize = {r.width, r.height}};
+          pool(programs.pool(device)) {
+        const auto spd = schedule.reduction();
         reduction.write(&spd, sizeof(spd));
         constexpr auto sampled = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         owned.reserve(2 * std::size(graph::resourceInfos));
         owned.push_back({R::exposure, 0, Image(context, {1, 1}, VK_FORMAT_R32_SFLOAT, sampled), {}});
         for (const auto& info : graph::resourceInfos) {
-            if (info.resource == R::result || info.resource == R::shadingMip1 ||
-                info.resource == R::shadingMip2)
+            if (!reconstruction::owned(info.resource))
                 continue;
-            const auto format = tier == Tier::narrow ? info.narrow : info.wide;
+            const auto spec = reconstruction::storage(info, r, d, tier);
             for (unsigned copy = 0; copy < info.copies; ++copy) {
                 Owned item{info.resource, copy, {}, {}};
-                if (format == F::u32 || format == F::float4) {
-                    const auto words = info.extent == K::lockWords     ? divUp(d.width * d.height, 4)
-                                       : info.extent == K::renderWords ? r.width * r.height
-                                                                       : 4;
+                if (spec.bufferBytes) {
                     item.buffer =
-                        Buffer(context, 4ull * words,
+                        Buffer(context, spec.bufferBytes,
                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                Buffer::Placement::local);
                 } else {
-                    const auto extent = imageSize(info.extent, r, d);
-                    const bool chain = info.resource == R::shadingMip0;
-                    item.image = Image(context, {extent.width, extent.height}, imageFormat(format),
+                    item.image = Image(context, {spec.size.width, spec.size.height}, imageFormat(spec.format),
                                        sampled | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
-                                       chain ? 3u : 1u);
-                    if (chain)
+                                       spec.levels);
+                    if (spec.levels > 1)
                         makeMips(item.image);
                 }
                 owned.push_back(std::move(item));
@@ -257,43 +212,9 @@ struct Resources {
         }
     }
     const Owned& lookup(R name, unsigned parity) const {
-        unsigned copy = 0;
-        switch (name) {
-        case R::previousAccumulation:
-        case R::previousLuma:
-        case R::previousColorHistory:
-        case R::previousLumaHistory:
-            copy = parity;
-            break;
-        case R::newAccumulation:
-            name = R::previousAccumulation;
-            copy = parity ^ 1;
-            break;
-        case R::currentLuma:
-            name = R::previousLuma;
-            copy = parity ^ 1;
-            break;
-        case R::newColorHistory:
-            name = R::previousColorHistory;
-            copy = parity ^ 1;
-            break;
-        case R::newLumaHistory:
-            name = R::previousLumaHistory;
-            copy = parity ^ 1;
-            break;
-        case R::instability:
-            name = R::farthestDepth;
-            break;
-        case R::shadingPyramid:
-        case R::shadingMip1:
-        case R::shadingMip2:
-            name = R::shadingMip0;
-            break;
-        default:
-            break;
-        }
+        const auto match = reconstruction::physical(name, parity);
         for (const auto& item : owned)
-            if (item.name == name && item.copy == copy)
+            if (item.name == match.base && item.copy == match.copy)
                 return item;
         throw std::logic_error("Missing Vulkan FSR resource");
     }
@@ -304,9 +225,10 @@ struct Resources {
         const auto valid = [](const Image& image, Extent expected, VkFormat format) {
             return image.image && image.view && image.format == format && sizeOf(image.extent) == expected;
         };
+        const auto render = schedule.render;
         if (size.width < render.width || size.height < render.height || !valid(color, render, hdr) ||
             !valid(depth, size, VK_FORMAT_D32_SFLOAT) || !valid(motion, size, hdr) ||
-            !valid(masks, size, VK_FORMAT_R8G8_UNORM) || !valid(target, display, hdr) ||
+            !valid(masks, size, VK_FORMAT_R8G8_UNORM) || !valid(target, schedule.output, hdr) ||
             target.image == color.image || target.image == motion.image)
             throw std::invalid_argument("Invalid Vulkan FSR input or result image");
         for (const auto& parity : sets)
@@ -351,7 +273,7 @@ struct Resources {
             images[count++] = b;
         };
         discard(result, VK_ACCESS_SHADER_WRITE_BIT);
-        if (!hadFrame)
+        if (!history.valid)
             for (const auto& item : owned)
                 if (item.image.image)
                     discard(item.image.image, VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -367,8 +289,7 @@ struct Resources {
         // First use initializes every mip. On later cuts FSR retains previous
         // luma and colour even though history contribution is reset.
         for (const auto& item : owned) {
-            if (!item.image.image || (hadFrame && item.name != R::lumaSummary &&
-                                      !(item.name == R::previousAccumulation && item.copy == previous)))
+            if (!item.image.image || !history.clearImage(item.name, item.copy))
                 continue;
             const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, 1};
             VkClearColorValue value{};
@@ -376,53 +297,27 @@ struct Resources {
                 value.float32[0] = 1;
             vkCmdClearColorImage(cmd, item.image.image, VK_IMAGE_LAYOUT_GENERAL, &value, 1, &range);
         }
-        vkCmdUpdateBuffer(cmd, lookup(R::frameInfo, previous).buffer.buffer, 0, sizeof(graph::resetFrameInfo),
+        vkCmdUpdateBuffer(cmd, lookup(R::frameInfo, history.previous).buffer.buffer, 0, sizeof(graph::resetFrameInfo),
                           graph::resetFrameInfo.data());
         publish(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-    }
-
-    Extent dispatchSize(P pass) const {
-        if (pass == P::clear) {
-            const auto words =
-                std::max(render.width * render.height, divUp(display.width * display.height, 4));
-            const auto groups = divUp(words, 256);
-            return {std::min(256u, groups), divUp(groups, 256)};
-        }
-        if (pass == P::lumaGlobal)
-            return {1, 1};
-        if (pass == P::lumaTile || pass == P::shadingPyramid)
-            return {divUp(render.width, 64), divUp(render.height, 64)};
-        const auto size = pass == P::accumulate      ? display
-                          : pass == P::shadingChange ? imageSize(K::half, render, display)
-                                                     : render;
-        return {divUp(size.width, 8), divUp(size.height, 8)};
     }
 
     void encode(VkCommandBuffer cmd, graph::Constants c, const Programs& programs) {
         recorded = false;
         if (!cmd || !result)
             throw std::logic_error("Bind FSR inputs before recording");
-        validate(c);
-        c.renderSize = c.previousRenderSize = c.maxRenderSize = ints(render);
-        c.upscaleSize = c.previousUpscaleSize = c.maxUpscaleSize = ints(display);
-        c.sceneAttachmentSize = ints(scene);
-        c.downscaleFactor = {float(render.width) / display.width, float(render.height) / display.height};
-        c.reset = resetPending || !hadFrame || c.reset;
-        c.frameIndex = pendingAge = c.reset ? 0 : age + 1;
-        if (!hadFrame)
-            c.deltaPreExposure = 1;
+        schedule.prepare(c, scene, history);
+        pendingAge = c.frameIndex;
         constants.write(&c, sizeof(c));
         begin(cmd, c.reset != 0);
-        for (const auto& info : graph::passes) {
-            if (info.pass == P::lumaGlobal && mipCount <= 6)
-                continue;
+        for (const auto& step : schedule.steps()) {
+            const auto& info = step.program();
             const auto index = unsigned(info.pass);
             const auto& kernel = programs.kernels[index];
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kernel.pipeline);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kernel.layout, 0, 3,
-                                    sets[previous][index].data(), 0, nullptr);
-            const auto groups = dispatchSize(info.pass);
-            vkCmdDispatch(cmd, groups.width, groups.height, 1);
+                                    sets[history.previous][index].data(), 0, nullptr);
+            vkCmdDispatch(cmd, step.groups.width, step.groups.height, 1);
             if (info.pass != P::accumulate)
                 publish(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
         }
@@ -498,7 +393,7 @@ Fsr31::~Fsr31() = default;
 void Fsr31::prepare(VkExtent2D render, VkExtent2D display) {
     const auto r = sizeOf(render), d = sizeOf(display);
     auto& resources = state->resources;
-    if (resources && resources->render == r && resources->display == d)
+    if (resources && resources->schedule.render == r && resources->schedule.output == d)
         return;
     if (!upscaling::fsrSize(r, d))
         throw std::invalid_argument("Invalid Vulkan FSR 3.1 extents");
@@ -521,15 +416,13 @@ void Fsr31::submitted() noexcept {
     if (!state->resources || !state->resources->recorded)
         return;
     auto& r = *state->resources;
-    r.previous ^= 1;
-    r.age = r.pendingAge;
-    r.hadFrame = true;
-    r.resetPending = r.recorded = false;
+    r.history.submitted(r.pendingAge);
+    r.recorded = false;
 }
 void Fsr31::reset() noexcept {
     if (state->resources) {
         state->resources->recorded = false;
-        state->resources->resetPending = true;
+        state->resources->history.reset = true;
     }
 }
 uint64_t Fsr31::bytes() const noexcept {

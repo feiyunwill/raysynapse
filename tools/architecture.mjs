@@ -40,6 +40,9 @@ const owners = new Map([
   ['engine/device/passes/lighting.hpp', 'Diffuse lighting'],
   ['engine/device/passes/rays.hpp', 'Ray tracing'],
   ['engine/device/passes/transparency.hpp', 'Transparency'],
+  ['engine/device/passes/reconstruction.hpp', 'Reconstruction'],
+  ['engine/device/passes/temporal.hpp', 'Temporal history'],
+  ['engine/device/passes/upscale-bridge.hpp', 'Upscaling inputs'],
   ['engine/device/passes/fog.hpp', 'Fog'],
   ['engine/device/passes/weather.hpp', 'Weather'],
 ]);

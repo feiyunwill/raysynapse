@@ -1,9 +1,9 @@
 #include "upscaling.hpp"
+#include "../passes/reconstruction.hpp"
 #include "pipeline.hpp"
 #include "timing.hpp"
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -12,12 +12,11 @@
 
 namespace engine::gpu::d3d12 {
 namespace {
+namespace reconstruction = passes::reconstruction;
 namespace sr = upscaling;
 namespace fsr = sr::fsr31;
 using R = fsr::Resource;
 using F = fsr::Format;
-using K = fsr::ExtentKind;
-using P = fsr::Pass;
 using State = Fsr31::Preparation::State;
 constexpr std::size_t passCount = std::size(fsr::passes);
 constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -25,8 +24,6 @@ constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 constexpr UINT frameStride = 1536; // CBVs at 0/256, reset data 512, texture row 1024.
 constexpr UINT maxOwned = 24;
 [[noreturn]] void bad(const std::string& field) { throw std::invalid_argument("FSR D3D12: " + field); }
-unsigned divUp(unsigned a, unsigned b) { return (a + b - 1) / b; }
-std::array<std::int32_t, 2> ints(sr::Extent e) { return {std::int32_t(e.width), std::int32_t(e.height)}; }
 DXGI_FORMAT format(F f) {
     switch (f) {
     case F::r8Unorm: return DXGI_FORMAT_R8_UNORM;
@@ -38,39 +35,6 @@ DXGI_FORMAT format(F f) {
     case F::r32Float: case F::depth32Float: return DXGI_FORMAT_R32_FLOAT;
     default: bad("buffer has no texture format");
     }
-}
-sr::Extent extent(K k, sr::Extent r, sr::Extent d) {
-    unsigned divisor = 1;
-    switch (k) {
-    case K::render: return r;
-    case K::output: return d;
-    case K::half: divisor = 2; break;
-    case K::quarter: divisor = 4; break;
-    case K::eighth: divisor = 8; break;
-    case K::sixtyFourth: divisor = 64; break;
-    case K::one: return {1, 1};
-    default: bad("buffer has no texture extent");
-    }
-    return {std::max(1u, r.width / divisor), std::max(1u, r.height / divisor)};
-}
-void finite(float value, const char* field, bool positive = false) {
-    if (!std::isfinite(value) || (positive && value <= 0)) bad(field);
-}
-void validate(const fsr::Constants& c) {
-    for (float v : c.deviceToViewDepth) finite(v, "deviceToViewDepth");
-    if (c.deviceToViewDepth[1] == 0 || c.deviceToViewDepth[2] == 0 || c.deviceToViewDepth[3] == 0) bad("degenerate deviceToViewDepth");
-    for (float v : c.jitter) { finite(v, "jitter"); if (std::abs(v) > 1) bad("jitter range"); }
-    for (float v : c.previousJitter) { finite(v, "previousJitter"); if (std::abs(v) > 1) bad("previousJitter range"); }
-    for (float v : c.motionVectorScale) if (v != 1) bad("motionVectorScale must be UV (1,1)");
-    for (float v : c.motionVectorJitterCancellation) if (v != 0) bad("motion must exclude jitter");
-    finite(c.tanHalfFov, "tanHalfFov", true); finite(c.jitterPhaseCount, "jitterPhaseCount", true);
-    finite(c.deltaTime, "deltaTime"); if (c.deltaTime < 0 || c.deltaTime > 1) bad("deltaTime range");
-    finite(c.deltaPreExposure, "deltaPreExposure", true); finite(c.viewSpaceToMeters, "viewSpaceToMeters", true);
-    finite(c.frameIndex, "frameIndex"); if (c.frameIndex < 0) bad("frameIndex range");
-    finite(c.velocityFactor, "velocityFactor"); finite(c.reactivenessScale, "reactivenessScale");
-    finite(c.shadingChangeScale, "shadingChangeScale"); finite(c.accumulationAddedPerFrame, "accumulationAddedPerFrame");
-    finite(c.minDisocclusionAccumulation, "minDisocclusionAccumulation");
-    if (c.invertedDepth > 1 || c.reset > 1) bad("depth/reset flags");
 }
 bool same(const Fsr31::Inputs& a, const Fsr31::Inputs& b) {
     return a.color.Get() == b.color.Get() && a.depth.Get() == b.depth.Get() && a.motion.Get() == b.motion.Get() &&
@@ -169,7 +133,8 @@ struct Fsr31::Impl {
         UINT64 serial = 0;
     };
     struct Set {
-        sr::Extent render, output;
+        reconstruction::Schedule schedule;
+        Set(sr::Extent r, sr::Extent d) : schedule(r, d) {}
         std::vector<Owned> owned;
         Resource upload, exposure;
         Descriptors rtvs;
@@ -185,10 +150,9 @@ struct Fsr31::Impl {
     std::vector<std::unique_ptr<Bindings>> oldBindings;
     Preparation status;
     const bool programsReady;
-    bool hadFrame = false, resetPending = true;
+    reconstruction::History history;
     bool exposureInitialized = false, pendingDefaultExposure = false;
-    unsigned previous = 0;
-    float frameAge = 0, pendingAge = 0;
+    float pendingAge = 0;
     std::uint64_t serial = 0, pending = 0;
     UINT64 lastSubmission = 0;
 
@@ -213,26 +177,20 @@ struct Fsr31::Impl {
     }
     void retire() {
         if (set) retiring.push_back(std::move(set));
-        previous = 0; frameAge = 0; hadFrame = false; resetPending = true; exposureInitialized = false;
+        history = {};
+        exposureInitialized = false;
         collect();
     }
     std::vector<Request> requests(sr::Extent render, sr::Extent output) const {
         std::vector<Request> result;
         for (const auto& info : fsr::resourceInfos) {
-            if (info.resource == R::result || info.resource == R::shadingMip1 || info.resource == R::shadingMip2) continue;
+            if (!reconstruction::owned(info.resource)) continue;
+            const auto spec = reconstruction::storage(info, render, output, UpscaleFormatTier::narrow);
             for (unsigned copy = 0; copy != info.copies; ++copy) {
-                const auto f = info.narrow;
-                D3D12_RESOURCE_DESC desc{};
-                if (f == F::u32 || f == F::float4) {
-                    const UINT64 bytes = info.extent == K::lockWords ? 4 * ((UINT64(output.width) * output.height + 3) / 4) :
-                        info.extent == K::renderWords ? 4ull * render.width * render.height : 16;
-                    desc = bufferDesc(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-                } else {
-                    const auto size = extent(info.extent, render, output);
-                    desc = imageDesc(size.width, size.height, format(f),
-                                     D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                     info.resource == R::shadingMip0 ? 3 : 1);
-                }
+                const auto desc = spec.bufferBytes ? bufferDesc(spec.bufferBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+                    : imageDesc(spec.size.width, spec.size.height, format(spec.format),
+                                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                UINT16(spec.levels));
                 result.push_back({info.resource, copy, "FSR " + std::string(info.name) + " " + std::to_string(copy), desc});
             }
         }
@@ -248,7 +206,7 @@ struct Fsr31::Impl {
         collect();
         if (!programsReady) return false;
         budget = std::min(budget, sr::viewBudget);
-        if (set && set->render == render && set->output == output) {
+        if (set && set->schedule.render == render && set->schedule.output == output) {
             if (bytes() > budget) {
                 status = {State::failed, sr::budgetDetail("FSR live and retiring graph", bytes(), budget), UpscaleReason::memoryBudget};
                 return false;
@@ -279,8 +237,7 @@ struct Fsr31::Impl {
             }
         }
         try {
-            auto next = std::make_unique<Set>();
-            next->render = render; next->output = output;
+            auto next = std::make_unique<Set>(render, output);
             next->owned.reserve(maxOwned);
             UINT rtvCount = 0;
             for (const auto& request : planned) {
@@ -329,19 +286,9 @@ struct Fsr31::Impl {
         return false;
     }
     std::size_t index(R resource, unsigned parity) const {
-        unsigned copy = 0;
-        switch (resource) {
-        case R::previousAccumulation: case R::previousLuma: case R::previousColorHistory: case R::previousLumaHistory: copy = parity; break;
-        case R::newAccumulation: resource = R::previousAccumulation; copy = parity ^ 1; break;
-        case R::currentLuma: resource = R::previousLuma; copy = parity ^ 1; break;
-        case R::newColorHistory: resource = R::previousColorHistory; copy = parity ^ 1; break;
-        case R::newLumaHistory: resource = R::previousLumaHistory; copy = parity ^ 1; break;
-        case R::instability: resource = R::farthestDepth; break;
-        case R::shadingPyramid: case R::shadingMip1: case R::shadingMip2: resource = R::shadingMip0; break;
-        default: break;
-        }
+        const auto item = reconstruction::physical(resource, parity);
         for (std::size_t i = 0; i != set->owned.size(); ++i)
-            if (set->owned[i].resource == resource && set->owned[i].copy == copy) return i;
+            if (set->owned[i].resource == item.base && set->owned[i].copy == item.copy) return i;
         bad("unbound internal resource");
     }
     ID3D12Resource* resource(const Inputs& inputs, R r, unsigned parity) const {
@@ -363,7 +310,7 @@ struct Fsr31::Impl {
         if (!inputs.depth) bad("depth");
         const auto depthDesc = inputs.depth->GetDesc();
         const sr::Extent scene{unsigned(depthDesc.Width), depthDesc.Height};
-        if (scene.width < set->render.width || scene.height < set->render.height) bad("scene render rectangle");
+        if (scene.width < set->schedule.render.width || scene.height < set->schedule.render.height) bad("scene render rectangle");
         const auto checkImage = [](const Resource& image, sr::Extent size, DXGI_FORMAT fmt, const char* field, bool uav = false) {
             if (!image) bad(field);
             const auto d = image->GetDesc();
@@ -372,13 +319,13 @@ struct Fsr31::Impl {
                 (d.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) ||
                 (uav && !(d.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))) bad(field);
         };
-        checkImage(inputs.color, set->render, HDR_FORMAT, "color");
+        checkImage(inputs.color, set->schedule.render, HDR_FORMAT, "color");
         // A typed D32 allocation cannot legally expose an R32_FLOAT SRV.
         if (depthDesc.Format != DXGI_FORMAT_R32_TYPELESS && depthDesc.Format != DXGI_FORMAT_R32_FLOAT) bad("depth requires R32_TYPELESS");
         checkImage(inputs.depth, scene, depthDesc.Format, "depth");
         checkImage(inputs.motion, scene, HDR_FORMAT, "motion");
         checkImage(inputs.masks, scene, DXGI_FORMAT_R8G8_UNORM, "masks");
-        checkImage(inputs.result, set->output, HDR_FORMAT, "result", true);
+        checkImage(inputs.result, set->schedule.output, HDR_FORMAT, "result", true);
         if (inputs.exposure) checkImage(inputs.exposure, {1, 1}, DXGI_FORMAT_R32_FLOAT, "exposure");
         for (auto* image : {inputs.color.Get(), inputs.depth.Get(), inputs.motion.Get(), inputs.masks.Get(), inputs.exposure.Get()})
             if (image == inputs.result.Get()) bad("result must not alias an input");
@@ -428,18 +375,10 @@ struct Fsr31::Impl {
     Ticket encode(List& list, fsr::Constants c, UINT flight) {
         if (!set || !set->bindings || !programsReady) bad("inputs are not ready");
         if (pending || flight >= FRAME_COUNT) bad("flight/pending ticket");
-        validate(c);
-        const bool resetting = resetPending || !hadFrame || c.reset;
-        c.renderSize = c.previousRenderSize = c.maxRenderSize = ints(set->render);
-        c.upscaleSize = c.previousUpscaleSize = c.maxUpscaleSize = ints(set->output);
-        c.sceneAttachmentSize = ints(set->bindings->scene);
-        c.downscaleFactor = {float(set->render.width) / float(set->output.width), float(set->render.height) / float(set->output.height)};
-        c.reset = unsigned(resetting);
-        c.frameIndex = pendingAge = resetting ? 0 : frameAge + 1;
-        if (!hadFrame) c.deltaPreExposure = 1;
-        const fsr::ReductionConstants reduction{.mipCount = sr::reductionMipCount(set->render),
-            .numWorkGroups = divUp(set->render.width, 64) * divUp(set->render.height, 64),
-            .renderSize = {set->render.width, set->render.height}};
+        set->schedule.prepare(c, set->bindings->scene, history);
+        pendingAge = c.frameIndex;
+        const auto previous = history.previous;
+        const auto reduction = set->schedule.reduction();
         const UINT64 base = UINT64(flight) * frameStride;
         {
             const Mapping mapped(*set->upload.Get());
@@ -458,13 +397,13 @@ struct Fsr31::Impl {
             if (states[i] != after) transition(list, *set->owned[i].image.Get(), states[i], after);
             states[i] = after;
         };
-        if (resetting) {
+        if (c.reset) {
             const float zero[4]{};
             for (std::size_t i = 0; i != set->owned.size(); ++i) {
                 const auto& owned = set->owned[i];
                 const auto desc = owned.image->GetDesc();
                 if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) continue;
-                if (hadFrame && !(owned.resource == R::previousAccumulation && owned.copy == previous) && owned.resource != R::lumaSummary) continue;
+                if (!history.clearImage(owned.resource, owned.copy)) continue;
                 change(i, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 for (UINT mip = 0; mip != desc.MipLevels; ++mip)
                     list.ClearRenderTargetView(set->rtvs.cpu(owned.firstRtv + mip), zero, 0, nullptr);
@@ -488,8 +427,8 @@ struct Fsr31::Impl {
         auto& bindings = *set->bindings;
         ID3D12DescriptorHeap* heaps[]{bindings.heap.get()};
         list.SetDescriptorHeaps(1, heaps);
-        for (const auto& info : fsr::passes) {
-            if (info.pass == P::lumaGlobal && reduction.mipCount <= 6) continue;
+        for (const auto& step : set->schedule.steps()) {
+            const auto& info = step.program();
             const auto& program = programs[unsigned(info.pass)];
             const TimedPass timed(list, info.shaderStem.data());
             // All three shading mip UAVs are one resource. A whole-resource
@@ -506,19 +445,7 @@ struct Fsr31::Impl {
             if (info.reductionConstants) list.SetComputeRootConstantBufferView(root++, set->upload->GetGPUVirtualAddress() + base + 256);
             UINT slot = previous * descriptorsPerParity + program.first;
             for (std::size_t i = 0; i != info.bindings.size(); ++i) list.SetComputeRootDescriptorTable(root++, bindings.heap.gpu(slot++));
-            unsigned x = 1, y = 1;
-            if (info.pass == P::clear) {
-                const auto groups = divUp(std::max(set->render.width * set->render.height,
-                    divUp(set->output.width * set->output.height, 4)), 256);
-                x = std::min(256u, groups); y = divUp(groups, 256);
-            } else if (info.pass == P::lumaTile || info.pass == P::shadingPyramid) {
-                x = divUp(set->render.width, 64); y = divUp(set->render.height, 64);
-            } else if (info.pass != P::lumaGlobal) {
-                const auto size = info.pass == P::accumulate ? set->output :
-                    info.pass == P::shadingChange ? extent(K::half, set->render, set->output) : set->render;
-                x = divUp(size.width, 8); y = divUp(size.height, 8);
-            }
-            list.Dispatch(x, y, 1);
+            list.Dispatch(step.groups.width, step.groups.height, 1);
             std::array<bool, maxOwned> ordered{};
             for (const auto& b : info.bindings) {
                 if (b.kind == fsr::BindingKind::sampled || b.kind == fsr::BindingKind::readBuffer) continue;
@@ -550,8 +477,8 @@ void Fsr31::bindInputs(const Inputs& inputs) { impl->bindInputs(inputs); }
 Fsr31::Ticket Fsr31::encode(List& list, upscaling::fsr31::Constants constants, UINT flight) { return impl->encode(list, constants, flight); }
 void Fsr31::submitted(Ticket ticket, UINT64 serial) {
     if (!ticket.value || ticket.value != impl->pending || !serial) bad("stale submitted ticket");
-    impl->pending = 0; impl->previous ^= 1; impl->frameAge = impl->pendingAge;
-    impl->hadFrame = true; impl->resetPending = false;
+    impl->pending = 0;
+    impl->history.submitted(impl->pendingAge);
     if (impl->pendingDefaultExposure) impl->exposureInitialized = true;
     impl->set->serial = impl->set->bindings->serial = impl->lastSubmission = serial;
 }
@@ -559,7 +486,7 @@ void Fsr31::discarded(Ticket ticket) {
     if (!ticket.value || ticket.value != impl->pending) bad("stale discarded ticket");
     impl->pending = 0;
 }
-void Fsr31::reset() { if (impl->pending) bad("reset while a ticket is pending"); impl->resetPending = true; }
+void Fsr31::reset() { if (impl->pending) bad("reset while a ticket is pending"); impl->history.reset = true; }
 void Fsr31::release() {
     if (impl->pending) bad("release while a ticket is pending");
     if (!impl->set) {

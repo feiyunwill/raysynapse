@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: MIT
+#include "../../passes/temporal.hpp"
+#include "../../passes/upscale-bridge.hpp"
+#include <cstdio>
+
+namespace {
+using namespace engine::gpu::passes::temporal;
+
+void check(bool good, const char* message) {
+    if (!good)
+        throw std::runtime_error(message);
+}
+
+void publication() {
+    using engine::gpu::detail::OutputTrack;
+    OutputTrack track(2);
+    ExposureFrame frame;
+    for (unsigned i = 1; i <= 3; ++i) {
+        const auto pre = frame.begin(track, 0, 2, i == 1, true);
+        check(pre == 2 && frame.frames() == i && track.views[0].frames == i - 1,
+              "Early exposure publication");
+        frame.submitted(track);
+    }
+    track.read(0, track.generation(0), {.gain = 6, .frame = 1});
+    const auto control = track;
+    {
+        ExposureFrame prefix;
+        check(prefix.begin(track, 0, 8, true, true) == 8 && prefix.frames() == 4, "Cut ignored");
+        // The camera is still waiting. Only a scene prefix is sent.
+    }
+    check(track.views[0].cut == 1 && track.views[0].frames == 3 && track.views[0].used == 2,
+          "Scene prefix consumed a picture");
+    auto reference = control;
+    const auto expected = reference.begin(0, 4, false, true);
+    const auto scale = reference.historyScale(0, expected);
+    check(frame.begin(track, 0, 4, false, true) == expected && expected == 6 && frame.scale == scale &&
+              scale == 3 && frame.frames() == 4,
+          "Retry differed from no-attempt exposure");
+    frame.submitted(track);
+    check(track.views[0].frames == 4 && track.views[0].used == 6 && track.views[1].frames == 0,
+          "Publication crossed view slots");
+    frame.begin(track, 1, 7, true, false);
+    track.forget(1);
+    frame.submitted(track);
+    check(track.views[1].frames == 0 && track.generation(1) == 1, "Retired generation published");
+    check(frame.begin(track, 0, 5, true, false) == 5 && frame.frames() == 5, "Manual exposure");
+    frame.submitted(track);
+    check(track.views[0].cut == 5 && track.views[0].frames == 5 && track.views[0].used == 5, "Submitted cut");
+}
+
+void filters() {
+    const auto mode = [](Feedback filter) {
+        float bloom = 3, weight = .75f;
+        glm::vec4 size{1, 2, 3, 4};
+        filter.configure(bloom, weight, size, 641, 479);
+        check(size == glm::vec4(1, 2, 641, 479), "Detail viewport");
+        check(weight == (filter.resetDetail ? 0.f : .75f), "Detail reset");
+        return bloom - 3;
+    };
+    check(mode({}) == 4 && mode({.recoverEdges = true}) == 8, "Stock filter");
+    check(mode({.enhanced = true, .splitCoverage = true}) == 12, "Changed surfaces");
+    check(mode({.enhanced = true, .splitCoverage = true, .unchangedSurfaces = true}) == 20, "Split history");
+    check(mode({.enhanced = true,
+                .splitCoverage = true,
+                .unchangedSurfaces = true,
+                .accumulate = true,
+                .resetDetail = true}) == 28,
+          "Accumulation");
+}
+
+void projection() {
+    const auto last = Sample::from({0, 0}, 640, 360, 1, 2);
+    const auto next = Sample::from({.5f / 640, -.25f / 360}, 640, 360, 1.25, 4);
+    const auto frame = camera(next, last, {1, 2}, {2, 1}, 18, false, false);
+    check(frame.jitter == std::array{.5f, -.25f} && frame.previousJitter == last.jitter &&
+              frame.jitterPhaseCount == 18 && frame.deltaTime == .25f && frame.deltaPreExposure == 2,
+          "Pixel jitter, time or exposure ratio");
+    check(frame.deviceToViewDepth == std::array{2.f, -2.f, 2.f, 1.f} && !frame.invertedDepth && !frame.reset,
+          "Forward depth");
+    const auto reversed = camera(next, next, {1, 2}, {2, 1}, 8, true, true);
+    check(reversed.invertedDepth && reversed.reset &&
+              reversed.deviceToViewDepth == std::array{-1.f, 2.f, 2.f, 1.f} &&
+              reversed.previousJitter == next.jitter && reversed.deltaTime == 0 &&
+              reversed.deltaPreExposure == 1,
+          "Reset or reversed depth");
+    check(next.elapsed(4) == 1 && next.elapsed(0) == 0, "Delta time bounds");
+}
+template <class F> void reject(F attempt) {
+    try {
+        attempt();
+    } catch (const std::logic_error&) {
+        return;
+    }
+    throw std::runtime_error("Invalid upscale input accepted");
+}
+
+void bridge() {
+    using namespace engine::gpu::passes::bridge;
+    using Active = engine::gpu::UpscaleActive;
+    const auto source = prepare({129, 65}, {256, 150}, true, false);
+    check(source.fromFsr && !source.photometric && source.output == Extent{256, 150} &&
+              groups(source.render) == Extent{17, 9},
+          "Compose and snapshot grid");
+    const auto spatial = prepare({64, 64}, {96, 96}, false, true);
+    check(!spatial.fromFsr && spatial.photometric, "Spatial source");
+    reject([] { (void)prepare({65, 64}, {64, 64}, true, true); });
+    reject([] { (void)groups({0, 64}); });
+
+    check(split(Active::dlss, false, false, true) == Split::biasHint, "DLSS bias mask");
+    for (auto active : {Active::fsr4, Active::fsr31Runtime})
+        check(split(active, true, true, false) == Split::reactiveAndComposition, "Signed FSR masks");
+    reject([] { (void)split(Active::fsr31, true, true, false); });
+    reject([] { (void)split(Active::fsr4, true, false, false); });
+    reject([] { (void)split(Active::dlss, true, true, false); });
+    reject([] { (void)split(Active::dlss, false, false, false); });
+
+    const auto off = masks(false, true, true, true, true);
+    check(!off.snapshot && !off.saveReflection && !off.composite && !off.volumes, "No reconstruction");
+    const auto mirror = masks(true, false, false, false, true);
+    check(mirror.snapshot && mirror.saveReflection && !mirror.composite, "Reflection-only snapshot");
+    const auto all = masks(true, true, true, true, true);
+    check(all.snapshot && all.saveReflection && all.composite && all.volumes, "Snapshot reuse");
+    const auto bias = masks(true, true, true, true, true, true);
+    check(!bias.snapshot && !bias.saveReflection && !bias.composite && bias.volumes,
+          "Bias mask has no snapshot");
+}
+
+void coverage() {
+    using namespace engine::gpu::passes::bridge;
+    engine::gpu::detail::VolumeFrame gas;
+    gas.jobs.resize(5);
+    for (auto& job : gas.jobs) {
+        job.visible = true;
+        job.rect = {{-1, 2}, {70, 20}};
+    }
+    gas.jobs[0].visible = false;
+    gas.jobs[1].rect.low.y = 25;
+    gas.jobs[3].view.sparks.x = 1;
+    using Rect = std::array<unsigned, 4>;
+    std::vector<Rect> seen;
+    const auto mark = [&](Rect area) { seen.push_back(area); };
+    reactive(gas, {64, 32}, Coverage::clear, mark);
+    check(seen == std::vector<Rect>{{0, 2, 64, 18}, {0, 0, 64, 32}}, "Attachment clear coverage");
+    seen.clear();
+    reactive(gas, {64, 32}, Coverage::draw, mark);
+    check(seen == std::vector<Rect>{{0, 2, 64, 18}, {0, 0, 64, 32}, {0, 2, 64, 18}}, "Coverage draw count");
+}
+} // namespace
+
+int main() {
+    publication();
+    filters();
+    projection();
+    bridge();
+    coverage();
+    std::puts("Temporal publication and feedback passed");
+}

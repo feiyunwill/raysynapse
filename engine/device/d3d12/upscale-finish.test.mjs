@@ -57,7 +57,7 @@ function foreground(text) {
     assert.match(text, /foregroundFrame.reserved\[2\].w = float\(viewHeight\)/);
     assert.match(text, /foregroundFrame.reserved\[3\].w = !thin.radialCoverage && !effects.continuousLighting \? -1.f : -2.f/);
     assert.match(text, /foregroundFrame.spare\[0\].x = 0/);
-    assert.match(text, /upscaleForeground \? slot.begin\(context, std::array\{frame, post\(\), foreground\(\)\}, packet.instances\)/);
+    assert.match(text, /upscaleForeground \? slot.begin\(context, std::array\{frame, post\(\), foreground\(\)\}, streams\.instances\)/);
     assert.match(text, /const auto instances = upscaleForeground \? base \+ 3 \* sizeof\(frame\) : resolveBase \+ sizeof\(frame\)/);
     assert.match(text, /SetGraphicsRootConstantBufferView\(FRAME, base \+ 2 \* sizeof\(frame\)\)/);
     assert.match(text, /SetGraphicsRootDescriptorTable\(1, upscale->foreground->table.gpu\(0\)\)/);
@@ -89,7 +89,7 @@ test('native foreground bindings prepare before recording and keep depth-depende
 });
 
 function borrowedInputs(text, drawing, focusPass) {
-    assert.match(drawing, /slot.serial = context.submit\(list\);\s*if \(foregroundDrawn\) upscale->foreground->lastUse = slot.serial;/);
+    assert.match(drawing, /slot\.serial = context\.submit\(list\);\s*submittedScene\(\);\s*if \(foregroundDrawn\) upscale->foreground->lastUse = slot.serial;/);
     assert.match(text, /view.foreground && !view.foreground->sharp && p.context.finished\(view.foreground->lastUse\)/);
     assert.ok(!/view.foreground[^;]+p.viewFence\(slot\)/.test(text), 'fallback submissions cannot advance the foreground retirement fence');
     assert.match(text, /view.foreground->color.Reset\(\); view.foreground->motion.Reset\(\); view.foreground->sharp.Reset\(\);/);
@@ -107,6 +107,7 @@ test('native borrowed finish inputs release with the provider and retire descrip
     borrowedInputs(prepare, record, focus);
     assert.throws(() => borrowedInputs(prepare.replaceAll('view.foreground->lastUse', 'p.viewFence(slot)'), record, focus));
     assert.throws(() => borrowedInputs(prepare.replace('p.focus.releaseDepth(slot, view.part->result());', ''), record, focus));
+    assert.throws(() => borrowedInputs(prepare, record.replaceAll('submittedScene();', ''), focus));
 });
 
 test('native linear finishing borrows the previous GPU exposure without a new state buffer', () => {

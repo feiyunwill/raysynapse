@@ -30,6 +30,8 @@
 #include "../fog.hpp"
 #include "../passes/stream.hpp"
 #include "../passes/transparency.hpp"
+#include "../passes/temporal.hpp"
+#include "../passes/upscale-bridge.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
 
@@ -71,21 +73,11 @@ void reactiveGas(VkCommandBuffer cmd, const detail::VolumeFrame& frame, VkExtent
     mask.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     mask.colorAttachment = 2;
     mask.clearValue.color = {{.9f, 1.f, 0.f, 0.f}};
-    for (const auto& job : frame.jobs) {
-        if (!job.visible)
-            continue;
-        // Gas has no rigid motion. Sparks can escape the projected box.
-        const bool sparks = job.view.sparks.x > 0;
-        const auto limit = glm::ivec2(extent.width, extent.height);
-        const auto low = sparks ? glm::ivec2(0) : glm::max(job.rect.low, glm::ivec2(0));
-        const auto high = sparks ? limit : glm::min(job.rect.high, limit);
-        if (high.x <= low.x || high.y <= low.y)
-            continue;
-        const VkClearRect area{{{low.x, low.y}, {unsigned(high.x - low.x), unsigned(high.y - low.y)}}, 0, 1};
-        vkCmdClearAttachments(cmd, 1, &mask, 1, &area);
-        if (sparks)
-            break;
-    }
+    passes::bridge::reactive(frame, {extent.width, extent.height}, passes::bridge::Coverage::clear,
+                             [&](auto rect) {
+                                 const VkClearRect area{{{int(rect[0]), int(rect[1])}, {rect[2], rect[3]}}, 0, 1};
+                                 vkCmdClearAttachments(cmd, 1, &mask, 1, &area);
+                             });
 }
 
 struct LightSurfaces {
@@ -1213,13 +1205,10 @@ void TransportPasses::configureTemporal(detail::Constants& frame, unsigned slot,
         throw std::logic_error("Vulkan temporal resolve requires a prepared history");
     if (p.thin.enabled && p.samples == VK_SAMPLE_COUNT_1_BIT)
         frame.reserved[3].w = temporal.splitCoverage ? -1.f : -2.f;
-    const bool entering = temporal.splitCoverage && unchangedSurfaces;
-    const float mode = accumulate ? 28.f : entering ? 20.f : 12.f;
-    frame.finishBloom.w += camera.supersampled() ? mode : recoverEdges ? 8.f : 4.f;
-    if (resetDetail)
-        frame.temporal.x = 0;
-    frame.reserved[2].z = float(camera.shape.width);
-    frame.reserved[2].w = float(camera.shape.height);
+    const passes::temporal::Feedback historyFilter{camera.supersampled(), temporal.splitCoverage, unchangedSurfaces,
+                                            accumulate, recoverEdges, resetDetail};
+    historyFilter.configure(frame.finishBloom.w, frame.temporal.x, frame.reserved[2], camera.shape.width,
+                     camera.shape.height);
 }
 
 void TransportPasses::reportTemporal(TemporalState& temporal) const noexcept {
@@ -2170,7 +2159,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         p.fog->background(cmd, p.reversed);
     else if (p.weather && p.weather->misty())
         p.weather->background(cmd, p.reversed);
-    const bool compositeMasks = fsr && (copy || smoke || cloudy);
+    const auto maskPlan = passes::bridge::masks(fsr, bool(copy), cloudy, smoke, reflecting);
     const auto reflected = reflecting ? camera.reflection->reflected() : VK_NULL_HANDLE;
     if (fsr || blur || copy || cloudy) {
         vkCmdEndRenderPass(cmd);
@@ -2194,7 +2183,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             // this point. Clouds reuse it before the opaque picture does.
             upscale->masks(cmd, reflected, reflecting && camera.reflection->reusesHistory());
             upscale->clouds(cmd, pictured ? opened : nullptr, packet.view.reset || !camera.valid);
-            if (compositeMasks || reflecting)
+            if (maskPlan.snapshot)
                 upscale->snapshot(cmd);
             if (cloudy)
                 clouds();
@@ -2232,7 +2221,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     }
     if (fsr) {
         upscale->beginMasks(cmd);
-        if (smoke)
+        if (maskPlan.volumes)
             reactiveGas(cmd, p.volumes->frame(), viewport);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sceneLayout, 0, 1, &sceneSet, 0,
                                 nullptr);
@@ -2315,9 +2304,9 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (p.studio)
         p.studio->mark(cmd, StudioTimer::resolve);
 #endif
-    if (compositeMasks)
+    if (maskPlan.composite)
         upscale->composite(cmd);
-    if (fsr && reflecting)
+    if (maskPlan.saveReflection)
         upscale->save(cmd, reflected);
     if (fsr) {
         p.timing.pass("FSR 3.1");

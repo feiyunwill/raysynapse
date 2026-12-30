@@ -3,6 +3,7 @@
 #include "focus.hpp"
 #include "../hud.hpp"
 #include "../passes/focus.hpp"
+#include "../passes/temporal.hpp"
 #include <utility>
 
 namespace engine::gpu::vk {
@@ -108,10 +109,9 @@ struct OutputPass::State {
     static constexpr unsigned slots = 1u + unsigned(maxTargets);
     Context& context;
     detail::OutputTrack track{slots};
-    detail::OutputTrack::View next;
+    passes::temporal::ExposureFrame exposure;
     std::array<uint64_t, slots> pendingSerial{};
     bool cut = false, automatic = false, pyramid = false, blurred = false;
-    float pre = 1, historyScale = 1;
     Pass window, target, linear;
     SetLayout viewBindings, computeBindings, showBindings, bloomBindings;
     Layout linearLayout, computeLayout, showLayout, bloomLayout;
@@ -263,14 +263,7 @@ float OutputPass::begin(unsigned slot, float hostGain, bool cut, const Effects& 
         throw std::invalid_argument(
             "Automatic exposure needs at least 256 Vulkan compute invocations per group");
     p.cut = cut;
-    // Only successful submissions count. A failed prepare or recording must
-    // leave the last frame, cut and pre-exposure unchanged.
-    auto& current = p.track.views.at(slot);
-    p.next = current;
-    p.pre = p.track.begin(slot, hostGain, cut, p.automatic);
-    p.historyScale = p.track.historyScale(slot, p.pre);
-    std::swap(p.next, current);
-    return p.pre;
+    return p.exposure.begin(p.track, slot, hostGain, cut, p.automatic);
 }
 
 std::optional<ExposureReading> OutputPass::reading(unsigned slot) {
@@ -329,13 +322,13 @@ bool OutputPass::prepare(unsigned slot, const Effects& effects, detail::Constant
             std::make_unique<Bloom>(p.context, p.bloomBindings, p.edges, p.down, p.up, camera->scene);
         bindTexture(p.context.device, camera->display, 5, camera->glow->steps.back().result.view);
     }
-    frame.temporal.w = p.automatic && !p.cut ? p.historyScale : -p.historyScale;
+    frame.temporal.w = p.automatic && !p.cut ? p.exposure.scale : -p.exposure.scale;
     const auto finish = detail::outputFrame(
         effects.exposure,
         {frame.finishTone, detail::finishEnabled(effects.finish),
          p.pyramid ? .25f * effects.finish.bloom : 0.f, effects.finish.sharpen},
-        p.pre, p.cut, 0, color.extent.width, color.extent.height, high != nullptr,
-        high ? high->headroom : 1.f, high ? high->white : 1.f, p.next.frames);
+        p.exposure.pre, p.cut, 0, color.extent.width, color.extent.height, high != nullptr,
+        high ? high->headroom : 1.f, high ? high->white : 1.f, p.exposure.frames());
     camera->uniforms.write(&finish, sizeof(finish));
     return true;
 }
@@ -394,7 +387,7 @@ void OutputPass::finish(VkCommandBuffer cmd, unsigned slot, unsigned write, cons
 }
 
 void OutputPass::submitted(unsigned slot, uint64_t serial) {
-    state->track.views[slot] = state->next;
+    state->exposure.submitted(state->track);
     if (state->automatic)
         state->pendingSerial.at(slot) = serial;
 }

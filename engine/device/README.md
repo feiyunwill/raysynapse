@@ -41,6 +41,8 @@ For [glass and transparent surfaces](../../docs/surfaces.md), keep each scene co
 
 A failed D3D12 fence signal or an asynchronous WebGPU rejection can leave scene history unconfirmed. Stop using that pipeline, recreate it and restore the scene before another draw. A WebGPU prefix can produce this error even when no picture reached the screen. A synchronous exception before submission lets the next view rebuild the affected resources. Each view retains its own camera cut after a sky restart.
 
+When [reconstructing a temporal view](../../docs/lighting-motion.md), keep history and exposure per view. A submitted sky or fog update without a picture does not advance the camera's exposure. The [reconstruction schedule](passes/reconstruction.hpp) validates dispatches against the existing FSR layout. The [provider bridge](passes/upscale-bridge.hpp) shares mask and snapshot decisions. Follow the active technique and fallback reported by the pipeline.
+
 <a id="try-experimental-vulkan"></a>
 ## Try Vulkan
 

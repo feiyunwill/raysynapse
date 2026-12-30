@@ -208,6 +208,15 @@ class OutputPass {
         pass.End();
     }
 
+    // A throwing final pass leaves an encoded copy with no submission.
+    // Never map it on a later manual frame or consume a pool slot forever.
+    void abandon() noexcept {
+        if (pending.buffer) {
+            pending = {};
+            --created;
+        }
+    }
+
     // Call after the submission that holds the last encode. Starts its readback.
     void submitted() {
         if (!pending.buffer)

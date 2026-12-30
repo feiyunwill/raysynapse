@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "upscale-part.hpp"
+#include "../passes/upscale-bridge.hpp"
 #include "upscale-air.hpp"
+#include "../passes/temporal.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -147,7 +149,8 @@ struct MaskHistory {
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | color | cs, cs, 0, 0, nullptr, 0,
                              nullptr, 1, &barrier);
         const auto extent = before.extent;
-        dispatch(cmd, layout, remember, copySet, (extent.width + 7) / 8, (extent.height + 7) / 8);
+        const auto grid = passes::bridge::groups({extent.width, extent.height});
+        dispatch(cmd, layout, remember, copySet, grid.width, grid.height);
         barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
         barrier.newLayout = sampled;
         barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -158,12 +161,6 @@ struct MaskHistory {
     }
 };
 
-struct alignas(16) Bridge {
-    upscaling::Extent render, displaySize;
-    uint32_t fromFsr, photometric;
-    uint32_t padding[2]{};
-};
-static_assert(sizeof(Bridge) == 32);
 } // namespace
 
 UpscaleCamera::UpscaleCamera(Context& ctx, const std::filesystem::path& directory, const Quality& quality,
@@ -231,10 +228,7 @@ struct UpscalePart::State {
     std::unique_ptr<Fsr31> fsr;
     std::unique_ptr<MaskHistory> snapshot;
     std::unique_ptr<UpscaleAir> air;
-    struct History {
-        std::array<float, 2> jitter{};
-        float seconds{}, gain = 1;
-    } last, next;
+    passes::temporal::Sample last, next;
     bool valid{};
     uint64_t charge{};
 
@@ -242,11 +236,11 @@ struct UpscalePart::State {
           const Image& motion, const Image& depth, VkRenderPass direct, VkRenderPass meter,
           const UpscaleCamera* programs, Extent r, Extent o, UpscaleFormatTier format, bool snapshotNeeded)
         : render(r), displaySize(o), tier(format), camera(programs),
-          bridge(ctx, sizeof(Bridge), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) {
+          bridge(ctx, sizeof(passes::bridge::Constants), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) {
         const auto d = ctx.device;
         const auto load = [&](const std::string& name) { return shader(d, directory / (name + ".spv")); };
         const bool active = format != UpscaleFormatTier::none;
-        const Bridge data{r, o, unsigned(active), 1};
+        const auto data = passes::bridge::prepare(r, o, active, true);
         bridge.write(&data, sizeof(data));
         descriptors = descriptorPool(d, 2, {{uniform, 4}, {texture, 5}, {image, 1}});
         if (active) {
@@ -406,27 +400,14 @@ void UpscalePart::encode(VkCommandBuffer cmd, const UpscaleFrame& plan, const de
     auto& p = *state;
     const auto size = viewport();
     storageTransition(cmd, p.color.image, true);
-    dispatch(cmd, p.composeLayout, p.compose, p.composeSet, (size.width + 7) / 8, (size.height + 7) / 8);
+    const auto grid = passes::bridge::groups({size.width, size.height});
+    dispatch(cmd, p.composeLayout, p.compose, p.composeSet, grid.width, grid.height);
     storageTransition(cmd, p.color.image, false);
-    const auto half = eye.halfExtent();
-    float nearPlane = plan.clipPlanes.x, farPlane = plan.clipPlanes.y;
-    if (reversed)
-        std::swap(nearPlane, farPlane);
-    const float q = farPlane / (nearPlane - farPlane);
-    p.next = {
-        {frame.jitter.x * size.width, frame.jitter.y * size.height}, frame.eyeTime.w, frame.reserved[1].x};
+    p.next = passes::temporal::Sample::from(glm::vec2(frame.jitter), size.width, size.height,
+                                           frame.eyeTime.w, frame.reserved[1].x);
     reset |= !p.valid || p.next.seconds < p.last.seconds;
-    upscaling::fsr31::Constants constants;
-    constants.deviceToViewDepth = {-q, q * nearPlane, half.x, half.y};
-    constants.tanHalfFov = half.x;
-    // Camera motion already removes jitter and uses current-to-previous UV.
-    constants.jitter = p.next.jitter;
-    constants.previousJitter = reset ? p.next.jitter : p.last.jitter;
-    constants.jitterPhaseCount = float(plan.phase);
-    constants.deltaTime = reset ? 0.f : std::clamp(p.next.seconds - p.last.seconds, 0.f, 1.f);
-    constants.deltaPreExposure = reset ? 1.f : p.next.gain / p.last.gain;
-    constants.invertedDepth = reversed;
-    constants.reset = reset;
+    const auto constants = passes::temporal::camera(p.next, reset ? p.next : p.last, plan.clipPlanes,
+                                                     eye.halfExtent(), plan.phase, reversed, reset);
     p.fsr->encode(cmd, constants);
 }
 

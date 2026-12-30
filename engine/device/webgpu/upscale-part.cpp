@@ -1,4 +1,5 @@
 #include "upscale-part.hpp"
+#include "../passes/upscale-bridge.hpp"
 #include "upscale-load.hpp"
 #include "compute.hpp"
 #include "upscale-async.hpp"
@@ -15,12 +16,7 @@ namespace sr = gpu::upscaling;
 using Reason = gpu::UpscaleReason;
 using State = UpscalePart::Status::State;
 using Allocation = sr::Allocation;
-struct alignas(16) BridgeConstants {
-    std::array<unsigned, 2> render, output;
-    unsigned fromFsr, photometric;
-    std::array<unsigned, 2> padding{};
-};
-static_assert(sizeof(BridgeConstants) == 32);
+using BridgeConstants = gpu::passes::bridge::Constants;
 struct Check {
     std::mutex mutex;
     unsigned remaining = 3;
@@ -424,7 +420,7 @@ class UpscaleBridge final : public UpscalePart {
           catch (const std::exception& error) { fail(Reason::evaluationFailed, error.what(), !programsReady); }
     }
     void constants(Extent render, Extent output, bool fromFsr) {
-        const BridgeConstants data{{render.width, render.height}, {output.width, output.height}, unsigned(fromFsr), unsigned(photometric), {}};
+        const auto data = gpu::passes::bridge::prepare(render, output, fromFsr, photometric);
         device.GetQueue().WriteBuffer(uniform.buffer, 0, &data, sizeof(data));
     }
     void finish(const wgpu::CommandEncoder& encoder, const wgpu::BindGroup& bindings,
@@ -503,7 +499,9 @@ class UpscaleBridge final : public UpscalePart {
         if (!images || !images->snapshotView || frameIndex >= 2) throw std::logic_error("Upscale composite snapshot is not ready");
         const wgpu::ComputePassDescriptor desc{.label = "Upscale composite snapshot"};
         auto pass = beginPass(encoder, desc); pass.SetPipeline(shared->snapshotProgram); pass.SetBindGroup(0, images->capture[frameIndex]);
-        pass.DispatchWorkgroups((images->render.width + 7) / 8, (images->render.height + 7) / 8); pass.End();
+        const auto grid = gpu::passes::bridge::groups(images->render);
+        pass.DispatchWorkgroups(grid.width, grid.height);
+        pass.End();
     }
     void composite(const wgpu::CommandEncoder& encoder, unsigned frameIndex) override {
         if (!images || !images->snapshotView || frameIndex >= 2) throw std::logic_error("Upscale composite snapshot is not ready");
@@ -590,7 +588,9 @@ class UpscaleBridge final : public UpscalePart {
         constants(images->render, images->output, true);
         const wgpu::ComputePassDescriptor desc{.label = "Upscale compose"};
         auto pass = beginPass(encoder, desc); pass.SetPipeline(shared->composeProgram); pass.SetBindGroup(0, images->compose[frameIndex]);
-        pass.DispatchWorkgroups((images->render.width + 7) / 8, (images->render.height + 7) / 8); pass.End();
+        const auto grid = gpu::passes::bridge::groups(images->render);
+        pass.DispatchWorkgroups(grid.width, grid.height);
+        pass.End();
         const auto ticket = fsr->encode(encoder, frame);
         try { finish(encoder, images->finish[frameIndex], target, linear, exposure); }
         catch (...) { fsr->discarded(ticket); throw; }

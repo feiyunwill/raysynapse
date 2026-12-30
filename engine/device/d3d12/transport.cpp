@@ -4,6 +4,8 @@
 #include "../passes/pages.hpp"
 #include "../passes/lighting.hpp"
 #include "../passes/transparency.hpp"
+#include "../passes/temporal.hpp"
+#include "../passes/upscale-bridge.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
 #include <cstring>
@@ -1268,9 +1270,7 @@ struct Pipeline::Impl {
         ID3D12Resource* reflectionHistory = nullptr; // Borrowed from part; descriptors change only after viewFence.
         bool stockOnly = false;
         bool detailGivenUp = false; // releaseStock took the finer history of this view.
-        float gain = 1;
-        std::array<float, 2> jitter{};
-        double seconds = 0;
+        passes::temporal::Sample sample;
         glm::vec2 clipPlanes{};
     };
     std::shared_ptr<const d3d12::UpscaleShared> upscaleShared;
@@ -2788,7 +2788,6 @@ struct Pipeline::Impl {
     struct Unsent {
         Impl& my;
         UINT view;                          // The output slot.
-        detail::OutputTrack::View exposure; // As it was before this frame.
         UINT flight = 0;                    // Which of the frames of the view.
         d3d12::List* list = nullptr;        // Once it is open.
         d3d12::UpscalePart* upscale = nullptr;
@@ -2819,10 +2818,8 @@ struct Pipeline::Impl {
             context.drain(); // Frames on their way may read what this one replaced.
         } catch (const std::exception&) { // It has stopped, and the next call says so. A mistake is in the log.
         }
-        if (mapping.ready()) {
+        if (mapping.ready())
             mapping.abandon();
-            track.views[frame.view] = frame.exposure;
-        }
         if (occlusion.ready())
             occlusion.forget(frame.view);
         if (overlay)
@@ -2914,8 +2911,8 @@ struct Pipeline::Impl {
             growColour(viewWidth, viewHeight);
         Lighting exposed = lights;
         D3D12_CPU_DESCRIPTOR_HANDLE linearTarget{};
-        float historyScale = 1;
-        Unsent unsent{*this, outputSlot, track.views[outputSlot]};
+        passes::temporal::ExposureFrame exposure;
+        Unsent unsent{*this, outputSlot};
         unsent.upscale = upPart;
         if (mapping.ready()) {
             // Every frame of the view, so the history scale stays current across paths. The reading
@@ -2925,9 +2922,7 @@ struct Pipeline::Impl {
             mapping.poll(context, [&](UINT at, std::uint32_t generation, const ExposureReading& reading) {
                 track.read(at, generation, reading);
             });
-            unsent.exposure = track.views[outputSlot];
-            exposed.exposure = track.begin(outputSlot, lights.exposure, packet.hostCut, automatic);
-            historyScale = track.historyScale(outputSlot, exposed.exposure);
+            exposed.exposure = exposure.begin(track, outputSlot, lights.exposure, packet.hostCut, automatic);
         }
         if (linear)
             linearTarget = mapping.prepare(context, outputSlot, viewWidth, viewHeight);
@@ -2952,13 +2947,9 @@ struct Pipeline::Impl {
             frame.optics.y = 0; // The resolve then draws the motion streaks alone.
         frame.temporal.x = std::min(frame.temporal.x, packet.memory);
         if (packet.temporal.scale != TemporalScale::off) {
-            const bool entering = packet.temporal.splitCoverage && packet.unchangedSurfaces;
-            const float historyMode = packet.accumulate ? 28.f : entering ? 20.f : 12.f;
-            frame.finishBloom.w += detailPair.enhanced ? historyMode : packet.recoverEdges ? 8.f : 4.f;
-            if (packet.resetDetail)
-                frame.temporal.x = 0.f;
-            frame.reserved[2].z = float(viewWidth);
-            frame.reserved[2].w = float(viewHeight);
+            const passes::temporal::Feedback historyFilter{detailPair.enhanced, packet.temporal.splitCoverage,
+                packet.unchangedSurfaces, packet.accumulate, packet.recoverEdges, packet.resetDetail};
+            historyFilter.configure(frame.finishBloom.w, frame.temporal.x, frame.reserved[2], viewWidth, viewHeight);
         }
         frame.direction.w = float(packet.shadeOffset);
         frame.scene.x = float(raster->profile.sceneSamples);
@@ -3000,14 +2991,14 @@ struct Pipeline::Impl {
         if (linear) {
             const auto pre = exposed.exposure;
             // Positive while adapting: the resolve then extracts bloom at the displayed gain.
-            frame.temporal.w = automatic && !packet.hostCut ? historyScale : -historyScale;
+            frame.temporal.w = automatic && !packet.hostCut ? exposure.scale : -exposure.scale;
             const bool hdrView = !offscreen && hdrActive;
             const auto& f = effects.finish;
             finalPass = detail::outputFrame(
                 effects.exposure, {frame.finishTone, detail::finishEnabled(f), pyramid ? .25f * f.bloom : 0.f, f.sharpen}, pre,
                 packet.hostCut, outputSlot,
                 viewWidth, viewHeight, hdrView, hdrView ? state.peak / state.paperWhite : 1.f, hdrScale(),
-                track.views[outputSlot].frames);
+                exposure.frames());
         }
         // Reject CPU tail revisions and unsupported packing before recording.
         const auto skinning = skins.profile(effects.packedMotion, effects.firstPackedDraw);
@@ -4131,8 +4122,9 @@ struct Pipeline::Impl {
             viewport(list, packet.temporal.width, packet.temporal.height);
         }
         const bool cloudy = opened && pictured && openSky.marched();
-        const bool compositeMasks = fsr && (needColour || smoke.any() || cloudy);
-        if (compositeMasks || (fsr && reflecting)) {
+        const auto maskPlan = passes::bridge::masks(fsr, needColour, cloudy, smoke.any(), reflecting,
+                                                     packet.upscale.active == UpscaleActive::dlss);
+        if (maskPlan.snapshot) {
             upPart->snapshot(list, base);
             rebind();
             const auto first = rtv(HDR);
@@ -4294,18 +4286,11 @@ struct Pipeline::Impl {
             list.SetGraphicsRootDescriptorTable(states.reflectTable + 1, secondTable(reflecting));
         }
         if (states.upscaleCameras && !states.upscaleCameras->finish()) return false;
-        if (compositeMasks) upPart->composite(list, base);
-        if (fsr && smoke.any()) {
-            // Gas has no rigid surface velocity. Projected boxes cover
-            // equal-colour smoke and heat; sparks can leave those boxes.
-            for (const auto& job : smoke.jobs) if (job.visible) {
-                const auto low = job.view.sparks.x > 0 ? glm::ivec2(0) : job.rect.low;
-                const auto high = job.view.sparks.x > 0 ? glm::ivec2(pixels) : job.rect.high;
-                if (high.x > low.x && high.y > low.y)
-                    upPart->reactive(list, base, {unsigned(low.x), unsigned(low.y), unsigned(high.x-low.x), unsigned(high.y-low.y)});
-            }
-        }
-        if (fsr && reflecting) upPart->reflectionSnapshot(list, base);
+        if (maskPlan.composite) upPart->composite(list, base);
+        if (maskPlan.volumes)
+            passes::bridge::reactive(smoke, pixels, passes::bridge::Coverage::draw,
+                                     [&](auto rect) { upPart->reactive(list, base, rect); });
+        if (maskPlan.saveReflection) upPart->reflectionSnapshot(list, base);
         finish(HDR);
         if (packet.mirror.moving) {
             auto& targetMirror = offscreen ? offscreen->mirror : windowReflection.mirror;
@@ -4341,7 +4326,7 @@ struct Pipeline::Impl {
             input.nearClip = packet.clipPlanes.x; input.farClip = packet.clipPlanes.y;
             input.verticalFov = 2.f * std::atan(packet.camera.halfExtent().y);
             input.preExposure = frame.reserved[1].x;
-            input.milliseconds = float(std::clamp(double(packet.view.eyeTime.w) - upscale->seconds, 0., 1.) * 1000.);
+            input.milliseconds = float(upscale->sample.elapsed(packet.view.eyeTime.w) * 1000.);
             input.reset = packet.view.reset;
             const auto beforeSerial = context.latest();
             d3d12::UpscalePart::VendorProgress progress{};
@@ -4398,19 +4383,13 @@ struct Pipeline::Impl {
         if (delivery.linear)
             transition(list, mapping.image(outputSlot), READ, DRAWING);
         const D3D12_CPU_DESCRIPTOR_HANDLE resolved[]{delivery.linear ? linearTarget : shown, rtv(HISTORY0 + historyWrite)};
+        passes::temporal::Sample currentSample;
         if (delivery.resolve == mx::Resolve::upscale) {
-            upscaling::fsr31::Constants c;
             const auto render = packet.upscale.render;
-            const auto half = packet.camera.halfExtent();
-            float clipNear = packet.clipPlanes.x, clipFar = packet.clipPlanes.y;
-            if (reverse) std::swap(clipNear, clipFar);
-            const float q = clipFar / (clipNear - clipFar);
-            c.deviceToViewDepth = {-q, q * clipNear, half.x, half.y}; c.tanHalfFov = half.x;
-            c.jitter = {packet.view.jitter.x * render.width, packet.view.jitter.y * render.height};
-            c.previousJitter = upscale->jitter; c.jitterPhaseCount = float(packet.upscalePhaseCount);
-            c.deltaTime = float(std::clamp(double(packet.view.eyeTime.w) - upscale->seconds, 0., 1.));
-            c.deltaPreExposure = frame.reserved[1].x / upscale->gain;
-            c.invertedDepth = reverse; c.reset = packet.view.reset;
+            currentSample = passes::temporal::Sample::from(glm::vec2(packet.view.jitter), render.width, render.height,
+                                                          packet.view.eyeTime.w, frame.reserved[1].x);
+            const auto c = passes::temporal::camera(currentSample, upscale->sample, packet.clipPlanes,
+                packet.camera.halfExtent(), packet.upscalePhaseCount, reverse, packet.view.reset);
             unsent.upscaleTicket = upPart->encode(list, c, resolveBase, resolved[0], linear, flightIndex,
                 linear ? mapping.stateFor(list, outputSlot) : 0);
             // The bridge keeps its result in compute-read state between frames. Existing
@@ -4603,19 +4582,16 @@ struct Pipeline::Impl {
             slot.serial = context.submit(list);
             submittedScene();
             if (foregroundDrawn) upscale->foreground->lastUse = slot.serial;
+            exposure.submitted(track);
             if (unsent.upscaleTicket.value) {
                 upPart->submitted(unsent.upscaleTicket, slot.serial);
                 unsent.upscaleTicket = {};
-                upscale->gain = frame.reserved[1].x;
-                upscale->jitter = {packet.view.jitter.x * packet.upscale.render.width, packet.view.jitter.y * packet.upscale.render.height};
-                upscale->seconds = packet.view.eyeTime.w;
+                upscale->sample = currentSample;
                 submittedBytes = upPart->status().bytes;
             }
             if (vendor) {
                 upPart->submitted({}, slot.serial);
-                upscale->gain = frame.reserved[1].x;
-                upscale->jitter = {packet.view.jitter.x * packet.upscale.render.width, packet.view.jitter.y * packet.upscale.render.height};
-                upscale->seconds = packet.view.eyeTime.w;
+                upscale->sample = currentSample;
                 upscale->clipPlanes = packet.clipPlanes;
                 submittedBytes = upPart->bytes();
             }
