@@ -1610,6 +1610,7 @@ class Pipeline final {
         unsigned age = 0; // Submitted since the last restart.
         bool stockMirror = false;
         bool nativeStart = false;
+        bool pendingCut = false; // A one-tick camera jump lasts until this view has a new picture.
         glm::uvec2 size{};
         std::uint64_t frames = 0, shot = 0;
         // The light list of the last draw. Views can take turns with setLights.

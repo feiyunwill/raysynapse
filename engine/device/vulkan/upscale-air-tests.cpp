@@ -38,8 +38,8 @@ void retryRain(const gpu::Config& config, const fs::path& output, render::Scene&
         effects.lastPass = &panel;
         effects.weather = {.precipitation = 28, .wind = {2, .3f}, .gustiness = 0, .seconds = 2};
         effects.weatherLook = {.brightness = 3, .veil = 3, .shutter = 1.f / 60, .detail = .5f, .splashes = false};
-        auto draw = [&](unsigned tick) {
-            view.cut = tick == 0;
+        auto draw = [&](unsigned tick, bool cut = false) {
+            view.cut = tick == 0 || cut;
             effects.weather.seconds = 2 + tick / 60.;
             view.time = float(effects.weather.seconds);
             gpu::FrameStats::Totals submitted{};
@@ -51,21 +51,31 @@ void retryRain(const gpu::Config& config, const fs::path& output, render::Scene&
             draw(tick);
         view.camera.eye.x = .135f;
         view.camera.forward = glm::normalize(glm::vec3(.04f, 0, -1));
-        if (reject) {
+        auto refuse = [&](unsigned tick, bool cut) {
             panel.refuse = true;
             try {
-                draw(3);
+                draw(tick, cut);
                 throw std::runtime_error("Expected a refused rain view");
             } catch (const Refused&) {
                 panel.refuse = false;
             }
-        }
+        };
+        if (reject)
+            refuse(3, false);
         draw(3);
         pipeline.capture(output / (prefix + (reject ? "rain-retry.png" : "rain-direct.png")));
-        if (!reject) {
-            draw(3);
+        draw(3);
+        if (!reject)
             pipeline.capture(output / (prefix + "rain-still.png"));
-        }
+
+        // Hosts without a shot identifier can emit a cut for just one
+        // tick. The next accepted view must not bridge two camera shots.
+        view.shot = 0;
+        view.camera.eye.x = -.35f;
+        if (reject)
+            refuse(4, true);
+        draw(5, !reject);
+        pipeline.capture(output / (prefix + (reject ? "cut-retry.png" : "cut-direct.png")));
     }
 }
 

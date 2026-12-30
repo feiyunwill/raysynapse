@@ -12,7 +12,7 @@
 
 ## Exercise the camera policy from a consumer
 
-31 December 2026. Rendering P1.4–P1.5, P2.2 and P3.3–P3.5. [Camera preparation](../engine/device/view.cpp) validates a view, plans the viewport and history, then builds and submits the packet around the caller's selection. Run `ctest -R engine-temporal-schedule-tests` for sampling and history boundaries. The [external example](../engine/device/tests/installed/main.cpp) links both window and target entry points with a move-only policy. Its CPU control throws during scene selection and checks the retry. The `upscale-air` profile compares a moving rainy view against the same view after a throwing host callback, with upscaling prepared in Off mode. The retry must match exactly and differ from a held camera. Check the moved SDK and rendered frames separately on each backend.
+31 December 2026. Rendering P1.4–P1.5, P2.2 and P3.3–P3.5. [Camera preparation](../engine/device/view.cpp) validates a view, plans the viewport and history, then builds and submits the packet around the caller's selection. Run `ctest -R engine-temporal-schedule-tests` for sampling and history boundaries. The [external example](../engine/device/tests/installed/main.cpp) links both window and target entry points with a move-only policy. Its CPU control throws during scene selection and checks the retry. The `upscale-air` profile compares a moving rainy view against the same view after a throwing host callback, with upscaling prepared in Off mode. The retry must match exactly and differ from a held camera. A refused camera jump without a shot identifier must match the next frame with an explicit cut. Check the moved SDK and rendered frames separately on each backend.
 
 ## Validate indexed draws on the forward path
 

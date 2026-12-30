@@ -252,7 +252,12 @@ void Pipeline::planHistory(ViewRequest& view, ViewPlan& plan, const render::Pers
 }
 
 std::optional<Pipeline::ViewPlan> Pipeline::prepareView(ViewRequest& view, EnvironmentReport& report) {
+    const bool requestedCut = view.input.cut;
     validateView(view);
+    // Keep an explicit host cut through a provider wait, policy throw or
+    // missed surface. Internal history resets do not imply camera motion.
+    view.history.pendingCut |= requestedCut;
+    view.input.cut |= view.history.pendingCut;
     ViewPlan plan;
     const auto target = view.target;
     auto& effects = view.effects;
@@ -500,6 +505,7 @@ void Pipeline::rememberView(const ViewRequest& view, const ViewPlan& plan, float
     history.struck = struck;
     history.ambient = view.given.ambient;
     history.shot = view.input.shot;
+    history.pendingCut = false;
     history.exposureFresh = false;
     history.size = view.size;
     ++history.frames;
