@@ -179,11 +179,12 @@ struct Take {
             return done;
         }
 #endif
+        gpu::FrameStats::Totals submitted{};
 #ifdef FIELD_PRISM
         gpu::Effects effects{.indirect = 0, .feedback = 0, .shadows = false, .samples = 1};
         effects.recenter = recenter;
         effects.resolve = prism::frame(tick, !bypass && !(extra && mode == "clear"));
-        pipeline.draw(view, {.clear = {.01f, .02f, .04f, 1}}, effects);
+        pipeline.draw(view, {.clear = {.01f, .02f, .04f, 1}}, effects, render::ScenePolicy{}, nullptr, &submitted);
 #else
 #ifdef GRAPH_DRIVER
         apply = mode != "fixed" && !extra;
@@ -200,9 +201,12 @@ struct Take {
         if (bypass)
             field = {};
 #endif
-        pipeline.drawField(view, field, {.clear = {.01f, .02f, .04f, 1}},
-                           {.indirect = 0, .feedback = 0, .shadows = false, .samples = 1});
+        pipeline.draw(view, {.clear = {.01f, .02f, .04f, 1}},
+                      {.indirect = 0, .feedback = 0, .shadows = false, .samples = 1},
+                      render::ScenePolicy{}, nullptr, &submitted, field);
 #endif
+        if (!submitted.views)
+            return false; // Retry the same tick when the surface or camera programs are ready.
         ++index;
         const bool last =
             index == frames + (mode == "resume" ? 2u

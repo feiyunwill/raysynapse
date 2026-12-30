@@ -47,7 +47,6 @@ struct Compiled {
         bool graph, valid, upload, reset;
         Policy policy;
         Bindings bindings;
-        std::optional<unsigned> copySlot;
         bool operator==(const Key&) const = default;
     };
     struct Node {
@@ -325,7 +324,10 @@ Plan Schedule::prepare(FieldProgram definition, const FieldFrame& frame, Policy 
     plan.result = plan.start;
 
     const Compiled::Key key{definition.inputs, definition.states, frame.steps, frame.copy.first, frame.copy.count,
-                            definition.graph, valid, plan.upload, frame.reset, mode, current, copySlot};
+                            definition.graph, valid, plan.upload, frame.reset, mode, current};
+    // The compiled plan contains resource indices and byte ranges only. The
+    // slot is a private, non-aliasing allocation selected anew on each call.
+    // Its shape depends on count and policy, never on which slot was free.
     auto& entry = cache[plan.start];
     if (!entry || !entry->matches(key, frame.passes))
         entry = Recording(definition, plan.owner).build(plan, frame, key, serial);

@@ -71,32 +71,13 @@ class FieldCopies {
         return slot ? std::optional<unsigned>(unsigned(slot - slots.data())) : std::nullopt;
     }
 
-    // Finish and Submit have no synchronous status. Capture only these calls,
-    // after any host callback. Pending callbacks hold no reference to the player.
-    template<class Send>
-    void submit(const wgpu::Device& device, bool changesState, Send send) {
-        if (!changesState)
-            return send();
-        if (!rejected)
-            rejected = std::make_shared<std::atomic_bool>(false);
-        for (auto filter : {wgpu::ErrorFilter::Internal, wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Validation})
-            device.PushErrorScope(filter);
-        try {
-            send();
-        } catch (...) {
-            endSubmission(device);
-            throw;
-        }
-        endSubmission(device);
-    }
-
     // Only the renderer owns the persistent simulation. A failed transfer
     // with an uncleared sentinel means its last state cannot be trusted.
     void checkSubmission() {
         for (auto& slot : slots)
             if (slot.ticket.tag && !slot.confirmed && slot.status->load() == Result::ready)
                 checkMarker(slot, slot.ticket.count * sizeof(glm::vec4));
-        if (uncertain || (rejected && rejected->load()))
+        if (uncertain)
             throw std::runtime_error("Unconfirmed WebGPU field update. Recreate the pipeline and restore the field");
     }
 
@@ -122,15 +103,6 @@ class FieldCopies {
     }
 
   private:
-    void endSubmission(const wgpu::Device& device) {
-        for (unsigned i = 0; i < 3; ++i)
-            device.PopErrorScope(wgpu::CallbackMode::AllowSpontaneous,
-                [failed = rejected](wgpu::PopErrorScopeStatus status, wgpu::ErrorType type, wgpu::StringView) {
-                    if (status != wgpu::PopErrorScopeStatus::Success || type != wgpu::ErrorType::NoError)
-                        failed->store(true);
-                });
-    }
-
     void checkMarker(Slot& slot, size_t bytes) {
         uint32_t marker = 1;
         if (slot.staging.ReadMappedRange(bytes, &marker, sizeof(marker)) != wgpu::Status::Success || marker) {
@@ -144,7 +116,6 @@ class FieldCopies {
     }
 
     std::array<Slot, gpu::FieldCopy::slots> slots;
-    std::shared_ptr<std::atomic_bool> rejected;
     bool uncertain = false;
 };
 } // namespace engine::webgpu

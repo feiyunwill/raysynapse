@@ -89,6 +89,10 @@ class View {
     void draw(Snapshot commands, Emit emit) {
         if (phase != Phase::direct && phase != Phase::arguments)
             throw std::logic_error("Forward draw requires a ready view");
+        // The CPU fallback also borrows storage from the culler. Another
+        // selection may have overwritten it or freed the underlying vector.
+        if (version && version != storage->version)
+            throw std::logic_error("Stale forward culling selection");
         const bool useArguments = indirect();
         if (useArguments)
             check(commands());

@@ -180,6 +180,7 @@ for (const [i, ErrorType] of [GPUValidationError, GPUOutOfMemoryError, GPUIntern
   checks.splice(0).forEach((check, idx) => check.resolve(idx === i ? new ErrorType('injected') : null));
   await setImmediate();
   assert.equal(mod._checkSubmission(), failed);
+  assert.equal(mod._reportedReason(), 1);
   assert.equal(mod._update(1), success);
   mod._drop();
   assert.equal(mod._update(0), success);

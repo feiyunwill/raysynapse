@@ -26,7 +26,7 @@ struct Plan {
     bool upload{}, clearInputs{}, clearStates{}, copyBeforeResolve{};
     unsigned buffers{}, start{}, result{};
     FieldCopy copy{};
-    std::optional<unsigned> copySlot;
+    std::optional<unsigned> copySlot; // Physical binding for this submission only.
     std::span<const Step> steps; // Owned by this recording even if its cache entry is replaced.
     [[nodiscard]] const graph::Plan& compiled() const;
 

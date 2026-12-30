@@ -2,7 +2,7 @@
 
 Show a second camera in your HUD, such as a turning character in an inventory, a map or a mirror. Or put it on a monitor inside the scene, split the window between players and lay bars and text over everything. This is experimental. The forward [Device](../engine/device/device.hpp) and the photometric HDR [Pipeline](../engine/device/pipeline.hpp) share one uploaded scene across every view.
 
-With the forward device, finish recording each camera before changing its inputs. Keep its target alive until the display consumes it. If the HUD is refused, correct the HUD and retry presentation without repeating the simulation. After resizing, render again before requesting a window capture. See the [display contract](../engine/device/README.md#integrate-a-player).
+With the forward device, finish recording each camera before changing its inputs. Keep its target alive until the display consumes it. If the HUD is refused, correct the HUD and retry presentation without repeating the simulation. After resizing, render again before requesting a window capture. On WebGPU, a queue error can arrive after a camera was recorded. A later display call or `displayStats()` then throws. Recreate the device and its targets before sampling another feed. On D3D12 a failed fence signal after submission also prevents further capture and resize on that device. See the [display contract](../engine/device/README.md#integrate-a-player).
 
 ## Use it
 

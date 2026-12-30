@@ -591,6 +591,17 @@ jobs:
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           RAYSYNAPSE_REQUIRE_EMSDK=1 node --test tools/long-messages.test.mjs
 
+      - name: Reject stale WebGPU copies and timings in WebAssembly
+        shell: bash
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          emcmake cmake -S examples/fields/web-copy -B out/web-copy -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build out/web-copy --target web-copy
+          ctest --test-dir out/web-copy --output-on-failure --no-tests=error
+          emcmake cmake -S engine -B out/web-markers -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DENGINE_BUILD_DEVICE=ON
+          cmake --build out/web-markers --target engine-webgpu-marker-probe
+          ctest --test-dir out/web-markers -R engine-webgpu-marker-probe --output-on-failure --no-tests=error
+
       - name: Build the package
         shell: bash
         run: |

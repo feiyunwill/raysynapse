@@ -11,6 +11,7 @@
 #include "clusters.hpp"
 #include "depth-pyramid.hpp"
 #include "field-copies.hpp"
+#include "submission-check.hpp"
 #include "skinning.hpp"
 #include "overlay.hpp"
 #include "focus.hpp"
@@ -522,6 +523,11 @@ struct Pipeline::Impl final : MapScene {
         wgpu::ComputePipeline compute;
         std::vector<Step> steps;
         FieldCopies copies;
+        SubmissionCheck submission;
+        void checkSubmission() {
+            submission.check("Unconfirmed WebGPU field update. Recreate the pipeline and restore the field");
+            copies.checkSubmission();
+        }
         fp::Schedule schedule;
 
         [[nodiscard]] fp::Bindings bindings() const {
@@ -2837,7 +2843,7 @@ fn gone(p: vec3<f32>) -> f32 {
         lastLayer = PictureLayer(effects.finish.debug);
         layer = {};
         if (field.program.enabled())
-            field.copies.checkSubmission();
+            field.checkSubmission();
         auto* snapshot = field.copies.available(packet.field.copy.tag);
         const auto fieldPlan = field.program.enabled()
                                    ? field.schedule.prepare(field.program, packet.field,
@@ -4022,8 +4028,11 @@ fn gone(p: vec3<f32>) -> f32 {
             hiding.close(queue, packet.hidden);
         showing = {}; // The shadow pages of the next frame draw every object.
         timed.seal(encoder);
-        field.copies.submit(gpu, fieldPlan.clearStates || !fieldPlan.steps.empty() || snapshot,
-                            [&] { ScenePass::submit(encoder); });
+        const auto send = [&] { ScenePass::submit(encoder); };
+        if (fieldPlan.clearStates || !fieldPlan.steps.empty() || snapshot)
+            field.submission.observe(gpu, send);
+        else
+            send();
         if (upscaleSubmission.ticket.value) {
             upPart->submitted(upscaleSubmission.ticket);
             upscaleSubmission.ticket = {};
@@ -4108,7 +4117,7 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
 }
 Pipeline::~Pipeline() = default;
 bool Pipeline::pollField(uint64_t tag, std::span<glm::vec4> destination) {
-    impl_->field.copies.checkSubmission();
+    impl_->field.checkSubmission();
     return impl_->field.copies.poll(tag, destination);
 }
 std::string Pipeline::adapter() const {

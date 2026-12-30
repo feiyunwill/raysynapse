@@ -93,7 +93,9 @@ Use the [field examples](../examples/fields/README.md) for a grid, a volume and 
 
 To send a result to the game, set `frame.copy = {tag, first, count}` on the submitted `FieldFrame`. Use a unique nonzero 64-bit tag. On the submitting thread, call `pipeline.pollField(tag, destination)` with exactly `count` records. False leaves the destination untouched. Yield to the browser or do other work before trying again. True consumes the snapshot. Apply a returned force once, to the simulation tick it belongs to.
 
-On WebGPU a camera or surface wait can submit lighting work before the picture is ready. Retry the same simulation tick and tag. Field updates and copies run only on the attempt that reaches the resolve. WebGPU can report a rejected submission asynchronously even without a snapshot. If the pipeline reports an unconfirmed update or a missed copy, recreate the pipeline and restore the field from a known state before continuing. A successful map alone cannot prove that the GPU wrote the requested records.
+On WebGPU a camera or surface wait can submit lighting work before the picture is ready. Retry the same simulation tick and tag. Field updates and copies run only on the attempt that reaches the resolve. WebGPU can report a rejected submission asynchronously even without a snapshot. If the pipeline reports an unconfirmed update or a missed copy, recreate the pipeline and restore the field from a known state before continuing. A successful map alone cannot prove that the GPU wrote the requested records. Treat all pending tags as unavailable after a submission failure, including earlier snapshots. Keep the last successfully consumed state separately.
+
+For an untagged field that needs an exact tick count, use the [example's draw call](../examples/fields/main.cpp) with `FrameStats::Totals`. It advances only when `views` is one. The shorter `drawField` call does not return this information. A tagged request that misses the surface reports an exception without consuming the tag.
 
 ## Cost
 

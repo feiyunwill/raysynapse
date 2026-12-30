@@ -1,6 +1,7 @@
 #include "../transport.hpp"
 #include "../passes/forward.hpp"
 #include "map-scene.hpp"
+#include "submission-check.hpp"
 #include "cull.hpp"
 #include "overlay.hpp"
 #include <algorithm>
@@ -14,6 +15,13 @@ struct Device::Impl : MapScene {
     using MapScene::replace;
     detail::SkinUpload skin;
     fw::Display forward;
+    SubmissionCheck submitted;
+    void checkDisplay() const {
+        submitted.check("WebGPU rejected a display submission. Recreate the device and its targets");
+    }
+    void send(const wgpu::CommandEncoder& encoder) {
+        submitted.observe(gpu, [&] { ScenePass::submit(encoder); });
+    }
     wgpu::BindGroup resources;
     Sides opaque, transparent;
     CullPass culling; // Config::gpuCulling only
@@ -140,7 +148,7 @@ struct Device::Impl : MapScene {
                 .label = "Display target clear", .colorAttachmentCount = 1, .colorAttachments = &color};
             encoder.BeginRenderPass(&clear).End();
         }
-        submit(encoder);
+        send(encoder);
         std::vector<SurfaceMaterial> monitor;
         if (replacement.monitors) {
             monitor = materials;
@@ -203,7 +211,7 @@ struct Device::Impl : MapScene {
         if (view.monitors)
             materials.swap(outputs->monitor);
         pass.End();
-        submit(encoder);
+        send(encoder);
     }
 
     void renderTo(unsigned id, const render::FramePacket<>& packet, const Lighting& lighting) {
@@ -229,7 +237,7 @@ struct Device::Impl : MapScene {
         const wgpu::Color background{clear.r, clear.g, clear.b, clear.a};
         v.hud.encode(queue, encoder, output.CreateView(), size, hud.quads(), modes, sceneViews, &background,
                      hud.glyphSheet());
-        submit(encoder);
+        send(encoder);
         forward.presented(forward.submitted(hud));
     }
 
@@ -275,6 +283,7 @@ unsigned Device::compiling() const noexcept {
     return impl_->compiling();
 }
 void Device::resize(unsigned width, unsigned height) {
+    impl_->checkDisplay();
     impl_->resize(width, height);
 }
 void Device::resize(unsigned width, unsigned height, glm::vec4 offscreenClear) {
@@ -283,22 +292,28 @@ void Device::resize(unsigned width, unsigned height, glm::vec4 offscreenClear) {
     resize(width, height);
 }
 void Device::setMaterialMaps(std::span<const MaterialMap> maps) {
+    impl_->checkDisplay();
     prepareMaps(maps);
     impl_->replace(maps);
 }
 void Device::render(const render::FramePacket<>& packet, const Lighting& lighting) {
+    impl_->checkDisplay();
     impl_->render(packet, lighting);
 }
 void Device::setTargets(std::span<const RenderTarget> targets) {
+    impl_->checkDisplay();
     impl_->setTargets(targets);
 }
 void Device::renderTo(unsigned target, const render::FramePacket<>& packet, const Lighting& lighting) {
+    impl_->checkDisplay();
     impl_->renderTo(target, packet, lighting);
 }
 void Device::present(const Hud& hud, glm::vec4 clear) {
+    impl_->checkDisplay();
     impl_->present(hud, clear);
 }
 DisplayStats Device::displayStats() const {
+    impl_->checkDisplay();
     return impl_->forward.stats();
 }
 } // namespace engine::gpu

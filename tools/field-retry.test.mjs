@@ -42,7 +42,7 @@ test('WebGPU validates prior submission and selects the requested slot before ne
   const firstWrite = record.indexOf('queue.WriteBuffer(');
   assert.ok(firstWrite >= 0);
   const preparation = record.slice(0, firstWrite);
-  assert.ok(/field\.copies\.checkSubmission\(\);[\s\S]+snapshot\s*=\s*field\.copies\.available\(packet\.field\.copy\.tag\);/.test(preparation),
+  assert.ok(/field\.checkSubmission\(\);[\s\S]+snapshot\s*=\s*field\.copies\.available\(packet\.field\.copy\.tag\);/.test(preparation),
     'Confirm the previous submission before admitting the same public tag');
   assert.ok(/field\.schedule\.prepare\([^;]+field\.copies\.index\(snapshot\)/.test(preparation),
     'Bind the actual free copy slot to the field plan');

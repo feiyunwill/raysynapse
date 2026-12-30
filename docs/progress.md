@@ -2,6 +2,12 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Reuse a field plan across readback slots
+
+30 December 2026. Rendering P1.4–P1.6 and P3.1–P3.5. On the fragmented field test, rotating three distinct staging slots rebuilt the same graph with each new tag. The [compiled plan](../engine/device/passes/field.cpp) now shares the order and ranges while the owner supplies the free slot for each request. With the same 16-record prefix and 120 rotating requests, average preparation after warmup fell from 4.69 ms to 0.74 microseconds on the development CPU. No allocations were counted during the 120 repetitions. Initial compilation remains separate.
+
+The [forward tests](../engine/device/tests/passes/forward-tests.cpp) now refuse a CPU survivor list overwritten by a second view, just as they refuse overwritten GPU commands. The [browser checks](../engine/device/webgpu/submission-check.hpp) retain the first rejection across calls and discard the old callback state on recreation. The [field replay](../examples/fields/README.md) matched the previous 212 D3D12 and WebGPU images after the retry fix. Five Vulkan profiles repeated 80 checks with synchronization validation enabled. These comparisons precede the slot reuse and display checks.
+
 ## Record a forward view once
 
 30 December 2026. Rendering P1.4–P1.6 and P3.1. The three forward adapters use the [same view contract](../engine/device/passes/forward.hpp) for target replacement, culling choice, draw order and the lifetime of a display. The [CPU controls](../engine/device/tests/passes/forward-tests.cpp) exercise a HUD retry after releasing the camera packet, unavailable culling, stale targets and overwritten indirect arguments. A Vulkan recording test exercised 108 submissions, six culling dispatches and 28 refusals. Driver execution, actual capture and performance need separate checks.

@@ -177,7 +177,7 @@ void reuse() {
     require(retag.copy.tag == frame.copy.tag && &retag.compiled() == &first.compiled(),
             "New tag with identical staging range");
     const auto moved = record(frame, 2);
-    require(moved.copySlot == 2u && &moved.compiled() != &first.compiled(), "Different staging slot");
+    require(moved.copySlot == 2u && &moved.compiled() == &first.compiled(), "Rebind a disjoint staging slot");
     ++frame.copy.first;
     const auto shifted = record(frame, 2);
     require(&shifted.compiled() != &moved.compiled() && even.steps.front().target == 1,
@@ -219,6 +219,20 @@ void fragmented() {
         }
     require(bytes == 1024 * 16, "Complete arena coverage after 769 input intervals");
     require(&record().compiled() == &graph, "Repeated graph reuses immutable storage");
+    const auto copy = [&](unsigned i) {
+        auto p = owner.prepare(program, {values, 1, true, nodes, {i + 1, 0, 16}}, Policy::resetBeforeResolve,
+                               arena, i % FieldCopy::slots);
+        owner.check(p, arena);
+        owner.submitted(p);
+        return p;
+    };
+    (void)copy(0); // First use initializes the persistent graph arena.
+    const auto initial = copy(1);
+    for (unsigned i = 2; i < 32; ++i) {
+        const auto next = copy(i);
+        require(&next.compiled() == &initial.compiled() && next.copySlot == i % FieldCopy::slots &&
+                    next.copy.tag == i + 1, "Rotating readbacks rebuilt a fragmented field graph");
+    }
     writes[0][0].count = 0;
     reject("Field node 0: Invalid field binding range or access", [&] { record(); });
     writes[0][0].count = 1;

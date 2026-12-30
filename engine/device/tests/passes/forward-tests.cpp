@@ -186,6 +186,20 @@ void arguments() {
     current.dispatch(commands, write);
     current.draw(commands, emit);
     require(writes == 2 && draws == 2, "Overwritten indirect arguments reached an earlier view");
+    std::array<unsigned, 1> survivors{0};
+    auto fallback = [&] { return fw::Selection{survivors, false}; };
+    auto first = prepare();
+    first.cull(noCommands, fallback);
+    auto second = prepare();
+    survivors[0] = 3;
+    second.cull(noCommands, fallback);
+    reject<std::logic_error>([&] { first.draw(noCommands, emit); });
+    unsigned visible = 0;
+    second.draw(noCommands, [&](auto ids, bool blended, bool indirect) {
+        require(!indirect && (blended || (ids.size() == 1 && ids[0] == 3)), "Fallback list changed");
+        ++visible;
+    });
+    require(draws == 2 && visible == 2, "Overwritten CPU survivors reached an earlier view");
     frame.opaque.clear();
     args.count = 0;
     auto transparent = prepare();

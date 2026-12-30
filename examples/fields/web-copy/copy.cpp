@@ -1,11 +1,14 @@
 #include <engine/device/webgpu/field-copies.hpp>
+#include <engine/device/webgpu/submission-check.hpp>
 #include <emscripten/emscripten.h>
 #include <array>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 
 namespace {
 std::unique_ptr<engine::webgpu::FieldCopies> copies;
+engine::webgpu::SubmissionCheck submission;
 enum Result { pending = 0, success = 1, invalid = -1, wrongData = -2, failed = -3 };
 } // namespace
 
@@ -54,7 +57,9 @@ EMSCRIPTEN_KEEPALIVE int update(unsigned mode) {
         copies = std::make_unique<engine::webgpu::FieldCopies>();
     const auto device = wgpu::Device::Acquire(emscripten_webgpu_get_device());
     try {
-        copies->submit(device, mode != 0, [mode] {
+        if (!mode)
+            return success;
+        submission.observe(device, [mode] {
             if (mode == 2)
                 throw std::runtime_error("abandoned");
         });
@@ -64,8 +69,18 @@ EMSCRIPTEN_KEEPALIVE int update(unsigned mode) {
     }
 }
 
+EMSCRIPTEN_KEEPALIVE int reportedReason() {
+    try {
+        submission.check("Recreate the device");
+        return 0;
+    } catch (const std::runtime_error& error) {
+        return std::string_view(error.what()).contains("injected");
+    }
+}
+
 EMSCRIPTEN_KEEPALIVE int checkSubmission() {
     try {
+        submission.check("Unconfirmed submission");
         copies->checkSubmission();
         return success;
     } catch (const std::runtime_error&) {
@@ -75,5 +90,6 @@ EMSCRIPTEN_KEEPALIVE int checkSubmission() {
 
 EMSCRIPTEN_KEEPALIVE void drop() {
     copies.reset();
+    submission = {};
 }
 }
