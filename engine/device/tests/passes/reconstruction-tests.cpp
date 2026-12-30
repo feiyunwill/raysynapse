@@ -80,12 +80,12 @@ void resources() {
   refuse([] { (void)physical(R::locks, 2); });
   refuse([] { (void)physical(static_cast<R>(255), 0); });
   for (auto tier : {Tier::narrow, Tier::wide}) {
-    unsigned allocations = 0;
+    unsigned count = 0;
     for (const auto &entry : fsr::resourceInfos) {
       if (!owned(entry.resource))
         continue;
       const auto spec = storage(entry, render, output, tier);
-      allocations += entry.copies;
+      count += entry.copies;
       if (entry.resource == R::shadingMip0)
         check(spec.levels == 3 && spec.size == Extent{64, 47} &&
                   spec.format == (tier == Tier::narrow
@@ -99,7 +99,7 @@ void resources() {
       if (entry.resource == R::frameInfo)
         check(spec.bufferBytes == 16, "Frame info size");
     }
-    check(allocations == 19, "Allocation count");
+    check(count == 19, "Allocation count");
   }
   refuse(
       [] { (void)storage(fsr::resourceInfos[0], render, output, Tier::none); });
@@ -159,11 +159,116 @@ void publication() {
   check(history.previous == 1 && !history.reset && history.age == 0,
         "Invalid frame changed published history");
 }
+
+void bindings() {
+  const Images scene{1, 2, 3, 4, 5, 6};
+  std::array<Object, allocations.size()> objects{};
+  for (unsigned i = 0; i != objects.size(); ++i) {
+    const auto &a = allocations[i];
+    objects[i] = {a.slot, a.levels ? 10u + i : 0u, a.levels ? 0u : 10u + i};
+    check(index(a.slot.base, a.slot.copy) == i, "Wrong allocation order");
+  }
+  const auto bind = [](const auto &set, Images inputs) {
+    checkBindings(inputs, set.size(), [&](unsigned i) { return set[i]; });
+  };
+  bind(objects, scene);
+  refuse([&] { bind(std::span(objects).first(18), scene); });
+  for (auto id : {scene.color, scene.depth, scene.motion, scene.exposure, scene.masks}) {
+    auto invalid = scene;
+    invalid.result = id;
+    refuse([&] { bind(objects, invalid); });
+  }
+  auto wrong = [&](auto change) {
+    auto set = objects;
+    change(set);
+    refuse([&] { bind(set, scene); });
+  };
+  wrong([](auto &set) { set[0].image = 0; });
+  wrong([](auto &set) { std::swap(set[0], set[1]); });
+  wrong([](auto &set) { set[0].image = set[1].image; });
+  wrong([](auto &set) { set[0].buffer = 17; });
+  wrong([&](auto &set) { set[0].image = scene.result; });
+  wrong([&](auto &set) { set[0].image = scene.color; });
+  wrong([](auto &set) {
+    set[index(R::locks, 0)].buffer = set[index(R::frameInfo, 0)].buffer;
+  });
+  for (unsigned parity : {0u, 1u}) {
+    check(index(R::newColorHistory, parity) == index(R::previousColorHistory, 1 - parity),
+          "Wrong history descriptor");
+    check(index(R::instability, parity) == index(R::farthestDepth, parity),
+          "Depth alias lost");
+    for (auto r : {R::shadingMip0, R::shadingMip1, R::shadingMip2})
+      check(index(r, parity) == index(R::shadingPyramid, parity) && singleMip(r) &&
+                mip(r) == unsigned(r) - unsigned(R::shadingMip0),
+            "Pyramid view not in its parent");
+  }
+  refuse([] { (void)index(R::color, 0); });
+  refuse([] { (void)index(R::result, 0); });
+}
+
+void recording() {
+  const Schedule schedule(render, output);
+  const fsr::Constants input{.deviceToViewDepth = {0, 1, 1, 1}, .tanHalfFov = 1};
+  Recording track;
+  unsigned callbacks = 0;
+  const auto encode = [&](unsigned previous, float age, unsigned clears, bool fail = false) {
+    unsigned next = 0, levels = 0;
+    bool sentinel = false;
+    const auto begin = [&](const Frame &frame) {
+      ++callbacks;
+      check(frame.history.previous == previous && frame.constants.frameIndex == age,
+            "Stale age or wrong history selection");
+      frame.initialize([&](unsigned i, unsigned count) {
+        check(!sentinel, "Late clear after reset sentinel");
+        if (clears == 2)
+          check(i == index(R::previousAccumulation, previous) || i == index(R::lumaSummary, 0),
+                "Cut erased retained history");
+        levels += count;
+      }, [&](unsigned i) {
+        check(!sentinel && i == index(R::frameInfo, 0), "Reset wrote the wrong buffer");
+        sentinel = true;
+      });
+    };
+    const auto invoke = [&](const Dispatch &step, unsigned parity) {
+      check(levels == clears && sentinel == bool(clears), "Wrong reset work");
+      check(parity == previous && step.pass == schedule.steps()[next++].pass,
+            "Dispatch order or parity");
+      if (fail && step.pass == P::shadingChange)
+        throw std::invalid_argument("Interrupted encoder");
+    };
+    return track.encode(schedule, output, input, begin, invoke, [&] {
+      check(next == schedule.steps().size(), "Result published too early");
+    });
+  };
+  refuse([&] { (void)encode(0, 0, 18, true); });
+  check(!track.busy() && !track.submitted(0), "Failed dispatch published");
+  const auto abandoned = encode(0, 0, 18);
+  refuse([&] { track.reset(); });
+  Recording second;
+  const auto foreign = second.encode(schedule, output, input, [](const auto &) {},
+                                     [](const auto &, unsigned) {}, [] {});
+  check(!track.submitted(foreign) && !second.discard(abandoned) && second.discard(foreign),
+        "Two views accepted each other's tickets");
+  check(track.discard(abandoned), "Discard refused");
+  const auto retry = encode(0, 0, 18);
+  check(retry != abandoned && !track.submitted(abandoned) && !track.discard(abandoned) &&
+            track.submitted(retry) && !track.submitted(retry),
+        "Stale ticket advanced history");
+  check(track.submitted(encode(1, 1, 0)), "Warm frame failed");
+  track.reset();
+  check(track.submitted(encode(0, 0, 2)), "Cut failed");
+  track.retire();
+  const auto replacement = encode(0, 0, 18);
+  check(!track.submitted(retry) && track.submitted(replacement) && callbacks == 6,
+        "A retired ticket survived replacement");
+}
 } // namespace
 
 int main() {
   dispatches();
   resources();
   publication();
+  bindings();
+  recording();
   std::puts("FSR reconstruction schedule passed");
 }

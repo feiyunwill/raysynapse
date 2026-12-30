@@ -3112,7 +3112,8 @@ struct Pipeline::Impl {
         auto& depth = offscreen ? *offscreen->images[TargetView::DEPTH].Get() : *raster->window.depth.Get();
         const auto cameraInputs = [&] {
             return mx::Inputs{reinterpret_cast<std::uintptr_t>(&depth), sceneImage(HDR), sceneImage(MOTION),
-                              {sceneImage(HISTORY0 + 1 - historyWrite), sceneImage(HISTORY0 + historyWrite)}};
+                              {sceneImage(HISTORY0 + 1 - historyWrite), sceneImage(HISTORY0 + historyWrite)},
+                              fsr ? reinterpret_cast<std::uintptr_t>(upPart->result()) : 0};
         };
         const auto depthDesc = contact ? depth.GetDesc() : D3D12_RESOURCE_DESC{};
         const auto contactCapacity = contact ? localData->GetDesc().Width : 0;
@@ -4100,33 +4101,20 @@ struct Pipeline::Impl {
             list.OMSetRenderTargets(2, &first, TRUE, &z);
             list.SetGraphicsRootConstantBufferView(FRAME, base);
         }
-        // The snapshot still holds the preceding reflections here. Clouds borrow it next.
-        if (fsr && reflectionHistoryValid) {
-            upPart->reflectionMask(list, base);
-            rebind();
-            const auto first = rtv(HDR);
-            const auto z = offscreen ? offscreen->dsv.cpu(0) : dsv.cpu(raster->dsv);
-            list.OMSetRenderTargets(2, &first, TRUE, &z);
-            viewport(list, packet.temporal.width, packet.temporal.height);
-        }
-        if (fsr && opened && pictured && upPart->clouds(list, flightIndex, packet.view.reset)) {
-            rebind();
-            const auto first = rtv(HDR);
-            const auto z = offscreen ? offscreen->dsv.cpu(0) : dsv.cpu(raster->dsv);
-            list.OMSetRenderTargets(2, &first, TRUE, &z);
-            viewport(list, packet.temporal.width, packet.temporal.height);
-        }
         const bool cloudy = opened && pictured && openSky.marched();
-        const auto maskPlan = passes::bridge::masks(fsr, needColour, cloudy, smoke.any(), reflecting,
-                                                     packet.upscale.active == UpscaleActive::dlss);
-        if (maskPlan.snapshot) {
-            upPart->snapshot(list, base);
+        auto maskPlan = passes::bridge::masks(fsr, needColour, cloudy, smoke.any(), reflecting,
+                                               packet.upscale.active == UpscaleActive::dlss);
+        const auto resumeCamera = [&] {
             rebind();
             const auto first = rtv(HDR);
             const auto z = offscreen ? offscreen->dsv.cpu(0) : dsv.cpu(raster->dsv);
             list.OMSetRenderTargets(2, &first, TRUE, &z);
             viewport(list, packet.temporal.width, packet.temporal.height);
-        }
+        };
+        maskPlan.begin(reflectionHistoryValid, opened && pictured,
+                       [&] { upPart->reflectionMask(list, base); resumeCamera(); },
+                       [&] { if (upPart->clouds(list, flightIndex, packet.view.reset)) resumeCamera(); },
+                       [&] { upPart->snapshot(list, base); resumeCamera(); });
         if (cloudy) { // Glass, blended surfaces and smoke come after it, in front of all clouds.
             openSky.over(context, list,
                          {offscreen ? offscreen->images[TargetView::DEPTH].Get() : raster->window.depth.Get(), {rtv(HDR), rtv(MOTION)}, base,
@@ -4280,11 +4268,12 @@ struct Pipeline::Impl {
             list.SetGraphicsRootDescriptorTable(states.reflectTable + 1, secondTable(reflecting));
         }
         if (states.upscaleCameras && !states.upscaleCameras->finish()) return false;
-        if (maskPlan.composite) upPart->composite(list, base);
-        if (maskPlan.volumes)
-            passes::bridge::reactive(smoke, pixels, passes::bridge::Coverage::draw,
-                                     [&](auto rect) { upPart->reactive(list, base, rect); });
-        if (maskPlan.saveReflection) upPart->reflectionSnapshot(list, base);
+        maskPlan.finish([&] { upPart->composite(list, base); },
+                        [&] { upPart->reflectionSnapshot(list, base); },
+                        [&] {
+                            passes::bridge::reactive(smoke, pixels, passes::bridge::Coverage::draw,
+                                                     [&](auto rect) { upPart->reactive(list, base, rect); });
+                        });
         finish(HDR);
         if (packet.mirror.moving) {
             auto& targetMirror = offscreen ? offscreen->mirror : windowReflection.mirror;

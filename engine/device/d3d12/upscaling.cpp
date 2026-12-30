@@ -22,7 +22,7 @@ constexpr std::size_t passCount = std::size(fsr::passes);
 constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 constexpr UINT frameStride = 1536; // CBVs at 0/256, reset data 512, texture row 1024.
-constexpr UINT maxOwned = 24;
+constexpr auto maxOwned = reconstruction::allocations.size();
 [[noreturn]] void bad(const std::string& field) { throw std::invalid_argument("FSR D3D12: " + field); }
 DXGI_FORMAT format(F f) {
     switch (f) {
@@ -150,10 +150,8 @@ struct Fsr31::Impl {
     std::vector<std::unique_ptr<Bindings>> oldBindings;
     Preparation status;
     const bool programsReady;
-    reconstruction::History history;
+    reconstruction::Recording recording;
     bool exposureInitialized = false, pendingDefaultExposure = false;
-    float pendingAge = 0;
-    std::uint64_t serial = 0, pending = 0;
     UINT64 lastSubmission = 0;
 
     explicit Impl(std::shared_ptr<const Programs> prepared)
@@ -177,23 +175,20 @@ struct Fsr31::Impl {
     }
     void retire() {
         if (set) retiring.push_back(std::move(set));
-        history = {};
+        recording.retire();
         exposureInitialized = false;
         collect();
     }
     std::vector<Request> requests(sr::Extent render, sr::Extent output) const {
         std::vector<Request> result;
-        for (const auto& info : fsr::resourceInfos) {
-            if (!reconstruction::owned(info.resource)) continue;
-            const auto spec = reconstruction::storage(info, render, output, UpscaleFormatTier::narrow);
-            for (unsigned copy = 0; copy != info.copies; ++copy) {
+        reconstruction::requestStorage(render, output, UpscaleFormatTier::narrow,
+            [&](const auto& info, unsigned copy, const reconstruction::Storage& spec) {
                 const auto desc = spec.bufferBytes ? bufferDesc(spec.bufferBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
                     : imageDesc(spec.size.width, spec.size.height, format(spec.format),
                                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                                 UINT16(spec.levels));
                 result.push_back({info.resource, copy, "FSR " + std::string(info.name) + " " + std::to_string(copy), desc});
-            }
-        }
+            });
         result.push_back({R::color, 0, "FSR frame constants", bufferDesc(frameStride * FRAME_COUNT + context.reach(D3D12_HEAP_TYPE_UPLOAD),
                           D3D12_RESOURCE_FLAG_NONE), D3D12_HEAP_TYPE_UPLOAD});
         result.push_back({R::exposure, 0, "FSR default exposure", imageDesc(1, 1, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE)});
@@ -201,7 +196,7 @@ struct Fsr31::Impl {
         return result;
     }
     bool prepare(sr::Extent render, sr::Extent output, std::uint64_t budget) {
-        if (pending) bad("prepare while a ticket is pending");
+        if (recording.busy()) bad("prepare while a ticket is pending");
         if (!sr::fsrSize(render, output)) bad("render/output size");
         collect();
         if (!programsReady) return false;
@@ -285,12 +280,6 @@ struct Fsr31::Impl {
         }
         return false;
     }
-    std::size_t index(R resource, unsigned parity) const {
-        const auto item = reconstruction::physical(resource, parity);
-        for (std::size_t i = 0; i != set->owned.size(); ++i)
-            if (set->owned[i].resource == item.base && set->owned[i].copy == item.copy) return i;
-        bad("unbound internal resource");
-    }
     ID3D12Resource* resource(const Inputs& inputs, R r, unsigned parity) const {
         switch (r) {
         case R::color: return inputs.color.Get();
@@ -299,11 +288,11 @@ struct Fsr31::Impl {
         case R::masks: return inputs.masks.Get();
         case R::exposure: return inputs.exposure ? inputs.exposure.Get() : set->exposure.Get();
         case R::result: return inputs.result.Get();
-        default: return set->owned[index(r, parity)].image.Get();
+        default: return set->owned[reconstruction::index(r, parity)].image.Get();
         }
     }
     void bindInputs(const Inputs& inputs) {
-        if (pending) bad("bindInputs while a ticket is pending");
+        if (recording.busy()) bad("bindInputs while a ticket is pending");
         collect();
         if (!set || !programsReady) bad("bindInputs before preparation");
         if (set->bindings && same(set->bindings->inputs, inputs)) return;
@@ -327,8 +316,16 @@ struct Fsr31::Impl {
         checkImage(inputs.masks, scene, DXGI_FORMAT_R8G8_UNORM, "masks");
         checkImage(inputs.result, set->schedule.output, HDR_FORMAT, "result", true);
         if (inputs.exposure) checkImage(inputs.exposure, {1, 1}, DXGI_FORMAT_R32_FLOAT, "exposure");
-        for (auto* image : {inputs.color.Get(), inputs.depth.Get(), inputs.motion.Get(), inputs.masks.Get(), inputs.exposure.Get()})
-            if (image == inputs.result.Get()) bad("result must not alias an input");
+        const auto id = [](const Resource& object) { return std::uint64_t(reinterpret_cast<std::uintptr_t>(object.Get())); };
+        reconstruction::checkBindings(
+            {id(inputs.color), id(inputs.motion), id(inputs.depth), id(inputs.masks),
+             id(inputs.exposure ? inputs.exposure : set->exposure), id(inputs.result)},
+            set->owned.size(), [&](unsigned i) {
+                const auto& item = set->owned[i];
+                const auto object = id(item.image);
+                const bool buffer = item.image->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
+                return reconstruction::Object{{item.resource, item.copy}, buffer ? 0 : object, buffer ? object : 0};
+            });
         auto next = std::make_unique<Bindings>();
         next->inputs = inputs; next->scene = scene;
         next->heap.create(*context.gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2 * descriptorsPerParity);
@@ -360,8 +357,7 @@ struct Fsr31::Impl {
                             view.Buffer.NumElements = UINT(desc.Width / stride); view.Buffer.StructureByteStride = stride;
                         } else {
                             view.Format = desc.Format; view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-                            if (b.resource >= R::shadingMip0 && b.resource <= R::shadingMip2)
-                                view.Texture2D.MipSlice = unsigned(b.resource) - unsigned(R::shadingMip0);
+                            view.Texture2D.MipSlice = reconstruction::mip(b.resource);
                         }
                         context.gpu->CreateUnorderedAccessView(image, nullptr, &view, next->heap.cpu(slot));
                     }
@@ -374,22 +370,9 @@ struct Fsr31::Impl {
     }
     Ticket encode(List& list, fsr::Constants c, UINT flight) {
         if (!set || !set->bindings || !programsReady) bad("inputs are not ready");
-        if (pending || flight >= FRAME_COUNT) bad("flight/pending ticket");
-        set->schedule.prepare(c, set->bindings->scene, history);
-        pendingAge = c.frameIndex;
-        const auto previous = history.previous;
-        const auto reduction = set->schedule.reduction();
+        if (recording.busy() || flight >= FRAME_COUNT) bad("flight/pending ticket");
         const UINT64 base = UINT64(flight) * frameStride;
-        {
-            const Mapping mapped(*set->upload.Get());
-            auto* data = mapped.data() + base;
-            std::memset(data, 0, frameStride);
-            std::memcpy(data, &c, sizeof(c));
-            std::memcpy(data + 256, &reduction, sizeof(reduction));
-            std::memcpy(data + 512, fsr::resetFrameInfo.data(), sizeof(fsr::resetFrameInfo));
-            constexpr float one = 1;
-            std::memcpy(data + 1024, &one, sizeof(one));
-        }
+        auto& bindings = *set->bindings;
         // States are local to the unsent list. Every owned image/buffer starts
         // and ends COMMON, so a discarded list has no CPU state to roll back.
         std::array<D3D12_RESOURCE_STATES, maxOwned> states{};
@@ -397,37 +380,43 @@ struct Fsr31::Impl {
             if (states[i] != after) transition(list, *set->owned[i].image.Get(), states[i], after);
             states[i] = after;
         };
-        if (c.reset) {
-            const float zero[4]{};
-            for (std::size_t i = 0; i != set->owned.size(); ++i) {
-                const auto& owned = set->owned[i];
-                const auto desc = owned.image->GetDesc();
-                if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) continue;
-                if (!history.clearImage(owned.resource, owned.copy)) continue;
-                change(i, D3D12_RESOURCE_STATE_RENDER_TARGET);
-                for (UINT mip = 0; mip != desc.MipLevels; ++mip)
-                    list.ClearRenderTargetView(set->rtvs.cpu(owned.firstRtv + mip), zero, 0, nullptr);
+        const auto begin = [&](const reconstruction::Frame& frame) {
+            const auto reduction = set->schedule.reduction();
+            {
+                const Mapping mapped(*set->upload.Get());
+                auto* data = mapped.data() + base;
+                std::memset(data, 0, frameStride);
+                std::memcpy(data, &frame.constants, sizeof(frame.constants));
+                std::memcpy(data + 256, &reduction, sizeof(reduction));
+                std::memcpy(data + 512, fsr::resetFrameInfo.data(), sizeof(fsr::resetFrameInfo));
+                constexpr float one = 1;
+                std::memcpy(data + 1024, &one, sizeof(one));
             }
-            const auto frame = index(R::frameInfo, previous);
-            change(frame, D3D12_RESOURCE_STATE_COPY_DEST);
-            list.CopyBufferRegion(set->owned[frame].image.Get(), 0, set->upload.Get(), base + 512, sizeof(fsr::resetFrameInfo));
-        }
-        pendingDefaultExposure = !set->bindings->inputs.exposure;
-        if (pendingDefaultExposure) {
-            if (!exposureInitialized) {
-                transition(list, *set->exposure.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-                D3D12_TEXTURE_COPY_LOCATION from{}, to{};
-                from.pResource = set->upload.Get(); from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-                from.PlacedFootprint = {base + 1024, {DXGI_FORMAT_R32_FLOAT, 1, 1, 1, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT}};
-                to.pResource = set->exposure.Get(); to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-                list.CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-                transition(list, *set->exposure.Get(), D3D12_RESOURCE_STATE_COPY_DEST, read);
-            } else transition(list, *set->exposure.Get(), D3D12_RESOURCE_STATE_COMMON, read);
-        }
-        auto& bindings = *set->bindings;
-        ID3D12DescriptorHeap* heaps[]{bindings.heap.get()};
-        list.SetDescriptorHeaps(1, heaps);
-        for (const auto& step : set->schedule.steps()) {
+            frame.initialize([&](unsigned i, unsigned levels) {
+                const float zero[4]{};
+                change(i, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                for (UINT mip = 0; mip != levels; ++mip)
+                    list.ClearRenderTargetView(set->rtvs.cpu(set->owned[i].firstRtv + mip), zero, 0, nullptr);
+            }, [&](unsigned i) {
+                change(i, D3D12_RESOURCE_STATE_COPY_DEST);
+                list.CopyBufferRegion(set->owned[i].image.Get(), 0, set->upload.Get(), base + 512, sizeof(fsr::resetFrameInfo));
+            });
+            pendingDefaultExposure = !set->bindings->inputs.exposure;
+            if (pendingDefaultExposure) {
+                if (!exposureInitialized) {
+                    transition(list, *set->exposure.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+                    D3D12_TEXTURE_COPY_LOCATION from{}, to{};
+                    from.pResource = set->upload.Get(); from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                    from.PlacedFootprint = {base + 1024, {DXGI_FORMAT_R32_FLOAT, 1, 1, 1, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT}};
+                    to.pResource = set->exposure.Get(); to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    list.CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+                    transition(list, *set->exposure.Get(), D3D12_RESOURCE_STATE_COPY_DEST, read);
+                } else transition(list, *set->exposure.Get(), D3D12_RESOURCE_STATE_COMMON, read);
+            }
+            ID3D12DescriptorHeap* heaps[]{bindings.heap.get()};
+            list.SetDescriptorHeaps(1, heaps);
+        };
+        const auto invoke = [&](const reconstruction::Dispatch& step, unsigned previous) {
             const auto& info = step.program();
             const auto& program = programs[unsigned(info.pass)];
             const TimedPass timed(list, info.shaderStem.data());
@@ -435,7 +424,7 @@ struct Fsr31::Impl {
             // transition is enough, and no pass samples it while it is written.
             for (const auto& b : info.bindings) {
                 if (b.resource <= R::exposure || b.resource == R::result) continue;
-                change(index(b.resource, previous),
+                change(reconstruction::index(b.resource, previous),
                        b.kind == fsr::BindingKind::sampled || b.kind == fsr::BindingKind::readBuffer ? read : write);
             }
             list.SetComputeRootSignature(program.root.Get());
@@ -450,15 +439,16 @@ struct Fsr31::Impl {
             for (const auto& b : info.bindings) {
                 if (b.kind == fsr::BindingKind::sampled || b.kind == fsr::BindingKind::readBuffer) continue;
                 if (b.resource == R::result) { uavBarrier(list, *bindings.inputs.result.Get()); continue; }
-                const auto i = index(b.resource, previous);
+                const auto i = reconstruction::index(b.resource, previous);
                 if (!std::exchange(ordered[i], true)) uavBarrier(list, *set->owned[i].image.Get());
             }
-        }
-        for (std::size_t i = 0; i != set->owned.size(); ++i) change(i, D3D12_RESOURCE_STATE_COMMON);
-        if (!bindings.inputs.exposure) transition(list, *set->exposure.Get(), read, D3D12_RESOURCE_STATE_COMMON);
-        transition(list, *bindings.inputs.result.Get(), write, read);
-        pending = ++serial;
-        return {pending};
+        };
+        const auto finish = [&] {
+            for (std::size_t i = 0; i != set->owned.size(); ++i) change(i, D3D12_RESOURCE_STATE_COMMON);
+            if (!bindings.inputs.exposure) transition(list, *set->exposure.Get(), read, D3D12_RESOURCE_STATE_COMMON);
+            transition(list, *bindings.inputs.result.Get(), write, read);
+        };
+        return {recording.encode(set->schedule, bindings.scene, c, begin, invoke, finish)};
     }
 };
 
@@ -476,19 +466,16 @@ Fsr31::Preparation Fsr31::preparation() { impl->collect(); return impl->status; 
 void Fsr31::bindInputs(const Inputs& inputs) { impl->bindInputs(inputs); }
 Fsr31::Ticket Fsr31::encode(List& list, upscaling::fsr31::Constants constants, UINT flight) { return impl->encode(list, constants, flight); }
 void Fsr31::submitted(Ticket ticket, UINT64 serial) {
-    if (!ticket.value || ticket.value != impl->pending || !serial) bad("stale submitted ticket");
-    impl->pending = 0;
-    impl->history.submitted(impl->pendingAge);
+    if (!serial || !impl->recording.submitted(ticket.value)) bad("stale submitted ticket");
     if (impl->pendingDefaultExposure) impl->exposureInitialized = true;
     impl->set->serial = impl->set->bindings->serial = impl->lastSubmission = serial;
 }
 void Fsr31::discarded(Ticket ticket) {
-    if (!ticket.value || ticket.value != impl->pending) bad("stale discarded ticket");
-    impl->pending = 0;
+    if (!impl->recording.discard(ticket.value)) bad("stale discarded ticket");
 }
-void Fsr31::reset() { if (impl->pending) bad("reset while a ticket is pending"); impl->history.reset = true; }
+void Fsr31::reset() { impl->recording.reset(); }
 void Fsr31::release() {
-    if (impl->pending) bad("release while a ticket is pending");
+    if (impl->recording.busy()) bad("release while a ticket is pending");
     if (!impl->set) {
         if (impl->programsReady && impl->status.state != State::empty) impl->status = {};
         return;

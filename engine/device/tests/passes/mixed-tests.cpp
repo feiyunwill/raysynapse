@@ -69,9 +69,26 @@ void views() {
     view.upscale = true;
     refuse([&] { (void)mx::Camera(view, images, nullptr, 0); });
     view.spatial = false;
-    require(mx::Camera(view, images, nullptr, 0).output(6).resolve == mx::Resolve::upscale, "Upscale lost");
+    auto scaled = images;
+    for (auto alias : {0, 1, 2, 3, 4, 5}) {
+        scaled.reconstructed = alias;
+        refuse([&] { (void)mx::Camera(view, scaled, nullptr, 0); });
+    }
+    scaled.reconstructed = 7;
+    const mx::Camera full(view, scaled, nullptr, 0);
+    refuse([&] { full.checkSnapshot(view.slot, scaled.color, 7, 0); });
+    mx::Sequence queue;
+    mx::Recording path(queue, full, {});
+    (void)path.opaque(scaled, {}, true, false);
+    path.split();
+    auto rebound = scaled;
+    rebound.reconstructed = 8;
+    refuse([&] { (void)path.output(rebound, 6); });
+    refuse([&] { (void)path.output(scaled, 7); });
+    require(path.output(scaled, 6).resolve == mx::Resolve::upscale, "Upscale retry lost");
+    path.seal(true);
     view.raster.width = 0;
-    refuse([&] { (void)mx::Camera(view, images, nullptr, 0); });
+    refuse([&] { (void)mx::Camera(view, scaled, nullptr, 0); });
 }
 
 void contacts() {

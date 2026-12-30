@@ -137,6 +137,50 @@ void bridge() {
           "Bias mask has no snapshot");
 }
 
+void maskOrder() {
+    using namespace engine::gpu::passes::bridge;
+    std::string calls;
+    const auto begin = [&](Masks& work) {
+        work.begin(true, true, [&] { calls += 'r'; }, [&] { calls += 'c'; }, [&] { calls += 'p'; });
+    };
+    const auto finish = [&](Masks& work) {
+        work.finish([&] { calls += 'm'; }, [&] { calls += 's'; }, [&] { calls += 'v'; });
+    };
+    auto active = masks(true, true, true, true, true);
+    reject([&] { finish(active); });
+    check(calls.empty(), "Composite ran before the snapshot");
+    begin(active);
+    reject([&] { begin(active); });
+    finish(active);
+    reject([&] { finish(active); });
+    check(calls == "rcpmvs", "Reflection, clouds, picture, composite, volume and save order");
+
+    calls.clear();
+    auto interrupted = masks(true, true, false, false, true);
+    begin(interrupted);
+    reject([&] {
+        interrupted.finish([] { throw std::logic_error("Failed composite"); },
+                           [&] { calls += 's'; }, [] {});
+    });
+    reject([&] { finish(interrupted); });
+    check(calls == "rcp", "Failed composite overwrote the snapshot");
+    calls.clear();
+    auto retry = masks(true, true, false, false, true);
+    retry.begin(false, false, [&] { calls += 'r'; }, [&] { calls += 'c'; }, [&] { calls += 'p'; });
+    finish(retry);
+    check(calls == "pms", "Cold retry read the old reflection");
+
+    calls.clear();
+    auto none = masks(false, true, true, true, true);
+    begin(none);
+    finish(none);
+    check(calls.empty(), "An inactive provider recorded masks");
+    auto hint = masks(true, true, true, true, true, true);
+    begin(hint);
+    finish(hint);
+    check(calls == "rcv", "Bias mask borrowed the composite picture");
+}
+
 void coverage() {
     using namespace engine::gpu::passes::bridge;
     engine::gpu::detail::VolumeFrame gas;
@@ -164,6 +208,7 @@ int main() {
     filters();
     projection();
     bridge();
+    maskOrder();
     coverage();
     std::puts("Temporal publication and feedback passed");
 }

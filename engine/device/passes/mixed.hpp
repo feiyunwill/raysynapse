@@ -19,6 +19,7 @@ using Image = std::uint64_t;
 struct Inputs {
     Image depth, color, motion;
     std::array<Image, 2> history; // Previous, then current for the stock resolve.
+    Image reconstructed = 0;    // Upscaler output, sampled by the display pass.
     bool operator==(const Inputs&) const = default;
 };
 
@@ -172,6 +173,10 @@ class Camera {
         if (!images.depth || !images.color || !images.motion || images.depth == images.color ||
             images.depth == images.motion || images.color == images.motion)
             throw std::invalid_argument("Camera attachments require distinct storage");
+        if (view.upscale != bool(images.reconstructed) ||
+            (view.upscale && (aliasesScene(images.reconstructed) ||
+                              images.reconstructed == images.history[0] || images.reconstructed == images.history[1])))
+            throw std::invalid_argument("Invalid or overlapping reconstruction result");
         if (!view.spatial && !view.upscale) {
             for (auto id : images.history)
                 if (!id || aliasesScene(id))
@@ -196,7 +201,8 @@ class Camera {
         if (slot != view.slot || source != images.color)
             throw std::invalid_argument("Snapshot belongs to another camera");
         const auto reserved = [&](Image id) {
-            return aliasesScene(id) || id == images.history[0] || id == images.history[1];
+            return aliasesScene(id) || id == images.history[0] || id == images.history[1] ||
+                   id == images.reconstructed;
         };
         if (!color || reserved(color) || (distance && (distance == color || reserved(distance))))
             throw std::invalid_argument("Snapshot overlaps a camera attachment");
@@ -206,7 +212,8 @@ class Camera {
     // a fixed-function MSAA resolve. It writes one history and one output.
     // Bind the late destination only after successful surface acquisition.
     [[nodiscard]] Output output(Image target) const {
-        if (!target || aliasesScene(target) || target == images.history[0] || target == images.history[1])
+        if (!target || aliasesScene(target) || target == images.history[0] || target == images.history[1] ||
+            target == images.reconstructed)
             throw std::invalid_argument("Camera output overlaps its inputs");
         return {view.upscale ? Resolve::upscale : view.spatial ? Resolve::spatial : Resolve::stock,
                 view.linear, view.slot ? graph::Effect::publish : graph::Effect::present};
@@ -247,7 +254,8 @@ class Recording {
                 bound.extent.width < view.raster.width || bound.extent.height < view.raster.height)
                 throw std::invalid_argument("Contact depth does not match the camera attachment");
             if (!bound.lights || camera.aliasesScene(bound.lights) || bound.lights == camera.images.history[0] ||
-                bound.lights == camera.images.history[1] || !coverage.fits(bound.capacity) ||
+                bound.lights == camera.images.history[1] || bound.lights == camera.images.reconstructed ||
+                !coverage.fits(bound.capacity) ||
                 coverage.offset != bound.prefix || view.traced)
                 throw std::invalid_argument("Contact coverage overlaps live camera storage");
             // A rounded float address would make the fragment shader load a

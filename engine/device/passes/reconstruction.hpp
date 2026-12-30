@@ -24,7 +24,10 @@
 #include "../upscaling/fsr31.hpp"
 #include "../upscaling/plan.hpp"
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
+#include <span>
 #include <stdexcept>
 
 namespace engine::gpu::passes::reconstruction {
@@ -101,7 +104,96 @@ constexpr Extent imageSize(ExtentKind kind, Extent render, Extent output) {
 // The caller owns the result. Shading mip views have a logical entry in
 // the manifest but allocate only as part of their base image.
 constexpr bool owned(Resource name) {
-  return name != Resource::result && physical(name, 0).base == name;
+  return name > Resource::exposure && name != Resource::result &&
+         physical(name, 0).base == name;
+}
+
+// Every adapter allocates in manifest order. Resolve a logical version and
+// mip to its allocation once, including the two intentional aliases above.
+struct Allocation {
+  Physical slot;
+  unsigned levels; // zero for a structured buffer
+};
+inline constexpr auto allocations = [] {
+  constexpr auto count = [] {
+    unsigned n = 0;
+    for (const auto &info : fsr::resourceInfos)
+      if (owned(info.resource))
+        n += info.copies;
+    return n;
+  }();
+  std::array<Allocation, count> result{};
+  unsigned next = 0;
+  for (const auto &info : fsr::resourceInfos) {
+    if (!owned(info.resource))
+      continue;
+    const bool buffer = info.extent == ExtentKind::one ||
+                        info.extent == ExtentKind::lockWords ||
+                        info.extent == ExtentKind::renderWords;
+    const auto levels = buffer ? 0u : info.resource == Resource::shadingMip0 ? 3u : 1u;
+    for (unsigned copy = 0; copy != info.copies; ++copy)
+      result[next++] = {{info.resource, copy}, levels};
+  }
+  return result;
+}();
+
+constexpr unsigned index(Resource name, unsigned previous) {
+  static constexpr auto first = [] {
+    std::array<unsigned, unsigned(Resource::result) + 1> offsets{};
+    offsets.fill(unsigned(allocations.size()));
+    for (unsigned i = 0; i != allocations.size(); ++i)
+      if (!allocations[i].slot.copy)
+        offsets[unsigned(allocations[i].slot.base)] = i;
+    return offsets;
+  }();
+  auto slot = physical(name, previous);
+  const auto i = first[unsigned(slot.base)] + slot.copy;
+  if (i >= allocations.size() || allocations[i].slot != slot)
+    throw std::invalid_argument("Unbound FSR internal resource");
+  return i;
+}
+
+constexpr bool singleMip(Resource name) {
+  return name >= Resource::shadingMip0 && name <= Resource::shadingMip2;
+}
+constexpr unsigned mip(Resource name) {
+  return singleMip(name) ? unsigned(name) - unsigned(Resource::shadingMip0) : 0;
+}
+
+// Keys identify parent objects in this device, never descriptor views. The
+// owner pins them for the accepted descriptor set. A borrow can be read in
+// multiple roles, but cannot overlap a writable image (including history).
+struct Images {
+  std::uint64_t color, motion, depth, masks, exposure, result;
+};
+struct Object {
+  Physical slot;
+  std::uint64_t image, buffer;
+};
+template <class Inspect>
+void checkBindings(Images inputs, std::size_t count, Inspect inspect) {
+  if (!inputs.result || count != allocations.size())
+    throw std::invalid_argument("Incomplete FSR allocation set");
+  const std::array reads{inputs.color, inputs.motion, inputs.depth,
+                         inputs.masks, inputs.exposure};
+  for (auto id : reads)
+    if (!id || id == inputs.result)
+      throw std::invalid_argument("Missing FSR input or overlapping result");
+  std::array<std::uint64_t, allocations.size()> ids{};
+  for (unsigned i = 0; i != count; ++i) {
+    const Object item = inspect(i);
+    const auto &expected = allocations[i];
+    if (item.slot != expected.slot || bool(item.image) != bool(expected.levels) ||
+        bool(item.image) == bool(item.buffer))
+      throw std::invalid_argument("Wrong FSR allocation slot or kind");
+    if (item.image && (item.image == inputs.result ||
+                       std::ranges::find(reads, item.image) != reads.end()))
+      throw std::invalid_argument("Borrowed image overlaps FSR storage");
+    ids[i] = item.image ? item.image : item.buffer;
+    for (unsigned j = 0; j != i; ++j)
+      if (bool(allocations[j].levels) == bool(expected.levels) && ids[j] == ids[i])
+        throw std::invalid_argument("FSR allocations overlap");
+  }
 }
 
 struct Storage {
@@ -131,7 +223,18 @@ inline Storage storage(const fsr::ResourceInfo &info, Extent render,
   default:
     return {.format = format,
             .size = imageSize(info.extent, render, output),
-            .levels = info.resource == Resource::shadingMip0 ? 3u : 1u};
+            .levels = allocations[index(info.resource, 0)].levels};
+  }
+}
+
+template <class Request>
+void requestStorage(Extent render, Extent output, UpscaleFormatTier tier, Request request) {
+  for (const auto &info : fsr::resourceInfos) {
+    if (!owned(info.resource))
+      continue;
+    const auto spec = storage(info, render, output, tier);
+    for (unsigned copy = 0; copy != info.copies; ++copy)
+      request(info, copy, spec);
   }
 }
 
@@ -140,8 +243,6 @@ struct History {
   float age = 0;
   bool valid = false, reset = true;
 
-  // First use initializes every image. A later cut keeps luma and colour
-  // but clears the previous accumulation, summary and frame-info sentinel.
   [[nodiscard]] bool clearImage(Resource name, unsigned copy) const {
     return !valid || name == Resource::lumaSummary ||
            (name == Resource::previousAccumulation && copy == previous);
@@ -151,6 +252,25 @@ struct History {
     age = nextAge;
     valid = true;
     reset = false;
+  }
+};
+
+struct Frame {
+  const fsr::Constants &constants;
+  const History &history;
+
+  // AMD cpp:848-868,1045-1065. On a cut keep previous luma and colour.
+  // Frame info is reset separately, after image clears and before dispatch.
+  template <class Clear, class Sentinel>
+  void initialize(Clear clear, Sentinel sentinel) const {
+    if (!constants.reset)
+      return;
+    for (unsigned i = 0; i != allocations.size(); ++i) {
+      const auto &[slot, levels] = allocations[i];
+      if (levels && history.clearImage(slot.base, slot.copy))
+        clear(i, levels);
+    }
+    sentinel(index(Resource::frameInfo, history.previous));
   }
 };
 
@@ -265,6 +385,81 @@ private:
   }
   std::array<Dispatch, std::size(fsr::passes)> entries{};
   unsigned count = 0, mips = 0;
+};
+
+// Per-view recording. The encoder owns native transitions and lifetimes.
+// Only an accepted ticket can publish the write parity and history age.
+class Recording {
+  History history;
+  std::uint64_t ticket = 0;
+  float nextAge = 0;
+  bool encoding = false;
+
+  // Public tickets carry one integer. Independent per-view counters would
+  // accept another view's first ticket, including after destruction/reload.
+  static std::uint64_t issue() {
+    static std::atomic<std::uint64_t> next{1};
+    auto value = next.load(std::memory_order_relaxed);
+    for (;;) {
+      if (value == UINT64_MAX)
+        throw std::overflow_error("FSR recording tickets exhausted");
+      if (next.compare_exchange_weak(value, value + 1, std::memory_order_relaxed))
+        return value;
+    }
+  }
+
+public:
+  Recording() = default;
+  Recording(const Recording &) = delete;
+  Recording &operator=(const Recording &) = delete;
+  [[nodiscard]] bool busy() const noexcept { return encoding || ticket; }
+  [[nodiscard]] std::uint64_t pending() const noexcept { return ticket; }
+
+  template <class Begin, class Invoke, class Finish>
+  std::uint64_t encode(const Schedule &schedule, Extent scene, fsr::Constants c,
+                       Begin begin, Invoke invoke, Finish finish) {
+    if (busy())
+      throw std::logic_error("FSR recording unavailable");
+    schedule.prepare(c, scene, history);
+    const auto token = issue();
+    const Frame frame{c, history};
+    encoding = true;
+    try {
+      begin(frame);
+      for (const auto &step : schedule.steps())
+        invoke(step, history.previous);
+      finish();
+    } catch (...) {
+      encoding = false;
+      throw;
+    }
+    encoding = false;
+    nextAge = c.frameIndex;
+    ticket = token;
+    return ticket;
+  }
+  bool discard(std::uint64_t value) noexcept {
+    if (!value || value != ticket)
+      return false;
+    ticket = 0;
+    return true;
+  }
+  bool submitted(std::uint64_t value) noexcept {
+    if (!discard(value))
+      return false;
+    history.submitted(nextAge);
+    return true;
+  }
+  void reset() {
+    if (busy())
+      throw std::invalid_argument("Reset during FSR recording");
+    history.reset = true;
+  }
+  void retire() {
+    if (busy())
+      throw std::logic_error("Retirement during FSR recording");
+    history = {};
+  }
 };
 
 } // namespace engine::gpu::passes::reconstruction

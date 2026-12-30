@@ -3065,7 +3065,8 @@ fn gone(p: vec3<f32>) -> f32 {
         const auto imageId = [](const wgpu::Texture& t) { return reinterpret_cast<std::uintptr_t>(t.Get()); };
         const auto cameraInputs = [&] {
             return mx::Inputs{imageId(images.depth.texture), imageId(images.hdr.texture), imageId(images.motion.texture),
-                              {imageId(images.history[1 - images.write].texture), imageId(images.history[images.write].texture)}};
+                              {imageId(images.history[1 - images.write].texture), imageId(images.history[images.write].texture)},
+                              fsr ? imageId(upPart->resultTexture()) : 0};
         };
         // WebGPU texture metadata is immutable. Query it once, then compare
         // live handle identities without crossing into JavaScript again.
@@ -3786,12 +3787,11 @@ fn gone(p: vec3<f32>) -> f32 {
                            });
             late.skin.clear();
         }
-        // The snapshot still holds the preceding reflections here. Clouds borrow it next.
-        if (fsr && reflectionHistoryValid)
-            upPart->reflectionMask(encoder, images.write);
-        if (fsr && opened && pictured) upPart->clouds(encoder, packet.view.reset);
-        const auto maskPlan = passes::bridge::masks(fsr, needColour, cloudy, smoky, reflections);
-        if (maskPlan.snapshot) upPart->snapshot(encoder, images.write);
+        auto maskPlan = passes::bridge::masks(fsr, needColour, cloudy, smoky, reflections);
+        maskPlan.begin(reflectionHistoryValid, opened && pictured,
+                       [&] { upPart->reflectionMask(encoder, images.write); },
+                       [&] { upPart->clouds(encoder, packet.view.reset); },
+                       [&] { upPart->snapshot(encoder, images.write); });
         if (cloudy) // Glass, blended surfaces and smoke come after it, in front of all clouds.
             openSky->over(encoder, shading, images.hdr.view, images.motion.view, images.depth.view, viewSize, camera.samples, reverse);
         webgpu::VolumePass::Scene behind;
@@ -3914,8 +3914,8 @@ fn gone(p: vec3<f32>) -> f32 {
             pause();
         }
         if (fsr && cameraPending()) return sendUnseen();
-        if (maskPlan.composite) upPart->composite(encoder, images.write);
-        if (maskPlan.saveReflection) upPart->reflectionSnapshot(encoder, images.write);
+        maskPlan.finish([&] { upPart->composite(encoder, images.write); },
+                        [&] { upPart->reflectionSnapshot(encoder, images.write); }, [] {});
         if (maskPlan.volumes)
             passes::bridge::reactive(smoke, viewSize, passes::bridge::Coverage::draw,
                                      [&](auto rect) { upPart->reactive(encoder, rect); });

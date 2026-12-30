@@ -218,9 +218,7 @@ struct Fsr31::Impl {
     std::unique_ptr<Bindings> bindings, candidateBindings;
     Preparation lastPreparation;
     Trace trace;
-    reconstruction::History history;
-    float pendingAge = 0;
-    std::uint64_t serial = 0, pending = 0;
+    reconstruction::Recording recording;
 
     Impl(std::shared_ptr<ResourceAllocator> a, SharedPrograms p)
         : allocator(std::move(a)), shared(std::move(p)) {
@@ -229,7 +227,7 @@ struct Fsr31::Impl {
     }
 
     void prepare(Extent render, Extent output) {
-        if (pending) bad("prepare while a ticket is pending");
+        if (recording.busy()) bad("prepare while a ticket is pending");
         if (!fsrSize(render, output)) bad("render/output size");
         if (set && set->schedule.render == render && set->schedule.output == output) {
             candidate.reset(); candidateCheck.reset();
@@ -246,10 +244,8 @@ struct Fsr31::Impl {
         auto next = std::make_unique<Set>(render, output);
         ErrorScopes errors(gpu);
         const auto make = [&](ResourceRequest request) { auto a = allocator->allocate(request); next->bytes += a.bytes; return a; };
-        for (const auto& info : fsr31::resourceInfos) {
-            if (!reconstruction::owned(info.resource)) continue;
-            const auto spec = reconstruction::storage(info, render, output, tier);
-            for (unsigned copy = 0; copy != info.copies; ++copy) {
+        reconstruction::requestStorage(render, output, tier,
+            [&](const auto& info, unsigned copy, const reconstruction::Storage& spec) {
                 ResourceRequest req{.label = "FSR " + std::string(info.name) + " " + std::to_string(copy)};
                 if (spec.bufferBytes) {
                     req.kind = ResourceRequest::Kind::buffer;
@@ -274,8 +270,7 @@ struct Fsr31::Impl {
                     }
                 }
                 next->owned.push_back(std::move(owned));
-            }
-        }
+            });
         next->constants = make({.kind = ResourceRequest::Kind::buffer, .label = "FSR constants",
             .bufferUsage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst, .bytes = sizeof(fsr31::Constants)});
         next->reduction = make({.kind = ResourceRequest::Kind::buffer, .label = "FSR reduction constants",
@@ -306,13 +301,13 @@ struct Fsr31::Impl {
             if (state.state == Preparation::State::ready && candidateBindings && candidateBindings->forCandidate)
                 state = candidateBindings->check->read();
             if (state.state == Preparation::State::ready) {
-                if (pending) return {Preparation::State::pending, "waiting for outstanding frame ticket"};
+                if (recording.busy()) return {Preparation::State::pending, "waiting for outstanding frame ticket"};
                 if (!accept) return {Preparation::State::pending, "waiting for the images around it"};
                 set = std::move(candidate); candidateCheck.reset();
                 if (candidateBindings && candidateBindings->forCandidate) {
                     bindings = std::move(candidateBindings); bindings->forCandidate = false;
                 } else { bindings.reset(); candidateBindings.reset(); }
-                history = {};
+                recording.retire();
             } else if (state.state == Preparation::State::failed) {
                 candidate.reset(); candidateCheck.reset();
                 if (candidateBindings && candidateBindings->forCandidate) candidateBindings.reset();
@@ -323,7 +318,7 @@ struct Fsr31::Impl {
         if (candidateBindings) {
             auto state = candidateBindings->check->read();
             if (state.state == Preparation::State::ready) {
-                if (pending) return {Preparation::State::pending, "waiting for outstanding frame ticket"};
+                if (recording.busy()) return {Preparation::State::pending, "waiting for outstanding frame ticket"};
                 if (!accept) return {Preparation::State::pending, "waiting for the images around it"};
                 bindings = std::move(candidateBindings);
             } else if (state.state == Preparation::State::failed) candidateBindings.reset();
@@ -333,33 +328,13 @@ struct Fsr31::Impl {
     }
 
     const Owned& owned(const Set& from, R resource, unsigned parity) const {
-        const auto item = reconstruction::physical(resource, parity);
-        for (const auto& o : from.owned)
-            if (o.resource == item.base && o.copy == item.copy) return o;
-        bad("unbound internal resource");
+        return from.owned[reconstruction::index(resource, parity)];
     }
     const Owned& owned(R resource, unsigned parity) const { return owned(*set, resource, parity); }
-    void clearHistories(const wgpu::CommandEncoder& encoder) {
-        // First use initializes every read. On a later cut AMD retains previous luma
-        // and colour: only prior accumulation/SPD/frame-info reset (cpp:848-868,1045-1065).
-        // Each mip gets a separate render clear: no sampled/writable alias or >32 B/px MRT.
-        for (const auto& o : set->owned) {
-            if (!o.allocation.texture) continue;
-            if (!history.clearImage(o.resource, o.copy)) continue;
-            for (const auto& view : o.mips) if (view) {
-                const wgpu::RenderPassColorAttachment attachment{.view = view, .loadOp = wgpu::LoadOp::Clear,
-                    .storeOp = wgpu::StoreOp::Store, .clearValue = {0, 0, 0, 0}};
-                const wgpu::RenderPassDescriptor desc{.label = "FSR reset texture", .colorAttachmentCount = 1, .colorAttachments = &attachment};
-                encoder.BeginRenderPass(&desc).End();
-            }
-        }
-        // ffx_fsr3upscaler.cpp:1059-1065, reset exposure history sentinel.
-        encoder.CopyBufferToBuffer(set->resetData.buffer, 0, owned(R::frameInfo, history.previous).allocation.buffer, 0, 16);
-    }
     void bindInputs(const Inputs& in) {
         const auto ready = preparation(false);
         const Set* const target = candidate ? candidate.get() : set.get();
-        if (!target || pending || shared->state().state == Preparation::State::failed ||
+        if (!target || recording.busy() || shared->state().state == Preparation::State::failed ||
             ready.state == Preparation::State::failed)
             throw std::runtime_error("FSR preparation is not ready: " + ready.detail);
         const bool pendingSet = candidate != nullptr;
@@ -382,8 +357,16 @@ struct Fsr31::Impl {
         check(in.masks, scene, wgpu::TextureFormat::RG8Unorm, wgpu::TextureUsage::TextureBinding, "masks");
         check(in.result, target->schedule.output, wgpu::TextureFormat::RGBA16Float, wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::StorageBinding, "result");
         if (trace && !(in.result.GetUsage() & wgpu::TextureUsage::CopySrc)) bad("traced result requires CopySrc");
-        if (in.result.Get() == in.color.Get() || in.result.Get() == in.motion.Get()) bad("result must not alias an input");
         if (in.exposure) check(in.exposure, {1, 1}, wgpu::TextureFormat::R32Float, wgpu::TextureUsage::TextureBinding, "exposure");
+        const auto id = [](const auto& object) { return std::uint64_t(reinterpret_cast<std::uintptr_t>(object.Get())); };
+        reconstruction::checkBindings(
+            {id(in.color), id(in.motion), id(in.depth), id(in.masks),
+             id(in.exposure ? in.exposure : target->exposure.texture), id(in.result)},
+            target->owned.size(), [&](unsigned i) {
+                const auto& item = target->owned[i];
+                return reconstruction::Object{{item.resource, item.copy}, id(item.allocation.texture),
+                                              id(item.allocation.buffer)};
+            });
         ErrorScopes errors(gpu);
         auto next = std::make_unique<Bindings>();
         next->inputs = in; next->scene = scene; next->check = errors.check; next->forCandidate = pendingSet;
@@ -394,7 +377,7 @@ struct Fsr31::Impl {
                 if (resource <= R::exposure) return next->views[unsigned(resource)];
                 if (resource == R::result) return next->views[5];
                 const auto& o = owned(*target, resource, parity);
-                if (resource >= R::shadingMip0 && resource <= R::shadingMip2) return o.mips[unsigned(resource) - unsigned(R::shadingMip0)];
+                if (reconstruction::singleMip(resource)) return o.mips[reconstruction::mip(resource)];
                 return o.view;
             };
             for (const auto& info : fsr31::passes) {
@@ -424,15 +407,26 @@ struct Fsr31::Impl {
         const auto ready = live ? Preparation{Preparation::State::ready, {}} : preparation();
         if (!set || !bindings || ready.state != Preparation::State::ready)
             throw std::runtime_error("FSR inputs are not ready: " + ready.detail);
-        if (!encoder || pending) bad("encoder/pending ticket");
-        set->schedule.prepare(c, bindings->scene, history);
-        pendingAge = c.frameIndex;
-        const auto previous = history.previous;
-        if (c.reset) clearHistories(encoder);
-        gpu.GetQueue().WriteBuffer(set->constants.buffer, 0, &c, sizeof(c));
-        const auto reduction = set->schedule.reduction();
-        gpu.GetQueue().WriteBuffer(set->reduction.buffer, 0, &reduction, sizeof(reduction));
-        for (const auto& step : set->schedule.steps()) {
+        if (!encoder || recording.busy()) bad("encoder/pending ticket");
+        const auto begin = [&](const reconstruction::Frame& frame) {
+            // One mip per render clear, so each pass has one writable view and stays below 32 B/px.
+            frame.initialize([&](unsigned i, unsigned levels) {
+                for (unsigned m = 0; m != levels; ++m) {
+                    const wgpu::RenderPassColorAttachment attachment{.view = set->owned[i].mips[m],
+                        .loadOp = wgpu::LoadOp::Clear, .storeOp = wgpu::StoreOp::Store, .clearValue = {0, 0, 0, 0}};
+                    const wgpu::RenderPassDescriptor desc{.label = "FSR reset texture", .colorAttachmentCount = 1,
+                                                          .colorAttachments = &attachment};
+                    encoder.BeginRenderPass(&desc).End();
+                }
+            }, [&](unsigned i) {
+                encoder.CopyBufferToBuffer(set->resetData.buffer, 0, set->owned[i].allocation.buffer, 0,
+                                           sizeof(fsr31::resetFrameInfo));
+            });
+            gpu.GetQueue().WriteBuffer(set->constants.buffer, 0, &frame.constants, sizeof(frame.constants));
+            const auto reduction = set->schedule.reduction();
+            gpu.GetQueue().WriteBuffer(set->reduction.buffer, 0, &reduction, sizeof(reduction));
+        };
+        const auto invoke = [&](const reconstruction::Dispatch& step, unsigned previous) {
             const auto& info = step.program();
             const auto& program = shared->programs[unsigned(info.pass)];
             const wgpu::ComputePassDescriptor label{.label = info.shaderStem.data()};
@@ -453,7 +447,7 @@ struct Fsr31::Impl {
                     const auto r = resources[n];
                     auto& s = snapshots[n];
                     s.resource = r; s.format = resourceFormat(r, tier);
-                    s.mipLevel = r >= R::shadingMip0 && r <= R::shadingMip2 ? unsigned(r) - unsigned(R::shadingMip0) : 0;
+                    s.mipLevel = reconstruction::mip(r);
                     if (r == R::result) s.texture = bindings->inputs.result;
                     else { const auto& a = owned(r, previous).allocation; s.texture = a.texture; s.buffer = a.buffer; }
                     if (s.texture) s.size = {std::max(1u, s.texture.GetWidth() >> s.mipLevel), std::max(1u, s.texture.GetHeight() >> s.mipLevel)};
@@ -461,9 +455,8 @@ struct Fsr31::Impl {
                 }
                 trace(encoder, info.pass, snapshots);
             }
-        }
-        pending = ++serial;
-        return {pending};
+        };
+        return {recording.encode(set->schedule, bindings->scene, c, begin, invoke, [] {})};
     }
 };
 
@@ -478,7 +471,7 @@ Fsr31::Preparation Fsr31::programState(const Programs& programs) { return progra
 Fsr31::SharedPrograms Fsr31::sharedPrograms() const { return impl->shared; }
 Fsr31::~Fsr31() = default;
 void Fsr31::setTrace(Trace trace) {
-    if (impl->set || impl->candidate || impl->pending) bad("setTrace must precede prepare");
+    if (impl->set || impl->candidate || impl->recording.busy()) bad("setTrace must precede prepare");
     impl->trace = std::move(trace);
 }
 void Fsr31::prepare(Extent render, Extent output) { impl->prepare(render, output); }
@@ -486,20 +479,17 @@ Fsr31::Preparation Fsr31::preparation(bool accept) { return impl->preparation(ac
 void Fsr31::bindInputs(const Inputs& in) { impl->bindInputs(in); }
 Fsr31::Ticket Fsr31::encode(const wgpu::CommandEncoder& encoder, fsr31::Constants constants) { return impl->encode(encoder, constants); }
 void Fsr31::submitted(Ticket ticket) {
-    if (!ticket.value || ticket.value != impl->pending) bad("stale submitted ticket");
-    impl->pending = 0;
-    impl->history.submitted(impl->pendingAge);
+    if (!impl->recording.submitted(ticket.value)) bad("stale submitted ticket");
 }
 void Fsr31::discarded(Ticket ticket) {
-    if (!ticket.value || ticket.value != impl->pending) bad("stale discarded ticket");
-    impl->pending = 0;
+    if (!impl->recording.discard(ticket.value)) bad("stale discarded ticket");
 }
-void Fsr31::reset() { if (impl->pending) bad("reset while a ticket is pending"); impl->history.reset = true; }
+void Fsr31::reset() { impl->recording.reset(); }
 void Fsr31::release() {
-    if (impl->pending) bad("release while a ticket is pending");
+    if (impl->recording.busy()) bad("release while a ticket is pending");
     impl->candidateBindings.reset(); impl->bindings.reset();
     impl->candidate.reset(); impl->set.reset(); impl->candidateCheck.reset();
-    impl->history = {};
+    impl->recording.retire();
     impl->lastPreparation = {};
 }
 std::uint64_t Fsr31::bytes() const { return impl->set ? impl->set->bytes : 0; }

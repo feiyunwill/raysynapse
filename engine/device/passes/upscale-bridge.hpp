@@ -32,15 +32,56 @@ constexpr Extent groups(Extent render) {
 // must wait until the composite has consumed the snapshot. DLSS takes a
 // bias hint from the attached mask without borrowing the snapshot.
 struct Masks {
-    bool snapshot, composite, saveReflection, volumes;
+    const bool snapshot, composite, saveReflection, volumes;
+
+    constexpr Masks(bool reconstruct, bool compare, bool save, bool smoke)
+        : snapshot(reconstruct && (compare || save)), composite(reconstruct && compare),
+          saveReflection(reconstruct && save), volumes(reconstruct && smoke), active(reconstruct) {}
+
+    // Both readers must finish before the camera overwrites the borrowed
+    // texture. Some APIs also initialize the attachment on a cold frame.
+    template <class Reflection, class Clouds, class Snapshot>
+    void begin(bool history, bool sky, Reflection read, Clouds drift, Snapshot copy) {
+        enter(Phase::initial);
+        if (active) {
+            if (history)
+                read();
+            if (sky)
+                drift();
+            if (snapshot)
+                copy();
+        }
+        phase = Phase::scene;
+    }
+
+    // Composite consumes the pre-transparency picture. An adapter can
+    // finish an open reactive mask attachment before switching to the save
+    // target. Other encoders close that attachment in their own pass.
+    template <class Composite, class Save, class Close>
+    void finish(Composite compare, Save save, Close close) {
+        enter(Phase::scene);
+        if (composite)
+            compare();
+        if (volumes)
+            close();
+        if (saveReflection)
+            save();
+    }
+
+  private:
+    enum class Phase { initial, scene, closed };
+    const bool active;
+    Phase phase = Phase::initial;
+
+    void enter(Phase expected) {
+        if (phase != expected)
+            throw std::logic_error("Stale or incomplete reconstruction mask recording");
+        phase = Phase::closed; // A failed callback invalidates this recording.
+    }
 };
 constexpr Masks masks(bool reconstruct, bool copies, bool cloudy, bool smoke, bool reflecting,
                       bool biasHint = false) {
-    if (!reconstruct)
-        return {};
-    const bool composite = !biasHint && (copies || cloudy || smoke);
-    const bool save = !biasHint && reflecting;
-    return {composite || save, composite, save, smoke};
+    return {reconstruct, !biasHint && (copies || cloudy || smoke), !biasHint && reflecting, smoke};
 }
 
 // upscale-vendor.slang writes either two independent channels for a signed

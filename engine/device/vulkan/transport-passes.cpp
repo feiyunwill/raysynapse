@@ -1676,7 +1676,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const auto imageId = [](const Image& image) { return std::bit_cast<std::uint64_t>(image.image); };
     const auto cameraInputs = [&] {
         return mx::Inputs{imageId(camera.scene.depth), imageId(camera.scene.a), imageId(camera.scene.b),
-                          {imageId(camera.history[1 - camera.write]), imageId(camera.history[camera.write])}};
+                          {imageId(camera.history[1 - camera.write]), imageId(camera.history[camera.write])},
+                          fsr ? imageId(upscale->feedback()) : 0};
     };
     const auto contactBinding = [&]() -> mx::Binding {
         if (!contactBytes) return {};
@@ -2209,7 +2210,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         }
     };
     tx::Prefix prefix;
-    const auto maskPlan = passes::bridge::masks(fsr, bool(copy), cloudy, smoke, reflecting);
+    auto maskPlan = passes::bridge::masks(fsr, bool(copy), cloudy, smoke, reflecting);
     const auto reflected = reflecting ? camera.reflection->reflected() : VK_NULL_HANDLE;
     if (fsr || blur || copy || cloudy) {
         vkCmdEndRenderPass(cmd);
@@ -2229,12 +2230,11 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             camera.scatter->finish(*p.scatter, cmd);
         }
         if (fsr) {
-            // The previous reflected radiance occupies the snapshot until
-            // this point. Clouds reuse it before the opaque picture does.
-            upscale->masks(cmd, reflected, reflecting && camera.reflection->reusesHistory());
-            upscale->clouds(cmd, pictured ? opened : nullptr, packet.view.reset || !camera.valid);
-            if (maskPlan.snapshot)
-                upscale->snapshot(cmd);
+            // The attachment clear and cloud reset also run on cold frames.
+            maskPlan.begin(true, true,
+                           [&] { upscale->masks(cmd, reflected, reflecting && camera.reflection->reusesHistory()); },
+                           [&] { upscale->clouds(cmd, pictured ? opened : nullptr, packet.view.reset || !camera.valid); },
+                           [&] { upscale->snapshot(cmd); });
             if (cloudy)
                 clouds();
         }
@@ -2354,11 +2354,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (p.studio)
         p.studio->mark(cmd, StudioTimer::resolve);
 #endif
-    if (maskPlan.composite)
-        upscale->composite(cmd);
-    if (maskPlan.saveReflection)
-        upscale->save(cmd, reflected);
     if (fsr) {
+        maskPlan.finish([&] { upscale->composite(cmd); }, [&] { upscale->save(cmd, reflected); }, [] {});
         p.timing.pass("FSR 3.1");
         upscale->encode(cmd, *scale, frame, eye, p.reversed, packet.view.reset || !camera.valid);
     }

@@ -3,6 +3,7 @@
 #include "../passes/reconstruction.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
 
 namespace engine::gpu::vk {
 namespace {
@@ -132,14 +133,13 @@ struct Resources {
     reconstruction::Schedule schedule;
     uint64_t bytes;
     Buffer constants, reduction;
+    Image exposure;
     std::vector<Owned> owned;
     std::array<View, 3> mipViews;
     Pool pool;
     std::array<std::array<Groups, passCount>, 2> sets{};
     VkImage result{};
-    reconstruction::History history;
-    float pendingAge = 0;
-    bool recorded = false;
+    reconstruction::Recording recording;
 
     Resources(Context& context, const Programs& programs, Tier tier, Extent r, Extent d)
         : device(context.device), schedule(r, d),
@@ -150,13 +150,10 @@ struct Resources {
         const auto spd = schedule.reduction();
         reduction.write(&spd, sizeof(spd));
         constexpr auto sampled = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        owned.reserve(2 * std::size(graph::resourceInfos));
-        owned.push_back({R::exposure, 0, Image(context, {1, 1}, VK_FORMAT_R32_SFLOAT, sampled), {}});
-        for (const auto& info : graph::resourceInfos) {
-            if (!reconstruction::owned(info.resource))
-                continue;
-            const auto spec = reconstruction::storage(info, r, d, tier);
-            for (unsigned copy = 0; copy < info.copies; ++copy) {
+        owned.reserve(reconstruction::allocations.size());
+        exposure = Image(context, {1, 1}, VK_FORMAT_R32_SFLOAT, sampled);
+        reconstruction::requestStorage(r, d, tier,
+            [&](const auto& info, unsigned copy, const reconstruction::Storage& spec) {
                 Owned item{info.resource, copy, {}, {}};
                 if (spec.bufferBytes) {
                     item.buffer =
@@ -171,8 +168,7 @@ struct Resources {
                         makeMips(item.image);
                 }
                 owned.push_back(std::move(item));
-            }
-        }
+            });
         for (unsigned parity = 0; parity < 2; ++parity) {
             for (const auto& info : graph::passes) {
                 const auto index = unsigned(info.pass);
@@ -187,14 +183,18 @@ struct Resources {
                 for (auto b : info.bindings) {
                     if (external(b.resource))
                         continue;
-                    const auto& item = lookup(b.resource, parity);
+                    if (b.resource == R::exposure) {
+                        bindGeneral(device, groups[b.group], b, exposure.view);
+                        continue;
+                    }
+                    const auto& item = owned[reconstruction::index(b.resource, parity)];
                     if (item.buffer.buffer)
                         bindBuffer(device, groups[b.group], b.binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                    item.buffer);
                     else {
                         VkImageView view = item.image.view;
-                        if (b.resource >= R::shadingMip0 && b.resource <= R::shadingMip2)
-                            view = mipViews[unsigned(b.resource) - unsigned(R::shadingMip0)];
+                        if (reconstruction::singleMip(b.resource))
+                            view = mipViews[reconstruction::mip(b.resource)];
                         bindGeneral(device, groups[b.group], b, view);
                     }
                 }
@@ -211,26 +211,26 @@ struct Resources {
             mipViews[level] = View::make(device, "Create FSR pyramid mip", vkCreateImageView, &info);
         }
     }
-    const Owned& lookup(R name, unsigned parity) const {
-        const auto match = reconstruction::physical(name, parity);
-        for (const auto& item : owned)
-            if (item.name == match.base && item.copy == match.copy)
-                return item;
-        throw std::logic_error("Missing Vulkan FSR resource");
-    }
-
     void bind(const Image& color, const Image& depth, const Image& motion, const Image& masks,
               const Image& target) {
         const auto size = sizeOf(depth.extent);
         const auto valid = [](const Image& image, Extent expected, VkFormat format) {
-            return image.image && image.view && image.format == format && sizeOf(image.extent) == expected;
+            return image.image && image.view && image.format == format &&
+                   image.sampleCount == VK_SAMPLE_COUNT_1_BIT && sizeOf(image.extent) == expected;
         };
         const auto render = schedule.render;
         if (size.width < render.width || size.height < render.height || !valid(color, render, hdr) ||
             !valid(depth, size, VK_FORMAT_D32_SFLOAT) || !valid(motion, size, hdr) ||
-            !valid(masks, size, VK_FORMAT_R8G8_UNORM) || !valid(target, schedule.output, hdr) ||
-            target.image == color.image || target.image == motion.image)
+            !valid(masks, size, VK_FORMAT_R8G8_UNORM) || !valid(target, schedule.output, hdr))
             throw std::invalid_argument("Invalid Vulkan FSR input or result image");
+        const auto id = [](const Image& image) { return std::bit_cast<std::uint64_t>(image.image); };
+        reconstruction::checkBindings(
+            {id(color), id(motion), id(depth), id(masks), id(exposure), id(target)},
+            owned.size(), [&](unsigned i) {
+                const auto& item = owned[i];
+                return reconstruction::Object{{item.name, item.copy}, id(item.image),
+                                              std::bit_cast<std::uint64_t>(item.buffer.buffer)};
+            });
         for (const auto& parity : sets)
             for (const auto& info : graph::passes)
                 for (auto b : info.bindings) {
@@ -251,7 +251,7 @@ struct Resources {
         result = target.image;
     }
 
-    void begin(VkCommandBuffer cmd, bool resetting) const {
+    void begin(VkCommandBuffer cmd, const reconstruction::Frame& frame) const {
         // Publish camera attachments and any prior history writes. A cut
         // rewrites the previous accumulation, summary and exposure sentinel.
         VkMemoryBarrier access{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -273,10 +273,12 @@ struct Resources {
             images[count++] = b;
         };
         discard(result, VK_ACCESS_SHADER_WRITE_BIT);
-        if (!history.valid)
+        if (!frame.history.valid) {
+            discard(exposure.image, VK_ACCESS_TRANSFER_WRITE_BIT);
             for (const auto& item : owned)
                 if (item.image.image)
                     discard(item.image.image, VK_ACCESS_TRANSFER_WRITE_BIT);
+        }
         constexpr auto stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
         vkCmdPipelineBarrier(cmd,
                              stages | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
@@ -284,45 +286,43 @@ struct Resources {
                                  VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
                                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                              stages, 0, 1, &access, 0, nullptr, count, images.data());
-        if (!resetting)
-            return;
-        // First use initializes every mip. On later cuts FSR retains previous
-        // luma and colour even though history contribution is reset.
-        for (const auto& item : owned) {
-            if (!item.image.image || !history.clearImage(item.name, item.copy))
-                continue;
-            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, 1};
+        const auto clear = [&](VkImage image, unsigned levels, float first) {
+            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
             VkClearColorValue value{};
-            if (item.name == R::exposure)
-                value.float32[0] = 1;
-            vkCmdClearColorImage(cmd, item.image.image, VK_IMAGE_LAYOUT_GENERAL, &value, 1, &range);
-        }
-        vkCmdUpdateBuffer(cmd, lookup(R::frameInfo, history.previous).buffer.buffer, 0, sizeof(graph::resetFrameInfo),
-                          graph::resetFrameInfo.data());
-        publish(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+            value.float32[0] = first;
+            vkCmdClearColorImage(cmd, image, VK_IMAGE_LAYOUT_GENERAL, &value, 1, &range);
+        };
+        if (!frame.history.valid)
+            clear(exposure.image, 1, 1.f);
+        frame.initialize([&](unsigned i, unsigned levels) { clear(owned[i].image.image, levels, 0.f); },
+                         [&](unsigned i) {
+                             vkCmdUpdateBuffer(cmd, owned[i].buffer.buffer, 0, sizeof(graph::resetFrameInfo),
+                                               graph::resetFrameInfo.data());
+                             publish(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+                         });
     }
 
     void encode(VkCommandBuffer cmd, graph::Constants c, const Programs& programs) {
-        recorded = false;
+        // Vulkan retries an abandoned list without an explicit discard call.
+        recording.discard(recording.pending());
         if (!cmd || !result)
             throw std::logic_error("Bind FSR inputs before recording");
-        schedule.prepare(c, scene, history);
-        pendingAge = c.frameIndex;
-        constants.write(&c, sizeof(c));
-        begin(cmd, c.reset != 0);
-        for (const auto& step : schedule.steps()) {
+        const auto start = [&](const reconstruction::Frame& frame) {
+            constants.write(&frame.constants, sizeof(frame.constants));
+            begin(cmd, frame);
+        };
+        const auto invoke = [&](const reconstruction::Dispatch& step, unsigned previous) {
             const auto& info = step.program();
             const auto index = unsigned(info.pass);
             const auto& kernel = programs.kernels[index];
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kernel.pipeline);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kernel.layout, 0, 3,
-                                    sets[history.previous][index].data(), 0, nullptr);
+                                    sets[previous][index].data(), 0, nullptr);
             vkCmdDispatch(cmd, step.groups.width, step.groups.height, 1);
             if (info.pass != P::accumulate)
                 publish(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
-        }
-        storageTransition(cmd, result, false);
-        recorded = true;
+        };
+        recording.encode(schedule, scene, c, start, invoke, [&] { storageTransition(cmd, result, false); });
     }
 };
 } // namespace
@@ -413,16 +413,16 @@ void Fsr31::encode(VkCommandBuffer cmd, graph::Constants constants) {
     state->resources->encode(cmd, constants, state->programs);
 }
 void Fsr31::submitted() noexcept {
-    if (!state->resources || !state->resources->recorded)
-        return;
-    auto& r = *state->resources;
-    r.history.submitted(r.pendingAge);
-    r.recorded = false;
+    if (state->resources) {
+        auto& recording = state->resources->recording;
+        recording.submitted(recording.pending());
+    }
 }
 void Fsr31::reset() noexcept {
     if (state->resources) {
-        state->resources->recorded = false;
-        state->resources->history.reset = true;
+        auto& recording = state->resources->recording;
+        recording.discard(recording.pending());
+        recording.reset();
     }
 }
 uint64_t Fsr31::bytes() const noexcept {
