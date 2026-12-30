@@ -4,6 +4,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <cstdio>
+#include <string>
 
 namespace {
 using namespace engine::gpu::passes::volume;
@@ -78,26 +79,156 @@ void simulation(const VolumeFrame& frame) {
     check(schedule.simulation().empty() && !schedule.lighting().jobs, "empty input clears all selections");
 }
 
-void composition(const VolumeFrame& frame) {
-    Composition layers;
-    layers.prepare(frame, 0, 2, false);
-    check(layers.all.size() == 1 && layers.all.front().high == glm::ivec2(70, 90), "joint depth interval");
-    check(!layers.haze && layers.sparks && layers.first == 0 && layers.speaker == 0, "smoke behind glass");
-    layers.prepare(frame, 1, 3, true);
-    check(layers.all.empty() && layers.haze && layers.first == 2 && layers.speaker == 2, "heat in front of glass");
-    const auto copy = layers.behind(layers.here.at(0), {80, 100});
-    check(copy.low == glm::ivec2(0, 14) && copy.high == glm::ivec2(80, 100), "heat margin clipped to scene");
-    layers.prepare(frame, 2, 3, false);
-    check(layers.all.size() == 1 && layers.all.front().low == frame.jobs[0].rect.low,
-          "The shared depth layer missed a farther plume reserved for the late pass");
-    layers.prepare(frame, 1, 2, true);
-    check(layers.here.empty() && !layers.haze && !layers.sparks, "offscreen run");
+template <class Test>
+void reject(std::string_view reason, Test test) {
     try {
-        layers.prepare(frame, 2, 4, false);
-    } catch (const std::invalid_argument&) {
-        return;
+        test();
+    } catch (const std::invalid_argument& issue) {
+        if (issue.what() == reason)
+            return;
+        throw;
     }
-    throw std::runtime_error("invalid run accepted");
+    throw std::runtime_error("Malformed smoke composition accepted");
+}
+
+void composition(const VolumeFrame& frame) {
+    const Targets images{1, 2, 3, 4, 5, 6, {81, 101}, {41, 51}, {81, 101}};
+    const auto initial = [](unsigned slot) { return unsigned(slot == 1); };
+    Composition layers;
+    struct Interrupted {};
+    std::string work;
+    unsigned order = 0, speaker = 0, first = 0;
+    std::vector<VolumeRect> depths, marches, copies, joins;
+    const auto draw = [&](unsigned begin, unsigned end, Targets current, char fail = 0) {
+        work.clear();
+        depths.clear();
+        marches.clear();
+        copies.clear();
+        joins.clear();
+        order = 0;
+        const auto mark = [&](char phase) {
+            work += phase;
+            if (phase == fail)
+                throw Interrupted{};
+        };
+        layers.record(begin, end, current,
+            [&](const Group& group, auto rects) {
+                mark('D');
+                first = group.first;
+                depths.assign(rects.begin(), rects.end());
+            },
+            [&](const Group& group) {
+                mark('M');
+                group.march([&](unsigned, const Plume& job, const VolumeRect& rect) {
+                    check(job.gas == 1, "wrong gas after an odd step or a pause");
+                    order = 10 * order + job.slot;
+                    marches.push_back(rect);
+                });
+            },
+            [&](auto rects) {
+                mark('H');
+                copies.assign(rects.begin(), rects.end());
+            },
+            [&](const Group& group) {
+                mark('J');
+                speaker = group.speaker;
+                check(group.haze == !copies.empty(), "join uses an unwritten heat snapshot");
+                joins.assign(group.here.begin(), group.here.end());
+                group.sparks([&](unsigned i, unsigned slot, unsigned instances) {
+                    mark('S');
+                    check((i == 0 && slot == 2 && instances == 65) || (i == 2 && slot == 1 && instances == 1024),
+                          "wrong spark job, slot or count");
+                });
+            },
+            [&](bool refresh) { mark(refresh ? '+' : '='); });
+    };
+
+    layers.open(frame, images, initial);
+    check(layers.extent() == glm::uvec2(41, 51), "odd layer size");
+    draw(1, 2, images);
+    check(work.empty(), "offscreen run touched depth");
+    draw(0, 2, images);
+    check(work == "+DMJS" && first == 0 && speaker == 0 && order == 2, "cold smoke behind glass");
+    check(depths.size() == 1 && depths.front().low == glm::ivec2(1, 4) && depths.front().high == glm::ivec2(35, 45),
+          "joint depth interval");
+    draw(1, 3, images);
+    check(work == "=MHJS" && speaker == 2 && order == 1, "blends preserve depth");
+    check(copies.size() == 1 && copies.front().low == glm::ivec2(0, 14) && copies.front().high == glm::ivec2(81, 101),
+          "heat margin clipped to scene");
+    layers.depthChanged(); // Glass or an opaque background reader wrote depth.
+    draw(1, 3, images);
+    check(work == "+DMHJS" && first == 2 && depths.at(0).low == glm::ivec2(1, 4), "depth rebuild for late group");
+    draw(0, 3, images);
+    check(work == "=MHJSS" && order == 21 && speaker == 2 && marches.size() == 2 && joins.size() == 1 &&
+          marches[0].high == glm::ivec2(12, 24) && marches[1].low == glm::ivec2(10, 20) &&
+          joins[0].high == glm::ivec2(70, 90), "back-to-front march and single full-size join");
+
+    // Stop at each native boundary, including failure with warm depth.
+    for (const char fail : std::string("DMHJS")) {
+        if (fail == 'D')
+            layers.depthChanged();
+        try {
+            draw(0, 3, images, fail);
+            throw std::runtime_error("recording failure ignored");
+        } catch (const Interrupted&) {
+            check(work.back() == fail, "recording continued after failure");
+        }
+        draw(0, 3, images);
+        check(work == "+DMHJSS", "abandoned group leaked a valid depth layer");
+    }
+    auto stale = images;
+    stale.depth = 7;
+    reject("Stale smoke attachments", [&] { draw(0, 3, stale); });
+    check(work.empty(), "changed depth reached recorder");
+    draw(0, 3, images);
+    check(work == "+DMHJSS", "stale depth reused after refusal");
+    reject("Invalid smoke layer interval", [&] { draw(2, 4, images); });
+    check(work.empty(), "invalid run reached recorder");
+
+    auto bad = images;
+    bad.bend = bad.light;
+    reject("Aliased smoke attachments", [&] { layers.open(frame, bad, initial); });
+    reject("Stale smoke attachments", [&] { draw(0, 3, images); });
+    check(work.empty(), "refused view reused previous images");
+    bad = images;
+    bad.depth = 0;
+    reject("Missing smoke attachment", [&] { layers.open(frame, bad, initial); });
+    bad = images;
+    bad.snapshot = bad.colour;
+    reject("Aliased smoke attachments", [&] { layers.open(frame, bad, initial); });
+    bad = images;
+    --bad.layerCapacity.y;
+    reject("Invalid smoke layer capacity", [&] { layers.open(frame, bad, initial); });
+    bad = images;
+    --bad.copyCapacity.x;
+    reject("Missing or short heat snapshot", [&] { layers.open(frame, bad, initial); });
+    reject("Invalid smoke gas index", [&] { layers.open(frame, images, [](unsigned) { return 2u; }); });
+    auto other = frame;
+    other.jobs[2].view.sparks.x = -1;
+    reject("Invalid spark or lamp count", [&] { layers.open(other, images, initial); });
+    other.jobs[2].view.sparks.x = 0;
+    other.jobs[2].rect.high.x = 82;
+    reject("Invalid smoke bounds", [&] { layers.open(other, images, initial); });
+
+    auto plain = images;
+    plain.snapshot = 0;
+    plain.copyCapacity = {};
+    plain.layerCapacity = plain.size;
+    reject("Missing or short heat snapshot", [&] { layers.open(frame, plain, initial); });
+    other.layerScale = 1;
+    other.jobs[2].rect = {{56, 70}, {80, 100}};
+    other.jobs[2].view.up.w = 0;
+    layers.open(other, plain, initial);
+    other.jobs.clear(); // The draw cannot consult the mutable input again.
+    draw(2, 3, plain);
+    check(work == "+DMJ" && first == 2 && depths.size() == 2 && depths[0].low == glm::ivec2(2, 8) &&
+          depths[1].high == glm::ivec2(80, 100) && joins.size() == 1 && joins.front().low == glm::ivec2(56, 70),
+          "a disjoint plume postponed until after glass needs depth even in the first run");
+    draw(0, 1, plain);
+    check(work == "=MJS", "missing optional snapshot or wrong disjoint depth cache");
+    layers.open({}, plain, initial);
+    draw(0, 0, plain);
+    check(work.empty(), "empty view drew stale plumes");
 }
 
 // A late canvas timeout submits simulation, but returns false for the picture.

@@ -88,7 +88,6 @@ struct Layers {
     Image depth, radiance, bend, behind;
     Framebuffer first, haze, smoke;
     std::array<Framebuffer, Context::maxFlights> over;
-    bool layered = false;
 };
 } // namespace
 
@@ -117,6 +116,16 @@ struct VolumePass::State {
     unsigned activeFlight = 0;
     passes::volume::Schedule schedule;
     passes::volume::Composition composition;
+    // The camera owns these images through recording and submission.
+    const Image* colour = nullptr;
+    const Image* sceneDepth = nullptr;
+    passes::volume::Targets attachments() const {
+        if (!colour || !sceneDepth)
+            throw std::logic_error("No Vulkan smoke view to record");
+        const auto id = [](const Image& image) { return std::bit_cast<std::uint64_t>(image.image); };
+        return {id(*colour), id(*sceneDepth), id(layers.depth), id(layers.radiance), id(layers.bend), id(layers.behind),
+                {size.width, size.height}, {layers.layer.width, layers.layer.height}, {layers.view.width, layers.view.height}};
+    }
     uint64_t serial = 0;
     bool advancing = false;
 
@@ -398,8 +407,8 @@ void VolumePass::State::paint(Region& s, const detail::VolumeJob& job, const det
 
 void VolumePass::State::resize(VkExtent2D extent, const Image& color, unsigned flight) {
     size = extent;
-    const auto n = gas.layerScale;
-    scaled = {(extent.width + n - 1) / n, (extent.height + n - 1) / n};
+    const auto n = passes::volume::layerSize({extent.width, extent.height}, gas.layerScale);
+    scaled = {n.x, n.y};
     const auto d = context.device;
     if (scaled.width > layers.layer.width || scaled.height > layers.layer.height ||
         size.width > layers.view.width || size.height > layers.view.height) {
@@ -418,7 +427,6 @@ void VolumePass::State::resize(VkExtent2D extent, const Image& color, unsigned f
         std::swap(layers, next);
     }
     layers.over[flight] = framebuffer(d, joinPass, size, std::array{color.view});
-    layers.layered = false;
     bindTexture(d, picture[flight], 14, color.view);
 }
 
@@ -489,6 +497,7 @@ void VolumePass::prepare(const VolumeWork& work, const detail::Constants& consta
     auto& p = *state;
     p.activeFlight = flight;
     p.shares = skyShares;
+    p.colour = p.sceneDepth = nullptr;
     p.gas.jobs.clear();
     p.advancing = false;
     p.schedule = {};
@@ -519,16 +528,16 @@ void VolumePass::prepare(const VolumeWork& work, const detail::Constants& consta
         p.gas.follows = false;
         return;
     }
-    if (p.gas.any()) {
-        const auto n = p.gas.layerScale;
-        const VkExtent2D scaled{(extent.width + n - 1) / n, (extent.height + n - 1) / n};
-        if (scaled.width > p.layers.layer.width || scaled.height > p.layers.layer.height ||
+    const bool visible = p.gas.any();
+    if (visible) {
+        const auto scaled = passes::volume::layerSize({extent.width, extent.height}, p.gas.layerScale);
+        if (scaled.x > p.layers.layer.width || scaled.y > p.layers.layer.height ||
             extent.width > p.layers.view.width || extent.height > p.layers.view.height)
             needsSync = true;
     }
     if (needsSync)
         p.context.wait(p.serial);
-    if (p.gas.any())
+    if (visible)
         p.resize(extent, color, flight);
     p.advancing = p.schedule.follows();
     auto& ubo = p.constants[flight];
@@ -551,6 +560,11 @@ void VolumePass::prepare(const VolumeWork& work, const detail::Constants& consta
         if (job.visible)
             p.bind(s, job, depth, air, flight);
         p.advancing |= !job.steps.empty() || s.fresh;
+    }
+    if (visible) {
+        p.colour = &color;
+        p.sceneDepth = &depth;
+        p.composition.open(p.gas, p.attachments(), [&](unsigned slot) { return p.regions.at(slot).now; });
     }
 } catch (const OutOfMemory&) {
     // Drop the simulation as a whole. A failed partial allocation must not
@@ -710,19 +724,13 @@ void VolumePass::shine(VkCommandBuffer cmd) const {
 }
 
 void VolumePass::depthChanged() noexcept {
-    state->layers.layered = false;
+    state->composition.depthChanged();
 }
 
 void VolumePass::draw(VkCommandBuffer cmd, size_t begin, size_t end) {
     auto& p = *state;
     const unsigned flight = p.activeFlight;
     auto& layer = p.layers;
-    const auto& jobs = p.gas.jobs;
-    auto& composition = p.composition;
-    composition.prepare(p.gas, begin, end, layer.layered);
-    const auto& here = composition.here;
-    if (here.empty())
-        return;
     const auto use = [&](const Kernel& kernel, VkDescriptorSet set) {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, kernel.layout, 0, 1, &set, 0, nullptr);
     };
@@ -732,60 +740,52 @@ void VolumePass::draw(VkCommandBuffer cmd, size_t begin, size_t end) {
         vkCmdSetScissor(cmd, 0, 1, &area);
         vkCmdDraw(cmd, 3, 1, 0, 0);
     };
-    const int across = int(p.gas.layerScale);
-    if (!layer.layered) {
-        // Blends can share this checkerboard. Opaque background readers
-        // and glass write depth, so the next group needs a fresh one.
+    const auto depth = [&](const passes::volume::Group& group, auto rects) {
         beginPass(cmd, p.layerPass, layer.first, p.scaled, {}, false, -1);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layer.program);
-        use(p.layer, p.regions[jobs[composition.first].slot].sets[flight].layer);
-        for (const auto& rect : composition.all)
-            fill(rect.over(across));
+        use(p.layer, p.regions[group.plumes[group.first].slot].sets[flight].layer);
+        for (const auto& rect : rects)
+            fill(rect);
         vkCmdEndRenderPass(cmd);
-        layer.layered = true;
-    }
-    // March back to front into light and transmittance, accumulating the
-    // heat offset separately. This group is composited before the next glass.
-    beginPass(cmd, p.marchPass, layer.smoke, p.scaled, {0, 0, 0, 1}, true, -1);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.march.program);
-    for (size_t i = begin; i < end; ++i) {
-        const auto& job = jobs[i];
-        if (!job.visible)
-            continue;
-        use(p.march, p.regions[job.slot].sets[flight].march);
-        fill(job.rect.over(across));
-    }
-    vkCmdEndRenderPass(cmd);
-    if (composition.haze) {
+    };
+    const auto march = [&](const passes::volume::Group& group) {
+        beginPass(cmd, p.marchPass, layer.smoke, p.scaled, {0, 0, 0, 1}, true, -1);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.march.program);
+        group.march([&](unsigned, const auto& job, const auto& rect) {
+            use(p.march, p.regions[job.slot].sets[flight].march);
+            fill(rect);
+        });
+        vkCmdEndRenderPass(cmd);
+    };
+    const auto copy = [&](auto rects) {
         beginPass(cmd, p.scenePass, layer.haze, p.size, {}, false, -1);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.copy.program);
         use(p.copy, p.picture[flight]);
-        const glm::ivec2 bounds{int(p.size.width), int(p.size.height)};
-        for (const auto& rect : here)
-            fill(composition.behind(rect, bounds));
+        for (const auto& rect : rects)
+            fill(rect);
         vkCmdEndRenderPass(cmd);
-    }
-    beginPass(cmd, p.joinPass, layer.over[flight], p.size, {}, false, -1);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.join.program);
-    use(p.join, p.regions[jobs[composition.speaker].slot].sets[flight].join);
-    for (const auto& rect : here)
-        fill(rect);
-    // Sparks may travel beyond the bounding box of the gas.
-    const VkRect2D full{{0, 0}, p.size};
-    vkCmdSetScissor(cmd, 0, 1, &full);
-    for (size_t i = begin; i < end; ++i) {
-        const auto& job = jobs[i];
-        if (!job.visible || job.view.sparks.x <= 0)
-            continue;
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.streak.program);
-        use(p.streak, p.regions[job.slot].sets[flight].streak);
-        vkCmdDraw(cmd, 6, unsigned(job.view.sparks.x), 0, 0);
-    }
-    vkCmdEndRenderPass(cmd);
+    };
+    const auto join = [&](const passes::volume::Group& group) {
+        beginPass(cmd, p.joinPass, layer.over[flight], p.size, {}, false, -1);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.join.program);
+        use(p.join, p.regions[group.plumes[group.speaker].slot].sets[flight].join);
+        for (const auto& rect : group.here)
+            fill(rect);
+        const VkRect2D full{{0, 0}, p.size};
+        vkCmdSetScissor(cmd, 0, 1, &full);
+        group.sparks([&](unsigned, unsigned slot, unsigned count) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.streak.program);
+            use(p.streak, p.regions[slot].sets[flight].streak);
+            vkCmdDraw(cmd, 6, count, 0, 0);
+        });
+        vkCmdEndRenderPass(cmd);
+    };
+    p.composition.record(begin, end, p.attachments(), depth, march, copy, join);
 }
 
 void VolumePass::submitted(uint64_t serial) noexcept {
     auto& p = *state;
+    p.colour = p.sceneDepth = nullptr;
     if (!p.gas.jobs.empty())
         p.serial = serial ? serial : p.context.submittedSerial();
     for (const auto& job : p.gas.jobs) {

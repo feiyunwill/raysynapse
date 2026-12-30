@@ -268,31 +268,34 @@ class VolumePass {
     }
 
     struct Scene {
-        wgpu::TextureView colour, depth;
+        // Borrowed from this camera through draw().
+        const Image* colour{};
+        const Image* depth{};
         wgpu::Buffer fog;    // Empty without volumetric fog.
         glm::uvec2 size{0};  // Scene pixels.
     };
+    gpu::passes::volume::Targets attachments(const Scene& scene) const {
+        const auto id = [](const Image& image) { return image.view ? reinterpret_cast<std::uintptr_t>(image.texture.Get()) : 0; };
+        // WebGPU always binds a texture for the snapshot, even without heat.
+        if (!id(images[3]))
+            throw std::invalid_argument("Missing WebGPU smoke snapshot");
+        return {scene.colour ? id(*scene.colour) : 0, scene.depth ? id(*scene.depth) : 0, id(images[0]), id(images[1]),
+                id(images[2]), id(images[3]), scene.size, layerSize, copySize};
+    }
     // Before the first draw() of a view.
     void open(const engine::gpu::detail::VolumeFrame& frame, const Scene& scene) {
-        const glm::uvec2 layer = (scene.size + frame.layerScale - 1u) / frame.layerScale;
+        const auto layer = gpu::passes::volume::layerSize(scene.size, frame.layerScale);
         if (layer.x > layerSize.x || layer.y > layerSize.y || scene.size.x > copySize.x || scene.size.y > copySize.y)
             resize(glm::max(layer, layerSize), glm::max(scene.size, copySize));
-        layered = false;
+        composition.open(frame, attachments(scene), [&](unsigned slot) { return slots.at(slot).now; });
     }
     // Opaque background readers can write depth between two groups of smoke.
-    void depthChanged() noexcept { layered = false; }
+    void depthChanged() noexcept { composition.depthChanged(); }
 
     // Puts jobs [begin, end) of the frame over the scene, between two render passes.
-    void draw(const wgpu::CommandEncoder& encoder, const engine::gpu::detail::VolumeFrame& frame, std::size_t begin, std::size_t end, const Inputs& in,
+    void draw(const wgpu::CommandEncoder& encoder, std::size_t begin, std::size_t end, const Inputs& in,
               const Scene& scene) {
-        composition.prepare(frame, begin, end, layered);
-        const auto& all = composition.all;
-        const auto& here = composition.here;
-        const bool haze = composition.haze;
-        if (here.empty())
-            return;
-        const int across = int(frame.layerScale);
-        const glm::uvec2 layer = (scene.size + frame.layerScale - 1u) / frame.layerScale;
+        const auto layer = composition.extent();
         const auto offsetOf = [&](std::size_t j) { return std::uint32_t(offsets[j]); };
         const auto targets = [&](const char* label, std::initializer_list<wgpu::RenderPassColorAttachment> colors, glm::uvec2 size) {
             const wgpu::RenderPassDescriptor desc{.label = label, .colorAttachmentCount = colors.size(), .colorAttachments = colors.begin()};
@@ -308,68 +311,61 @@ class VolumePass {
         const auto fresh = [](const wgpu::TextureView& to, wgpu::Color clear = {0, 0, 0, 0}) {
             return wgpu::RenderPassColorAttachment{.view = to, .loadOp = wgpu::LoadOp::Clear, .storeOp = wgpu::StoreOp::Store, .clearValue = clear};
         };
-        if (!layered) { // Blended surfaces do not change depth.
+        const auto depth = [&](const gpu::passes::volume::Group& run, auto rects) {
             auto pass = targets("Depth of the smoke layer", {fresh(images[0].view)}, layer);
-            const auto offset = offsetOf(begin);
+            const auto offset = offsetOf(run.first);
             pass.SetPipeline(layerState);
-            pass.SetBindGroup(0, group(layerLayout, {view(13), {.binding = 14, .textureView = scene.depth}}), 1, &offset);
-            for (const auto& r : all)
-                fill(pass, r.over(across));
+            pass.SetBindGroup(0, group(layerLayout, {view(13), {.binding = 14, .textureView = scene.depth->view}}), 1, &offset);
+            for (const auto& r : rects)
+                fill(pass, r);
             pass.End();
-            layered = true;
-        }
-        {
+        };
+        const auto march = [&](const gpu::passes::volume::Group& run) {
             auto pass = targets("Smoke layer", {fresh(images[1].view, {0, 0, 0, 1}), fresh(images[2].view)}, layer);
             pass.SetPipeline(marchState);
-            for (std::size_t j = begin; j < end; ++j) {
-                const auto& job = frame.jobs[j];
-                if (!job.visible)
-                    continue;
+            run.march([&](unsigned j, const auto& job, const auto& rect) {
                 auto& s = slots[job.slot];
                 const auto offset = offsetOf(j);
                 pass.SetBindGroup(0, group(marchLayout, {{.binding = 0, .buffer = in.frame}, {.binding = 12, .buffer = scene.fog ? scene.fog : noFog},
                                                          view(13), {.binding = 14, .textureView = images[0].view}, {.binding = 15, .sampler = linear},
-                                                         {.binding = 16, .textureView = s.gas[gpu::passes::volume::latest(job, s.now)].view}, {.binding = 17, .textureView = s.velocity[0].view},
+                                                         {.binding = 16, .textureView = s.gas[job.gas].view}, {.binding = 17, .textureView = s.velocity[0].view},
                                                          {.binding = 18, .textureView = s.light[0].view}, {.binding = 19, .textureView = s.light[1].view}}),
                                   1, &offset);
-                fill(pass, job.rect.over(across));
-            }
+                fill(pass, rect);
+            });
             pass.End();
-        }
-        if (haze) {
+        };
+        const auto copy = [&](auto rects) {
             auto pass = targets("Scene behind the heat", {fresh(images[3].view)}, scene.size);
             pass.SetPipeline(sceneState);
-            pass.SetBindGroup(0, group(sceneLayout, {{.binding = 14, .textureView = scene.colour}}));
-            for (auto r : here) { // A margin for what the heat pulls in.
-                r = composition.behind(r, glm::ivec2(scene.size));
+            pass.SetBindGroup(0, group(sceneLayout, {{.binding = 14, .textureView = scene.colour->view}}));
+            for (const auto& r : rects)
                 fill(pass, r);
-            }
             pass.End();
-        }
-        const auto speaks = composition.speaker;
-        const wgpu::RenderPassColorAttachment onto{.view = scene.colour, .loadOp = wgpu::LoadOp::Load, .storeOp = wgpu::StoreOp::Store};
-        auto pass = targets("Smoke over the scene", {onto}, scene.size);
-        const auto offset = offsetOf(speaks);
-        pass.SetPipeline(joinState);
-        pass.SetBindGroup(0, group(joinLayout, {view(13), {.binding = 14, .textureView = scene.depth}, {.binding = 15, .sampler = linear},
-                                                {.binding = 16, .textureView = images[0].view}, {.binding = 17, .textureView = images[1].view},
-                                                {.binding = 18, .textureView = images[2].view}, {.binding = 19, .textureView = images[3].view}}),
-                          1, &offset);
-        for (const auto& r : here)
-            fill(pass, r);
-        for (std::size_t j = begin; j < end; ++j) {
-            const auto& job = frame.jobs[j];
-            if (!job.visible || job.view.sparks.x <= 0)
-                continue;
-            const auto own = offsetOf(j);
-            pass.SetScissorRect(0, 0, scene.size.x, scene.size.y); // Sparks leave the box.
-            pass.SetPipeline(sparkState);
-            pass.SetBindGroup(0, group(sparkLayout, {{.binding = 0, .buffer = in.frame}, {.binding = 12, .buffer = scene.fog ? scene.fog : noFog}, view(13), {.binding = 14, .textureView = scene.depth}, {.binding = 17, .textureView = images[1].view},
-                                                     {.binding = 20, .buffer = slots[job.slot].sparks}}),
-                              1, &own);
-            pass.Draw(6, unsigned(job.view.sparks.x));
-        }
-        pass.End();
+        };
+        const auto join = [&](const gpu::passes::volume::Group& run) {
+            const wgpu::RenderPassColorAttachment onto{.view = scene.colour->view, .loadOp = wgpu::LoadOp::Load, .storeOp = wgpu::StoreOp::Store};
+            auto pass = targets("Smoke over the scene", {onto}, scene.size);
+            const auto offset = offsetOf(run.speaker);
+            pass.SetPipeline(joinState);
+            pass.SetBindGroup(0, group(joinLayout, {view(13), {.binding = 14, .textureView = scene.depth->view}, {.binding = 15, .sampler = linear},
+                                                    {.binding = 16, .textureView = images[0].view}, {.binding = 17, .textureView = images[1].view},
+                                                    {.binding = 18, .textureView = images[2].view}, {.binding = 19, .textureView = images[3].view}}),
+                              1, &offset);
+            for (const auto& r : run.here)
+                fill(pass, r);
+            run.sparks([&](unsigned j, unsigned slot, unsigned count) {
+                const auto own = offsetOf(j);
+                pass.SetScissorRect(0, 0, scene.size.x, scene.size.y); // Sparks leave the box.
+                pass.SetPipeline(sparkState);
+                pass.SetBindGroup(0, group(sparkLayout, {{.binding = 0, .buffer = in.frame}, {.binding = 12, .buffer = scene.fog ? scene.fog : noFog}, view(13), {.binding = 14, .textureView = scene.depth->view}, {.binding = 17, .textureView = images[1].view},
+                                                         {.binding = 20, .buffer = slots[slot].sparks}}),
+                                  1, &own);
+                pass.Draw(6, count);
+            });
+            pass.End();
+        };
+        composition.record(begin, end, attachments(scene), depth, march, copy, join);
     }
 
   private:
@@ -512,7 +508,7 @@ class VolumePass {
     std::vector<std::uint64_t> offsets; // Of the constants of each job of the frame being recorded.
     std::shared_ptr<bool> full = std::make_shared<bool>(false);
     unsigned samples = 1;
-    bool paged = false, layered = false; // The cached depth still matches the scene.
+    bool paged = false;
 };
 
 } // namespace engine::webgpu

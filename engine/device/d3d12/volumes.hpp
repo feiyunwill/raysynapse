@@ -401,12 +401,18 @@ class VolumePass {
         GpuAddress fog = 0;               // Zero without volumetric fog.
         glm::uvec2 size{0};               // Scene pixels.
     };
+    passes::volume::Targets attachments(const Scene& scene) const {
+        const auto id = [](ID3D12Resource* resource) { return reinterpret_cast<std::uintptr_t>(resource); };
+        return {id(scene.colour), id(scene.depth), id(images[0].Get()), id(images[1].Get()), id(images[2].Get()),
+                id(images[3].Get()), scene.size, layerSize, copySize};
+    }
     // Before the first draw() of a view.
     void open(Context& context, const detail::VolumeFrame& frame, const Inputs& in, const Scene& scene) {
-        const glm::uvec2 layer = (scene.size + frame.layerScale - 1u) / frame.layerScale;
+        const auto layer = passes::volume::layerSize(scene.size, frame.layerScale);
         const auto copy = frame.needsSceneCopy() ? scene.size : glm::uvec2(0);
         if (layer.x > layerSize.x || layer.y > layerSize.y || copy.x > copySize.x || copy.y > copySize.y)
             resize(context, glm::max(layer, layerSize), glm::max(copy, copySize));
+        composition.open(frame, attachments(scene), [&](unsigned slot) { return slots.at(slot).now; });
         const UINT first = viewBase(in);
         D3D12_SHADER_RESOURCE_VIEW_DESC z{};
         z.Format = DXGI_FORMAT_R32_FLOAT;
@@ -416,29 +422,13 @@ class VolumePass {
             z.Texture2D.MipLevels = 1;
         context.gpu->CreateShaderResourceView(scene.depth, &z, heap.cpu(first + 2));
         context.gpu->CreateShaderResourceView(scene.colour, nullptr, heap.cpu(first + 3));
-        layered = false;
     }
     // Opaque background readers can write depth between two groups of smoke.
-    void depthChanged() noexcept { layered = false; }
+    void depthChanged() noexcept { composition.depthChanged(); }
 
     // Puts jobs [begin, end) of the frame over the scene. The caller binds its own state again afterwards.
-    void draw(List& list, const detail::VolumeFrame& frame, std::size_t begin, std::size_t end, const Inputs& in, const Scene& scene) {
-        composition.prepare(frame, begin, end, layered);
-        const auto& all = composition.all;
-        const auto& here = composition.here;
-        const bool haze = composition.haze;
-        if (here.empty())
-            return;
+    void draw(List& list, std::size_t begin, std::size_t end, const Inputs& in, const Scene& scene) {
         const UINT first = viewBase(in);
-        const int across = int(frame.layerScale);
-        ID3D12DescriptorHeap* heaps[] = {heap.get()};
-        list.SetDescriptorHeaps(1, heaps);
-        list.SetGraphicsRootSignature(drawRoot.Get());
-        list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        list.SetGraphicsRootConstantBufferView(0, in.frame);
-        list.SetGraphicsRootConstantBufferView(1, addresses[begin].view);
-        list.SetGraphicsRootShaderResourceView(2, scene.fog ? scene.fog : noFog->GetGPUVirtualAddress());
-        list.SetGraphicsRootDescriptorTable(4, heap.gpu(sharedBase()));
         constexpr auto pixel = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         constexpr auto target = D3D12_RESOURCE_STATE_RENDER_TARGET;
         const auto view = [&](glm::uvec2 size) {
@@ -450,49 +440,58 @@ class VolumePass {
             list.RSSetScissorRects(1, &rect);
             list.DrawInstanced(3, 1, 0, 0);
         };
-        const glm::uvec2 layer = (scene.size + frame.layerScale - 1u) / frame.layerScale;
-        barrier(scene.depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, pixel);
-        if (!layered)
-            barrier(images[0].Get(), pixel, target);
-        barrier(images[1].Get(), pixel, target);
-        barrier(images[2].Get(), pixel, target);
-        flush(list);
-        if (!layered) { // Blended surfaces do not change depth.
+        const auto layer = composition.extent();
+        const auto start = [&](bool refresh) {
+            ID3D12DescriptorHeap* heaps[] = {heap.get()};
+            list.SetDescriptorHeaps(1, heaps);
+            list.SetGraphicsRootSignature(drawRoot.Get());
+            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            list.SetGraphicsRootConstantBufferView(0, in.frame);
+            list.SetGraphicsRootShaderResourceView(2, scene.fog ? scene.fog : noFog->GetGPUVirtualAddress());
+            list.SetGraphicsRootDescriptorTable(4, heap.gpu(sharedBase()));
+            barrier(scene.depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, pixel);
+            if (refresh)
+                barrier(images[0].Get(), pixel, target);
+            barrier(images[1].Get(), pixel, target);
+            barrier(images[2].Get(), pixel, target);
+            flush(list);
+        };
+        const auto depth = [&](const passes::volume::Group& group, auto rects) {
+            list.SetGraphicsRootConstantBufferView(1, addresses[group.first].view);
             view(layer);
             const auto rtv = targets.cpu(0);
             list.OMSetRenderTargets(1, &rtv, FALSE, nullptr);
             list.SetPipelineState(layerState.Get());
             list.SetGraphicsRootDescriptorTable(3, heap.gpu(first + 2));
-            for (const auto& r : all)
-                fill(r.over(across));
+            for (const auto& r : rects)
+                fill(r);
             barrier(images[0].Get(), target, pixel);
             flush(list);
-            layered = true;
-        }
-        std::vector<D3D12_RECT> clears;
-        for (const auto& r : here) {
-            const auto o = r.over(across);
-            clears.push_back({o.low.x, o.low.y, o.high.x, o.high.y});
-        }
-        const auto lit = targets.cpu(1);
-        constexpr float nothing[4]{0, 0, 0, 1}, still[4]{};
-        list.ClearRenderTargetView(lit, nothing, UINT(clears.size()), clears.data());
-        list.ClearRenderTargetView(targets.cpu(2), still, UINT(clears.size()), clears.data());
-        view(layer);
-        list.OMSetRenderTargets(2, &lit, TRUE, nullptr);
-        list.SetPipelineState(marchState.Get());
-        list.SetGraphicsRootDescriptorTable(3, heap.gpu(sharedBase())); // The layer's depth.
-        for (std::size_t j = begin; j < end; ++j) {
-            const auto& job = frame.jobs[j];
-            if (!job.visible)
-                continue;
-            list.SetGraphicsRootConstantBufferView(1, addresses[j].view);
-            list.SetGraphicsRootDescriptorTable(4, heap.gpu(job.slot * PER_SLOT + DRAWN + 4 * passes::volume::latest(job, slots[job.slot].now)));
-            fill(job.rect.over(across));
-        }
-        barrier(images[1].Get(), target, pixel);
-        barrier(images[2].Get(), target, pixel);
-        if (haze) {
+        };
+        const auto march = [&](const passes::volume::Group& group) {
+            std::array<D3D12_RECT, maxVolumes> clears;
+            UINT count = 0;
+            for (const auto& r : group.here) {
+                const auto o = r.over(group.scale);
+                clears[count++] = {o.low.x, o.low.y, o.high.x, o.high.y};
+            }
+            const auto lit = targets.cpu(1);
+            constexpr float nothing[4]{0, 0, 0, 1}, still[4]{};
+            list.ClearRenderTargetView(lit, nothing, count, clears.data());
+            list.ClearRenderTargetView(targets.cpu(2), still, count, clears.data());
+            view(layer);
+            list.OMSetRenderTargets(2, &lit, TRUE, nullptr);
+            list.SetPipelineState(marchState.Get());
+            list.SetGraphicsRootDescriptorTable(3, heap.gpu(sharedBase())); // The layer's depth.
+            group.march([&](unsigned j, const auto& job, const auto& rect) {
+                list.SetGraphicsRootConstantBufferView(1, addresses[j].view);
+                list.SetGraphicsRootDescriptorTable(4, heap.gpu(job.slot * PER_SLOT + DRAWN + 4 * job.gas));
+                fill(rect);
+            });
+            barrier(images[1].Get(), target, pixel);
+            barrier(images[2].Get(), target, pixel);
+        };
+        const auto copy = [&](auto rects) {
             barrier(scene.colour, target, pixel);
             barrier(images[3].Get(), pixel, target);
             flush(list);
@@ -501,38 +500,35 @@ class VolumePass {
             list.OMSetRenderTargets(1, &copy, FALSE, nullptr);
             list.SetPipelineState(sceneState.Get());
             list.SetGraphicsRootDescriptorTable(3, heap.gpu(first + 3));
-            for (auto r : here) { // A margin for what the heat pulls in.
-                r = composition.behind(r, glm::ivec2(scene.size));
+            for (const auto& r : rects)
                 fill(r);
-            }
             barrier(scene.colour, pixel, target);
             barrier(images[3].Get(), target, pixel);
-        }
-        flush(list);
-        view(scene.size);
-        list.OMSetRenderTargets(1, &scene.target, FALSE, nullptr);
-        list.SetPipelineState(joinState.Get());
-        const auto speaks = composition.speaker;
-        list.SetGraphicsRootConstantBufferView(1, addresses[speaks].view);
-        list.SetGraphicsRootDescriptorTable(3, heap.gpu(first + 2));
-        list.SetGraphicsRootDescriptorTable(4, heap.gpu(sharedBase() + (haze ? WITH_COPY : 0)));
-        for (const auto& r : here)
-            fill(r);
-        if (composition.sparks) {
-            const D3D12_RECT whole{0, 0, LONG(scene.size.x), LONG(scene.size.y)}; // Sparks leave the box.
-            list.RSSetScissorRects(1, &whole);
-            list.SetPipelineState(sparkState.Get());
-            for (std::size_t j = begin; j < end; ++j) {
-                const auto& job = frame.jobs[j];
-                if (!job.visible || job.view.sparks.x <= 0)
-                    continue;
-                list.SetGraphicsRootConstantBufferView(1, addresses[j].view);
-                list.SetGraphicsRootShaderResourceView(5, slots[job.slot].sparks->GetGPUVirtualAddress());
-                list.DrawInstanced(6, UINT(job.view.sparks.x), 0, 0);
+        };
+        const auto join = [&](const passes::volume::Group& group) {
+            flush(list);
+            view(scene.size);
+            list.OMSetRenderTargets(1, &scene.target, FALSE, nullptr);
+            list.SetPipelineState(joinState.Get());
+            list.SetGraphicsRootConstantBufferView(1, addresses[group.speaker].view);
+            list.SetGraphicsRootDescriptorTable(3, heap.gpu(first + 2));
+            list.SetGraphicsRootDescriptorTable(4, heap.gpu(sharedBase() + (group.haze ? WITH_COPY : 0)));
+            for (const auto& r : group.here)
+                fill(r);
+            if (group.streaks.jobs) {
+                const D3D12_RECT whole{0, 0, LONG(scene.size.x), LONG(scene.size.y)};
+                list.RSSetScissorRects(1, &whole);
+                list.SetPipelineState(sparkState.Get());
+                group.sparks([&](unsigned j, unsigned slot, unsigned count) {
+                    list.SetGraphicsRootConstantBufferView(1, addresses[j].view);
+                    list.SetGraphicsRootShaderResourceView(5, slots[slot].sparks->GetGPUVirtualAddress());
+                    list.DrawInstanced(6, count, 0, 0);
+                });
             }
-        }
-        barrier(scene.depth, pixel, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-        flush(list);
+            barrier(scene.depth, pixel, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+            flush(list);
+        };
+        composition.record(begin, end, attachments(scene), depth, march, copy, join, start);
     }
 
   private:
@@ -763,7 +759,6 @@ class VolumePass {
     std::vector<D3D12_RESOURCE_BARRIER> waiting;
     DXGI_FORMAT solidsKind = HDR_FORMAT;
     UINT samples = 1;
-    bool layered = false; // The cached depth still matches the scene.
 };
 
 } // namespace engine::gpu::d3d12

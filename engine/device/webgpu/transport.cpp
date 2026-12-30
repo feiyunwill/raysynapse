@@ -3787,7 +3787,7 @@ fn gone(p: vec3<f32>) -> f32 {
         tx::Prefix prefix;
         const auto depthOf = [&](unsigned id) { return detail::drawDistance(scene, packet.instances, packet.camera, id); };
         if (smoky) {
-            behind = {images.hdr.view, images.depth.view, air.lit() ? air.buffer() : wgpu::Buffer{},
+            behind = {&images.hdr, &images.depth, air.lit() ? air.buffer() : wgpu::Buffer{},
                       {packet.temporal.width, packet.temporal.height}};
             volumes.open(smoke, behind);
             prefix = late.beforeCopy(copies, smoke, packet.transparent,
@@ -3833,7 +3833,7 @@ fn gone(p: vec3<f32>) -> f32 {
             };
             const auto smokeRun = [&](std::size_t from, std::size_t to) {
                 pause();
-                volumes.draw(encoder, smoke, from, to, gas, behind);
+                volumes.draw(encoder, from, to, gas, behind);
             };
             if (needColour) {
                 prefix.draw(packet.transparent, smoke, depthOf, blendRun, smokeRun);

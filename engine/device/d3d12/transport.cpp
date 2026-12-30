@@ -4120,7 +4120,7 @@ struct Pipeline::Impl {
         VolumePass::Scene behind;
         const auto drawGas = [&](std::size_t begin, std::size_t end) {
             const TimedPass pass(list, "Smoke over the scene");
-            volumes.draw(list, smoke, begin, end, gas, behind);
+            volumes.draw(list, begin, end, gas, behind);
             rebind();
             const auto first = rtv(HDR);
             const auto z = offscreen ? offscreen->dsv.cpu(0) : dsv.cpu(raster->dsv);
