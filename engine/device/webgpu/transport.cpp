@@ -3927,7 +3927,11 @@ fn gone(p: vec3<f32>) -> f32 {
                                      [&](auto rect) { upPart->reactive(encoder, rect); });
         if (mixed.ambient == mx::Occlusion::next)
             drawOcclusion();
-        const auto feedback = fsr ? upPart->resultView() : images.history[images.write].view;
+        // FSR can retire both stock histories. A subsequent spatial draw
+        // samples the current HDR scene without restoring either one.
+        const auto feedback = fsr ? upPart->resultView()
+                              : spatial ? images.hdr.view
+                                        : images.history[images.write].view;
         if (cameraPending() || (spatial && !upPart->status().spatialReady))
             return sendUnseen();
         wgpu::TextureView output;

@@ -117,6 +117,17 @@ test('browser starts FSR, bridge and scene camera preparation while off without 
   assert.match(prepareCameras, /state && state->upscalePrewarm[\s\S]*startCamera\(state, false\)/);
 });
 
+test('spatial output after live FSR uses the scene, even after both stock histories were released', () => {
+  const transport = clean(read('engine/device/webgpu/transport.cpp'));
+  const validate = source => {
+    const feedback = source.match(/const auto feedback\s*=\s*([^;]+);/)?.[1];
+    assert.match(feedback, /fsr\s*\?\s*upPart->resultView\(\)\s*:\s*spatial\s*\?\s*images\.hdr\.view\s*:\s*images\.history\[images\.write\]\.view/);
+    assert.match(source, /po::Composition composition\([^;]*feedback\.Get\(\)/);
+  };
+  validate(transport);
+  assert.throws(() => validate(transport.replace(/spatial\s*\?\s*images\.hdr\.view\s*:/, '')), assert.AssertionError);
+});
+
 test('refused browser upscaling programs name the program in their diagnostic', () => {
   const fsr = clean(read('engine/device/webgpu/upscaling.cpp'));
   const part = clean(read('engine/device/webgpu/upscale-part.cpp'));

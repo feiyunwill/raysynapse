@@ -133,11 +133,20 @@ test('native recording creates no resources, buffers, descriptors or programs', 
   for (const [source, signature] of [[graph, 'Ticket encode('], [bridge, 'Ticket encode('], [bridge, 'void spatial(']]) {
     assert.doesNotMatch(body(source, signature), /\b(?:tryCreate|tryBuffer|CreateCommittedResource|CreateDescriptorHeap|CreateGraphicsPipelineState|CreateComputePipelineState|make_unique|make_shared)\s*\(|\.create\s*\(/);
   }
-  assert.match(body(graph, 'Ticket encode('), /for\s*\(const auto& info : fsr::passes\)/);
-  assert.match(body(graph, 'Ticket encode('), /change\(i, D3D12_RESOURCE_STATE_COMMON\)/);
-  assert.doesNotMatch(body(graph, 'Ticket encode('), /previous\s*(?:\^=|\+\+|=)/);
-  assert.match(body(graph, 'void Fsr31::submitted('), /previous\s*\^=\s*1/);
-  assert.doesNotMatch(body(graph, 'void Fsr31::discarded('), /previous\s*(?:\^=|\+\+|=)/);
+  const encode = body(graph, 'Ticket encode(');
+  assert.match(encode, /recording\.encode\(set->schedule, bindings\.scene, c, begin, invoke, finish\)/);
+  assert.match(encode, /change\(i, D3D12_RESOURCE_STATE_COMMON\)/);
+  assert.doesNotMatch(encode, /previous\s*(?:\^=|\+\+|=)|recording\.submitted\(/);
+  assert.match(body(graph, 'void Fsr31::submitted('), /!serial\s*\|\|\s*!impl->recording\.submitted\(ticket\.value\)/);
+  const discarded = body(graph, 'void Fsr31::discarded(');
+  assert.match(discarded, /!impl->recording\.discard\(ticket\.value\)/);
+  assert.doesNotMatch(discarded, /recording\.submitted\(/);
+  const recorder = clean(read('passes/reconstruction.hpp'));
+  const dispatch = body(recorder, 'std::uint64_t encode(');
+  assert.match(dispatch, /begin\(frame\);\s*for \(const auto &step : schedule\.steps\(\)\)\s*invoke\(step, history\.previous\);\s*finish\(\);/);
+  assert.doesNotMatch(dispatch, /history\.submitted\(/);
+  assert.match(body(recorder, 'bool submitted('), /if \(!discard\(value\)\)\s*return false;\s*history\.submitted\(nextAge\);/);
+  assert.doesNotMatch(body(recorder, 'bool discard('), /history\./);
 });
 
 test('spatial fallback samples borrowed scene inputs independently of FSR allocation', () => {
