@@ -9,7 +9,7 @@ import { PNG } from 'pngjs';
 const usage = 'node examples/sponza-gi/reference.mjs CAPTURE_DIR PEER.png HALF.png FINAL.png REPEAT.png [--json]';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 
-function frame(file, { width, height }) {
+export function readFrame(file, { width, height }) {
   const bytes = readFileSync(file);
   if (bytes.length < 33 || bytes.readUInt32BE(16) !== width || bytes.readUInt32BE(20) !== height ||
       bytes[24] !== 8 || ![2, 6].includes(bytes[25])) {
@@ -98,7 +98,7 @@ export function compareReference(dir, peer, half, final, repeat) {
     const key = String(dev) + '/' + String(ino);
     if (files.has(key)) throw new Error(name + ' reuses the same file as ' + files.get(key));
     files.set(key, name);
-    const image = frame(file, size);
+    const image = readFrame(file, size);
     result.sha256[name] = image.hash;
     return image;
   };

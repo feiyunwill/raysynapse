@@ -23,11 +23,12 @@ export function routeEnergy(report, tick) {
 // ordinary runs, but use the settled post-cut view when the sun changed.
 export function routeComparisons(report) {
   const changed = routeEnergy(report, 193) !== report.energy;
+  const extra = tick => report.recoveryFrames ? [tick] : [];
   return [
-    [32, 0, 1, 128, 160], [47, 113], [48, 112], [49, 111],
-    ...(changed ? [[96, 64], [257, 225, 226, 229]] : [[96, 64, 225, 226, 229, 257]]),
-    [192, 161, 162, 165], changed ? [224, 193, 194, 197] : [224, 193, 194, 197, 160],
-    [353, 258, 259, 261, 265, 273, 281, 289, 321],
+    [32, 0, 1, ...extra(2), 128, 160], [47, 113], [48, 112], [49, 111],
+    ...(changed ? [[96, 64], [257, 225, 226, ...extra(227), 229]] : [[96, 64, 225, 226, ...extra(227), 229, 257]]),
+    [192, 161, 162, ...extra(163), 165], [224, 193, 194, ...extra(195), 197, ...(changed ? [] : [160])],
+    [353, 258, 259, ...extra(260), 261, 265, 273, 281, 289, 321],
   ];
 }
 

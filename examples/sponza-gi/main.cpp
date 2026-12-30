@@ -44,6 +44,7 @@ The output directory must be new. report.json records the actual technique per v
   --height H         Height in pixels (720)
   --warmup N         Draw 0..400 frames per mode before capture (32)
   --route            Also capture a fixed 30 Hz walk, sun switch, cut and turn (up to 1920x1080 pixels)
+  --recovery-frames  Include the first three frames of each reset with --route --taa --contact
   --relight-energy N With --route, restore this positive sun radiance from tick 193 (default --energy)
   --recover-edges    Try native restart samples at 67% with --taa --output-history
   --trim-sun         Trim invisible static index ranges in busy fitted shadow pages (experimental)
@@ -69,6 +70,7 @@ struct Options {
     float fov = 58.512f, energy = 8, ambient = .3f, exposure = 1, contrast = 1;
     std::optional<float> relightEnergy;
     unsigned width = 1280, height = 720, warmup = 32, timings = 0;
+    bool recoveryFrames = false;
     bool taa = false, filterNormals = false, route = false, lastOnly = false, filmic = false;
     bool luminanceShoulder = false;
     unsigned renderPercent = 100;
@@ -137,6 +139,8 @@ Options options(int argc, char** argv) {
             o.trimSun = true;
         else if (flag == "--route")
             o.route = true;
+        else if (flag == "--recovery-frames")
+            o.recoveryFrames = true;
         else if (flag == "--last-only")
             o.lastOnly = true;
         else if (flag == "--timings")
@@ -174,6 +178,8 @@ Options options(int argc, char** argv) {
         throw std::invalid_argument("--recover-edges requires --taa --render-percent 67 --output-history");
     if (!o.taa && (o.renderPercent != 100 || o.outputHistory))
         throw std::invalid_argument("Reduced resolution and --output-history require --taa");
+    if (o.recoveryFrames && (!o.route || !o.taa || !o.contact || o.lastOnly))
+        throw std::invalid_argument("--recovery-frames requires --route --taa --contact without --last-only");
     if (o.lastOnly && (!o.route || !o.timings))
         throw std::invalid_argument("--last-only requires --route and --timings");
     if (o.relightEnergy && !o.route)
@@ -294,7 +300,9 @@ void route(std::ostream& report, const fs::path& still, gpu::Pipeline& pipeline,
                   << ",\"shade\":" << t.shadeMs << ",\"resolve\":" << t.resolveMs << ",\"total\":" << t.gpuMs << '}';
         }
 #endif
-        if (!std::binary_search(ticks.begin(), ticks.end(), tick))
+        // The next sample can reveal a displaced flash as the raster returns to the selected scale.
+        const bool third = tick == 2 || tick == 163 || tick == 195 || tick == 227 || tick == 260;
+        if (!(o.recoveryFrames && third) && !std::binary_search(ticks.begin(), ticks.end(), tick))
             continue;
         std::ostringstream name;
         name << still.stem().string() << '-' << std::setfill('0') << std::setw(3) << tick << ".png";
@@ -371,6 +379,8 @@ void capture(std::ostream& report, const fs::path& output, const fs::path& shade
         report << ",\"routeHz\":30";
     if (o.relightEnergy)
         report << ",\"relightEnergy\":" << *o.relightEnergy;
+    if (o.recoveryFrames)
+        report << ",\"recoveryFrames\":true";
     if (o.lastOnly)
         report << ",\"lastOnly\":true";
     quality.diffuseDraws = 2048;

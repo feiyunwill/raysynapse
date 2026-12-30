@@ -225,6 +225,24 @@ Read the signed mean, mean absolute error and nearest-rank P95 across individual
 
 Exit 1 means missing or malformed inputs. Exit 2 flags suspect comparisons. Recheck the camera if the strongest edge correlation within three pixels moves by more than one or falls below 0.65 for the peer or halfway image, 0.5 for lit captures or 0.25 for off. For this test use a half-to-final mean absolute change up to one code and P95 up to three. Increase samples if either fails. Exact final and repeat RGB must match. Verify provenance if the peer or half frame is identical to final. Even a passing check cannot establish identical light settings, convergence or physical accuracy. Colour curves, surface shading and reflections contribute to these numbers. Keep motion and GPU timing runs separate.
 
+### Check the frame after a reset
+
+On Windows, use the same build and pack as [the native grid camera](#time-a-native-grid-camera). Add `--recovery-frames` to `--route --taa --contact` to keep the third frame after startup, sun off, sun on, cut and turn. This adds ticks 2, 163, 195, 227 and 260 in each mode. Omit the option for the original 34 snapshots. Keep these readbacks out of timing runs.
+
+```powershell
+$player = "$d/scheduled/sponza-gi.exe"
+$walk = '--eye 5.85 1.52 .1 --target -6.75 2.98 0 --sun .165 1 .34 --ambient 3.6 --energy 42 --width 960 --height 540 --warmup 32 --timings 1 --contact --texture-mips --filter-normals --dxr --luminance-shoulder --contrast 1.25 --taa --route --trim-sun --recovery-frames'.Split(' ')
+& $player "$d/sponza.pack" "$d/native" @walk --render-percent 100
+& $player "$d/sponza.pack" "$d/baseline" @walk --render-percent 67 --output-history --recover-edges
+node examples/sponza-gi/check.mjs $player "$d/sponza.pack" "$d/baseline"
+node examples/sponza-gi/recovery.mjs "$d/baseline" "$d/baseline" "$d/native" --json
+node --test examples/sponza-gi/recovery.test.mjs
+```
+
+The self-comparison should give zero changes. Repeat the 67% run with the candidate build and a new directory. Pass that directory as the second argument. Keep the pack hash, exposure, draw sequence and lighting fixed. Confirm the active backend with `check.mjs` on all three runs. Native requires supersampled history. If native history or traced contact is unavailable, the ordinary walk remains usable but cannot certify this comparison. Remove `--last-only` for image checks.
+
+The CPU checker compares contact luma at the same display pixel in four windows and at startup. It counts reversals over 16 codes with a native reversal of at most four. The next frame can still be wrong. Look at `stillWrongNext` for residual errors above 16 and `delayed` for newly abrupt drops or rises after an apparent repair. Exit 2 flags new reversals, steps over 16 where native changes by at most four, or newly large or substantially increased endpoint error. Exit 1 indicates bad inputs. Look at the reported pixel and both following frames. [Why the third frame matters](../../docs/progress.md#check-for-delayed-jumps-after-a-reset).
+
 ## Compare nearby reflections
 
 Use this view across the aisle to see reflected light on the stone and in the curtain folds. Run the same command with the previous player and a different output directory.

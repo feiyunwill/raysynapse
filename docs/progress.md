@@ -438,6 +438,16 @@ node tests/vulkan-run.mjs out/vk/device out/vk-proof/overlap-hidden --d3d12 out/
 
 **Decision.** Keep Vulkan experimental. Alternating the worker within one replay reduced camera command recording time, including the wait for the worker. The matched end-to-end comparison still missed the ten percent median limit. The performance gap varied with CPU animation time and long GPU waits. The temporal resolve draw dominated the slow output samples. Investigate temporal history traffic and GPU scheduling at that draw before changing shading or budgets.
 
+## Check for delayed jumps after a reset
+
+30 December 2026 · P1.4 and P4.1 · [Stationary reference and rejected alternatives](#compare-stationary-light-against-path-tracing) · [Capture command and thresholds](../examples/sponza-gi/README.md#check-the-frame-after-a-reset)
+
+**Benchmark change only.** At `071e8559` plus this example patch the optional recovery route adds five checkpoints, including the first 67% frame after two native frames. No player shader, quality choice, pack format or default changed. Tested the same D3D12 card, driver, native history, Slang and scene as above. Use 32 stationary warmups, 30 Hz, fixed camera return and 960 × 540 output for the public check. Confirm the two recovered frames have native raster and shared history. The third uses 644 × 362 raster and the same output dimensions. Readbacks make these unsuitable for timing.
+
+**Negative control.** The previous image contained a bright foreground ridge and valid supporting depth. A private trial reconstructed four subpixel contributions from one parent only on a second stationary sample with two fresh ridge observations. It changed only the displayed result to avoid carrying an old highlight into motion. Across 177 saved frames this removed 65 reversals with no new ones against native. The next sample was still wrong by over 16 luma codes at 60 of those sites. At 34 sites the brightness step moved one frame later. At (326, 123) the turn gave 148, 41, 40 codes in the control, 148, 144, 40 in the trial and 148, 144, 147 at native resolution. At 1920 × 1080 through tick 262, 55 fewer reversals hid 89 new steps and 63 removed steps across the four complete reset windows. Reject the correction.
+
+**Checks.** With the new capture option, the checker reproduced all 65 removals and 34 delays, reported the worst turn pixel and exited 2. Comparing the unchanged player to itself exited 0. The ordinary route still passed the original checker and was refused as recovery evidence. The startup check identified nine new abrupt steps against six removed. Independent readback analysis reproduced the delayed jumps. This screen compares SDR motion against the same renderer at native resolution. No WebGPU, Vulkan or independent moving path-traced qualification. Next test fresh coverage on the first reduced frame and the following frames. Preserve shadows, thin highlights, the 3 ms whole-frame P95 target and every original control.
+
 ## Compare stationary light against path tracing
 
 30 December 2026 · P4.1 and P1.4 · [Native grid starting point](#schedule-grid-shading-at-native-resolution) · [Run the comparison](../examples/sponza-gi/README.md#compare-a-stationary-view-against-a-path-tracer)
