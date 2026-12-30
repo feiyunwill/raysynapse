@@ -1,14 +1,14 @@
 # Draw several cameras and a HUD
 
-Show a second camera in your HUD, such as a turning character in an inventory, a map or a mirror. Or put it on a monitor inside the scene, split the window between players and lay bars and text over everything. This is experimental. The forward [Device](../engine/device/device.hpp) and the photometric HDR [Pipeline](../engine/device/pipeline.hpp) share one uploaded scene across every view.
-
-With the forward device, finish recording each camera before changing its inputs. Keep its target alive until the display consumes it. If the HUD is refused, correct the HUD and retry presentation without repeating the simulation. After resizing, render again before requesting a window capture. On WebGPU, a queue error can arrive after a camera was recorded. A later display call or `displayStats()` then throws. Recreate the device and its targets before sampling another feed. On D3D12 a failed fence signal after submission also prevents further capture and resize on that device. See the [display contract](../engine/device/README.md#integrate-a-player).
+Show a map in the HUD, put a camera feed on a monitor or split the window between players. The experimental forward [Device](../engine/device/device.hpp) and HDR [Pipeline](../engine/device/pipeline.hpp) reuse one uploaded scene across views.
 
 ## Use it
 
 For a game that draws its window with `Pipeline::draw`, go to [a live view in the HUD](#show-a-live-view-in-the-hud). To split the window between cameras, go to [several HDR views](#draw-several-hdr-views). Or start with the [forward Device](../engine/device/README.md#integrate-a-player). In [Night Shift](../examples/game/README.md) **V** toggles a split view, and its [draw function](../examples/game/game.hpp) drives either renderer.
 
 ### Compose a frame
+
+Keep each target alive through presentation. Correct a refused HUD and retry without stepping the simulation.
 
 `engine_stage_forward(my_player)` also stages the two HUD shaders. This example uses your scene, a screen mesh and a font atlas in `scene.textures`. Assign the ID from `addScreenMaterial` to the screen mesh before constructing the renderer and device.
 
@@ -322,7 +322,7 @@ Old and new sets coexist during a replacement. [`pipeline.targetStorage(index)`]
 | "Recreate the pipeline after a failed submission" | Direct3D 12 stopped partway through a frame. Destroy the pipeline and build a new one |
 
 - **The monitor stays black.** Check that the security view is drawn and that the mesh uses the chosen material.
-- **A device error.** Recreate the device. See [lifetime and inputs](../engine/device/README.md#lifetime-and-inputs) and the [browser recovery rules](../engine/device/webgpu/README.md#browser-startup-and-lifetime).
+- **A device error.** After a late WebGPU rejection or failed D3D12 fence signal, recreate the device and targets. See [lifetime and inputs](../engine/device/README.md#lifetime-and-inputs) and the [browser recovery rules](../engine/device/webgpu/README.md#browser-startup-and-lifetime).
 - **In the browser.** A missing surface image skips that frame: draw again in the next one.
 - **Turn it off.** `setTargets({})` releases the targets. Set a HUD without them too. `setShadowPages({})` removes the spotlight shadows. `pipeline.setHud({})` removes the HUD.
 
