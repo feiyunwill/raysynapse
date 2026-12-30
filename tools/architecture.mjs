@@ -32,6 +32,7 @@ const owners = new Map([
   ['engine/device/passes/stream.hpp', 'Geometry streaming'],
   ['engine/device/passes/stream.cpp', 'Geometry streaming'],
   ['engine/device/passes/visibility.hpp', 'Visibility and occlusion'],
+  ['engine/device/passes/cluster-walk.hpp', 'Cluster selection'],
   ['engine/device/passes/sky.hpp', 'Sky and atmosphere'],
   ['engine/device/passes/volume.hpp', 'Volume simulation'],
 ]);

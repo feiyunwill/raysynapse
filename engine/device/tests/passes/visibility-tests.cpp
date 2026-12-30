@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "../../passes/visibility.hpp"
+#include "../../passes/cluster-walk.hpp"
 #include <iostream>
 
 namespace {
@@ -123,6 +124,58 @@ struct Scene {
     }
 };
 
+void clusterWalk() {
+    using namespace clusters;
+    namespace selection = engine::gpu::passes::selection;
+    using Walk = selection::Walk<char>;
+    const auto capacity = 4ull * Room::arguments();
+    std::string calls;
+    const auto execute = [&](unsigned turn, unsigned steps, unsigned tries, bool second, std::uint64_t bytes) {
+        Walk::record(turn, steps, tries, second, bytes,
+                     {'N', 'T', 'L', 'S', 'R', 'P', 'G', 'B', 'I', 'D'},
+                     [&](char kernel) { calls += kernel; },
+                     [&](char kernel, Argument at) {
+            require((kernel == 'L' && at == LATER_ARGS) || (kernel == 'R' && at == RECORD_ARGS) ||
+                        (kernel == 'G' && at == GROUP_ARGS) || (kernel == 'I' && at == INDEX_ARGS),
+                    "Unexpected indirect argument range");
+            calls += kernel;
+        });
+    };
+    execute(PICTURE, 0, 0, false, capacity);
+    require(calls == "PGBID", "Empty turn still emits counters and draw commands");
+    calls.clear();
+    execute(SHADOWS, 2, 1, false, capacity);
+    require(calls == "SRSRPGTSRSRPGBID", "Retry starts at the root");
+    calls.clear();
+    execute(PICTURE, 2, 1, true, capacity);
+    require(calls == "NLRSRPGTLRSRPGBID", "Second round starts with previously held records");
+    calls.clear();
+    reject("Invalid cluster walk", [&] { execute(SHADOWS, 2, 0, true, capacity); });
+    reject("Invalid cluster walk", [&] { execute(PICTURE, 2, RETRIES + 2, false, capacity); });
+    reject("Invalid cluster walk", [&] { execute(PICTURE, engine::render::clusters::MOST_STEPS + 1, 0, false, capacity); });
+    reject("Cluster arguments exceed their buffer", [&] { execute(PICTURE, 1, 0, false, capacity - 1); });
+    require(calls.empty(), "Failed walk reached the encoder");
+
+    unsigned looks = 0;
+    const auto rest = [&] { ++looks; return false; };
+    require(!Walk::again(SHADOWS, 1, true, true, rest) && !Walk::again(PICTURE, 1, false, true, rest) &&
+                Walk::again(PICTURE, 1, true, true, rest) && !Walk::again(PICTURE, 0, true, false, rest) && !looks,
+            "Unneeded occlusion look altered the cadence");
+    require(!Walk::again(PICTURE, 0, true, true, rest) && looks == 1, "Resting camera");
+    require(Walk::again(PICTURE, 0, true, true, [] { return true; }), "Recover an occluded cluster");
+
+    using enum Current::Rounds;
+    std::vector<std::uint64_t> draws;
+    const auto emit = [&](auto offset) { draws.push_back(offset); };
+    selection::draw(0, 0, none, emit);
+    selection::draw(5, 2, first, emit); // The shadow turn has more bins than the camera.
+    selection::draw(1, 2, second, emit);
+    selection::draw(0, 2, both, emit);
+    require(draws == std::vector<std::uint64_t>{196, 156, 96, 136}, "Indirect draw prefix and stride");
+    reject("Invalid cluster draw bin", [&] { selection::draw(2, 2, both, emit); });
+    require(draws.size() == 4, "Partial draw before rejection");
+}
+
 void commands() {
     vis::Writer owner;
     for (const auto count : {1u, 65u, hidden::MOST}) {
@@ -201,9 +254,10 @@ void refusals() {
 int main() try {
     levels();
     rounds();
+    clusterWalk();
     commands();
     refusals();
-    std::cout << "Depth, recovery rounds, page views, indirect limits and stale storage checks passed\n";
+    std::cout << "Depth, recovery rounds, page views, cluster descent, retries, indirect limits and stale storage checks passed\n";
     return 0;
 } catch (const std::exception& issue) {
     std::cerr << issue.what() << '\n';

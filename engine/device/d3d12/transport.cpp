@@ -31,6 +31,7 @@
 #include "depth-pyramid.hpp"
 #include "hidden.hpp"
 #include "../passes/visibility.hpp"
+#include "../passes/cluster-walk.hpp"
 #include "contact-shadows.hpp"
 #include "ray-shadows.hpp"
 #include "light-points.hpp"
@@ -1111,6 +1112,7 @@ struct Pipeline::Impl {
     d3d12::DepthPyramid farthest;
     d3d12::HiddenPass hiding;
     passes::visibility::Writer visibilityWriter;
+    static constexpr passes::selection::Walk<d3d12::Pipeline> clusterWalk{};
     std::string cullingReason;
     // Neither asks for memory again in the frames after it found none, unless the scene changes.
     static constexpr unsigned PAUSE = 300;
@@ -3185,7 +3187,7 @@ struct Pipeline::Impl {
             auto& looks = clusterFrame->views;
             passes::visibility::views(looks, frame.vp, pixels, packet.changes, [&] { return packet.shadowWords.front(); });
             pickPause = PAUSE; // Unless this returns.
-            picks.prepare(context, outputSlot, flightIndex, *feed, packet.picked, looks, pixels, PAUSE);
+            picks.prepare(context, outputSlot, flightIndex, *feed, packet.picked, looks, pixels, PAUSE, clusterWalk);
             pickPause = 0;
         }
         if (culling && !(farthest.reserve(context, outputSlot, pixels) && hiding.reserve(context, outputSlot, flightIndex, packet.hidden))) {
@@ -3441,14 +3443,9 @@ struct Pipeline::Impl {
             };
             if (!standing.any())
                 return ordinary(ids);
-            own.clear();
-            stand.clear();
-            for (const auto id : ids)
-                (standing.bin(id) == clusters::NONE ? own : stand).push_back(id);
-            using enum clusters::Current::Rounds;
-            if (culling || (standing.rounds != second && standing.rounds != none))
+            if (passes::selection::split(standing, ids, culling, own, stand))
                 ordinary(own);
-            if (stand.empty() || standing.rounds == none)
+            if (stand.empty())
                 return;
             const auto triangles = picks.indexView();
             list.IASetIndexBuffer(&triangles);
@@ -3466,7 +3463,8 @@ struct Pipeline::Impl {
                                                    : states.clustered.at(base);
                 list.SetPipelineState(states.upscaleCameras ? states.upscaleCameras->pick(program) : program.Get());
                 list.SetGraphicsRootDescriptorTable(MATERIAL, maps.gpu(geometry.materialOffset[material]));
-                picks.draw(list, standing.bin(id), unsigned(packet.picked.parts[clusters::PICTURE].bins.size()), standing.rounds);
+                passes::selection::draw(standing.bin(id), unsigned(packet.picked.parts[clusters::PICTURE].bins.size()),
+                                        standing.rounds, [&](UINT64 offset) { picks.draw(list, offset); });
             }
             if (clusterFlag)
                 list.SetGraphicsRoot32BitConstant(DRAW, pointsWord, 2);
@@ -3612,7 +3610,7 @@ struct Pipeline::Impl {
                     for (unsigned turn = clusters::SHADOWS; turn < packet.picked.turns(); ++turn) {
                         if (packet.picked.parts[turn].active()) {
                             const TimedPass pass(list, "Pick clusters for shadows");
-                            picks.pick(list, outputSlot, flightIndex, turn, instances);
+                            picks.pick(list, outputSlot, flightIndex, turn, instances, clusterWalk);
                         }
                         drawPages(packet.picked.changed(turn));
                     }
@@ -3791,7 +3789,7 @@ struct Pipeline::Impl {
         };
         if (picking) {
             const TimedPass pass(list, "Pick clusters");
-            picks.pick(list, outputSlot, flightIndex, clusters::PICTURE, instances);
+            picks.pick(list, outputSlot, flightIndex, clusters::PICTURE, instances, clusterWalk);
         }
         recovery.record(packet.hidden.looks(), [&] {
             const auto z = offscreen ? offscreen->dsv.cpu(0) : dsv.cpu(raster->dsv);
@@ -3807,7 +3805,7 @@ struct Pipeline::Impl {
                            passes::visibility::Depth(samples));
         }, [&] {
             const TimedPass pass(list, "Pick clusters again");
-            picks.pickAgain(list, outputSlot, flightIndex, instances);
+            picks.pickAgain(list, outputSlot, flightIndex, instances, clusterWalk);
         }, [&] {
             const TimedPass pass(list, "Look for hidden objects");
             hiding.look(list, hiddenWork);

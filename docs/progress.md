@@ -6,6 +6,10 @@
 
 30 December 2026. Rendering P2.2 and P4.4. The three adapters use a [sky schedule](../engine/device/passes/sky.hpp) for scattering and atlas updates and a [volume schedule](../engine/device/passes/volume.hpp) for simulation and transparent groups. The D3D12 adapter orders successive lamp writes that can hit the same light. CPU tests cover scattering turns, tile bounds, persistent slots and pressure order. Check camera cuts, overlapping volumes, dropped pictures and live lighting on each device before drawing conclusions about visual quality.
 
+## Retain cluster recovery after a visibility change
+
+30 December 2026. Rendering P3.1–P3.2 and P4.5. The [cluster walk](../engine/device/passes/cluster-walk.hpp) controls descent, bounded retries, the second visibility round and indirect argument offsets. Use the [visibility tests](../engine/device/tests/passes/visibility-tests.cpp) and [cluster checks](../engine/device/clusters-tests.cpp) for bounds and order. The 32-bit WebAssembly test previously truncated the oversized queue fixture to zero. It now tests the largest representable count on each platform. The adapters keep their own command and barrier primitives. Recheck the visible objects, shadow casters and empty lists on hardware.
+
 ## Order depth reductions and hidden draws
 
 30 December 2026. Rendering P3.1–P3.2 and P4.5. The [visibility schedule](../engine/device/passes/visibility.hpp) checks level placement against the available storage and distinguishes predicted, recovery and full visibility work. Its [CPU controls](../engine/device/tests/passes/visibility-tests.cpp) cover one and four samples, stale argument versions, empty and full lists and mirrored cameras. Native adapters still own resource transitions. Moving occluders and shadow casters require hardware comparison.

@@ -113,7 +113,7 @@ class ClusterPass {
     // throw for lack of memory is the upload and the readback. Those are ordinary memory, and the frame has not begun.
     // `views` are those of the frame. With the lists as long as they are now they say which steps a turn may need.
     void prepare(Context& context, UINT slot, UINT flight, clusters::Store& store, const clusters::Lists& lists, std::span<const clusters::View> views,
-                 glm::uvec2 pixels, unsigned pause) {
+                 glm::uvec2 pixels, unsigned pause, const auto& walker) {
         auto& eye = eyes[slot];
         auto& now = eye.flights[flight];
         if (now.asked) { // It drew clusters.
@@ -172,7 +172,7 @@ class ClusterPass {
         for (unsigned turn = 0; turn < clusters::TURNS; ++turn) {
             auto& from = now.turns[turn];
             from.plan = turn == clusters::PICTURE ? picture : begins(turn);
-            from.last = turn != clusters::PICTURE || (!lists.parts[turn].hides && !from.plan.tries);
+            from.last = !walker.again(turn, from.plan.tries, true, lists.parts[turn].hides, [] { return true; });
         }
         if (!now.upload || now.upload->GetDesc().Width < bytes)
             now.upload = context.buffer((std::max)(bytes, UINT64(1) << 20), D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD,
@@ -250,7 +250,7 @@ class ClusterPass {
     // It did not get there, so no answers come from it either.
     void lost(UINT slot, UINT flight) { eyes[slot].flights[flight].asked = false; }
     // Pick what a turn draws. The draws of the turn before must be in the list already. The picture is the last one.
-    void pick(List& list, UINT slot, UINT flight, unsigned turn, GpuAddress instances) {
+    void pick(List& list, UINT slot, UINT flight, unsigned turn, GpuAddress instances, const auto& walker) {
         auto& eye = eyes[slot];
         auto& now = eye.flights[flight];
         const auto& from = now.turns[turn];
@@ -270,15 +270,7 @@ class ClusterPass {
         opened = true;
 
         bind(list, eye, now, turn, instances);
-        for (unsigned t = 0; t <= from.plan.tries; ++t) {
-            if (t)
-                run(list, retry);
-            for (unsigned i = 0; i < from.steps; ++i)
-                walk(list);
-            run(list, plan);
-            indirect(list, groups, clusters::GROUP_ARGS);
-        }
-        finish(list, now, turn, from.last);
+        record(list, now, turn, false, walker);
         now.asked = turn == clusters::PICTURE && from.last;
     }
     // Whether the picture has a second round. Without anything that may be hidden the first one picks all of it, and
@@ -287,7 +279,7 @@ class ClusterPass {
 
     // Between the depth of what the first round picked and the colour, with the pyramid of that depth: pick what
     // the last frame hid and this one does not.
-    void pickAgain(List& list, UINT slot, UINT flight, GpuAddress instances) {
+    void pickAgain(List& list, UINT slot, UINT flight, GpuAddress instances, const auto& walker) {
         auto& eye = eyes[slot];
         auto& now = eye.flights[flight];
         bind(list, eye, now, clusters::PICTURE, instances);
@@ -295,24 +287,13 @@ class ClusterPass {
         transition(list, *drawn.Get(), READABLE, WRITTEN);
         transition(list, *indices.Get(), D3D12_RESOURCE_STATE_INDEX_BUFFER, WRITTEN);
         transition(list, *args.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, WRITTEN);
-        for (unsigned t = 0; t <= now.turns[clusters::PICTURE].plan.tries; ++t) {
-            run(list, t ? retry : next);
-            indirect(list, later, clusters::LATER_ARGS);
-            indirect(list, records, clusters::RECORD_ARGS);
-            for (unsigned i = 1; i < now.turns[clusters::PICTURE].steps; ++i)
-                walk(list);
-            run(list, plan);
-            indirect(list, groups, clusters::GROUP_ARGS);
-        }
-        finish(list, now, clusters::PICTURE, true);
+        record(list, now, clusters::PICTURE, true, walker);
         now.asked = true;
     }
 
     // Draw one bin with the program that is set.
-    void draw(List& list, unsigned bin, unsigned allBins, clusters::Current::Rounds rounds) const {
-        using enum clusters::Current::Rounds;
-        for (unsigned round = rounds == second; round < (rounds == first ? 1u : 2u); ++round)
-            list.ExecuteIndirect(indexed.Get(), 1, args.Get(), 4ull * (clusters::DRAW_ARGS + 5ull * (round * allBins + bin)), nullptr, 0);
+    void draw(List& list, UINT64 offset) const {
+        list.ExecuteIndirect(indexed.Get(), 1, args.Get(), offset, nullptr, 0);
     }
     [[nodiscard]] D3D12_INDEX_BUFFER_VIEW indexView() const {
         return {indices->GetGPUVirtualAddress(), UINT(indices->GetDesc().Width), DXGI_FORMAT_R32_UINT};
@@ -428,29 +409,25 @@ class ClusterPass {
         list.Dispatch(1, 1, 1);
         wrote(list, {counters.Get()});
     }
-    void indirect(List& list, const Pipeline& program, unsigned at) const {
-        transition(list, *args.Get(), WRITTEN, CALLING);
-        list.SetPipelineState(program.Get());
-        list.ExecuteIndirect(dispatch.Get(), 1, args.Get(), 4ull * at, nullptr, 0);
-        transition(list, *args.Get(), CALLING, WRITTEN);
-        wrote(list, {counters.Get(), items.Get(), drawn.Get()});
-    }
-    void walk(List& list) const {
-        run(list, step);
-        indirect(list, records, clusters::RECORD_ARGS);
-    }
-    // Give every bin its triangles. Leaves the lists ready for the draws.
-    void finish(List& list, const Flight& now, unsigned turn, bool last) const {
-        run(list, bins);
-        transition(list, *drawn.Get(), WRITTEN, READABLE);
-        transition(list, *args.Get(), WRITTEN, CALLING);
-        list.SetPipelineState(write.Get());
-        list.ExecuteIndirect(dispatch.Get(), 1, args.Get(), 4ull * clusters::INDEX_ARGS, nullptr, 0);
-        transition(list, *args.Get(), CALLING, WRITTEN);
-        wrote(list, {counters.Get()});
-        run(list, draws);
+    void record(List& list, const Flight& now, unsigned turn, bool second, const auto& walker) const {
+        const auto& from = now.turns[turn];
+        walker.record(turn, from.steps, from.plan.tries, second, args->GetDesc().Width,
+                      {next, retry, later, step, records, plan, groups, bins, write, draws},
+                      [&](const Pipeline& program) { run(list, program); },
+                      [&](const Pipeline& program, clusters::Argument at) {
+            if (at == clusters::INDEX_ARGS)
+                transition(list, *drawn.Get(), WRITTEN, READABLE);
+            transition(list, *args.Get(), WRITTEN, CALLING);
+            list.SetPipelineState(program.Get());
+            list.ExecuteIndirect(dispatch.Get(), 1, args.Get(), 4ull * at, nullptr, 0);
+            transition(list, *args.Get(), CALLING, WRITTEN);
+            if (at == clusters::INDEX_ARGS)
+                wrote(list, {counters.Get()});
+            else
+                wrote(list, {counters.Get(), items.Get(), drawn.Get()});
+        });
         transition(list, *counters.Get(), WRITTEN, READABLE);
-        if (last)
+        if (second || from.last)
             report(list, now, turn);
         // Last, with no copy between these and the draws. See HiddenPass::look.
         transition(list, *args.Get(), WRITTEN, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);

@@ -1,4 +1,5 @@
 #include "scene-pass.hpp"
+#include "../passes/cluster-walk.hpp"
 #include "../passes/stream.hpp"
 #include "../transcode.hpp"
 #include "../../render/encode.hpp"
@@ -1372,15 +1373,9 @@ void ScenePass::draw(const RenderPassEncoder& pass, std::span<const unsigned> id
                      std::span<const render::Draw> ranges, const Buffer* split) const {
     if (!collected.now.any())
         return drawOwn(pass, ids, pipelineSet, wire, stats, lobed, ranges, split);
-    using enum gpu::clusters::Current::Rounds;
-    const auto rounds = collected.now.rounds;
-    own.clear();
-    stand.clear();
-    for (const auto id : ids)
-        (collected.now.bin(id) == gpu::clusters::NONE ? own : stand).push_back(id);
-    if (((rounds != second && rounds != none) || (showing.plan && showing.plan->active())) && !own.empty())
+    if (gpu::passes::selection::split(collected.now, ids, showing.plan && showing.plan->active(), own, stand) && !own.empty())
         drawOwn(pass, own, pipelineSet, wire, stats, lobed, ranges, split);
-    if (stand.empty() || rounds == none)
+    if (stand.empty())
         return;
     pass.SetIndexBuffer(collected.indices, IndexFormat::Uint32);
     pass.SetBindGroup(3, collected.corners);
@@ -1395,9 +1390,8 @@ void ScenePass::draw(const RenderPassEncoder& pass, std::span<const unsigned> id
             pass.SetBindGroup(2, m.lobes);
         else if (program.blank)
             pass.SetBindGroup(2, collected.none);
-        for (unsigned round = rounds == second; round < (rounds == first ? 1u : 2u); ++round)
-            pass.DrawIndexedIndirect(collected.arguments,
-                                     4ull * (gpu::clusters::DRAW_ARGS + 5ull * (round * collected.bins + collected.now.bin(id))));
+        gpu::passes::selection::draw(collected.now.bin(id), collected.bins, collected.now.rounds,
+                                     [&](std::uint64_t at) { pass.DrawIndexedIndirect(collected.arguments, at); });
     }
 }
 

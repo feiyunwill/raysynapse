@@ -1,6 +1,7 @@
 // CPU checks for Quality::virtualGeometry: room on the graphics card, the lists of a frame, the measure of an
 // error that shaders/clusters.slang uses, and what follows when a frame needs more than there is.
 #include "clusters.hpp"
+#include "passes/cluster-walk.hpp"
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/ext/matrix_transform.hpp>
 #include <cstdio>
@@ -172,7 +173,7 @@ void growth() {
     expect(lists.before(Room::LEAST, 40000, 0, {1920, 1080}) == 8 * Room::LEAST, "the first queue holds every object");
     const auto queue = [&](std::size_t seeds) { return Room(lists.least(seeds)).queue; };
     expect(lists.least(0) == Room::LEAST && lists.least(queue(0)) == Room::LEAST && lists.least(queue(0) + 1) == 2 * Room::LEAST && queue(100000) >= 100000 &&
-               lists.least(1ull << 40) == Room::MOST,
+               lists.least(SIZE_MAX) == Room::MOST,
            "without memory to spare it is just long enough");
     std::array<unsigned, BINS> last{};
     const Room room(Room::LEAST);
@@ -655,6 +656,18 @@ void lists() {
     Current now;
     now.enter(f.lists, 0, 8, Current::Rounds::first);
     expect(now.any() && now.bin(0) == 0 && now.bin(1) == 1 && now.bin(2) == NONE, "a device finds the bin of a draw");
+    const std::array<unsigned, 4> selectedIds{2, 1, 3, 0};
+    std::vector<unsigned> ordinary, selected;
+    const auto split = [&](Current::Rounds rounds, bool testing) {
+        now.rounds = rounds;
+        return engine::gpu::passes::selection::split(now, selectedIds, testing, ordinary, selected);
+    };
+    expect(split(Current::Rounds::first, false) && ordinary == std::vector<unsigned>{2, 3} &&
+               selected == std::vector<unsigned>{1, 0}, "split preserves run order");
+    expect(!split(Current::Rounds::second, false) && ordinary.empty() && selected.size() == 2,
+           "without an object test only clusters repeat");
+    expect(split(Current::Rounds::none, true) && selected.empty() && ordinary.size() == 2,
+           "object recovery does not repeat finished clusters");
     now.leave();
     expect(!now.any() && now.bin(0) == NONE, "and forgets it");
 
@@ -1417,7 +1430,7 @@ void watch() {
     const auto slow = several.drew({3}), after = several.drew({6});
     expect(several.done({Test::answer(slow, {{3, 300}}), Test::answer(after, {{1, 100}})}) == Slots{3}, "and every answer counts");
     // One that drew something coarser waits until more clusters have come, and no longer than it must.
-    const auto lacks = [](Test& test, unsigned serial, bool lacked) {
+    const auto lacks = [](unsigned serial, bool lacked) {
         auto answer = Test::answer(serial, {{1, 100}});
         answer[SHADOWS][LACKED] = lacked;
         return answer;
@@ -1429,7 +1442,7 @@ void watch() {
         std::ranges::transform(slots, coarse.lists.changes.begin(), [](unsigned slot) { return render::shadows::Update{.slot = slot}; });
         if (slots.size())
             coarse.lists.page(0, 10, AIMED);
-        const auto answer = lacks(coarse, coarse.watch.drew(coarse.lists, arrivals), lacked);
+        const auto answer = lacks(coarse.watch.drew(coarse.lists, arrivals), lacked);
         const auto again = coarse.watch.again({&answer, 1}, AIMED, arrivals, quiet);
         return Slots(again.begin(), again.end());
     };

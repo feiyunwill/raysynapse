@@ -6,6 +6,7 @@
 #include <set>
 #include "hidden.hpp"
 #include "../passes/visibility.hpp"
+#include "../passes/cluster-walk.hpp"
 #include "map-scene.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
@@ -96,6 +97,7 @@ struct Pipeline::Impl final : MapScene {
     webgpu::DepthPyramid farthest;
     webgpu::HiddenPass hiding;
     passes::visibility::Writer visibilityWriter;
+    static constexpr passes::selection::Walk<wgpu::ComputePipeline> clusterWalk{};
     std::string cullingReason;
     std::array<bool, 2> depthSamples{}; // One sample and four.
     bool auxiliaryProbes = false, auxiliaryOcclusion = false, auxiliaryContacts = false;
@@ -1694,7 +1696,7 @@ fn gone(p: vec3<f32>) -> f32 {
         else
             for (unsigned turn = clusters::SHADOWS; turn < packet.picked.turns(); ++turn) {
                 if (packet.picked.parts[turn].active())
-                    picks.pick(encoder, view, turn);
+                    picks.pick(encoder, view, turn, clusterWalk);
                 draw(packet.picked.changed(turn));
             }
         collected.now.leave();
@@ -3205,7 +3207,7 @@ fn gone(p: vec3<f32>) -> f32 {
             auto& all = *clusterFrame;
             passes::visibility::views(all.views, uniforms.vp, pixels, packet.changes, [&] { return packet.shadowWords.front(); });
             const auto plain = packet.picked.plain(packet.ranges.empty() ? scene.draws : packet.ranges, packet.opaque);
-            if (picks.begin(queue, outputSlot, *packet.store, packet.picked, plain, all, pixels, camera.samples, reverse, seen, farthest.texels(outputSlot), looks, instances))
+            if (picks.begin(queue, outputSlot, *packet.store, packet.picked, plain, all, pixels, camera.samples, reverse, seen, farthest.texels(outputSlot), looks, instances, clusterWalk))
                 bindCollected(picks.drawnClusters(), picks.words(), picks.triangles(), picks.arguments());
         } else if (packet.feed) {
             picks.feed(queue, *packet.feed);
@@ -3463,14 +3465,14 @@ fn gone(p: vec3<f32>) -> f32 {
         const bool rounds = recovery.active();
         bool depthDrawn = rounds; // Its depth is there already, from the clusters or the reflection pass.
         if (picking)
-            picks.pick(encoder, outputSlot, clusters::PICTURE);
+            picks.pick(encoder, outputSlot, clusters::PICTURE, clusterWalk);
         recovery.record(packet.hidden.looks(), [&] {
             view(clusters::Current::Rounds::first);
             depthPass(true, true);
         }, [&] {
             farthest.cover(encoder, outputSlot, images.depth.view, passes::visibility::Depth(camera.samples));
         }, [&] {
-            picks.pickAgain(encoder, outputSlot);
+            picks.pickAgain(encoder, outputSlot, clusterWalk);
         }, [&] {
             hiding.look(encoder, hiddenWork);
         }, [&](bool missing) {

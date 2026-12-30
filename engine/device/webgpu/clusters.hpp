@@ -179,7 +179,7 @@ class ClusterPass {
     // whether the buffers for ScenePass::bindCollected are others than before.
     bool begin(const wgpu::Queue& queue, unsigned slot, gpu::clusters::Store& store, const gpu::clusters::Lists& lists, std::uint64_t plain,
                gpu::clusters::Constants& constants, glm::uvec2 pixels, unsigned samples, bool reversed, const gpu::pyramid::Seen& seen,
-               const wgpu::Buffer& pyramid, bool looks, const wgpu::Buffer& instances) {
+               const wgpu::Buffer& pyramid, bool looks, const wgpu::Buffer& instances, const auto& walker) {
         namespace clusters = gpu::clusters;
         auto& eye = eyes.at(slot);
         told.clear();
@@ -248,7 +248,8 @@ class ClusterPass {
             lists.start(start[turn], turn, from.plan.error, seen.cut);
             // The first round leaves room for what the second may add, so only lists that hold everything go without it.
             // Without a depth of this size nothing can look at all, and nothing is hidden either.
-            from.last = turn != clusters::PICTURE || !looks || (!from.plan.tries && (!part.hides || !eye.second.looks(store.streams())));
+            from.last = !walker.again(turn, from.plan.tries, looks, part.hides,
+                                      [&] { return eye.second.looks(store.streams()); });
             from.seeds = bytes;
             from.seedBytes = part.seeds.size() * sizeof(glm::uvec4);
             from.counters = from.seeds + from.seedBytes;
@@ -275,7 +276,7 @@ class ClusterPass {
         return moved;
     }
     // Pick what a turn draws. The draws of the turn before must be recorded already. The picture is the last one.
-    void pick(const wgpu::CommandEncoder& encoder, unsigned slot, unsigned turn) {
+    void pick(const wgpu::CommandEncoder& encoder, unsigned slot, unsigned turn, const auto& walker) {
         namespace clusters = gpu::clusters;
         const auto& eye = eyes.at(slot);
         const auto& from = turns[turn];
@@ -284,15 +285,7 @@ class ClusterPass {
         encoder.CopyBufferToBuffer(waiting, from.counters, counters, 0, from.counterBytes);
         const wgpu::ComputePassDescriptor label{.label = turn == clusters::PICTURE ? "Pick clusters" : "Pick clusters for shadows"};
         auto pass = beginPass(encoder, label);
-        for (unsigned t = 0; t <= from.plan.tries; ++t) {
-            if (t)
-                run(pass, retries, turn);
-            for (unsigned i = 0; i < from.steps; ++i)
-                walk(pass, eye, turn);
-            run(pass, plan, turn);
-            indirect(pass, eye, groups, clusters::GROUP_ARGS, turn);
-        }
-        finish(pass, eye, turn);
+        record(pass, eye, turn, false, walker);
         pass.End();
         if (from.last)
             report(encoder, slot, turn);
@@ -303,22 +296,12 @@ class ClusterPass {
 
     // Between the depth of what the first round picked and the colour, with the pyramid of that depth: pick what
     // the last frame hid and this one does not.
-    void pickAgain(const wgpu::CommandEncoder& encoder, unsigned slot) {
+    void pickAgain(const wgpu::CommandEncoder& encoder, unsigned slot, const auto& walker) {
         namespace clusters = gpu::clusters;
         const auto& eye = eyes.at(slot);
         const wgpu::ComputePassDescriptor label{.label = "Pick clusters again"};
         auto pass = beginPass(encoder, label);
-        for (unsigned t = 0; t <= turns[clusters::PICTURE].plan.tries; ++t) {
-            constexpr auto turn = clusters::PICTURE;
-            run(pass, t ? retries : next, turn);
-            indirect(pass, eye, hidden, clusters::LATER_ARGS, turn);
-            indirect(pass, eye, records, clusters::RECORD_ARGS, turn);
-            for (unsigned i = 1; i < turns[turn].steps; ++i)
-                walk(pass, eye, turn);
-            run(pass, plan, turn);
-            indirect(pass, eye, groups, clusters::GROUP_ARGS, turn);
-        }
-        finish(pass, eye, clusters::PICTURE);
+        record(pass, eye, clusters::PICTURE, true, walker);
         pass.End();
         report(encoder, slot, clusters::PICTURE);
     }
@@ -430,23 +413,16 @@ class ClusterPass {
         pass.SetBindGroup(0, planGroup[turn]);
         pass.DispatchWorkgroups(1);
     }
-    void indirect(const wgpu::ComputePassEncoder& pass, const Eye& eye, const wgpu::ComputePipeline& program, unsigned at,
-                  unsigned turn) const {
-        pass.SetPipeline(program);
-        pass.SetBindGroup(0, eye.walk[turn]);
-        pass.DispatchWorkgroupsIndirect(args, 4ull * at);
-    }
-    void walk(const wgpu::ComputePassEncoder& pass, const Eye& eye, unsigned turn) const {
-        run(pass, step, turn);
-        indirect(pass, eye, records, gpu::clusters::RECORD_ARGS, turn);
-    }
-    // Give every bin its triangles.
-    void finish(const wgpu::ComputePassEncoder& pass, const Eye& eye, unsigned turn) const {
-        run(pass, bins, turn);
-        pass.SetPipeline(write);
-        pass.SetBindGroup(0, eye.write[turn]);
-        pass.DispatchWorkgroupsIndirect(args, 4ull * gpu::clusters::INDEX_ARGS);
-        run(pass, draws, turn);
+    void record(const wgpu::ComputePassEncoder& pass, const Eye& eye, unsigned turn, bool second, const auto& walker) const {
+        const auto& from = turns[turn];
+        walker.record(turn, from.steps, from.plan.tries, second, args.size(),
+                      {next, retries, hidden, step, records, plan, groups, bins, write, draws},
+                      [&](const auto& program) { run(pass, program, turn); },
+                      [&](const auto& program, gpu::clusters::Argument at) {
+            pass.SetPipeline(program);
+            pass.SetBindGroup(0, at == gpu::clusters::INDEX_ARGS ? eye.write[turn] : eye.walk[turn]);
+            pass.DispatchWorkgroupsIndirect(args, 4ull * at);
+        });
     }
     Device gpu;
     ComputePrograms programs;

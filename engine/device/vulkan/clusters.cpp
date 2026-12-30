@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "clusters.hpp"
 #include "../passes/visibility.hpp"
+#include "../passes/cluster-walk.hpp"
 #include <algorithm>
 #include <bit>
 #include <stdexcept>
@@ -313,7 +314,8 @@ void ClusterPass::State::begin(const Geometry& geometry, const glm::mat4& vp, ui
         turn.plan = lists->plan(i, store, room, all.views, eye.last[i]);
         if (i == PICTURE) {
             wanted = std::max(wanted, turn.plan.triangles);
-            both = test && (turn.plan.tries || (part.hides && eye.second.looks(store.streams())));
+            both = passes::selection::Walk<Program>::again(i, turn.plan.tries, test, part.hides,
+                                                           [&] { return eye.second.looks(store.streams()); });
             looked = both && !cut && eye.fresh;
             screen.w = looked ? 1.f : 0.f;
         }
@@ -372,23 +374,9 @@ void ClusterPass::State::run(VkCommandBuffer cmd, unsigned turn, bool again) {
         vkCmdDispatchIndirect(cmd, args.buffer, 4ull * at);
         publish(cmd);
     };
-    for (unsigned pass = 0; pass <= source.plan.tries; ++pass) {
-        if (pass || again)
-            control(pass ? retry : second);
-        if (again) {
-            choose(later, LATER_ARGS);
-            choose(records, RECORD_ARGS);
-        }
-        for (unsigned i = again ? 1u : 0u; i < part.steps; ++i) {
-            control(step);
-            choose(records, RECORD_ARGS);
-        }
-        control(plan);
-        choose(groups, GROUP_ARGS);
-    }
-    control(bins);
-    choose(indices, INDEX_ARGS);
-    control(draws);
+    passes::selection::Walk<Program>::record(turn, part.steps, source.plan.tries, again, args.size,
+                                              {second, retry, later, step, records, plan, groups, bins, indices, draws},
+                                              control, choose);
     recorded |= 1u << turn;
     if (turn == PICTURE && both && !again)
         return;
@@ -671,14 +659,12 @@ std::span<const unsigned> ClusterDraw::draw(VkCommandBuffer cmd, ClusterPass& pi
         else if (m.shader >= 0 && geometry.pictures)
             bind(2, geometry.pictures->set);
         bind(3, p.set);
-        const auto draw = [&](unsigned at) {
+        passes::selection::draw(bin, unsigned(p.lists->parts[PICTURE].bins.size()), p.current.rounds,
+                                [&](VkDeviceSize offset) {
             constexpr auto stride = sizeof(VkDrawIndexedIndirectCommand);
-            static_assert(stride == 20);
-            vkCmdDrawIndexedIndirect(cmd, p.args.buffer, 4ull * DRAW_ARGS + stride * at, 1, stride);
-        };
-        draw(bin);
-        if (p.current.rounds == Current::Rounds::both)
-            draw(bin + unsigned(p.lists->parts[PICTURE].bins.size()));
+            static_assert(stride == sizeof(gpu::visibility::Indexed));
+            vkCmdDrawIndexedIndirect(cmd, p.args.buffer, offset, 1, stride);
+        });
     }
     if (bound)
         vkCmdBindIndexBuffer(cmd, geometry.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
