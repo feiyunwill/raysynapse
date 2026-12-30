@@ -2886,18 +2886,14 @@ fn gone(p: vec3<f32>) -> f32 {
     // Each view is one submission. Queue writes to the shared frame, instance
     // and light buffers stay ordered with it, so views need no extra copies.
     std::set<int> layersMade;   // Of PictureLayer, whose programs were all there in some frame.
-    bool record(const Packet& packet, const Lighting& lights, const Effects& asked, FrameStats::Totals* stats) {
+    bool record(const Packet& packet, const Lighting& lights, const Effects& effects, int wanted,
+                FrameStats::Totals* stats) {
         checkEdits();
         watch.errors();
         if (const auto& stopped = watch.lost(adapterName()))
             throw DeviceLost(*stopped);
         if (packet.upscalePrepared && !packet.upscale.draw)
             return false;
-        // The finished picture stays until the browser has compiled what draws a layer.
-        const int wanted = asked.finish.debug;
-        auto effects = asked;
-        if (wanted > Finish::layers && !repeatable && !layersMade.contains(wanted))
-            effects.finish.debug = 0;
         layer = {};
         if (field.program.enabled())
             field.checkSubmission();
@@ -4737,7 +4733,11 @@ void Pipeline::resize(unsigned w, unsigned h) {
 passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& light, const Effects& effects,
                                         unsigned, FrameStats::Totals* stats) {
     using Pending = passes::Submission::Pending;
-    if (!impl_->record(packet, light, effects, stats)) {
+    const int wanted = effects.finish.debug;
+    const auto shown = passes::Submission::selectLayer(wanted, impl_->repeatable || impl_->layersMade.contains(wanted));
+    auto selected = effects;
+    selected.finish.debug = int(shown);
+    if (!impl_->record(packet, light, selected, wanted, stats)) {
         if (packet.upscalePrepared && impl_->cameraPending())
             return Pending{Pending::Source::camera, UpscaleReason::none,
                            "The browser is compiling the camera programs for this view"};
@@ -4751,6 +4751,7 @@ passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& li
         .lamps = impl_->lastContactLamps,
         .rays = passes::rays::shadows(effects.rayShadows.enabled, "A browser cannot trace rays yet", false, 0),
         .scatter = impl_->lastScatter,
+        .layer = shown,
         .volumeScale = impl_->smoke.jobs.empty() ? std::nullopt : std::optional{impl_->smoke.layerScale},
         .volumeBytes = impl_->volumes.ready() ? impl_->volumes.bytes() : 0,
         .weatherBytes = impl_->falling ? impl_->falling->memory() : 0,

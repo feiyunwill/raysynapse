@@ -72,7 +72,7 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     activeContactLamps = picture.lamps;
     activeRays = std::move(picture.rays);
     activeScatter = picture.scatter;
-    activeLayer = PictureLayer(effects.finish.debug);
+    activeLayer = picture.layer;
     if (picture.volumeScale)
         volumeLayer = *picture.volumeScale;
     volumeStorage = picture.volumeBytes;

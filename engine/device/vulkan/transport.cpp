@@ -581,6 +581,7 @@ passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& li
         .lamps = impl_->passes->contactLamps(),
         .rays = std::move(rays),
         .scatter = impl_->passes->scatterMode(),
+        .layer = PictureLayer(effects.finish.debug),
         .volumeScale = packet.volumes && !packet.volumes->empty() ? std::optional{impl_->passes->volumeLayer()} : std::nullopt,
         .volumeBytes = impl_->passes->volumeBytes(),
         .weatherBytes = impl_->passes->weatherBytes(),

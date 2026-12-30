@@ -3,6 +3,7 @@
 
 #include "../light-points.hpp"
 #include "../open-sky.hpp"
+#include "../picture-layers.hpp"
 #include "../ray-shadows.hpp"
 #include "../upscaling.hpp"
 #include <optional>
@@ -71,6 +72,7 @@ struct Submission {
         unsigned lamps = 0;
         RayShadowState rays{};
         ScatterMode scatter{};
+        PictureLayer layer = PictureLayer::finished;
         std::optional<unsigned> volumeScale;
         std::uint64_t volumeBytes = 0, weatherBytes = 0;
         Sky sky{};
@@ -81,6 +83,15 @@ struct Submission {
             return diffuse.value_or(probes ? DiffuseTechnique::probes : DiffuseTechnique::surface);
         }
     };
+
+    // A material inspection program can finish compiling during this draw.
+    // The actual picture is fixed before recording and only the next view
+    // may use a program that became available along the way.
+    [[nodiscard]] static PictureLayer selectLayer(int requested, bool materialReady) noexcept {
+        if (requested > int(PictureLayer::overdraw) && !materialReady)
+            return PictureLayer::finished;
+        return PictureLayer(requested);
+    }
 
     std::optional<Picture> picture;
     Pending pending{};

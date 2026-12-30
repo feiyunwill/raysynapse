@@ -242,7 +242,15 @@ void submittedViews() {
     require(!state.support.fsrRuntime.available && state.support.fsrRuntime.detail == "Runtime" &&
                 state.support.dlss.detail == "DLSS", "Second refusal overwrote the first provider");
 
-    Result accepted{Result::Picture{}};
+    const auto wanted = int(PictureLayer::baseColor);
+    Result first{Result::Picture{.layer = Result::selectLayer(wanted, false)}};
+    require(first.picture->layer == PictureLayer::finished && !camera.picture,
+            "A layer still compiling appeared in the submitted report");
+    require(Result::selectLayer(int(PictureLayer::overdraw), false) == PictureLayer::overdraw,
+            "Ordinary layers must not wait on inspection shaders");
+    Result accepted{Result::Picture{.layer = Result::selectLayer(wanted, true)}};
+    require(accepted.picture->layer == PictureLayer::baseColor && first.picture->layer == PictureLayer::finished,
+            "A warmed layer changed the earlier picture");
     auto& picture = accepted.picture.value();
     require(picture.technique(true, true) == DiffuseTechnique::probes &&
                 picture.technique(true, false) == DiffuseTechnique::surface,

@@ -5319,6 +5319,7 @@ passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& li
         .lamps = impl_->lastContactLamps,
         .rays = impl_->lastRays,
         .scatter = impl_->lastScatter,
+        .layer = PictureLayer(effects.finish.debug),
         .volumeScale = impl_->smoke.jobs.empty() ? std::nullopt : std::optional{impl_->smoke.layerScale},
         .volumeBytes = impl_->volumes.ready() ? impl_->volumes.bytes() : 0,
         .weatherBytes = impl_->falling.memory(),
