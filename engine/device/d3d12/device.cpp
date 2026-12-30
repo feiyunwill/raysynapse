@@ -238,18 +238,27 @@ struct Device::Impl {
         fw::retire(flight, context.finished(slot.serial) ? slot.serial : 0);
         slot.stageVertices(context, skin, batch.skin);
         auto& list = slot.begin(context, view.uniforms, batch.instances);
-        bind(work, flight, *slot.upload.Get(), 0);
-        const auto base = slot.upload->GetGPUVirtualAddress();
-        slot.updateVertices(list, geometry, batch.skin);
-        view.dispatch([&] { return commands(); }, [&] {
-            culling.record(list, static_cast<UINT>(cursor), view.uniforms.viewProjection,
-                           base + sizeof(view.uniforms), view.instances.size());
-        });
-        const auto index = display.acquire();
-        auto& target = display.surface(index);
-        d3d12::transition(list, target, d3d12::PRESENT, d3d12::RENDER);
-        draw(view, work, list, active, base, rtvs.cpu(index), dsv.cpu(0));
-        d3d12::transition(list, target, d3d12::RENDER, d3d12::PRESENT);
+        try {
+            bind(work, flight, *slot.upload.Get(), 0);
+            const auto base = slot.upload->GetGPUVirtualAddress();
+            slot.updateVertices(list, geometry, batch.skin);
+            view.dispatch([&] { return commands(); }, [&] {
+                culling.record(list, static_cast<UINT>(cursor), view.uniforms.viewProjection,
+                               base + sizeof(view.uniforms), view.instances.size());
+            });
+            const auto index = display.acquire();
+            auto& target = display.surface(index);
+            d3d12::transition(list, target, d3d12::PRESENT, d3d12::RENDER);
+            draw(view, work, list, active, base, rtvs.cpu(index), dsv.cpu(0));
+            d3d12::transition(list, target, d3d12::RENDER, d3d12::PRESENT);
+        } catch (...) {
+            // Nothing from this list has reached the queue. An open list
+            // prevents its allocator from being reset on the next attempt.
+            slot.list.Reset();
+            slot.allocator.Reset();
+            (void)flight.abandon();
+            throw;
+        }
         try {
             if (maps.pending()) {
                 slot.serial = context.submit(*current->batch->list.Get());
