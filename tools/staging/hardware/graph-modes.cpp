@@ -529,11 +529,13 @@ Task barriers(bool control) {
         for (Index p = from + 1; p <= to && found.empty(); ++p)
             for (std::size_t i = 0; i < parts[p].size(); ++i) {
                 const auto& e = parts[p][i];
-                if (e.kind != kind || e.object != number || e.after != word(edge.destination)) continue;
+                // In a browser the attachment of a render pass is a usage scope too.
+                const bool drawn = !native && e.kind == Kind::begin && word(edge.destination) == Word::color;
+                if (e.object != number || (!drawn && (e.kind != kind || e.after != word(edge.destination)))) continue;
                 if (native && e.before != word(edge.source)) continue;
                 if (!native && p != to) continue;
                 explained.insert({p, i});
-                found = (native ? "barrier " : "usage scope ") + std::string(text(native ? e.before : word(edge.source))) + ">" + std::string(text(e.after)) + " at " + std::to_string(p);
+                found = (native ? "barrier " : "usage scope ") + std::string(text(native ? e.before : word(edge.source))) + ">" + std::string(text(word(edge.destination))) + " at " + std::to_string(p);
                 break;
             }
         // A browser sees the return of a picture only at its next use. Direct3D 12 has one state for all readers.
