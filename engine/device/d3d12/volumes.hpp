@@ -169,7 +169,6 @@ class VolumePass {
         std::memset(mapped.data(), 0, 64);
     }
     [[nodiscard]] bool ready() const { return stepRoot != nullptr; }
-    [[nodiscard]] DXGI_FORMAT selectedSolidsFormat() const noexcept { return solidsKind; }
     [[nodiscard]] std::uint64_t bytes() const {
         std::uint64_t sum = 0;
         for (const auto& s : slots)

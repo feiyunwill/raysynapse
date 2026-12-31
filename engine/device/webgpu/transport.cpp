@@ -2740,7 +2740,7 @@ struct Pipeline::Impl final : MapScene {
         if (!overlay)
             createOverlay();
         // A rejected HUD leaves the recorded views ready for another present.
-        detail::checkHud(hud.quads(), modes, display.rendered, formats, sourceFormats());
+        detail::checkHud(hud.quads(), modes, display.rendered, formats);
         checkDisplay();
         posing.presented();
         const auto output = acquire();
@@ -4529,7 +4529,7 @@ void Pipeline::storeHud(const Hud& hud, std::span<const uint8_t> declared) {
             impl.overlay->quads.clear();
         return;
     }
-    detail::checkHud(hud.quads(), impl.modes, declared, impl.formats, impl.sourceFormats());
+    detail::checkHud(hud.quads(), impl.modes, declared, impl.formats);
     if (!impl.overlay)
         impl.createOverlay();
     impl.overlay->quads.assign(hud.quads().begin(), hud.quads().end());

@@ -266,13 +266,6 @@ struct ReflectionHit {
     [[nodiscard]] bool hit() const { return travelled >= 0; }
 };
 
-inline float reflectionDither(glm::vec2 pixel, float frame) {
-    // Interleaved gradient noise (Jimenez 2014), shifted each frame.
-    const glm::vec2 p = pixel + 5.588238f * frame;
-    const float f = 52.9829189f * glm::fract(.06711056f * p.x + .00583715f * p.y);
-    return f - std::floor(f);
-}
-
 // How far something reaches behind the pixel p that shows it at depth d, for a ray from wet ground that passes behind it.
 // The picture knows only its front. With too little, a bright strip of what lies beyond shines below every car. With too
 // much, each post casts a wide dark band. So walk to the edges of the thing, left and right, up and down, as long as its

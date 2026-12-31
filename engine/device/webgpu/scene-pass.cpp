@@ -1036,7 +1036,6 @@ std::vector<TextureView> ScenePass::uploadScene(const render::Scene& scene,
     }
 
     textureInfo.resize(scene.textures.size());
-    sourceFormatList.resize(scene.textures.size());
     sceneTextures.resize(scene.textures.size());
     auto load = [&](std::span<const unsigned> layers) {
         const auto first = layers.front();
@@ -1061,7 +1060,6 @@ std::vector<TextureView> ScenePass::uploadScene(const render::Scene& scene,
             upload(target.texture, ready, layer);
             textureInfo[id] = {item.byteCount(), ready.bytes.size(), item.format, ready.format,
                                render::isBlockFormat(ready.format), transcoded};
-            sourceFormatList[id] = item.format;
         }
         views[first] = target.view;
         sceneTextures[first] = target.texture;
@@ -1171,7 +1169,6 @@ ScenePass::Growth ScenePass::edit(const render::Scene& scene, const render::Scen
     if (!change.textures.empty()) {
         views.reserve(scene.textures.size());
         textureInfo.reserve(scene.textures.size());
-        sourceFormatList.reserve(scene.textures.size());
         sceneTextures.reserve(scene.textures.size());
         spareImages.reserve(spareImages.size() + change.textures.size());
         next.images.reserve(change.textures.size());
@@ -1302,7 +1299,6 @@ ScenePass::Growth ScenePass::edit(const render::Scene& scene, const render::Scen
     }
     views.resize(scene.textures.size());
     textureInfo.resize(scene.textures.size());
-    sourceFormatList.resize(scene.textures.size());
     sceneTextures.resize(scene.textures.size());
     for (const auto id : change.textures) {
         auto& item = next.images.at(id);
@@ -1311,7 +1307,6 @@ ScenePass::Growth ScenePass::edit(const render::Scene& scene, const render::Scen
         views[id] = std::move(item.image.view);
         sceneTextures[id] = std::move(item.image.texture);
         textureInfo[id] = item.info;
-        sourceFormatList[id] = item.info.sourceFormat;
     }
     materials.resize(after.size());
     for (auto& [i, maps] : groups)

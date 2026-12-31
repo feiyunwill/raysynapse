@@ -50,7 +50,7 @@ template <class Resources, size_t Slots> class MapBudget {
     };
     Entry live, spare;
     std::array<Entry, Slots> held;
-    uint64_t limit, high = 0;
+    uint64_t limit;
     bool unsent = false, poisoned = false, building = false;
 
     void check() const {
@@ -91,7 +91,6 @@ template <class Resources, size_t Slots> class MapBudget {
     bool pending() const { return unsent; }
     bool failed() const { return poisoned; }
     MapCharge usage() const { return owners(true); }
-    uint64_t peakReservation() const { return high; }
 
     void reset() {
         check();
@@ -120,16 +119,8 @@ template <class Resources, size_t Slots> class MapBudget {
 
         // A shape change can allocate before it drops the old resources.
         // Assume no alias savings, or release a completed spare up front.
-        uint64_t reserved = pinned + required;
-        if (spare.resources) {
-            const auto cached = spare.charge.bytes();
-            if (cached <= limit - reserved)
-                reserved += cached;
-            else
-                spare = {};
-        }
-        if (reserved > high)
-            high = reserved;
+        if (spare.resources && spare.charge.bytes() > limit - pinned - required)
+            spare = {};
         building = true;
         try {
             auto cached = std::move(spare.resources);

@@ -10,6 +10,7 @@
 #include "slot.hpp"
 #include "targets.hpp"
 #include "timing.hpp"
+#include "visibility.hpp"
 #include "volumes.hpp"
 #include "../../render/bindings.hpp"
 
@@ -1269,11 +1270,28 @@ void messages() {
     }
     require(told >= 1 && counted >= 1, "it is told once and counted");
 }
+// The culling pass for a game's own draws. No player builds it, so this keeps the header compiling.
+void ownCulling() {
+    Context context({.software = true});
+    VisibilityPass pass;
+    const auto refused = [](auto&& run) {
+        try {
+            run();
+        } catch (const std::logic_error&) {
+            return true;
+        }
+        return false;
+    };
+    require(refused([&] { pass.create(context, "", {}, 1, true); }), "a plan without meshes is refused");
+    require(!pass.bytes(), "a refused plan allocates nothing");
+    require(refused([&] { (void)pass.results(); }), "counters need a measured pass");
+}
 } // namespace
 
 int main() {
     try {
         lose();
+        ownCulling();
         memory();
         targetDetail();
         sceneColour();

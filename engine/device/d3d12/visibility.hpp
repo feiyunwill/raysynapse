@@ -198,13 +198,6 @@ class VisibilityPass {
         return counters;
     }
     [[nodiscard]] UINT64 bytes() const { return payload; }
-    [[nodiscard]] UINT64 uploadCapacity() const {
-        UINT64 bytes = 0;
-        for (const auto& stage : staging)
-            if (stage)
-                bytes += stage->GetDesc().Width;
-        return bytes;
-    }
 
   private:
     static constexpr UINT STRIDE = 32;

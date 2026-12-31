@@ -2640,7 +2640,7 @@ struct Pipeline::Impl {
         validateLighting({.clear = clear});
         auto& v = ensureViews();
         auto& pass = overlay->pass;
-        detail::checkHud(hud.quads(), pass.modes(), v.drawn, pass.formats(), geometry.sourceFormats());
+        detail::checkHud(hud.quads(), pass.modes(), v.drawn, pass.formats());
         checkDisplay();
         v.failed = true;
         auto& slot = v.slots[v.cursor];
@@ -5159,7 +5159,7 @@ void Pipeline::storeHud(const Hud& hud, std::span<const uint8_t> declared) {
         return;
     }
     const auto& pass = impl.ensureOverlay().pass;
-    detail::checkHud(hud.quads(), pass.modes(), declared, pass.formats(), impl.geometry.sourceFormats());
+    detail::checkHud(hud.quads(), pass.modes(), declared, pass.formats());
     impl.overlay->quads.assign(hud.quads().begin(), hud.quads().end());
     impl.overlay->sheet = hud.glyphSheet();
 }

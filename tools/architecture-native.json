@@ -461,8 +461,7 @@
     "VisibilityPass::create": "CreateCommandSignature CreateComputePipelineState GetGPUVirtualAddress",
     "VisibilityPass::dispatch": "Dispatch GetGPUVirtualAddress*7 ResourceBarrier*2 SetComputeRootConstantBufferView SetComputeRootShaderResourceView*4 SetComputeRootSignature SetComputeRootUnorderedAccessView*3 SetPipelineState",
     "VisibilityPass::draw": "ExecuteIndirect",
-    "VisibilityPass::upload": "CopyBufferRegion GetDesc*2",
-    "VisibilityPass::uploadCapacity": "GetDesc"
+    "VisibilityPass::upload": "CopyBufferRegion GetDesc*2"
   },
   "engine/device/d3d12/volumes.hpp": {
     "VolumePass::allocate": "CreateShaderResourceView CreateUnorderedAccessView QueryVideoMemoryInfo",

@@ -279,7 +279,6 @@ class ScenePass {
     [[nodiscard]] render::Format uploadedFormat(size_t index) const noexcept {
         return index < textureInfo.size() ? textureInfo[index].gpuFormat : render::Format::rgba8;
     }
-    [[nodiscard]] std::span<const render::Format> sourceFormats() const noexcept { return sourceFormatList; }
     [[nodiscard]] render::CompressionSupport compressionSupport() const noexcept { return compression; }
     std::string adapterName() const {
         wgpu::AdapterInfo info;
@@ -528,7 +527,6 @@ class ScenePass {
     };
     render::CompressionSupport compression{};
     std::vector<TextureSlot> textureInfo;
-    std::vector<render::Format> sourceFormatList;
     std::vector<wgpu::Texture> sceneTextures; // One for each image, or empty for the later layers of an array.
     // Images that others replaced. The next one of the same shape goes in there, because new memory can take a browser 100 ms.
     static constexpr std::uint64_t SPARE_IMAGES = 64ull << 20;

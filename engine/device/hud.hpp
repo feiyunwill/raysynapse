@@ -382,14 +382,12 @@ class Batch {
 };
 
 // textures: hudMode per scene texture. targets: nonzero once rendered.
-// formats: uploaded GPU formats (optional). sourceFormats: kept for call-site compatibility.
+// formats: uploaded GPU formats (optional).
 // Resolved 8-bit UNORM and block-compressed textures (rgba8, srgb8, bc7, astc4x4, etc2) are
 // sampled natively by the HUD pass on both D3D12 and WebGPU; HDR float (rgba16f) and unresolved
 // universal formats are rejected naming the format and "HUD sprite".
 inline void checkHud(std::span<const HudQuad> quads, std::span<const uint8_t> textures,
-                     std::span<const uint8_t> targets, std::span<const render::Format> formats = {},
-                     std::span<const render::Format> sourceFormats = {}) {
-    (void)sourceFormats;
+                     std::span<const uint8_t> targets, std::span<const render::Format> formats = {}) {
     Hud::forEachBatch(quads, [&](size_t, size_t, uint32_t source) {
         if (source == HudQuad::none || source == HudQuad::glyphs)
             return; // Hud::glyphs accepts only a valid sheet.
