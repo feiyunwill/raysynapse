@@ -63,15 +63,16 @@ For another `Quality::pageFilter` than soft add `FILTERS compact` or `FILTERS so
 
 ### Use it in TypeScript
 
-Keep your shaders in `src/`. The file `stripes.slang` makes the shader `stripes`. This compiles all of them into `public/shaders.json`. The first time it fetches the compiler, about 60 MB.
+Save `stripes.slang` in `src/`. The command below builds `public/shaders.json` and downloads the compiler once (60 MB).
 
 ```sh
 npx raysynapse shaders            # Add --watch while you work on one.
 ```
 
-For example, put `palette.slang` next to your surface shader and write `import palette;` in the shader. The command snapshots local modules, their `__include` files and literal `#include` paths, including a path named by a single local `#define`. Changing any of these inputs invalidates the affected shader.
-
-When only Slang can resolve a dependency, such as a path computed through several macros, the command reports it and compiles that shader directly from disk without caching. This also applies when a configuration header overrides a default include macro. The compiler cannot rule out `discard` in those dependencies, so it leaves out the solid-surface marker. Finish saving first and rerun the command after changing such a dependency. `--watch` follows only files the command can identify.
+| Shader dependency | When you edit it |
+| --- | --- |
+| `import palette;` with `palette.slang` beside the shader, `__include`, or a literal `#include` path, including one named by a single local `#define` | The command snapshots these files and rebuilds affected shaders. `--watch` follows known files. |
+| A path only Slang can resolve, such as a chain of macros or an overridden include default | Finish saving and rerun the command manually. It reports the dependency and compiles from disk. It skips caching and the solid-surface marker because the file could contain `discard`. |
 
 ```ts
 const renderer = await createRenderer({ canvas, shaders: './shaders.json' });

@@ -381,7 +381,8 @@ test('D3D12 vendor transport, shutdown order, refusal harness and workflow stay 
   // Transport error latch, per-provider refusal, unified reflection+foreground prep, no removed flags.
   assert.doesNotMatch(transport, /\bupscaleUnsupported\b|\blateStock\b/);
   assert.match(transport, /\.vendorUpscaling\s*=\s*&config\.vendorUpscaling,\s*\.prepareVendors\s*=\s*quality\.upscale\.has_value\(\)/);
-  assert.match(transport, /failedView->lastVendorError != UpscaleReason::none/);
+  // The pending result must carry both the reason and the detail from the same failed view.
+  assert.match(transport, /if \((\w+) && \1->lastVendorError != UpscaleReason::none\)\s*return Pending\{[^;]*?\1->lastVendorError,\s*\1->lastVendorDetail\}/);
   assert.match(transport, /upscale->vendorRefused\[failedProvider\]\s*=\s*failure\.reason/);
   assert.match(transport, /prepareVendor\(\*adapter,[^;]+input\.compositeSnapshot\)/);
   assert.equal((transport.match(/prepareEffects\(\);/g) ?? []).length, 2,
