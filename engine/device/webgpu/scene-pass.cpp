@@ -646,13 +646,18 @@ bool ScenePass::cameraReady(const Prepared& program) const {
 bool ScenePass::versionReady(const Prepared& program, bool repeatable) const {
     if (cameraReady(program))
         return true;
-    if (repeatable && upscaleCamera) {
-        // After a refusal the whole program draws for good.
-        const auto& chosen = cameraProgram(program);
-        if (chosen && cameraRefused(chosen).empty() && upscaleCameras->checks->failure.empty())
-            upscaleCameras->pendingFrame = true;
+    if (!repeatable || !upscaleCamera)
+        return false;
+    // After a refusal the whole program draws for good.
+    const auto& chosen = cameraProgram(program);
+    if (!chosen || !cameraRefused(chosen).empty() || !upscaleCameras->checks->failure.empty())
+        return false;
+    if (upscaleCameras->checks->pending) { // Its shader is new, and the browser has not said yet whether it takes it.
+        upscaleCameras->pendingFrame = true;
+        return false;
     }
-    return false;
+    chosen.make();
+    return true;
 }
 
 Prepared ScenePass::pipeline(const Program& program, bool transparent, bool bothSides, bool lines,
@@ -716,7 +721,10 @@ Prepared ScenePass::single(const Program& program, bool transparent, bool bothSi
         return build(gpu, most, recipe->program(recipe->parts), recipe->transparent, recipe->bothSides, recipe->lines, std::move(later));
     };
     const bool optional = upscaleCameras && upscaleCameras->creating;
-    if (!optional) result.state->now = [make] { return make({}); };
+    // The whole program stands in for a version without some parts. Nothing stands in for the whole one.
+    const bool replaced = recipe->camera() && recipe->parts != ~0u && recipe->parts != (gpu::detail::PART_ALL | wholeAir);
+    // An upscaled one is compiled on the spot for Config::repeatable alone. See versionReady.
+    if (!optional || replaced) result.state->now = [make] { return make({}); };
     const auto compiler = upscaleCameras ? gpu.programQueue() : std::shared_ptr<ProgramQueue>{};
     // The queue holds this, so it must not hold the queue.
     const auto finish = [pending = pending, idle = std::weak_ptr(idle), compiler, counted](const std::shared_ptr<Prepared::State>& state,
@@ -733,8 +741,6 @@ Prepared ScenePass::single(const Program& program, bool transparent, bool bothSi
             if (!*pending) queue->next();
         }
     };
-    // The whole program stands in for a version without some parts. Nothing stands in for the whole one.
-    const bool replaced = recipe->camera() && recipe->parts != ~0u && recipe->parts != (gpu::detail::PART_ALL | wholeAir);
     const WGPUShaderModule shaded = (program.fragment ? program.fragment : program.vertex).Get();
     const auto known = refusals->shaders.find(shaded);
     const auto shader = known == refusals->shaders.end() ? Refusals::Shader{"a shader of the scene", std::hash<const void*>{}(shaded)} : known->second;

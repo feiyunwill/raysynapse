@@ -94,7 +94,7 @@ struct Config {
     bool forceUncompressedTextures = false;
     // Pipeline on the web only, for tools that compare frames bit by bit. Compile each program when
     // a frame first needs it, so that no pixel depends on timing. The page stands still meanwhile.
-    // An upscaled view keeps its last picture until its programs are ready.
+    // An upscaled view shows no picture before the browser has checked its shaders.
     // Off, a fuller program, which looks for probe light at every pixel, draws until the leaner one is ready.
     // It can round a last bit differently.
     // Leave it off in a game: a shader that the graphics driver refuses on the spot takes the graphics card away.

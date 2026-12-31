@@ -69,6 +69,12 @@ class Prepared {
             }
     }
     operator const wgpu::RenderPipeline&() const { return get(state); }
+    // Compiles it at this moment, with what draws collected clusters if a scene has any.
+    void make() const {
+        (void)get(state);
+        if (collects && !collects->sleeps())
+            (void)get(collects);
+    }
     // Quality::virtualGeometry: the one that draws what the graphics card collected.
     const wgpu::RenderPipeline& collecting() const {
         if (!collects)
@@ -385,7 +391,8 @@ class ScenePass {
     // version. Versions keeps its existing whole-program fallback rule.
     [[nodiscard]] bool cameraReady(const Prepared& program) const;
     // The same for a version that leaves parts out. While the browser compiles it, the whole program would draw and
-    // look for probe light at every pixel. With Config::repeatable the view keeps its last picture instead.
+    // look for probe light at every pixel. With Config::repeatable it is compiled on the spot instead, as in a view
+    // without upscaling. A view that waited would start its history again.
     [[nodiscard]] bool versionReady(const Prepared& program, bool repeatable) const;
     [[nodiscard]] bool cameraPending() const;
     // The depth cutout program has an inline variant instead of a staged file.
