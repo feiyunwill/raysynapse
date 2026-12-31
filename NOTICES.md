@@ -83,7 +83,9 @@ The site build uses [Slang 2026.24](https://github.com/shader-slang/slang/releas
 ## Website components
 
 - [Marked 18.4.2](https://github.com/markedjs/marked) (MIT) converts repository Markdown during the build.
-- [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) by the Bricolage Grotesque Project Authors and [IBM Plex Mono](https://github.com/IBM/plex) by IBM are served locally under the SIL Open Font License 1.1. Fontsource packages and checksums are pinned in the lockfile. The site includes both licenses alongside the font files.
+- [Mona Sans](https://github.com/github/mona-sans) by the Mona Sans Project Authors and [Monaspace Neon](https://github.com/githubnext/monaspace) by GitHub are served locally under the SIL Open Font License 1.1. The files come from the Fontsource packages 6.0.1, whose checksums are pinned in the lockfile. The site includes both licenses alongside the font files.
+- [IBM Plex Mono](https://github.com/IBM/plex) by IBM, SIL Open Font License 1.1, is not on the site. [The tickets of Night Line](examples/night-line/ticket-ink.mjs) are printed with it when their picture is made.
+- [Storybook 11.1.2](https://github.com/storybookjs/storybook) with its documentation and accessibility add-ons and [Vite 8.4.6](https://github.com/vitejs/vite) (both MIT) show the components of the site during development. They have a lockfile of their own in `website/storybook` and nothing of them is published.
 - The landing page shows the logos of TypeScript, C++, npm and Conan from [Simple Icons](https://github.com/simple-icons/simple-icons) 16.41.0, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/), and the one-colour mark of the [vcpkg site](https://github.com/vcpkg/vcpkg.github.io). They name the languages and tools that RaySynapse installs with. Each is a trademark of its owner, and none of them endorses this project.
 - The hosted alpha ZIP includes its own license and notices. The flight WebAssembly build uses the same Emscripten 7.0.5 and GLM toolchain. See the [deployed license files](https://raysynapse.com/viewer/NOTICES.md).
 
