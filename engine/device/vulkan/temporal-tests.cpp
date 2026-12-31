@@ -99,6 +99,24 @@ void check(gpu::Pipeline& pipeline, render::Scene& scene, const gpu::Config& con
     draw(1, "alone");
     draw(2, "plain");
     draw(3, "repeat", true);
+    view.sampling = render::Sampling::single;
+    draw(0, "off");
+    view.sampling = render::Sampling::temporal;
+    draw(0, "again");
+    std::printf("State temporal on temporal-%s-hold, off temporal-%s-off, again temporal-%s-again\n", profile.c_str(),
+                profile.c_str(), profile.c_str());
+    if (profile == "67") {
+        // The scale alone, so that the full-size picture keeps its history and needs no enlargement.
+        scale = Scale::native;
+        pipeline.selectViews({scale, history});
+        draw(0, "full");
+        draw(1, "full-hold");
+        scale = Scale::percent67;
+        pipeline.selectViews({scale, history});
+        draw(0, "scaled");
+        draw(1, "scaled-hold");
+        std::puts("State reconstruction on temporal-67-hold, off temporal-67-full-hold, again temporal-67-scaled-hold");
+    }
     if (!recover)
         return;
 

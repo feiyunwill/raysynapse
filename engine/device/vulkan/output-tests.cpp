@@ -158,6 +158,13 @@ void check(const gpu::Config& config, const fs::path& output) {
     view = gpu::test::camera(config);
     effects.exposure = {};
     draw("restored");
+    effects.exposure = {.mode = gpu::ExposureMode::automatic, .seconds = 1.f / 60};
+    view.cut = true;
+    draw("exposure-again");
+    checkReading(pipeline.exposure(), 2);
+    std::puts("State exposure on output-auto, off output-restored, again output-exposure-again");
+    effects.exposure = {};
+    view = gpu::test::camera(config);
 
     scene.nodes[1].visible = true;
     scene.updateWorld();
@@ -168,6 +175,18 @@ void check(const gpu::Config& config, const fs::path& output) {
     effects.finish.bloomFilter = gpu::BloomFilter::pyramid;
     effects.finish.bloom = 1;
     draw("bloom");
+    effects.finish.bloom = 0;
+    draw("bloom-off");
+    effects.finish.bloom = 1;
+    draw("bloom-again");
+    std::puts("State bloom on output-bloom, off output-bloom-off, again output-bloom-again");
+    effects.finish = {.filmic = true, .temperature = .7f, .contrast = 1.4f, .saturation = .3f};
+    draw("colour-on");
+    effects.finish = {};
+    draw("colour-off");
+    effects.finish = {.filmic = true, .temperature = .7f, .contrast = 1.4f, .saturation = .3f};
+    draw("colour-again");
+    std::puts("State colour on output-colour-on, off output-colour-off, again output-colour-again");
     effects.finish = {};
     effects.finish.debug = gpu::Finish::layers;
     draw("layers");
@@ -183,10 +202,39 @@ void check(const gpu::Config& config, const fs::path& output) {
     draw("reset");
     if (pipeline.focusBlur() != gpu::FocusTechnique::none)
         throw std::runtime_error("Failed to disable focus");
+    effects.finish.focusDistance = 3;
+    effects.finish.defocus = 24;
+    draw("focus-again");
+    if (pipeline.focusBlur() != gpu::FocusTechnique::layered)
+        throw std::runtime_error("The layered focus did not return");
+    std::puts("State focus-layered on output-focus, off output-reset, again output-focus-again");
+    effects.finish = {};
     gpu::test::checkHdr(pipeline, config, output);
 #ifdef ENGINE_VULKAN
     checkVulkanClear(pipeline, config, output);
 #endif
+}
+
+// Without Quality::focusBlur the small filter in the resolve draws the same request.
+void checkCompactFocus(const gpu::Config& config, const fs::path& output) {
+    auto scene = gpu::test::receiverAndBlocker();
+    scene.materials[0].unlit = scene.materials[1].unlit = true;
+    scene.updateWorld();
+    gpu::Pipeline pipeline(scene, config, {.shadowResolution = 128, .photometric = true, .outputPass = true});
+    gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
+    const auto draw = [&](const char* step, gpu::FocusTechnique expected) {
+        effects.finish.focusDistance = 3;
+        effects.finish.defocus = expected == gpu::FocusTechnique::none ? 0.f : 24.f;
+        pipeline.draw(gpu::test::camera(config), {}, effects);
+        if (pipeline.focusBlur() != expected)
+            throw std::runtime_error(std::string("Unexpected focus technique in compact ") + step);
+        pipeline.capture(output / (std::string("output-compact-") + step + ".png"));
+        std::printf("State focus-compact %s output-compact-%s: %s\n", step, step,
+                    expected == gpu::FocusTechnique::compact ? "compact" : "none");
+    };
+    draw("on", gpu::FocusTechnique::compact);
+    draw("off", gpu::FocusTechnique::none);
+    draw("again", gpu::FocusTechnique::compact);
 }
 
 struct TempCapture {
@@ -335,6 +383,12 @@ void checkLastPass(const gpu::Config& config, const fs::path& output, unsigned s
         }
     if (matched != (panel.timestamps ? 2u : 0u))
         throw std::runtime_error("Expected HUD and Last pass profiling rows on a timestamp-capable queue");
+    effects.lastPass = &panel;
+    attempt(false);
+    if (image("again") != reference || panel.calls != 5)
+        throw std::runtime_error("The host did not draw once more");
+    std::printf("Host pass on panel-%u-repeat, off panel-%u-restored, again panel-%u-again: %u calls\n", samples,
+                samples, samples, panel.calls);
     std::printf("LastPass %ux on %s restored the target and HUD. Timestamps %s\n", samples, pipeline.adapter().c_str(),
                 panel.timestamps ? "passed" : "unsupported");
 }
@@ -436,6 +490,7 @@ int main(int argc, char** argv) try {
     config.width = 288;
     config.height = 192;
     check(config, argv[2]);
+    checkCompactFocus(config, argv[2]);
     checkOverlapExposure(config, argv[2]);
     for (auto samples : {1u, 4u})
         checkLastPass(config, argv[2], samples);

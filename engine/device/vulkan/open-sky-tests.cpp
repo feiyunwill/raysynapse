@@ -86,6 +86,19 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
             throw std::runtime_error("No additional storage for cloud simulation");
         std::printf("Sky bytes %llu clear, %llu with clouds\n", static_cast<unsigned long long>(clearBytes),
                     static_cast<unsigned long long>(cloudBytes));
+        // The same clouds after a clear sky on this pipeline.
+        const auto layer = sky.clouds;
+        sky.clouds = {};
+        draw("clouds-off");
+        // The sky lets go of unused clouds after some 120 frames. New ones come at the same place in the cycle
+        // of 64 frames that their samples follow, so they start like the first.
+        for (unsigned i = 0; i < 190; ++i)
+            pipeline.draw(view, light, effects);
+        gpu::test::settleClearAir(pipeline, view, light, effects);
+        sky.clouds = layer;
+        draw("clouds-again");
+        std::printf("State sky-clouds on %sclouds, off %sclouds-off, again %sclouds-again\n", prefix.c_str(),
+                    prefix.c_str(), prefix.c_str());
         draw("held", false);
         view.camera.forward = glm::normalize(glm::vec3(.28f, .4f, -1));
         sky.time += .0625;

@@ -2,6 +2,12 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Show each technique on, off and on again
+
+31 December 2026. Rendering. The native comparison programs now draw a technique, the same view without it and the technique once more. This covers culling, the forward view, the HUD, fields, depth tests, clouds, water, cascades, shadow refresh, glass, colour, bloom, both focus blurs, exposure, mesh levels, solid, cutout and blended surfaces, thin geometry, skinning, temporal filtering, captures and timing. [The image check](../tests/vulkan-images.mjs) fails when too few pixels change without the technique, and when the last picture differs from the first. A new `sprites` profile draws the [particle batch](../engine/device/vulkan/sprite-tests.cpp) by itself. Bending belongs to the construction of a pipeline, so its off picture comes from a new one.
+
+Four steps leave the picture alone by design: the copy of a field, the profiler, a capture and a shadow page at rest. Their programs compare the counts or values that they return. Build `engine-vulkan-NAME` for both native APIs, then run `node tests/vulkan-run.mjs out/vk/device out/check-states --d3d12 out/dx/device --only NAME`.
+
 ## Decide the HDR state and the history budget once
 
 31 December 2026. Rendering. Direct3D 12, Vulkan and WebGPU now share two more rules. When a display query fails, the picture keeps its present format and the renderer asks again later. Vulkan used to fall back to SDR and rebuild its swapchain. Both native APIs ask the monitor nearest to the window. The [output schedule test](../engine/device/tests/passes/output-tests.cpp) covers a failed query while HDR is on, a real loss of HDR and a surface that cannot present it.

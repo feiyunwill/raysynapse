@@ -123,6 +123,10 @@ void glass(const gpu::Config& config, const fs::path& output, unsigned samples) 
     draw("green", true);
     scene.materials[0].base = {1, 0, 0, 1};
     draw("red", true);
+    draw("pane-off", false);
+    draw("pane-again", true);
+    std::printf("State transmission on %spane, off %spane-off, again %spane-again\n", prefix.c_str(), prefix.c_str(),
+                prefix.c_str());
 }
 
 // Hair reads its own thickness from the sun map. With this extent the default

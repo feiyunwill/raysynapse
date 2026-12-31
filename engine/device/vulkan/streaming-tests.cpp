@@ -159,6 +159,14 @@ void check(const gpu::Config& config, const fs::path& output) {
     scene.materials[0].albedo = 0;
     const auto restoredMap = pipeline.edit({});
     require(!restoredMap.uploaded, "Unexpected upload on material restore");
+    draw("rebound-off");
+    scene.materials[0].albedo = 1;
+    require(!pipeline.edit({}).uploaded, "Unexpected upload on the second material rebind");
+    draw("rebound-again");
+    std::puts("State replace-instance on stream-rebound, off stream-rebound-off, again stream-rebound-again: "
+              "1, 0, 1 replaced, 0 bytes uploaded");
+    scene.materials[0].albedo = 0;
+    pipeline.edit({});
 
     // Queue multiple in-place edits immediately after a draw without waiting for capture,
     // then verify FIFO overwrite order and that a subsequent growth preserves deferred writes.

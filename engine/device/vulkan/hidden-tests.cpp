@@ -119,6 +119,46 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
     draw("restored");
 }
 
+// One pipeline with the test, without it and with it again. Counting the surfaces
+// of each pixel turns the test off, so the tiles behind the wall show in the count.
+void checkSwitch(const gpu::Config& config, const fs::path& output, unsigned samples) {
+    auto scene = banks();
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .sceneSamples = samples,
+                            .photometric = true,
+                            .reversedDepth = samples == 4,
+                            .shadowPages = 1,
+                            .pageSize = 256,
+                            .virtualGeometry = 0,
+                            .occlusionCulling = true,
+                            .layerInspection = true,
+                            .sunCache = false});
+    pipeline.setSunCascades(1, 5);
+    const auto view = gpu::test::camera(config);
+    const gpu::Lighting light{.clear = {0, 0, 0, 1}};
+    gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
+    const auto prefix = "hidden-" + std::to_string(samples) + "-switch-";
+    const auto draw = [&](const char* step, bool enabled) {
+        effects.finish.debug = enabled ? 0 : gpu::Finish::layers;
+        // The counts of a frame come back with a later one.
+        for (unsigned i = 0; i < 6; ++i)
+            pipeline.draw(view, light, effects, Colours{});
+        const auto state = pipeline.occlusionCulling();
+        if (enabled ? state.technique != gpu::CullingTechnique::occlusion || !state.reason.empty() ||
+                          state.tested != 64 || state.hidden != 32 || state.triangles != 32 * triangles
+                    : state.technique != gpu::CullingTechnique::view || state.reason.empty())
+            throw std::runtime_error("Unexpected culling state in " + prefix + step + " " + state.reason);
+        pipeline.capture(output / (prefix + step + ".png"));
+        std::printf("State visibility %s %s%s: %u tested, %u hidden, %u triangles, %s\n", step, prefix.c_str(), step,
+                    enabled ? state.tested : 0, enabled ? state.hidden : 0, enabled ? state.triangles : 0,
+                    enabled ? "occlusion" : state.reason.c_str());
+    };
+    draw("on", true);
+    draw("off", false);
+    draw("again", true);
+}
+
 render::Scene litBanks() {
     auto scene = banks();
     scene.materials[0] = {.name = "wall", .base = {.85f, .25f, .25f, 1}};
@@ -370,6 +410,7 @@ int main(int argc, char** argv) try {
     for (const auto samples : {1u, 4u}) {
         for (const auto enabled : {false, true})
             check(config, argv[2], samples, enabled);
+        checkSwitch(config, argv[2], samples);
         checkDepthPoints(config, argv[2], samples);
     }
     checkGrowth(config, argv[2]);

@@ -17,3 +17,13 @@ Probe vsParticle(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
 float4 psParticle(Probe p) : SV_Target {
     return p.color;
 }
+
+// A square around the place of each particle, in clip space.
+Probe vsSprite(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
+    Particle s = pool[order[instance].y];
+    float2 corner = float2(vertex == 1 || vertex == 2 || vertex == 4 ? 1. : -1., vertex == 2 || vertex >= 4 ? 1. : -1.);
+    Probe p;
+    p.clip = float4(s.positionAge.xy + corner * s.priorSize.w, .5, 1.);
+    p.color = s.style;
+    return p;
+}

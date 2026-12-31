@@ -90,6 +90,12 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
         scene.thin.push_back(last);
     }
     draw("recovered");
+    // A material that may cut holes keeps the whole mesh in the ordinary pass. This one cuts none.
+    scene.materials[0].cutoff = .5f;
+    draw("off");
+    scene.materials[0].cutoff = 0;
+    draw("again");
+    std::printf("State thin on %smarked, off %soff, again %sagain\n", profile.c_str(), profile.c_str(), profile.c_str());
     view.sampling = render::Sampling::temporal;
     draw("first");
     draw("hold");

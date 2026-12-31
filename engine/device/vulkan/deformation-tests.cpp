@@ -242,6 +242,12 @@ void check(const gpu::Config& config, const fs::path& output) {
         draw(pipeline, "bend-moved", &shifted);
         draw(pipeline, "bend-reset", &rest);
     }
+    // The bend belongs to the construction of a pipeline, which then asks for a field with every view.
+    for (const bool bent : {false, true}) {
+        gpu::Pipeline pipeline(scene, config, {.shadowResolution = 128, .computeBend = bent, .photometric = true});
+        draw(pipeline, bent ? "bend-again" : "bend-off", bent ? &shifted : nullptr);
+    }
+    std::puts("State bend on deform-bend-moved, off deform-bend-off, again deform-bend-again");
     {
         std::array<render::SkinWeights, 4> weights{};
         for (unsigned i = 0; i < weights.size(); ++i) {
@@ -262,6 +268,14 @@ void check(const gpu::Config& config, const fs::path& output) {
         if (!setup.setPalette(0, pose) || setup.setPalette(0, std::span(pose).first(1)))
             throw std::runtime_error("Failed palette validation");
         draw(pipeline, "skin-moved");
+        // Nobody sees the actor, so no pose is written for it.
+        scene.nodes[1].visible = false;
+        scene.updateWorld();
+        draw(pipeline, "skin-off");
+        scene.nodes[1].visible = true;
+        scene.updateWorld();
+        draw(pipeline, "skin-again");
+        std::puts("State skinning on deform-skin-moved, off deform-skin-off, again deform-skin-again");
         pose[1][3].x = 0;
         if (!setup.setPalette(0, pose) || !setup.restart(0))
             throw std::runtime_error("Could not restart skinned actor");

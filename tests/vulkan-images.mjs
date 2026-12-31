@@ -45,6 +45,21 @@ function compare(a, b, limit) {
   return worst;
 }
 
+// One technique on, off and on again. In the area [left, top, right, bottom) at least `share` of the pixels
+// must differ by more than `amount` in some channel without it. The last picture has to repeat the first.
+function toggled([on, off, again], [left, top, right, bottom], amount, share = .9) {
+  compare(on, again, 0);
+  let changed = 0;
+  for (let y = top; y < bottom; ++y)
+    for (let x = left; x < right; ++x) {
+      const i = 4 * (y * on.width + x);
+      if ([0, 1, 2].some(c => Math.abs(on.data[i + c] - off.data[i + c]) > amount)) ++changed;
+    }
+  const total = (right - left) * (bottom - top);
+  if (changed < share * total)
+    throw new Error(`${on.path} vs ${off.path} only ${changed} of ${total} pixels changed by more than ${amount}`);
+}
+
 function forward(folder, load) {
   const first = load('forward');
   checkCards(first);
@@ -56,6 +71,20 @@ function forward(folder, load) {
   checkPixel(hud, 232, 40, [51, 102, 153, 255], 'HUD rectangle');
   checkPixel(hud, 280, 96, [145, 79, 191, 255], 'sRGB sprite');
   compare(hud, load('hud-retained'), 0);
+  // The whole feed, a rectangle and a sprite, then the camera alone.
+  const alone = load('hud-off');
+  toggled([hud, alone, load('hud-again')], [224, 32, 352, 160], 40);
+  compare(alone, first, 0);
+  const empty = load('forward-off');
+  toggled([first, empty, load('forward-again')], [88, 96, 128, 160], 40);
+  for (const [x, y] of [[192, 128], [100, 120], [380, 250]]) checkPixel(empty, x, y, [6, 9, 13, 255], 'no camera');
+  // The card at the lower right is missing only while the graphics card tests its box.
+  const culled = load('cull-on'), all = load('cull-off');
+  toggled([culled, all, load('cull-again')], [292, 216, 322, 244], 40);
+  checkPixel(culled, 307, 230, [6, 9, 13, 255], 'card outside by its box');
+  for (let y = 0; y < 200; ++y)
+    if (!culled.data.subarray(y * 1536, y * 1536 + 1536).equals(all.data.subarray(y * 1536, y * 1536 + 1536)))
+      throw new Error(`${culled.path} culling changed another card on row ${y}`);
   if (existsSync(join(folder, 'stale.png'))) throw new Error(`Unexpected stale capture in ${folder}`);
   if (['maps', 'maps-rejected', 'maps-restored'].some(name => existsSync(join(folder, name + '.png')))) {
     const maps = load('maps');
@@ -122,6 +151,9 @@ function streaming(load) {
   checkPixel(deferredGrow, 64, 96, blue, 'restored second triangle across growth');
   checkPixel(deferredGrow, 128, 116, blue, 'kept first triangle across growth');
   compare(deferredGrow, get('after-reject'), 0);
+  const other = get('rebound-off');
+  toggled([rebound, other, get('rebound-again')], [52, 84, 140, 172], 60);
+  compare(other, updated, 0);
 }
 
 function openSky(load, clearOnly, switched = false) {
@@ -162,7 +194,9 @@ function openSky(load, clearOnly, switched = false) {
     if (switched && samples === 1)
       for (const name of ['refine', 'refine-4x', 'refine-1x']) illuminated(get(name));
     const clouds = get('clouds'), held = get('held'), turn = get('turn'), cut = get('cut');
-    const high = get('high'), clear = get('clear');
+    const high = get('high'), clear = get('clear'), without = get('clouds-off');
+    toggled([clouds, without, get('clouds-again')], [20, 10, 364, 60], 8, .5);
+    illuminated(without);
     for (const image of [clouds, held, turn, cut, high, clear, get('small', 255, 173),
       get('boundary', 256, 128), get('odd', 257, 173)]) illuminated(image);
     for (const image of [clouds, held, cut, high]) changed(image, clear);
@@ -334,6 +368,8 @@ function thinGeometry(load) {
     compare(marked, get('recovered'), 0);
     compare(first, get('reset'), 0);
     wireEnergy(get('ordinary'), 80, 84, 0);
+    compare(get('ordinary'), get('off'), 0);
+    toggled([marked, get('off'), get('again')], [112, 80, 118, 90], samples === 1 ? 40 : 8, .15);
     for (const image of [marked, first, get('hold'), get('move'), get('continuous')]) {
       const dx = image.path.endsWith('-move.png') ? 16 : 0;
       if (dx) wireEnergy(image, 80, 84, 0);
@@ -405,6 +441,9 @@ function lobes(load) {
     checkPixel(get('wall'), 192, 128, [188, 0, 0, 255], 'red wall');
     checkPixel(get('opaque'), 192, 128, [0, 0, 0, 255], 'opaque control');
     checkPixel(pane, 192, 128, [sdr(.96), 0, 0, 255], 'transmitted red');
+    const solid = get('pane-off');
+    toggled([pane, solid, get('pane-again')], [100, 60, 284, 196], 100);
+    compare(solid, get('opaque'), 0);
     checkPixel(get('green'), 192, 128, [0, sdr(.96), 0, 255], 'transmitted green');
     // A scene with hair always keeps precise depth in the sun map.
     const hair = get('hair');
@@ -507,12 +546,17 @@ function field(load, graph) {
     checkPixel(reset, 192, 32, colour(0, 0, 0), 'zero after reset');
     if (bypass.data.equals(run.data) || bypass.data.equals(reset.data))
       throw new Error(`${bypass.path} field did not bypass the program`);
+    // The program fills the upper 64 rows. Its records outlive a frame without it, and a copy changes nothing.
+    const off = get('off');
+    toggled([run, off, get('again')], [0, 0, 384, 64], 15);
+    compare(off, bypass, 0);
+    for (const name of ['kept', 'async-on', 'async-off', 'async-again']) compare(run, get(name), 0);
     if (graph) continue;
     const resolve = (name, ...extent) => load(`resolve-${samples}-${name}`, ...extent);
-    const off = resolve('off'), on = resolve('on'), changed = resolve('changed');
-    compare(off, bypass, 0);
-    compare(off, resolve('restored'), 0);
-    for (const image of [on, changed]) unchanged(image, off, 64);
+    const plain = resolve('off'), on = resolve('on'), changed = resolve('changed');
+    compare(plain, bypass, 0);
+    compare(plain, resolve('restored'), 0);
+    for (const image of [on, changed]) unchanged(image, plain, 64);
     for (const image of [on, changed, resolve('resized', 307, 209)]) {
       checkPixel(image, 32, 32, colour(0, 1, 0), 'array layer 1 mip 1');
       checkPixel(image, 96, 32, colour(.5, 0, .5), 'linear repeat');
@@ -526,6 +570,18 @@ function field(load, graph) {
         throw new Error(`${changed.path} parameters affected the texture strip on row ${y}`);
     }
   }
+}
+
+// Two of four particles are alive and in front of the eye. The near one hides a corner of the far one.
+function sprites(load) {
+  const [on, off, again] = ['on', 'off', 'again'].map(name => load(`sprites-${name}`, 192, 128));
+  const green = [0, 255, 0, 255], red = [255, 0, 0, 255], black = [0, 0, 0, 255];
+  toggled([on, off, again], [40, 20, 100, 76], 200);
+  // They moved by .125 in two steps, which is 12 pixels.
+  for (const [x, y, colour] of [[26, 18, green], [118, 78, green], [122, 78, red], [118, 82, red], [166, 110, red],
+    [22, 48, black], [170, 80, black], [30, 100, black], [150, 30, black]])
+    checkPixel(on, x, y, colour, 'sorted sprite');
+  for (const [x, y] of [[60, 40], [150, 100]]) checkPixel(off, x, y, black, 'no particles');
 }
 
 function weather(load) {
@@ -542,6 +598,11 @@ function weather(load) {
     if (red(dry, 320) - red(wet, 320) < 8 || red(covered, 320) - red(dry, 320) < 20 ||
         red(moved, 64) - red(dry, 64) < 20)
       throw new Error(`${covered.path} wet or snowy ground missing outside the roof`);
+    // Water alone darkens the open half of the floor and leaves the half below the roof.
+    const water = get('water-on'), drained = get('water-off');
+    toggled([water, drained, get('water-again')], [300, 200, 360, 230], 8);
+    compare(drained, dry, 0);
+    if (Math.abs(red(dry, 64) - red(water, 64)) > 2) throw new Error(`${water.path} roof did not shelter x=64`);
     const mist = get('mist'), dust = get('dust');
     if (red(mist, 280, 96) - red(dry, 280, 96) < 10 || red(dust, 280, 96) - red(dry, 280, 96) < 10 ||
         red(dust, 280, 96) - dust.data[4 * (96 * dust.width + 280) + 2] < 15)
@@ -1188,6 +1249,15 @@ function hidden(load) {
       checkPixel(clear, x + 84, y, blue, 'uncovered right tile');
     }
     checkPixel(clear, 46, 29, [0, 0, 0, 255], 'gap between tiles');
+    // Without the test every tile behind the wall draws. The count of surfaces shows each of them.
+    const [on, off, again] = ['on', 'off', 'again'].map(name => load(`hidden-${samples}-switch-${name}`, 192, 128));
+    toggled([on, off, again], [28, 20, 80, 108], 40);
+    compare(on, left, 0);
+    const level = (x, y, c) => off.data[4 * (y * off.width + x) + c];
+    for (let tile = 0; tile < 32; ++tile) {
+      const x = 42 + (tile % 4) * 8, y = 29 + Math.floor(tile / 4) * 10;
+      if (level(x, y, 2) - level(x + 4, y, 2) < 20) throw new Error(`${off.path} no hidden tile at (${x},${y})`);
+    }
   }
 }
 
@@ -1284,6 +1354,8 @@ function temporal(load, recovery, nativeSurface) {
     compare(start, get('reset'), 0);
     compare(hold, get('alone'), 0);
     compare(move, get('repeat'), 0);
+    compare(control, get('off'), 0);
+    compare(start, get('again'), 0);
     const initial = blocker(start), distance = blocker(move) - initial;
     if (Math.abs(initial - 235.6) > 2 || Math.abs(distance - 11.4) > 2)
       throw new Error(`${move.path} unexpected blocker motion from x=${initial} by ${distance} pixels`);
@@ -1335,6 +1407,14 @@ function temporal(load, recovery, nativeSurface) {
       }
     } else {
       compare(single, control, 0);
+      if (profile === '67') {
+        // The setting moves one pipeline to full size and back. Each start is that of the pipeline's own scale.
+        const full = get('full-hold');
+        compare(full, native, 0);
+        compare(get('full'), load('temporal-native-start'), 0);
+        compare(get('scaled'), start, 0);
+        toggled([hold, full, get('scaled-hold')], [196, 65, 280, 171], 4, .0067);
+      }
       let changed = 0;
       for (let y = 65; y < 171; ++y)
         for (let x = 196; x < 280; ++x) {
@@ -1431,13 +1511,15 @@ function upscaling(load) {
   }
 }
 
-function pipeline(load) {
+function pipeline(folder, load) {
   let single;
   for (const profile of ['stock', 'photo', 'photo4', 'motion']) {
     const get = (shot, ...size) => load(`pipeline-${profile}-${shot}`, ...size);
     const off = get('off'), on = get('on'), start = get('start'), move = get('move');
     compare(start, get('reset'), 0);
     compare(on, get('restored'), 0);
+    compare(off, get('dark'), 0);
+    toggled([on, get('dark'), get('again')], [168, 130, 174, 136], 35);
     const resized = get('resized', 307, 209);
     // The blocker is .65 m in front of the receiver. Its shadow moves left by .65 m.
     const green = (image, x, y) => image.data[4 * (y * image.width + x) + 1];
@@ -1489,6 +1571,38 @@ function pipeline(load) {
       if (Math.abs(on.data[i] - off.data[i]) > 4) ++changed;
     }
   if (changed < 1000) throw new Error(`${on.path} joint filtering changed only ${changed} receiver pixels`);
+  const triple = name => ['on', 'off', 'again'].map(step => load(`pipeline-${name}-${step}`));
+  const wall = [sdr(.5), sdr(.5), sdr(.5), 255], clear = [0, 0, 0, 255];
+  const opaque = triple('opaque');
+  toggled(opaque, [40, 40, 340, 216], 40);
+  checkPixel(opaque[0], 192, 128, wall, 'solid card');
+  checkPixel(opaque[1], 192, 128, clear, 'no solid card');
+  // The mask keeps the left half of its card. Without the mask the right half covers the wall.
+  const masked = triple('masked');
+  toggled(masked, [130, 80, 160, 176], 40);
+  for (const [image, right] of [[masked[0], wall], [masked[1], [sdr(.1), sdr(.1), sdr(1), 255]]]) {
+    checkPixel(image, 88, 128, [sdr(.1), sdr(.1), sdr(1), 255], 'left half of the card');
+    checkPixel(image, 160, 128, right, 'right half of the card');
+  }
+  // Green over the wall, then red over both. The other order gives more green than red.
+  const blend = triple('blend');
+  toggled(blend, [235, 95, 300, 160], 20);
+  checkPixel(blend[0], 262, 128, [sdr(.625), sdr(.375), sdr(.125), 255], 'near card over the far one');
+  compare(blend[1], opaque[0], 0);
+  // Between a rim corner and its chord only the full disc covers the wall.
+  const lod = triple('lod'), middle = load('pipeline-lod-middle');
+  toggled(lod, [246, 63, 256, 73], 60);
+  checkPixel(lod[0], 251, 68, [sdr(.05), sdr(.05), sdr(.05), 255], 'wall outside the simplest version');
+  checkPixel(middle, 251, 68, [sdr(1), sdr(.8), sdr(.1), 255], 'middle version');
+  compare(lod[1], middle, 255);
+  // Neither the profiler nor a request for a picture may change the picture.
+  const timing = triple('timing');
+  for (const image of timing) compare(load('pipeline-photo-on'), image, 0);
+  const read = ['on', 'off', 'again'].map(step => load(`pipeline-capture-${step}`, 301, 173));
+  for (const image of read.slice(1)) compare(read[0], image, 0);
+  // The receiver ends inside the picture, so all four corners show the clear colour and the blocker stands right.
+  for (const x of [0, 300]) for (const y of [0, 172]) checkPixel(read[0], x, y, [43, 52, 62, 255], 'corner');
+  if (existsSync(join(folder, 'pipeline-capture-stale.png'))) throw new Error('A resized window kept a picture');
 }
 
 function state(folder, load) {
@@ -1557,6 +1671,13 @@ function pages(load) {
   patch(moved, -.25, -.0625, false);
   patch(moved, .5, -.6125, true);
   compare(moved, get('full'), 0);
+  // The page follows the caster only when it is drawn again. The old shadow is the picture without that.
+  toggled([moved, split, get('refresh-again')], [52, 124, 70, 143], 40);
+  compare(moved, get('refresh-off'), 0);
+  const cascades = ['on', 'off', 'again'].map(name => get('cascades-' + name));
+  toggled(cascades, [162, 124, 180, 143], 40);
+  patch(cascades[0], -.25, -.0625, true);
+  patch(cascades[1], -.25, -.0625, false);
   compare(off, get('clear'), 0);
   for (const name of ['cached', 'restored', 'recovered']) compare(on, get(name), 0);
   const feed = get('feed'), smaller = get('feed-smaller');
@@ -1806,7 +1927,7 @@ function outputPass(load) {
     // The shifted feed places the red blocker over the grey receiver.
     const green = (80 * reference.width + 120) * 4 + 1;
     if (reference.data[green] >= bare.data[green]) throw new Error(`${reference.path} missing camera feed`);
-    for (const name of ['retry', 'repeat', 'restored']) compare(reference, panel(name), 0);
+    for (const name of ['retry', 'repeat', 'restored', 'again']) compare(reference, panel(name), 0);
     return bare;
   });
   if (!compare(...panels, 255)) throw new Error('LastPass sample controls were identical');
@@ -1822,9 +1943,21 @@ function outputPass(load) {
   }
   compare(manual, get('restored'), 0);
   compare(auto, get('independent'), 0);
+  toggled([auto, get('restored'), get('exposure-again')], [2, 2, 286, 190], 40);
   const edge = get('edge'), sharp = get('sharpen'), bloom = get('bloom');
   compare(edge, get('reset'), 0);
+  for (const name of ['bloom-off', 'colour-off']) compare(edge, get(name), 0);
+  toggled([bloom, get('bloom-off'), get('bloom-again')], [160, 60, 185, 120], 2, .3);
+  // Warm, stronger and paler. The grey wall turns warm and the orange card loses part of its chroma.
+  const graded = get('colour-on');
+  toggled([graded, edge, get('colour-again')], [20, 20, 150, 170], 4);
+  const at = (image, x, y) => image.data.subarray(4 * (y * image.width + x), 4 * (y * image.width + x) + 3);
+  const [warm, , cold] = at(graded, 60, 96);
+  if (warm < cold + 4) throw new Error(`${graded.path} expected a warm wall, got ${at(graded, 60, 96)}`);
+  const compact = ['on', 'off', 'again'].map(name => get('compact-' + name));
+  toggled(compact, [160, 60, 185, 120], 4, .2);
   const layers = get('layers'), focus = get('focus');
+  toggled([focus, get('reset'), get('focus-again')], [142, 47, 211, 129], 4, .35);
   checkPixel(layers, 48, 96, [42, 50, 82, 255], 'single layer');
   checkPixel(layers, 177, 88, [54, 80, 144, 255], 'overlapping layers');
   let sharpened = 0, glow = 0, spread = 0;
@@ -1854,7 +1987,9 @@ function deformation(load) {
   checkPixel(moved, 134, 137, clear, 'vacated left edge');
   checkPixel(moved, 230, 137, orange, 'moved right edge');
   for (const name of ['bend-moved', 'skin-moved']) compare(moved, get(name), 0);
-  for (const name of ['bend-reset', 'skin-rest', 'skin-reset']) compare(rest, get(name), 0);
+  for (const name of ['bend-reset', 'bend-off', 'skin-rest', 'skin-reset']) compare(rest, get(name), 0);
+  toggled(['moved', 'off', 'again'].map(name => get('bend-' + name)), [225, 132, 235, 142], 100);
+  toggled(['moved', 'off', 'again'].map(name => get('skin-' + name)), [225, 132, 235, 142], 100);
   const feed = get('feed-moved');
   checkPixel(feed, 134, 137, clear, 'vacated left edge in the feed');
   checkPixel(feed, 230, 137, orange, 'moved right edge in the feed');
@@ -1971,6 +2106,7 @@ function check(folder) {
   if (existsSync(join(folder, 'temporal-native-start.png')))
     temporal(load, existsSync(join(folder, 'temporal-recover-start.png')),
       existsSync(join(folder, 'temporal-native-surface-start.png')));
+  if (existsSync(join(folder, 'sprites-on.png'))) sprites(load);
   if (existsSync(join(folder, 'upscale-forward-off.png'))) upscaling(load);
   if (existsSync(join(folder, 'upscale-effects-forward-ambient-off.png'))) upscaleEffects(load);
   if (existsSync(join(folder, 'outline-1-off.png'))) outline(load);
@@ -2002,7 +2138,7 @@ function check(folder) {
   if (existsSync(join(folder, 'planar-1-off.png'))) planar(load);
   if (existsSync(join(folder, 'upscale-planar-forward-off.png'))) upscalePlanar(load);
   if (existsSync(join(folder, 'hidden-1-off-cold.png'))) hidden(load);
-  if (existsSync(join(folder, 'pipeline-stock-off.png'))) pipeline(load);
+  if (existsSync(join(folder, 'pipeline-stock-off.png'))) pipeline(folder, load);
   if (existsSync(join(folder, 'state-initial.png'))) state(folder, load);
   if (existsSync(join(folder, 'page-off.png'))) pages(load);
   if (existsSync(join(folder, 'upscale-rays-forward-off.png')))

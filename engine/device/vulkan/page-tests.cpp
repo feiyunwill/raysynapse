@@ -117,6 +117,19 @@ void check(const gpu::Config& config, const fs::path& output, gpu::PageFilter fi
     const auto moved = draw("moved");
     if (moved.kept != 1 || moved.draws != 1)
         throw std::runtime_error("Failed to reuse the fixed layer while the caster moved");
+    // Nothing moves, so the page stays as it is. Then the caster leaves and makes the same step again.
+    const auto still = draw("refresh-off");
+    if (still.updates || still.draws || still.hits != 1)
+        throw std::runtime_error("A page at rest was drawn again");
+    scene.nodes[1].local[3].x = -.1f;
+    scene.updateWorld();
+    pipeline.draw(view, light, effects, casters);
+    scene.nodes[1].local[3].x = -.8f;
+    const auto repeated = draw("refresh-again");
+    if (repeated.updates != 1 || repeated.kept != 1 || repeated.draws != 1)
+        throw std::runtime_error("The second refresh did not match the first");
+    std::printf("State shadow-refresh on page-moved, off page-refresh-off, again page-refresh-again: %u, %u, %u pages drawn\n",
+                moved.updates, still.updates, repeated.updates);
     options.cache = false;
     pipeline.setShadowPages(options);
     if (draw("full").draws != 2)
@@ -182,12 +195,42 @@ void check(const gpu::Config& config, const fs::path& output, gpu::PageFilter fi
     if (!afterGrow.updates || afterGrow.draws < 3 || afterGrow.fallbacks)
         throw std::runtime_error("Shadow pages did not redraw with the grown instance buffer");
 }
+
+// Three fitted cascades, then the plain light map, which here covers another
+// place, then the cascades again. Only they reach the blocker.
+void cascades(const gpu::Config& config, const fs::path& output) {
+    auto scene = gpu::test::receiverAndBlocker();
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .photometric = true,
+                            .shadowPages = 3,
+                            .pageSize = 256,
+                            .virtualGeometry = 0,
+                            .occlusionCulling = false,
+                            .sunCache = false});
+    const gpu::Lighting light{.ambient = glm::vec3(.08f), .direction = {1, .25f, 1}};
+    const gpu::Effects effects{.center = {20, 0, 0}, .extent = 1, .indirect = 0, .reflections = 0};
+    const auto draw = [&](const char* step, unsigned count) {
+        pipeline.setSunCascades(count, count ? 6.f : 0.f);
+        pipeline.draw(gpu::test::camera(config), light, effects, Casters{});
+        const auto stats = pipeline.shadowStats();
+        if (stats.sunCascades != bool(count) || stats.pages != count || stats.hits + stats.updates != count || stats.fallbacks)
+            throw std::runtime_error(std::string("Unexpected cascades in ") + step);
+        pipeline.capture(output / (std::string("page-cascades-") + step + ".png"));
+        std::printf("State cascades %s page-cascades-%s: %u cascades, %u updates, %u draws\n", step, step,
+                    stats.pages, stats.updates, stats.draws);
+    };
+    draw("on", 3);
+    draw("off", 0);
+    draw("again", 3);
+}
 } // namespace
 
 int main(int argc, char** argv) try {
     const auto config = gpu::test::captureConfig(argc, argv);
     check(config, argv[2], gpu::PageFilter::soft);
     check(config, argv[2], gpu::PageFilter::hard);
+    cascades(config, argv[2]);
     manyCasters(config, argv[2], false);
     manyCasters(config, argv[2], true);
     return 0;

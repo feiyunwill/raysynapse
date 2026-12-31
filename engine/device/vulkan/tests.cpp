@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace {
@@ -104,6 +105,63 @@ void checkHud(gpu::Device& device, render::Renderer<>& renderer, const fs::path&
     if (device.displayStats().views)
         throw std::runtime_error("Reusing a feed counted another view");
     device.capture(output / "hud-retained.png");
+    // The camera alone, then the same feed and HUD on the same device.
+    device.setTargets({});
+    device.render(prepare(renderer, 384, 256));
+    device.capture(output / "hud-off.png");
+    device.setTargets({&feed, 1});
+    device.renderTo(0, prepare(renderer, feed.width, feed.height));
+    device.present(hud);
+    const auto again = device.displayStats();
+    if (again.views != stats.views || again.quads != stats.quads || again.batches != stats.batches)
+        throw std::runtime_error("The feed and HUD did not come back");
+    device.capture(output / "hud-again.png");
+    std::printf("State views-hud on hud, off hud-off, again hud-again: %u view, %u quads, %u batches\n",
+                again.views, again.quads, again.batches);
+    // A window without a camera pass, then the camera.
+    device.setTargets({});
+    device.present({}, engine::gpu::Lighting{}.clear);
+    if (const auto none = device.displayStats(); none.views || none.quads || none.batches)
+        throw std::runtime_error("An empty window counted a view or a batch");
+    device.capture(output / "forward-off.png");
+    device.render(prepare(renderer, 384, 256));
+    device.capture(output / "forward-again.png");
+    std::puts("State forward on forward, off forward-off, again forward-again: 1 camera, 0 cameras, 1 camera");
+}
+
+// A card in view whose box stands outside. The test on the graphics card leaves
+// it out. Without that test the processor's list draws it, once its box is right.
+void checkCulling(gpu::Config config, const fs::path& output) {
+    auto scene = cards();
+    scene.nodes[4].local[3] = {.9f, -.8f, .5f, 1};
+    scene.nodes[4].local[0][0] = scene.nodes[4].local[1][1] = .12f;
+    scene.updateWorld();
+    render::Renderer<> renderer{scene};
+    config.gpuCulling = true;
+    const auto box = [&](bool away) {
+        scene.draws[4].minimum = {away ? 40.f : -1.f, -1, 0};
+        scene.draws[4].maximum = {away ? 42.f : 1.f, 1, 0};
+    };
+    box(true);
+    gpu::Device device(scene, config);
+    const auto draw = [&](bool culled, const char* name) {
+        box(culled);
+        const auto& packet = renderer.prepare({
+            .camera = {{0, 0, 3}, {0, 0, -1}, 0, 1.5f, .1f, 10, {0, 1, 0}, 2},
+            .width = 384,
+            .height = 256,
+            .gpuDriven = culled,
+        });
+        if (packet.gpuDriven != culled || packet.opaque.size() != 4)
+            throw std::runtime_error("Expected all four solid cards in the packet");
+        device.render(packet);
+        device.capture(output / (std::string("cull-") + name + ".png"));
+        std::printf("State cull %s cull-%s: %zu draws in the packet, tested on the graphics card %s\n", name, name,
+                    packet.opaque.size(), culled ? "yes" : "no");
+    };
+    draw(true, "on");
+    draw(false, "off");
+    draw(true, "again");
 }
 
 void check(gpu::Config config, const fs::path& output) {
@@ -132,6 +190,7 @@ void check(gpu::Config config, const fs::path& output) {
     device.render(prepare(renderer, 384, 256));
     device.capture(output / "restored.png");
     checkHud(device, renderer, output);
+    checkCulling(config, output);
 
 #ifdef ENGINE_MATERIAL_MAPS
     config.gpuCulling = false;

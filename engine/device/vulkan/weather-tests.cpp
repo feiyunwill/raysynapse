@@ -125,6 +125,19 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples) 
     effects.weather = {};
     effects.weatherLook = {};
     draw("clear");
+    // Water on the ground alone, without rain.
+    effects.groundWater = {.wetness = 1, .puddles = .8f};
+    draw("water-on");
+    const auto wet = pipeline.weatherState().sheltered;
+    effects.groundWater = {};
+    draw("water-off");
+    const auto dry = pipeline.weatherState().sheltered;
+    effects.groundWater = {.wetness = 1, .puddles = .8f};
+    draw("water-again");
+    if (!wet || dry || !pipeline.weatherState().sheltered)
+        throw std::runtime_error("The ground did not turn wet, dry and wet");
+    std::printf("State water on %swater-on, off %swater-off, again %swater-again: shelter map read %d, %d, %d\n",
+                prefix.c_str(), prefix.c_str(), prefix.c_str(), wet, dry, pipeline.weatherState().sheltered);
 }
 } // namespace
 

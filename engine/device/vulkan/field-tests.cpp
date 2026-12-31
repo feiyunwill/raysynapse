@@ -90,6 +90,14 @@ void field(const gpu::Config& config, const fs::path& output, unsigned samples) 
     std::array<glm::vec4, 2> data{};
     reject("short field destination", [&] { pipeline.pollField(1, std::span(data).first(1)); });
     reject("unknown field tag", [&] { pipeline.pollField(9, data); });
+    const auto verify = [&](uint64_t tag, bool reset) {
+        const auto first = reset || graph ? glm::vec4(0) : glm::vec4(6, 3, .75f, 0);
+        const auto last = reset   ? glm::vec4(0)
+                          : graph ? glm::vec4(257, .25f, 1, 1)
+                                  : glm::vec4(6, 3, .75f, 3);
+        if (data[0] != first || data[1] != last)
+            throw std::runtime_error("Unexpected field snapshot for tag " + std::to_string(tag));
+    };
     const auto read = [&](uint64_t tag, bool reset) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (!pipeline.pollField(tag, data)) {
@@ -97,12 +105,7 @@ void field(const gpu::Config& config, const fs::path& output, unsigned samples) 
                 throw std::runtime_error("Field snapshot timed out");
             std::this_thread::yield();
         }
-        const auto first = reset || graph ? glm::vec4(0) : glm::vec4(6, 3, .75f, 0);
-        const auto last = reset   ? glm::vec4(0)
-                          : graph ? glm::vec4(257, .25f, 1, 1)
-                                  : glm::vec4(6, 3, .75f, 3);
-        if (data[0] != first || data[1] != last)
-            throw std::runtime_error("Unexpected field snapshot for tag " + std::to_string(tag));
+        verify(tag, reset);
     };
     read(3, true);
     read(2, false);
@@ -114,6 +117,48 @@ void field(const gpu::Config& config, const fs::path& output, unsigned samples) 
     draw(run); // Reuse tag 1 and poll before the capture can complete the frame.
     read(1, false);
     capture("resized");
+
+    // The first run was the program on. A frame without it, then the same run from zero.
+    view = gpu::test::camera(config);
+    pipeline.resize(view.width, view.height);
+    draw({});
+    capture("off");
+    run.reset = true;
+    run.copy = {5, 255, 2};
+    draw(run);
+    read(5, false);
+    capture("again");
+    draw({});
+    gpu::FieldFrame hold{.inputs = input, .steps = graph ? 1u : 0u};
+    draw(hold); // Nothing steps. The records outlived the frame without the program.
+    capture("kept");
+    std::printf("State field-persistent on %srun, off %soff, again %sagain: %u, 0, %u steps\n", prefix.c_str(),
+                prefix.c_str(), prefix.c_str(), run.steps, run.steps);
+
+    // A snapshot on request, a frame without one and the next request. Only the values tell them apart.
+    const auto snapshot = [&](const char* step, uint64_t tag) {
+        hold.copy = tag ? gpu::FieldCopy{tag, 255, 2} : gpu::FieldCopy{};
+        draw(hold);
+        data.fill(glm::vec4(-1));
+        unsigned pending = 0;
+        if (tag) {
+            if (pipeline.pollField(tag, data)) {
+                verify(tag, false);
+            } else {
+                ++pending;
+                if (data[0] != glm::vec4(-1) || data[1] != glm::vec4(-1))
+                    throw std::runtime_error("A pending field snapshot wrote its destination");
+                read(tag, false);
+            }
+        } else
+            reject("field tag without a copy", [&] { pipeline.pollField(7, data); });
+        capture(std::string("async-") + step);
+        std::printf("State field-async %s %sasync-%s: %u elements copied, last value %.2f, pending at the first poll %u\n",
+                    step, prefix.c_str(), step, tag ? 2u : 0u, data[1].x, pending);
+    };
+    snapshot("on", 6);
+    snapshot("off", 0);
+    snapshot("again", 7);
 }
 
 #ifndef ENGINE_GRAPH_TEST
