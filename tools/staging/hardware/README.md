@@ -4,15 +4,15 @@ The [offscreen example](indexed.cpp) exercises the private [render hardware inte
 
 ## Run the CPU checks
 
-Use a C++23 compiler, Ninja and CMake 3.28 or newer in a source checkout. The root build needs GLM. The three contract tests themselves use only the standard library. Run from the repository root.
+Use a C++23 compiler, Ninja and CMake 3.28 or newer in a source checkout. The root build needs GLM. The contract tests themselves use only the standard library. Run from the repository root.
 
 ```sh
 cmake -G Ninja -S . -B out/contracts -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build out/contracts --target engine-rhi-storage-tests engine-rhi-recording-tests engine-render-graph-tests
+cmake --build out/contracts --target engine-rhi-storage-tests engine-rhi-recording-tests engine-rhi-address-tests engine-render-graph-tests
 ctest --test-dir out/contracts -R "engine-(rhi|render-graph)-" --output-on-failure
 ```
 
-[Storage](../../../engine/device/tests/rhi/storage-tests.cpp) exercises replacement, foreign references, pinned views and delayed completion. [Recording](../../../engine/device/tests/rhi/recording-tests.cpp) links a spy adapter into the same device code. Invalid arguments leave the reference budget available for a corrected command. A native recording error discards the encoder. A failure during submission holds the resources until the queue is drained or destroyed.
+[Storage](../../../engine/device/tests/rhi/storage-tests.cpp) exercises replacement, foreign references, pinned views and delayed completion. [Recording](../../../engine/device/tests/rhi/recording-tests.cpp) links a spy adapter into the same device code. Invalid arguments leave the reference budget available for a corrected command. A native recording error discards the encoder. A failure during submission holds the resources until the queue is drained or destroyed. [Addresses](../../../engine/device/tests/rhi/address-tests.cpp) releases a buffer whose address was recorded and reads its memory when the queue runs.
 
 The [graph tests](../../../engine/device/tests/graph/tests.cpp) inspect the actual dependency edges, versions and physical ranges. A bad batch must produce zero calls to the spy encoder. The [odd-size workload](../../../engine/device/tests/graph/focus.cpp) compares a graph and an explicit schedule using logical allocation sizes. Its separate scene and output images are test inputs. GPU heap alignment and residency need hardware measurements.
 

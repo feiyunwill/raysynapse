@@ -215,6 +215,7 @@ if(BUILD_TESTING)
     add_executable(engine-rhi-compute-tests device/rhi/compute.cpp device/tests/rhi/compute-tests.cpp)
     add_executable(engine-rhi-storage-tests device/tests/rhi/storage-tests.cpp)
     add_executable(engine-rhi-recording-tests device/tests/rhi/recording-tests.cpp)
+    add_executable(engine-rhi-address-tests device/tests/rhi/address-tests.cpp)
     add_executable(engine-render-graph-tests device/graph/plan.cpp device/tests/graph/tests.cpp device/tests/graph/focus.cpp)
     target_compile_definitions(engine-rhi-recording-tests PRIVATE RHI_TEST_FAILURES=1)
     add_executable(engine-forward-schedule-tests device/tests/passes/forward-tests.cpp)
@@ -258,7 +259,7 @@ if(BUILD_TESTING)
                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
     endif()
     foreach(test IN ITEMS engine-rhi-import-tests engine-rhi-compute-tests engine-rhi-graphics-tests
-                          engine-rhi-storage-tests engine-rhi-recording-tests engine-render-graph-tests engine-marker-tests
+                          engine-rhi-storage-tests engine-rhi-recording-tests engine-rhi-address-tests engine-render-graph-tests engine-marker-tests
                           engine-focus-schedule-tests engine-field-schedule-tests engine-forward-schedule-tests
                           engine-particle-schedule-tests engine-stream-schedule-tests engine-visibility-schedule-tests
                           engine-sky-schedule-tests engine-volume-schedule-tests engine-weather-schedule-tests
