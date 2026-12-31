@@ -177,7 +177,7 @@ else {
   const left = await run(from, join(out, 'control'), true);
   let found = '';
   try { grade(left.results, api); } catch (error) { found = error.message; }
-  assert(found, 'The run without a changed file also passed');
+  assert.match(found, /^The missing program was not refused/, 'The run without a changed file failed for another reason, or passed');
   console.log(`Control rejected: ${found}`);
   console.log(`Passed program overrides, refusals and exchanges on ${api}`);
 }
