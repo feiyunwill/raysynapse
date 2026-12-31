@@ -39,11 +39,14 @@ const source=readFileSync(join(root,'engine/device/webgpu/upscale-load.cpp'),'ut
 function loader(reply) {
   const body=source.match(/EM_JS\(int, raysynapse_upscale_group, \(const char\* path\), \{([\s\S]*?)\n\}\);/)?.[1];
   assert.ok(body,'loader entry point');
+  const forgetting=source.match(/EM_JS\(void, raysynapse_upscale_forget, \(const char\* path\), \{([\s\S]*?)\n\}\);/)?.[1];
+  assert.ok(forgetting,'retry entry point');
   let fetches=0;const written=new Map(),module={};
   const poll=vm.runInNewContext(`(function(path){${body}\n})`,{Module:module,UTF8ToString:value=>value,
     locateFile:file=>`https://files.invalid/${file}`,fetch:async address=>{++fetches;assert.equal(address,'https://files.invalid/upscaling/shaders.json');return reply;},
     FS:{mkdirTree:()=>{},writeFile:(path,text)=>written.set(path,text)}});
-  return {poll,written,module,fetches:()=>fetches};
+  const forget=vm.runInNewContext(`(function(path){${forgetting}\n})`,{Module:module,UTF8ToString:value=>value});
+  return {poll,forget,written,module,fetches:()=>fetches};
 }
 const tick=()=>new Promise(done=>setImmediate(done));
 test('loader fetches once on first use and publishes readiness after all files exist',async()=>{
@@ -68,6 +71,22 @@ test('loader keeps missing/malformed shader groups failed without partial files 
     assert.equal(state.poll('/shaders'),-1);assert.equal(state.fetches(),1);assert.equal(state.written.size,0);
     assert.ok(state.module.raysynapseUpscaleGroups.get('/shaders').error);
   }
+});
+test('an edit asks for a failed download again and leaves every other group alone',async()=>{
+  const reply={ok:false,status:503},state=loader(reply);
+  state.forget('/shaders');
+  assert.equal(state.poll('/shaders'),0);
+  state.forget('/shaders');assert.equal(state.poll('/shaders'),0);await tick();
+  assert.equal(state.poll('/shaders'),-1);assert.equal(state.fetches(),1,'a download that still runs is not started twice');
+  Object.assign(reply,{ok:true,text:async()=>JSON.stringify({format:1,notice,files})});
+  assert.equal(state.poll('/shaders'),-1,'no retry without an edit');
+  state.forget('/shaders');
+  assert.equal(state.poll('/shaders'),0);await tick();
+  assert.equal(state.poll('/shaders'),1);assert.equal(state.fetches(),2);
+  state.forget('/shaders');assert.equal(state.poll('/shaders'),1);assert.equal(state.fetches(),2);
+  // The TypeScript package installs the group itself, and this loader cannot fetch it.
+  state.module.raysynapseUpscaleGroups.set('/package',{state:-1,error:'404'});
+  state.forget('/package');assert.equal(state.poll('/package'),-1);assert.equal(state.fetches(),2);
 });
 test('a nonphotometric target may stage the core group without camera variants',async()=>{
   const core=Object.fromEntries(Object.entries(files).filter(([name])=>!name.startsWith('upscale-camera-')));

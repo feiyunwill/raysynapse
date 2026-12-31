@@ -396,11 +396,7 @@ struct Pipeline::Impl final : MapScene {
     // Absent Quality::upscale leaves this empty: no programs, queries or allocations.
     struct UpscaleView {
         std::unique_ptr<webgpu::UpscalePart> part;
-        UpscaleReason refused = UpscaleReason::none;
-        std::string fault;
-        upscaling::Extent supportSize{};
-        UpscaleSupport support;
-        bool supportSnapshot = false;
+        passes::temporal::UpscalePolicy policy;
         struct Stock {
             std::array<Image, 2> history;
             TemporalBuffers temporal;
@@ -409,13 +405,8 @@ struct Pipeline::Impl final : MapScene {
             bool missingHistory = false;
             std::uint64_t bytes = 0, requestedBytes = 0;
         } stock;
-        UpscaleReason stockReason = UpscaleReason::none;
-        std::string stockFault; // A fallback history refusal never replaces a provider's detail.
         passes::temporal::Sample sample;
         wgpu::Texture inputColor, inputReflection;
-        std::optional<Upscale> request;
-        unsigned edits = 0; // upscaling::View::edits, as this view last saw them.
-        bool stockOnly = false; // Existing effects still consume stock physical-depth history.
         wgpu::TextureView foregroundResult;
         std::array<wgpu::BindGroup, 2> foregroundResolve;
         std::array<std::array<SceneColour::Binding, 3>, 2> foregroundShading;
@@ -1666,6 +1657,8 @@ struct Pipeline::Impl final : MapScene {
         auto& window = camera.window;
         if (!reconstruction || field.program.enabled() || window.temporal.bytes)
             return window.temporal.bytes != 0;
+        if (!upscales.empty() && upscales[0].policy.missesHistory())
+            return false; // The policy of this view asks for it, within the budgets of upscaling.
         const auto history = detailBytes(size.width, size.height, passes::temporal::windowBudget);
         if (!history)
             return false;
@@ -1688,76 +1681,40 @@ struct Pipeline::Impl final : MapScene {
         pending = {};
     }
 
-    // New optional histories are never accepted just because Create returned handles.
-    // The old stock picture remains usable until the scope result accepts this candidate.
-    bool upscaleStock(UpscaleView& view, ViewImages& images, upscaling::Extent extent, bool detail,
-                      std::uint64_t available) {
+    // A new history is not accepted just because Create returned handles. The old picture stays usable until the
+    // answer to the scope of restoreStock arrives.
+    passes::temporal::UpscaleHost::Answer acceptStock(UpscaleView& view, ViewImages& images) {
+        using Answer = passes::temporal::UpscaleHost::Answer;
         auto& pending = view.stock;
-        if (pending.checked) {
-            const int checked = pending.checked->load();
-            if (!checked)
-                return false;
-            if (checked < 0) {
-                const auto refusedBytes = pending.requestedBytes;
-                discardStock(view);
-                view.stockReason = UpscaleReason::memoryRefused;
-                view.stockFault = "The graphics driver refused upscaling fallback history (" +
-                                  std::to_string(refusedBytes) + " bytes requested)";
-                return false;
+        const int checked = pending.checked->load();
+        if (!checked) return {Answer::State::preparing};
+        if (checked < 0) {
+            const auto refusedBytes = pending.requestedBytes;
+            discardStock(view);
+            return {Answer::State::refused, UpscaleReason::memoryRefused,
+                    "The graphics driver refused upscaling fallback history (" + std::to_string(refusedBytes) + " bytes requested)"};
+        }
+        if (pending.missingHistory) {
+            images.history = std::move(pending.history);
+            if (images.reflect.result) {
+                reflect.history(images.reflect, images.history[0].view, images.history[1].view, false);
+                if (images.colour) { images.colour->travel = {}; images.colour->glassSeen = {}; }
             }
-            if (pending.missingHistory) {
-                images.history = std::move(pending.history);
-                if (images.reflect.result) {
-                    reflect.history(images.reflect, images.history[0].view, images.history[1].view, false);
-                    if (images.colour) { images.colour->travel = {}; images.colour->glassSeen = {}; }
-                }
-            }
-            if (pending.temporal.bytes)
-                images.temporal = std::move(pending.temporal);
-            images.resolve = std::move(pending.resolve);
-            pending = {};
-            view.stockReason = UpscaleReason::none;
-            view.stockFault.clear();
         }
-        if (images.history[0].texture && (!detail || images.temporal.bytes)) {
-            view.stockReason = UpscaleReason::none;
-            view.stockFault.clear();
-            return true;
-        }
-        if (view.stockReason == UpscaleReason::memoryRefused)
-            return false;
-        const auto detailSize = detail && !images.temporal.bytes
-            ? detail::temporalBytes(TemporalHistory::output, extent.width, extent.height, historyLimit(), passes::temporal::windowBudget) : 0;
-        const auto required = (!images.history[0].texture ? std::uint64_t(extent.width) * extent.height * 16 : 0) + 2 * detailSize;
-        if (detail && !images.temporal.bytes && !detailSize) {
-            const auto one = std::uint64_t(extent.width) * extent.height * 8;
-            const upscaling::LimitFailure checks[]{
-                {"maxStorageBufferBindingSize", limits.maxStorageBufferBindingSize, one, " bytes"},
-                {"maxBufferSize", limits.maxBufferSize, one, " bytes"},
-                {"temporal history per-buffer limit", std::uint64_t(1) << 27, one, " bytes"}};
-            for (const auto& limit : checks)
-                if (limit.required > limit.enabled) {
-                    view.stockReason = UpscaleReason::limits;
-                    view.stockFault = "Upscaling fallback: " + upscaling::limitDetail(limit, extent, extent);
-                    return false;
-                }
-            view.stockReason = UpscaleReason::memoryBudget;
-            view.stockFault = upscaling::budgetDetail("Upscaling fallback temporal history", 2 * one,
-                                                       passes::temporal::windowBudget);
-            return false;
-        }
-        if (required > available) {
-            // Retirement overlap may fall after a queue completion. Recheck this
-            // cheap admission on later frames, without retrying a real GPU refusal.
-            view.stockReason = UpscaleReason::memoryBudget;
-            view.stockFault = upscaling::budgetDetail("Upscaling fallback history", required, available);
-            return false;
-        }
-        view.stockReason = UpscaleReason::none;
-        view.stockFault.clear();
+        if (pending.temporal.bytes)
+            images.temporal = std::move(pending.temporal);
+        images.resolve = std::move(pending.resolve);
+        pending = {};
+        return {};
+    }
+
+    passes::temporal::UpscaleHost::Answer restoreStock(UpscaleView& view, const ViewImages& images, upscaling::Extent extent,
+                                                       const passes::temporal::UpscaleHost::Wanted& wanted) {
+        using Answer = passes::temporal::UpscaleHost::Answer;
+        auto& pending = view.stock;
         pending.checked = std::make_shared<std::atomic<int>>(0);
-        pending.missingHistory = !images.history[0].texture;
-        pending.requestedBytes = required;
+        pending.missingHistory = wanted.pictures;
+        pending.requestedBytes = (wanted.pictures ? std::uint64_t(extent.width) * extent.height * 16 : 0) + 2 * wanted.field;
         gpu.PushErrorScope(wgpu::ErrorFilter::OutOfMemory);
         try {
             const wgpu::Extent3D size{extent.width, extent.height, 1};
@@ -1766,8 +1723,8 @@ struct Pipeline::Impl final : MapScene {
                     item = image(size, HDR, ATTACH, "Upscale fallback history");
                 pending.bytes += std::uint64_t(extent.width) * extent.height * 16;
             }
-            if (detail && !images.temporal.bytes) {
-                pending.temporal = makeHistory(size, detailSize);
+            if (wanted.field) {
+                pending.temporal = makeHistory(size, wanted.field);
                 pending.bytes += pending.temporal.bytes;
             }
             auto candidate = images;
@@ -1789,7 +1746,7 @@ struct Pipeline::Impl final : MapScene {
                     checked->compare_exchange_strong(waiting, 1);
                 }
             });
-        return false;
+        return {Answer::State::preparing};
     }
 
     void retireUpscaleBytes(std::uint64_t bytes) {
@@ -1838,7 +1795,7 @@ struct Pipeline::Impl final : MapScene {
         if (upscaleTier == UpscaleFormatTier::none)
             upscaleTier = gpu.HasFeature(wgpu::FeatureName::TextureFormatsTier1)
                 ? UpscaleFormatTier::narrow : UpscaleFormatTier::wide;
-        if (!view.part && webgpu::makeUpscale && view.refused == UpscaleReason::none) {
+        if (!view.part && webgpu::makeUpscale && !view.policy.refuses(2)) {
             view.part = webgpu::makeUpscale();
             view.part->create(gpu, [this](const char* name) { return shader(shaderDirectory / "upscaling", name); },
                               upscaleTier, OUTPUT, photometric, shaderDirectory / "upscaling", upscalePrograms);
@@ -1848,25 +1805,22 @@ struct Pipeline::Impl final : MapScene {
 
     using ScenePass::hasUpscaleCameras;
 
-    bool prepareUpscaleCamera(UpscaleView& view, bool& pending) {
+    passes::temporal::UpscaleHost::Answer prepareUpscaleCamera() {
+        using Answer = passes::temporal::UpscaleHost::Answer;
         std::string error;
         const auto status = prepareUpscaleCameras(shaderDirectory / "upscaling", error);
-        pending = status == UpscaleCameraStatus::pending;
-        if (status == UpscaleCameraStatus::failed) {
-            view.refused = UpscaleReason::evaluationFailed;
-            view.fault = std::move(error);
-        } else if (status == UpscaleCameraStatus::ready && atmosphere.view && !sky.ready() && !atmosphereSky.ready()) {
+        if (status == UpscaleCameraStatus::pending) return {Answer::State::preparing};
+        if (status == UpscaleCameraStatus::failed) return {Answer::State::refused, UpscaleReason::evaluationFailed, std::move(error)};
+        if (atmosphere.view && !sky.ready() && !atmosphereSky.ready()) {
             try {
                 const auto dir = shaderDirectory / "upscaling";
                 atmosphereSky.createAtmosphere(gpu, shader(dir, "upscale-camera-atmosphere-sky-vs"),
                                                shader(dir, "upscale-camera-atmosphere-sky-ps"), sceneLayout);
             } catch (const std::exception& e) {
-                view.refused = UpscaleReason::programMissing;
-                view.fault = e.what();
-                return false;
+                return {Answer::State::refused, UpscaleReason::programMissing, e.what()};
             }
         }
-        return status == UpscaleCameraStatus::ready;
+        return {};
     }
     void retryUpscaleCamera() { retryUpscaleCameras(); }
 
@@ -2832,7 +2786,7 @@ struct Pipeline::Impl final : MapScene {
         const bool linear = finishing.linear(mapping.ready());
         auto* const upscale = packet.upscalePrepared && outputSlot < upscales.size() ? &upscales[outputSlot] : nullptr;
         auto* const upPart = upscale ? upscale->part.get() : nullptr;
-        const auto resolveRoute = passes::temporal::route(packet.upscale.active, upPart != nullptr, upscale && upscale->stockOnly,
+        const auto resolveRoute = passes::temporal::route(packet.upscale.active, upPart != nullptr, upscale && upscale->policy.stockOnly(),
                                                           [] { return false; }, // No vendor program runs in a browser.
                                                           [&] { return upPart->status().spatialReady; });
         const bool fsr = resolveRoute == mx::Resolve::upscale, spatial = resolveRoute == mx::Resolve::spatial;
@@ -4086,281 +4040,148 @@ bool Pipeline::raysReady() const { return false; }
 bool Pipeline::tracing() const {
     return false;
 }
-upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput input, UpscaleState& state) {
-    if (!photometric) {
-        input.photometric = false;
-        const auto choice = upscaling::choose(input, state.support);
-        state.preparing = false;
-        state.reason = choice.reason;
-        state.detail = upscaling::choiceDetail(input, choice, state.support);
-        return choice;
-    }
+upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput input, upscaling::View& owner) {
+    using Status = webgpu::UpscalePart::Status;
     auto& p = *impl_;
     const unsigned slot = target == UINT32_MAX ? 0 : target + 1;
     if (p.upscales.size() <= slot) p.upscales.resize(slot + 1);
-    auto& view = p.upscales[slot];
-    auto& images = target == UINT32_MAX ? p.camera.window : p.display.items.at(target).scene;
     if (!slot && input.request) p.observeRasterRequest(*input.request);
-    // Off and back again asks for a new attempt after a refusal, also when no picture was drawn with Off.
-    const unsigned edits = (slot ? views[target]->history.upscale : direct.upscale)->edits;
-    const bool again = std::exchange(view.edits, edits) != edits &&
-                       (view.refused != UpscaleReason::none || view.stockReason != UpscaleReason::none);
-    const bool edited = again || view.request != input.request || view.supportSize != input.output || view.supportSnapshot != input.compositeSnapshot;
-    if (edited) {
-        p.retryUpscaleCamera();
-        view.request = input.request;
-        view.stockReason = UpscaleReason::none;
-        view.stockFault.clear();
-        if (view.refused == UpscaleReason::memoryRefused || view.refused == UpscaleReason::memoryBudget ||
-            view.refused == UpscaleReason::evaluationFailed) {
-            view.refused = UpscaleReason::none;
-            view.fault.clear();
-            if (view.part) {
-                p.retireUpscaleBytes(view.part->status().bytes);
-                view.part.reset();
-                view.inputColor = {};
-                view.inputReflection = {};
+    // Images, bindings and answers of one view. UpscalePolicy decides.
+    struct Host final : passes::temporal::UpscaleHost {
+        Pipeline& pipeline;
+        Impl& p;
+        Impl::UpscaleView& view;
+        const unsigned slot;
+        const upscaling::Extent size;
+        ViewImages& images;
+        Status status;
+        bool cameraReady = false, cameraPending = false;
+
+        Host(Pipeline& owner, unsigned index, upscaling::Extent output)
+            : pipeline(owner), p(*owner.impl_), view(p.upscales[index]), slot(index), size(output),
+              images(index ? p.display.items.at(index - 1).scene : p.camera.window) {}
+
+        void edited(bool failed) override {
+            p.retryUpscaleCamera();
+            if (!view.part) return;
+            const auto held = view.part->status();
+            if (!failed && held.state != Status::State::failed) return;
+            // A part that failed cannot start again. The next one asks for what is missing anew.
+            p.retireUpscaleBytes(held.bytes);
+            view.part.reset();
+            view.inputColor = {};
+            view.inputReflection = {};
+            if (p.upscalePrograms && p.upscalePrograms->retire()) p.upscalePrograms.reset();
+        }
+        Offer open() override {
+            p.createUpscale(view, pipeline.photometric);
+            return {.tier = p.upscaleTier, .limits = p.upscaleLimits(), .linked = webgpu::makeUpscale != nullptr,
+                    .temporal = p.reconstruction ? UpscaleReason::none : UpscaleReason::notPrepared,
+                    .history = p.profile.temporalHistory, .restores = p.profile.temporalScale != TemporalScale::off,
+                    .historyLimit = p.historyLimit()};
+        }
+        bool refresh(bool) override {
+            const bool replaced = view.inputColor.Get() != images.hdr.texture.Get() || view.inputReflection.Get() != images.reflect.result.Get();
+            if (replaced) {
+                view.foregroundResult = {};
+                view.foregroundResolve = {};
+                view.foregroundShading = {};
+                p.discardStock(view);
+                if (view.part && p.camera.samples == 1)
+                    view.part->prepareSpatial({images.hdr.texture, images.motion.texture, images.depth.texture, images.frames, images.reflect.result});
+                view.inputColor = images.hdr.texture;
+                view.inputReflection = images.reflect.result;
             }
+            if (view.part) status = view.part->status();
+            return replaced;
         }
-    }
-    p.createUpscale(view, photometric);
-    input.tier = p.upscaleTier;
-    input.limits = p.upscaleLimits();
-    view.stockOnly = passes::temporal::stockOnly(input);
-    if (view.supportSize != input.output || view.supportSnapshot != input.compositeSnapshot) {
-        view.supportSize = input.output;
-        view.supportSnapshot = input.compositeSnapshot;
-        view.support = {};
-        view.support.dlss.provider = UpscaleActive::dlss;
-        view.support.fsrRuntime.provider = UpscaleActive::fsr31Runtime;
-        view.support.dlss.reason = view.support.fsrRuntime.reason = UpscaleReason::backendUnavailable;
-        for (auto* entry : {&view.support.dlss, &view.support.fsrRuntime})
-            for (auto& mode : entry->modes) mode.reason = entry->reason;
-        view.support.fsr = upscaling::portableSupport(input.output, input.tier, input.limits,
-                                                     webgpu::makeUpscale != nullptr, input.compositeSnapshot);
-        if (!webgpu::makeUpscale) view.support.fsr.reason = UpscaleReason::notBuilt;
-        auto& temporal = view.support.temporal;
-        temporal.available = p.reconstruction;
-        temporal.reason = p.reconstruction ? UpscaleReason::none : UpscaleReason::notPrepared;
-        temporal.provider = UpscaleActive::temporal;
-        for (unsigned i = 0; i < temporal.modes.size(); ++i) {
-            const auto size = upscaling::renderSize(input.output, static_cast<UpscaleMode>(i));
-            temporal.modes[i] = {temporal.available, temporal.reason, size.width, size.height, 0};
-        }
-        view.stockReason = UpscaleReason::none;
-        view.stockFault.clear();
-    }
-    if (view.inputColor.Get() != images.hdr.texture.Get() || view.inputReflection.Get() != images.reflect.result.Get()) {
-        view.foregroundResult = {};
-        view.foregroundResolve = {};
-        view.foregroundShading = {};
-        p.discardStock(view);
-        view.stockReason = UpscaleReason::none;
-        view.stockFault.clear();
-        if (view.part && p.camera.samples == 1)
-            view.part->prepareSpatial({images.hdr.texture, images.motion.texture, images.depth.texture, images.frames, images.reflect.result});
-        view.inputColor = images.hdr.texture;
-        view.inputReflection = images.reflect.result;
-    }
-    auto status = view.part ? view.part->status() : webgpu::UpscalePart::Status{};
-    // Charge all views, stock fallback pictures and retirement overlap before
-    // admitting a replacement. A candidate does not borrow another view's budget.
-    std::uint64_t total = Impl::stockBytes(p.camera.window) + p.rasterCandidateBytes();
-    if (p.spareCamera) {
-        total += Impl::stockBytes(p.spareCamera->window);
-        if (p.spareCamera->window.temporal.fields[0].Get() == p.camera.window.temporal.fields[0].Get())
-            total -= p.spareCamera->window.temporal.bytes;
-    }
-    for (const auto& item : p.display.items) total += Impl::stockBytes(item.scene);
-    if (p.upscaleRetiring) total += p.upscaleRetiring->load();
-    for (auto& item : p.upscales) {
-        total += item.stock.bytes;
-        if (item.part) total += item.part->status().bytes;
-    }
-    const auto ownStock = Impl::stockBytes(images) + view.stock.bytes;
-    const auto others = total - std::min(total, status.bytes);
-    const auto budget = std::min(upscaling::viewBudget - std::min(upscaling::viewBudget, ownStock),
-                                upscaling::combinedBudget - std::min(upscaling::combinedBudget, others));
-    input.availableBytes = budget;
-    input.refused[2] = view.refused;
-    auto choice = upscaling::choose(input, view.support);
-    const bool off = !input.request || input.request->mode == UpscaleMode::off;
-    const bool preparingFsr = choice.active == UpscaleActive::fsr31;
-    const bool hasPicture = state.outputWidth > 0;
-    const auto currentActive = state.active;
-    state.preparing = false;
-    if (view.part) {
-        if (preparingFsr) view.part->prepare(choice.render, choice.output, budget, input.compositeSnapshot);
-        if (!off || p.drawn) view.part->progress(budget);
-        status = view.part->status();
-        if (status.state == webgpu::UpscalePart::Status::State::failed) {
-            view.refused = status.reason;
-            view.fault = status.detail;
-        }
-    }
-    bool cameraPending = false;
-    const bool cameraReady = !p.hasUpscaleCameras() ? true
-        : status.groupReady && view.refused == UpscaleReason::none && p.prepareUpscaleCamera(view, cameraPending);
-    if (preparingFsr && view.part && view.refused == UpscaleReason::none &&
-        status.state == webgpu::UpscalePart::Status::State::ready &&
-        status.render == choice.render && status.output == choice.output && cameraReady) {
-        if (p.widths && view.foregroundResult.Get() != view.part->resultView().Get()) {
-            view.foregroundResult = view.part->resultView();
-            for (unsigned i = 0; i < 2; ++i)
-                view.foregroundResolve[i] = p.skyGroup(p.camera.postLayout, 5,
-                    bind(0, images.frames[i]), bind(1, images.hdr.view), bind(2, images.motion.view),
-                    bind(3, view.foregroundResult), bind(4, p.clamp),
-                    bind(6, p.noDetail[0]), bind(7, p.noDetail[1]));
-        }
-        if (images.reflect.result && images.reflect.upscaleHistory.Get() != view.part->resultView().Get()) {
-            p.reflect.history(images.reflect, view.part->resultView(), view.part->resultView(), true);
-            if (images.colour) { images.colour->travel = {}; images.colour->glassSeen = {}; }
-        }
-        p.discardStock(view);
-        if (!slot && p.spareCamera && p.spareCamera->window.temporal.fields[0].Get() == images.temporal.fields[0].Get())
-            p.spareCamera->window.temporal = {};
-        p.releaseStock(images);
-        if (!slot && p.spareCamera) p.releaseStock(p.spareCamera->window);
-        state.gpuBytes = status.bytes + p.rasterCandidateBytes() +
-                         (p.upscaleRetiring ? p.upscaleRetiring->load() : 0);
-        state.support = view.support;
-        state.providerVersion = "3.1.6";
-        if (choice.reason == UpscaleReason::none) state.detail.clear();
-        else if (edited || state.reason != choice.reason || state.detail.empty())
-            state.detail = upscaling::choiceDetail(input, choice, state.support);
-        return choice;
-    }
-    const bool fsrPending = preparingFsr && view.part && view.refused == UpscaleReason::none;
-    const bool fsrLive = view.part && status.render.width > 0 && status.output == input.output &&
-                         cameraReady && view.refused == UpscaleReason::none && !view.stockOnly &&
-                         input.allowSuperResolution && input.jitterEnabled && input.temporalSampling;
-    const bool stockReaders = view.stockOnly;
-    const bool spatialLive = status.spatialReady && !stockReaders && p.camera.samples == 1;
-    // Off restores the ordinary history only after another technique gave it up together with the pictures. Until
-    // then the view makes its own, and a size whose history does not fit draws without one, as without upscaling.
-    const bool needsDetail = off ? !images.history[0].texture && p.detailBytes(input.output.width, input.output.height, passes::temporal::windowBudget) != 0
-                                 : upscaling::canRestoreTemporal(input);
-    const bool canSpatial = !fsrPending && status.spatialReady && !needsDetail && !off && !stockReaders;
-    bool keepLiveFsr = !fsrPending && hasPicture && currentActive == UpscaleActive::fsr31 && fsrLive &&
-                       view.refused == UpscaleReason::none && view.stockReason == UpscaleReason::none;
-    std::uint64_t partBytes = status.bytes;
-    if (!fsrPending && !canSpatial && view.part && !keepLiveFsr) {
-        view.part->release();
-        partBytes = 0;
-    }
-    const bool stockNeeded = fsrPending
-        ? ((!hasPicture && needsDetail && !(images.history[0].texture && images.temporal.bytes)) ||
-           (hasPicture && currentActive == UpscaleActive::fsr31 && cameraPending && !spatialLive &&
-            !images.history[0].texture && stockReaders))
-        : !canSpatial;
-    const auto room = std::min(upscaling::viewBudget - std::min(upscaling::viewBudget, ownStock + partBytes),
-                               upscaling::combinedBudget - std::min(upscaling::combinedBudget, others + partBytes));
-    const bool stockReady = !stockNeeded || p.upscaleStock(view, images, input.output, fsrPending ? !hasPicture : needsDetail, room);
-    if (keepLiveFsr && !stockReady && view.stockReason == UpscaleReason::memoryBudget) {
-        view.part->release();
-        keepLiveFsr = false;
-        view.stockReason = UpscaleReason::none;
-        view.stockFault.clear();
-    }
-    const bool pendingStock = !fsrPending && !stockReady && view.stock.checked &&
-                              view.stockReason == UpscaleReason::none && view.refused == UpscaleReason::none;
-    bool settledPending = false, forceSingle = false;
-    if (fsrPending || pendingStock) {
-        const bool offLive = bool(images.history[0].texture);
-        const bool tempPrepared = needsDetail && view.stockReason == UpscaleReason::none;
-        const bool tempLive = !pendingStock && tempPrepared && offLive && bool(images.temporal.bytes);
-        const bool currentOk =
-            currentActive == UpscaleActive::off ? offLive
-            : currentActive == UpscaleActive::temporal ? tempLive
-            : currentActive == UpscaleActive::fsr31 ? (fsrPending ? fsrLive : keepLiveFsr)
-            : spatialLive || (offLive && !stockReaders);
-        const auto decision = upscaling::choosePending({
-            .hasPicture = hasPicture, .current = currentActive,
-            .target = fsrPending ? UpscaleActive::fsr31 : (off ? UpscaleActive::off : UpscaleActive::temporal),
-            .currentAvailable = currentOk, .temporalPrepared = tempPrepared,
-            .temporalHistoryReady = tempLive, .offHistoryReady = offLive,
-            .cameraWaiting = fsrPending && cameraPending && currentActive == UpscaleActive::fsr31,
-            .spatialReady = spatialLive});
-        if (decision.action == upscaling::PendingAction::keepOff || decision.action == upscaling::PendingAction::keepFsr ||
-            decision.action == upscaling::PendingAction::hold) {
-            if (!fsrPending && decision.action != upscaling::PendingAction::keepFsr && view.part) view.part->release();
-            choice = {};
-            choice.output = input.output;
-            choice.requestedSamples = input.requestedSamples;
-            choice.sceneSamples = decision.action == upscaling::PendingAction::keepOff ? input.offSamples : p.camera.samples;
-            if (decision.action == upscaling::PendingAction::keepOff) {
-                choice.active = UpscaleActive::off;
-                choice.restoreOffProfile = choice.draw = true;
-                choice.render = input.output;
-            } else if (decision.action == upscaling::PendingAction::keepFsr) {
-                choice.active = UpscaleActive::fsr31;
-                choice.render = status.render;
-                choice.formatTier = p.upscaleTier;
-                choice.draw = choice.history = choice.jitter = true;
+        // Released images leave the count when the queue is done with them. The stock pictures stay until the
+        // replacement is complete, so only the part goes first.
+        Memory memory() override {
+            std::uint64_t total = Impl::stockBytes(p.camera.window) + p.rasterCandidateBytes();
+            if (p.spareCamera) {
+                total += Impl::stockBytes(p.spareCamera->window);
+                if (p.spareCamera->window.temporal.fields[0].Get() == p.camera.window.temporal.fields[0].Get())
+                    total -= p.spareCamera->window.temporal.bytes;
             }
-            choice.reason = decision.reason;
-            state.preparing = decision.preparing;
-            settledPending = true;
-        } else if (fsrPending) {
-            input.refused[2] = UpscaleReason::notPrepared;
-            forceSingle = decision.action == upscaling::PendingAction::keepSingle;
+            for (const auto& item : p.display.items) total += Impl::stockBytes(item.scene);
+            if (p.upscaleRetiring) total += p.upscaleRetiring->load();
+            for (auto& item : p.upscales) {
+                total += item.stock.bytes;
+                if (item.part) total += item.part->status().bytes;
+            }
+            return {.live = total, .own = Impl::stockBytes(images) + view.stock.bytes + status.bytes, .released = status.bytes};
         }
-    }
-    if (!settledPending) {
-        if (view.refused != UpscaleReason::none) input.refused[2] = view.refused;
-        if (!fsrPending && view.part && (!keepLiveFsr || stockReady)) view.part->release();
-        for (auto& path : input.temporal) {
-            path.history = !forceSingle && stockReady && images.temporal.bytes;
-            if (!path.history) path.reason = view.stockReason != UpscaleReason::none ? view.stockReason : UpscaleReason::notPrepared;
+        std::optional<std::uint64_t> headroom() override { return std::nullopt; } // A browser does not tell.
+
+        // One step further. The programs and images of the part and the camera programs answer in a later frame.
+        Answer advance(std::uint64_t budget, bool progress) {
+            if (progress) view.part->progress(budget);
+            status = view.part->status();
+            if (status.state == Status::State::failed) return {Answer::State::refused, status.reason, status.detail};
+            cameraReady = !p.hasUpscaleCameras();
+            if (!cameraReady && status.groupReady && !view.policy.refuses(2)) {
+                auto camera = p.prepareUpscaleCamera();
+                cameraPending = camera.state == Answer::State::preparing;
+                cameraReady = camera.state == Answer::State::ready;
+                if (camera.state == Answer::State::refused) return camera;
+            }
+            return {cameraReady ? Answer::State::ready : Answer::State::preparing};
         }
-        choice = upscaling::choose(input, view.support);
-        if (fsrPending) choice.reason = UpscaleReason::notPrepared;
-        if (stockReaders && choice.active == UpscaleActive::single) {
-            // Stock readers need this frame's physical-depth alpha. A history-free
-            // stock resolve works only at output size, even while detail allocation
-            // is pending/refused and its old RGBA history pair still exists.
-            const auto reason = choice.reason;
-            input.requiresNativeSize = true;
-            choice = upscaling::choose(input, view.support);
-            if (reason != UpscaleReason::none) choice.reason = reason;
+        void background(bool off, std::uint64_t available) override {
+            if (!view.part) return;
+            if (auto answer = advance(available, !off || p.drawn); answer.state == Answer::State::refused)
+                view.policy.refuse(2, answer.reason, std::move(answer.detail));
         }
-        if (stockReaders && !images.history[0].texture && !stockReady)
-            choice.draw = false;
-        if (off && !stockReady) {
-            // The last submitted picture stays visible while restoring the saved profile.
-            choice.draw = false;
-            state.preparing = view.stockReason != UpscaleReason::memoryRefused;
-            choice.reason = view.stockReason != UpscaleReason::none ? view.stockReason : UpscaleReason::notPrepared;
-        } else if (choice.active == UpscaleActive::single && !status.spatialReady) {
-            // Only the optional programs are unavailable. The prepared stock resolve
-            // remains a complete picture; never run it on a reduced viewport without
-            // its reconstruction history. This does not handle an FSR allocation refusal.
-            input.requiresNativeSize = true;
-            choice = upscaling::choose(input, view.support);
-            choice.reason = view.refused == UpscaleReason::none ? UpscaleReason::notPrepared : view.refused;
-            choice.draw = bool(images.history[0].texture);
+        Answer attempt(upscaling::Choice& choice, const upscaling::PlanInput& input) override {
+            if (!view.part) return {Answer::State::refused, UpscaleReason::notBuilt, {}};
+            view.part->prepare(choice.render, choice.output, input.availableBytes, input.compositeSnapshot);
+            if (auto answer = advance(input.availableBytes, true); answer.state != Answer::State::ready) return answer;
+            if (status.state != Status::State::ready || status.render != choice.render || status.output != choice.output)
+                return {Answer::State::preparing};
+            if (p.widths && view.foregroundResult.Get() != view.part->resultView().Get()) {
+                view.foregroundResult = view.part->resultView();
+                for (unsigned i = 0; i < 2; ++i)
+                    view.foregroundResolve[i] = p.skyGroup(p.camera.postLayout, 5,
+                        bind(0, images.frames[i]), bind(1, images.hdr.view), bind(2, images.motion.view),
+                        bind(3, view.foregroundResult), bind(4, p.clamp),
+                        bind(6, p.noDetail[0]), bind(7, p.noDetail[1]));
+            }
+            if (images.reflect.result && images.reflect.upscaleHistory.Get() != view.part->resultView().Get()) {
+                p.reflect.history(images.reflect, view.part->resultView(), view.part->resultView(), true);
+                if (images.colour) { images.colour->travel = {}; images.colour->glassSeen = {}; }
+            }
+            if (images.temporal.bytes) view.policy.gaveUp();
+            p.discardStock(view);
+            if (!slot && p.spareCamera && p.spareCamera->window.temporal.fields[0].Get() == images.temporal.fields[0].Get())
+                p.spareCamera->window.temporal = {};
+            p.releaseStock(images);
+            if (!slot && p.spareCamera) p.releaseStock(p.spareCamera->window);
+            return {};
         }
-        const auto preparation = preparingFsr && view.refused == UpscaleReason::none
-            ? upscaling::PreparationUse::superResolution
-            : !off && !stockReaders && p.camera.samples == 1 && choice.active == UpscaleActive::single
-                ? upscaling::PreparationUse::spatial : upscaling::PreparationUse::idle;
-        state.preparing = fsrPending || upscaling::isPreparing({.enabled = !off, .use = preparation,
-            .partPending = view.part && status.state == webgpu::UpscalePart::Status::State::preparing,
-            .cameraPending = cameraPending, .historyPending = bool(view.stock.checked)});
-    }
-    state.support = view.support;
-    if (view.refused != UpscaleReason::none) {
-        state.support.fsr.available = false;
-        state.support.fsr.reason = view.refused;
-        state.support.fsr.detail = view.fault;
-    }
-    state.gpuBytes = (view.part ? view.part->status().bytes : 0) + Impl::stockBytes(images) + view.stock.bytes +
-                     p.rasterCandidateBytes() + (p.upscaleRetiring ? p.upscaleRetiring->load() : 0);
-    state.detail = upscaling::choiceDetail(input, choice, state.support);
-    if (state.detail.empty() && choice.reason != UpscaleReason::none && choice.reason == view.stockReason)
-        state.detail = view.stockFault;
-    state.providerVersion = choice.active == UpscaleActive::fsr31 ? "3.1.6" : "";
-    return choice;
+
+        Live live() override {
+            const bool preparing = view.part && status.state == Status::State::preparing, single = p.camera.samples == 1;
+            return {.pictures = bool(images.history[0].texture), .fields = images.temporal.bytes != 0,
+                    .filter = status.spatialReady && single,
+                    .upscaled = cameraReady && status.output == size ? status.render : upscaling::Extent{},
+                    .partPending = preparing, .filterPending = preparing && single, .cameraPending = cameraPending,
+                    .restoring = bool(view.stock.checked)};
+        }
+        std::uint64_t pictureBytes() override { return std::uint64_t(size.width) * size.height * 16; }
+        Answer accept() override { return p.acceptStock(view, images); }
+        Answer restore(const Wanted& wanted) override { return p.restoreStock(view, images, size, wanted); }
+        void release() override {
+            if (!view.part) return;
+            view.part->release();
+            status = view.part->status();
+        }
+        std::uint64_t bytes() override {
+            return (view.part ? view.part->status().bytes : 0) + Impl::stockBytes(images) + view.stock.bytes +
+                   p.rasterCandidateBytes() + (p.upscaleRetiring ? p.upscaleRetiring->load() : 0);
+        }
+    } host(*this, slot, input.output);
+    return host.view.policy.prepare(std::move(input), owner, host);
 }
 bool Pipeline::prepareTargetFrame() {
     // Edits are forbidden inside a batch; its accepted profile cannot change

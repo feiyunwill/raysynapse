@@ -8,7 +8,7 @@ EM_JS(int, raysynapse_upscale_group, (const char* path), {
     const groups = Module['raysynapseUpscaleGroups'] ||= new Map();
     let group = groups.get(directory);
     if (!group) {
-        group = { state: 0, error: "" };
+        group = { state: 0, error: "", fetched: true };
         groups.set(directory, group);
         Promise.resolve().then(() => fetch(locateFile('upscaling/shaders.json'))).then(async response => {
             if (!response.ok) throw Error('Upscaling shader group HTTP ' + response.status);
@@ -62,8 +62,15 @@ EM_JS(void, raysynapse_upscale_error, (const char* path, char* output, unsigned 
     const message = Module['raysynapseUpscaleGroups']?.get(UTF8ToString(path))?.error || 'Upscaling shader group failed';
     stringToUTF8(message, output, capacity);
 });
+EM_JS(void, raysynapse_upscale_forget, (const char* path), {
+    const directory = UTF8ToString(path), groups = Module['raysynapseUpscaleGroups'], group = groups?.get(directory);
+    if (group?.fetched && group.state < 0) groups.delete(directory);
+});
 
 namespace engine::webgpu {
+void forgetUpscaleGroup(const std::filesystem::path& shaderDirectory) {
+    raysynapse_upscale_forget(shaderDirectory.generic_string().c_str());
+}
 UpscaleGroupStatus upscaleGroup(const std::filesystem::path& shaderDirectory, std::string& error) {
     const auto path = shaderDirectory.generic_string();
     const int status = raysynapse_upscale_group(path.c_str());

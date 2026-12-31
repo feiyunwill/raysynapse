@@ -44,10 +44,16 @@ class TransportPasses {
     void retainLights(TransportPasses& previous);
     void configureViews(const ViewProfile&);
     bool prepareDetail(unsigned target);
+    [[nodiscard]] bool hasDetail(unsigned slot) const noexcept; // The pair of history buffers of a camera.
+    [[nodiscard]] uint64_t detailLimit() const noexcept;        // Bytes of one buffer at most.
+    [[nodiscard]] uint64_t detailShare(unsigned slot) const noexcept; // One buffer, reserved in the group budget.
+    // Waits for the queue. A target that does not get `perField` bytes for each buffer tries the compact pair.
+    void makeDetail(unsigned slot, uint64_t perField);
+    [[nodiscard]] uint64_t stockBytes(unsigned slot) const noexcept; // Both stock pictures and the pair, also a reserved one.
     [[nodiscard]] bool supportsUpscale() const noexcept;
     uint64_t prepareUpscale(unsigned slot, upscaling::Extent render, upscaling::Extent displaySize,
                             UpscaleFormatTier tier, uint64_t budgetBytes, bool snapshot = false);
-    void releaseUpscale(unsigned slot);
+    void releaseUpscale(unsigned slot, bool keepSpatial = false);
     [[nodiscard]] uint64_t upscaleBytes(unsigned slot) const noexcept;
     // The facts of a camera and its scene pass. `enlarged`: this frame ends with an upscaler.
     [[nodiscard]] detail::ViewState viewState(unsigned slot, const TemporalState&, bool enlarged) const;

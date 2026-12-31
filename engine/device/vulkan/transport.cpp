@@ -93,15 +93,9 @@ struct Pipeline::Impl {
     DeviceLimits limits;
     Output request;
     OutputState display{.format = "Vulkan RGBA8 SDR"};
-    struct Refusal {
-        upscaling::Extent output;
-        unsigned edits = 0;
-        UpscaleReason reason = UpscaleReason::none;
-        std::string detail;
-    };
     vk::RasterSwitch raster;
-    Refusal mainRefusal;
-    std::vector<Refusal> targetRefusals;
+    passes::temporal::UpscalePolicy windowPolicy;
+    std::vector<passes::temporal::UpscalePolicy> targetPolicies;
     UpscaleFormatTier tier = UpscaleFormatTier::none;
     upscaling::Limits compute;
 
@@ -403,9 +397,9 @@ void Pipeline::storeHud(const Hud& hud, std::span<const uint8_t> declared) {
 }
 void Pipeline::configureTargets(std::span<const RenderTarget> list) try {
     impl_->watch.require();
-    std::vector<Impl::Refusal> fresh(upscaleInitial ? list.size() : 0);
+    std::vector<passes::temporal::UpscalePolicy> fresh(upscaleInitial ? list.size() : 0);
     impl_->passes->setTargets(list, *impl_->geometry);
-    impl_->targetRefusals.swap(fresh);
+    impl_->targetPolicies.swap(fresh);
 } catch (const DeviceLost& e) {
     impl_->watch.stop(e);
 }
@@ -440,6 +434,9 @@ void Pipeline::configureViews(const ViewProfile& profile) {
     impl_->watch.run([&] { impl_->passes->configureViews(profile); });
 }
 bool Pipeline::prepareDetail(unsigned target) {
+    // The policy of an upscaling view has asked for the pair already, within its budgets.
+    if (upscaleInitial && photometric)
+        return impl_->passes->hasDetail(target == UINT32_MAX ? 0 : target + 1);
     return impl_->watch.run([&] { return impl_->passes->prepareDetail(target); });
 }
 bool Pipeline::mirrorAvailable(unsigned target) const noexcept {
@@ -479,9 +476,11 @@ passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& li
         }
     }
     auto* picks = packet.store && packet.picked.active() ? impl_->picks.get() : nullptr;
-    // prepareUpscale has settled which views keep the stock resolve. Those have no smaller scene to enlarge.
+    // Without photometric light no view has a policy, and none has a smaller scene to enlarge.
+    const bool stockOnly = photometric && packet.upscalePrepared &&
+                           (slot ? impl_->targetPolicies.at(slot - 1) : impl_->windowPolicy).stockOnly();
     const auto route = passes::temporal::route(
-        packet.upscale.active, packet.upscalePrepared, false, [] { return false; },
+        packet.upscale.active, packet.upscalePrepared, stockOnly, [] { return false; },
         [&] { return packet.upscale.render != packet.upscale.output; });
     const vk::UpscaleFrame scale{route == passes::mixed::Resolve::upscale, packet.upscalePhaseCount, packet.clipPlanes};
     const bool enlarged = route != passes::mixed::Resolve::stock;
@@ -684,132 +683,100 @@ void Pipeline::paintPicture(unsigned id, const PictureRect& r, std::span<const u
                             unsigned stride) {
     impl_->watch.run([&] { impl_->geometry->pictures->paint(id, r, pixels, stride); });
 }
-upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput input,
-                                           UpscaleState& state) try {
-    auto& p = *impl_;
-    p.watch.require();
+namespace {
+// An allocation that the driver refuses is an answer. Only a stopped device ends the frame.
+template <class Change> passes::temporal::UpscaleHost::Answer answer(Change&& change) {
+    using Answer = passes::temporal::UpscaleHost::Answer;
+    try {
+        change();
+        return {};
+    } catch (const DeviceLost&) {
+        throw;
+    } catch (const vk::OutOfMemory& e) {
+        return {Answer::State::refused, UpscaleReason::memoryRefused, e.what()};
+    } catch (const std::runtime_error& e) {
+        return {Answer::State::refused, UpscaleReason::programMissing, e.what()};
+    }
+}
+} // namespace
+upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput input, upscaling::View& owner) try {
+    using Policy = passes::temporal::UpscalePolicy;
+    impl_->watch.require();
     const unsigned slot = target == UINT32_MAX ? 0u : target + 1;
-    auto& refusal = slot ? p.targetRefusals.at(target) : p.mainRefusal;
-    const auto edits = (slot ? views[target]->history.upscale : direct.upscale)->edits;
-    if (refusal.output != input.output || refusal.edits != edits)
-        refusal = {input.output, edits};
-    input.refused[2] = refusal.reason;
-    input.limits = p.compute;
-    input.tier = p.passes->supportsUpscale() ? p.tier : UpscaleFormatTier::none;
-    const auto& q = p.quality;
-    const bool nativeOnly =
-        !q.photometric || activeRaster.sceneSamples != 1 || p.trace || q.sampleCutouts || p.extension;
-    if (nativeOnly) {
-        input.allowSuperResolution = false;
-        input.requiresNativeSize = true;
-        if (!input.combinationDetail)
-            input.combinationDetail =
-                "This Vulkan camera needs native-size colour or depth. Use a single-sample photometric "
-                "raster camera without full ray tracing, masked samples or a custom resolve.";
-    }
-    auto& support = state.support;
-    for (auto* vendor : {&support.dlss, &support.fsrRuntime}) {
-        vendor->provider = vendor == &support.dlss ? UpscaleActive::dlss : UpscaleActive::fsr31Runtime;
-        vendor->reason = UpscaleReason::backendUnavailable;
-        for (auto& mode : vendor->modes)
-            mode.reason = vendor->reason;
-    }
-    support.fsr =
-        upscaling::portableSupport(input.output, input.tier, input.limits, true, input.compositeSnapshot);
-    auto& temporal = support.temporal;
-    temporal.provider = UpscaleActive::temporal;
-    temporal.available = reconstruction && p.context.features.fragmentStoresAndAtomics;
-    temporal.reason = temporal.available ? UpscaleReason::none : UpscaleReason::historyUnavailable;
-    for (unsigned i = 0; i < temporal.modes.size(); ++i) {
-        const auto size = upscaling::renderSize(input.output, static_cast<UpscaleMode>(i));
-        temporal.modes[i] = {temporal.available, temporal.reason, size.width, size.height, 0};
-    }
-    // Reserved histories and scene copies still count against upscaling
-    // budgets before a camera needs them. Reports count only live allocations.
-    // The local replacement waits for the queue before releasing its old part.
-    const auto totals = rasterStorage();
-    const auto own = p.passes->upscaleBytes(slot);
-    uint64_t pending = p.passes->pendingViewBytes(0);
-    for (unsigned i = 0; i < targets.size(); ++i)
-        pending += p.passes->pendingViewBytes(i + 1);
-    const auto live = totals.window + totals.histories + totals.targets + pending;
-    const auto local =
-        (slot ? targetStorage(target) : totals.window + totals.histories) + p.passes->pendingViewBytes(slot);
-    const auto room = [own](uint64_t used, uint64_t cap) {
-        return cap - std::min(cap, used - std::min(own, used));
-    };
-    input.availableBytes =
-        std::min(room(local, upscaling::viewBudget), room(live, upscaling::combinedBudget));
-    if (input.request && input.request->mode != UpscaleMode::off) {
-        if (const auto bytes = localMemoryHeadroom())
-            input.availableBytes =
-                std::min(input.availableBytes, *bytes + own - std::min(pending, *bytes + own));
-    }
-    auto choice = upscaling::choose(input, support);
-    if (choice.active == UpscaleActive::fsr31) {
-        try {
-            p.passes->prepareUpscale(slot, choice.render, choice.output, choice.formatTier,
-                                     input.availableBytes, input.compositeSnapshot);
-        } catch (const DeviceLost&) {
-            throw;
-        } catch (const vk::OutOfMemory& e) {
-            refusal.reason = UpscaleReason::memoryRefused;
-            refusal.detail = e.what();
-        } catch (const std::runtime_error& e) {
-            refusal.reason = UpscaleReason::programMissing;
-            refusal.detail = e.what();
+    // Allocations of one view. UpscalePolicy decides. Every change here waits for the one submission first, so
+    // nothing is prepared in the background and no answer has to hold the view.
+    struct Host final : passes::temporal::UpscaleHost {
+        Pipeline& pipeline;
+        vk::TransportPasses& passes;
+        Policy& policy;
+        const unsigned slot;
+
+        Host(Pipeline& owner, Policy& rules, unsigned index)
+            : pipeline(owner), passes(*owner.impl_->passes), policy(rules), slot(index) {}
+
+        void edited(bool) override {}
+        Offer open() override {
+            const auto& p = *pipeline.impl_;
+            const auto temporal = !pipeline.reconstruction ? UpscaleReason::notPrepared
+                                  : p.context.features.fragmentStoresAndAtomics ? UpscaleReason::none
+                                                                                : UpscaleReason::historyUnavailable;
+            return {.tier = passes.supportsUpscale() ? p.tier : UpscaleFormatTier::none,
+                    .limits = p.compute,
+                    .temporal = temporal,
+                    .history = pipeline.activeViews.temporalHistory,
+                    .restores = pipeline.activeViews.temporalScale != TemporalScale::off,
+                    .historyLimit = passes.detailLimit()};
         }
-        if (refusal.reason != UpscaleReason::none) {
-            input.refused[2] = refusal.reason;
-            choice = upscaling::choose(input, support);
+        bool refresh(bool) override { return false; }
+        // A view never gives up its stock pictures: every resolve pass draws into them.
+        Memory memory() override {
+            std::uint64_t live = 0;
+            for (unsigned i = 0; i <= pipeline.targets.size(); ++i)
+                live += passes.stockBytes(i) + passes.upscaleBytes(i);
+            const auto part = passes.upscaleBytes(slot);
+            return {.live = live, .own = passes.stockBytes(slot) + part, .released = part};
         }
-    }
-    if (choice.active != UpscaleActive::fsr31) {
-        if (choice.active == UpscaleActive::temporal) {
-            p.passes->releaseUpscale(slot);
-            bool ready = false;
-            try {
-                ready = prepareDetail(target);
-            } catch (const vk::OutOfMemory&) {
-            }
-            if (!ready) {
-                for (auto& path : input.temporal) {
-                    path.history = false;
-                    path.reason = UpscaleReason::historyUnavailable;
-                }
-                choice = upscaling::choose(input, support);
-            }
+        // Less what other passes still allocate at their first use.
+        std::optional<std::uint64_t> headroom() override {
+            const auto free = pipeline.localMemoryHeadroom();
+            if (!free)
+                return free;
+            std::uint64_t pending = 0;
+            for (unsigned i = 0; i <= pipeline.targets.size(); ++i)
+                pending += passes.pendingViewBytes(i);
+            return *free - std::min(pending, *free);
         }
-        if (choice.active == UpscaleActive::single && choice.render != choice.output &&
-            input.spatialNeedsDepth) {
-            choice.render = choice.output;
-            choice.reason = UpscaleReason::requiresNativeSize;
-            state.detail = upscaling::choiceDetail(input, choice, support);
+        Answer attempt(upscaling::Choice& choice, const upscaling::PlanInput& input) override {
+            return answer([&] {
+                passes.prepareUpscale(slot, choice.render, choice.output, choice.formatTier, input.availableBytes,
+                                      input.compositeSnapshot);
+            });
         }
-        if (choice.active == UpscaleActive::single && choice.render != choice.output) {
-            try {
-                p.passes->prepareUpscale(slot, choice.render, choice.output, UpscaleFormatTier::none,
-                                         input.availableBytes);
-            } catch (const DeviceLost&) {
-                throw;
-            } catch (const std::runtime_error& e) {
-                choice.render = choice.output;
-                choice.reason = UpscaleReason::requiresNativeSize;
-                state.detail = e.what();
-                p.passes->releaseUpscale(slot);
-            }
-        } else {
-            p.passes->releaseUpscale(slot);
+        Live live() override {
+            const bool fields = passes.hasDetail(slot);
+            return {.pictures = true,
+                    .fields = fields,
+                    .unmade = !fields,
+                    .filter = true,
+                    .share = slot ? std::optional(passes.detailShare(slot)) : std::nullopt};
         }
-    }
-    state.preparing = false;
-    state.providerVersion = choice.active == UpscaleActive::fsr31 ? support.fsr.providerVersion : "";
-    state.gpuBytes = p.passes->upscaleBytes(slot);
-    if (choice.reason != UpscaleReason::requiresNativeSize || input.requiresNativeSize)
-        state.detail = refusal.reason != UpscaleReason::none && choice.reason == refusal.reason
-                           ? refusal.detail
-                           : upscaling::choiceDetail(input, choice, support);
-    return choice;
+        std::uint64_t pictureBytes() override { return 0; }
+        Answer restore(const Wanted& wanted) override {
+            return answer([&] { passes.makeDetail(slot, wanted.field); });
+        }
+        Answer filter(const upscaling::Choice& choice) override {
+            return choice.render == choice.output ? Answer{} : answer([&] {
+                passes.prepareUpscale(slot, choice.render, choice.output, UpscaleFormatTier::none, 0);
+            });
+        }
+        void release() override { passes.releaseUpscale(slot, true); }
+        void settled(const upscaling::Choice& choice) override {
+            if (choice.active != UpscaleActive::single || choice.render == choice.output)
+                passes.releaseUpscale(slot);
+        }
+        std::uint64_t bytes() override { return passes.stockBytes(slot) + passes.upscaleBytes(slot); }
+    } host(*this, slot ? impl_->targetPolicies.at(target) : impl_->windowPolicy, slot);
+    return host.policy.prepare(std::move(input), owner, host);
 } catch (const DeviceLost& e) {
     impl_->watch.stop(e);
 }

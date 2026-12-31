@@ -92,6 +92,11 @@ struct BridgePrograms final : UpscalePart::Programs {
     Reason failure = Reason::none, fsrFailure = Reason::none;
     std::string detail, fsrDetail;
     ~BridgePrograms() override { if (async) async->alive = false; }
+    bool retire() const override {
+        if (failure == Reason::none && fsrFailure == Reason::none) return false;
+        forgetUpscaleGroup(directory);
+        return true;
+    }
     BridgePrograms(const Device& from, const UpscalePart::Load& loader, gpu::UpscaleFormatTier formats,
                    wgpu::TextureFormat output, const std::filesystem::path& path)
         : device(from), load(loader), directory(path), tier(formats), displayFormat(output),

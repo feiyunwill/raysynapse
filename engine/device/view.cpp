@@ -61,8 +61,8 @@ bool Pipeline::prepareProvider(ViewRequest& view) {
         input.cut = true;
     }
 #endif
-    output.upscale = prepareUpscale(view.target, upscaleInput(input, view.effects, view.field, *up,
-                                                               view.size.x, view.size.y), up->state);
+    output.upscale = planUpscale(view.target, upscaleInput(input, view.effects, view.field, *up,
+                                                            view.size.x, view.size.y), *up);
     output.upscale.sceneSamples = activeRaster.sceneSamples;
     if (up->requested.mode == UpscaleMode::off && upscaleRequestedSamples == 4 &&
         activeRaster.sceneSamples == 1 &&

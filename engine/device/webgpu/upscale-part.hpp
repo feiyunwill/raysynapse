@@ -13,7 +13,11 @@ class UpscalePart {
   public:
     // Share only within one Pipeline/device. Every view retains its own bindings,
     // constants and history; the handle survives target replacement.
-    struct Programs { virtual ~Programs() = default; };
+    struct Programs {
+        virtual ~Programs() = default;
+        // After a failure, forgets a download that failed too, so that the next set starts again. False for a usable set.
+        [[nodiscard]] virtual bool retire() const = 0;
+    };
     using SharedPrograms = std::shared_ptr<Programs>;
     using Extent = gpu::upscaling::Extent;
     using Load = gpu::upscaling::Fsr31::Load;

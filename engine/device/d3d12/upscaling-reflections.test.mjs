@@ -29,9 +29,9 @@ function generations(text) {
     assert.ok(fence >= 0 && fence < views, 'shared reflection descriptors wait for all flights');
     assert.match(binding.slice(fence, views), /Status::State::preparing/);
     assert.match(binding, /view.reflectionHistory = view.part->result\(\)/);
-    assert.match(body(text, 'const auto releaseUpscaleInputs ='), /view.reflectionHistory = nullptr/);
+    assert.match(body(text, 'void releaseUpscaleInputs()'), /view.reflectionHistory = nullptr/);
     assert.match(text, /view.inputReflection.Get\(\) != reflection.Get\(\)/);
-    assert.match(text, /UpscalePart::Inputs\{color, motion, depth, reflection\}/);
+    assert.match(text, /Part::Inputs\{color, motion, depth, reflection\}/);
 }
 
 test('sharp reflection descriptors are rebound once per generation after the last reader', () => {
@@ -42,7 +42,7 @@ test('sharp reflection descriptors are rebound once per generation after the las
     assert.match(views, /history1 = sharp \? sharp : surface\(owner, HISTORY1, target\)/);
     assert.match(views, /reflect.views\(context, slot, \*history0, \*history1/);
     assert.match(body(reflect, 'void views('), /histories.at\(slot\).source = \{\}/);
-    assert.match(body(transport, 'bool restoreStock('), /reflectionViews\(slot, size.width, size.height\)/);
+    assert.match(body(transport, 'UpscaleHost::Answer restoreStock('), /reflectionViews\(slot, size.width, size.height\)/);
     assert.throws(() => generations(prepare.replace('!p.context.finished(p.viewFence(slot))', 'false')));
     assert.throws(() => generations(prepare.replace('view.reflectionHistory = nullptr;', '')));
 });

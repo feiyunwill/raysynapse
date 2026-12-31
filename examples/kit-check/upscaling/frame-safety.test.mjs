@@ -48,14 +48,19 @@ test('a browser frame that waits hands over what it renewed for later frames', (
   assert.match(body(clean(read('d3d12/transport.cpp')), 'void giveUp(const Unsent& frame)'), /openSky\.lost\(/);
 });
 test('nonphotometric requests cannot prepare providers or temporal resolve', () => {
+  const guard = body(clean(read('upscaling/policy.cpp')), 'Choice UpscalePolicy::plain(');
+  assert.match(guard, /input\.photometric = false/);
+  assert.match(guard, /choiceDetail/);
+  assert.match(guard, /return choice/);
+  assert.doesNotMatch(guard, /host|attempt|restore/);
+  // One caller guards every implementation, so none can prepare anything first.
+  const shared = clean(read('transport.cpp')) + clean(read('view.cpp'));
+  assert.match(body(shared, 'upscaling::Choice Pipeline::planUpscale('),
+    /return photometric \? prepareUpscale\(target, input, view\) : passes::temporal::UpscalePolicy::plain\(input, view\.state\);/);
+  assert.equal(shared.match(/\bprepareUpscale\(/g).length, 1);
+  assert.equal(shared.match(/\bplanUpscale\(/g).length, 4);
   for (const backend of ['webgpu', 'd3d12']) {
     const source = clean(read(`${backend}/transport.cpp`));
-    const prepare = body(source, 'upscaling::Choice Pipeline::prepareUpscale(');
-    const guard = body(prepare, 'if (!photometric)');
-    assert.match(guard, /input\.photometric = false/);
-    assert.match(guard, /choiceDetail/);
-    assert.match(guard, /return choice/);
-    assert.doesNotMatch(guard, /makeUpscale|createUpscale|prepareSpatial/);
     assert.match(source, /quality\.temporalScale != TemporalScale::off \|\| \(quality\.photometric && quality\.upscale/);
   }
 });

@@ -108,10 +108,13 @@ test('browser starts FSR, bridge and scene camera preparation while off without 
   assert.match(makeImages, /fsr->bindInputs\(/);
 
   const prepareUpscale = body(transport, 'upscaling::Choice Pipeline::prepareUpscale(');
-  assert.match(prepareUpscale, /if \(view\.part\) \{[\s\S]*if \(!off \|\| p\.drawn\) view\.part->progress\(budget\)/);
+  assert.match(prepareUpscale, /if \(!view\.part\) return;\s*if \(auto answer = advance\(available, !off \|\| p\.drawn\)/);
+  assert.match(prepareUpscale, /if \(progress\) view\.part->progress\(budget\)/);
   assert.match(transport, /submission\.submitted\(\);\s*drawn = true;/, 'prepared Off starts after the first picture, a requested mode at once');
-  assert.match(prepareUpscale, /status\.groupReady && view\.refused == UpscaleReason::none && p\.prepareUpscaleCamera/);
-  assert.match(prepareUpscale, /upscaling::choosePending\(/);
+  assert.match(prepareUpscale, /status\.groupReady && !view\.policy\.refuses\(2\)\) \{\s*auto camera = p\.prepareUpscaleCamera\(\)/);
+  const policy = body(clean(read('engine/device/upscaling/policy.cpp')), 'Choice UpscalePolicy::prepare(');
+  assert.match(policy, /if \(!tried\)\s*host\.background\(off, input\.availableBytes\);/, 'every view goes on preparing');
+  assert.match(policy, /upscaling::choosePending\(/);
 
   const prepareCameras = body(pass, 'ScenePass::UpscaleCameraStatus ScenePass::prepareUpscaleCameras(');
   assert.match(prepareCameras, /state && state->upscalePrewarm[\s\S]*startCamera\(state, false\)/);
@@ -169,7 +172,7 @@ test('Direct3D 12 creates FSR and bridge programs at Pipeline construction, neve
   const part = clean(read('engine/device/d3d12/upscale-part.cpp'));
   const graph = clean(read('engine/device/d3d12/upscaling.cpp'));
   assert.match(transport, /initializeUpscale\(quality/);
-  assert.match(body(sharedTransport, 'void Pipeline::initializeUpscale('), /prepareUpscale\(UINT32_MAX/);
+  assert.match(body(sharedTransport, 'void Pipeline::initializeUpscale('), /planUpscale\(UINT32_MAX/);
   assert.match(body(transport, 'upscaling::Choice Pipeline::prepareUpscale('), /p\.upscaleShared = d3d12::makeUpscale\(/);
   const shared = body(part, 'Shared(Context& gpu');
   assert.match(shared, /fsr = Fsr31::preparePrograms\(gpu, directory\)/);
@@ -209,19 +212,23 @@ test('the queue keeps what a program may write: a reflection snapshot leaves the
 });
 
 test('Off leaves the ordinary history to the view until another technique gave it up', () => {
-  const web = body(clean(read('engine/device/webgpu/transport.cpp')), 'upscaling::Choice Pipeline::prepareUpscale(');
-  const native = body(clean(read('engine/device/d3d12/transport.cpp')), 'upscaling::Choice Pipeline::prepareUpscale(');
-  // A history that does not fit, at 6K for example, must not hold back a picture that draws without it.
-  assert.match(web, /needsDetail = off \? !images\.history\[0\]\.texture && p\.detailBytes\([^;]*passes::temporal::windowBudget\) != 0/);
-  // New pictures of a changed sample count do not mean that the finer history is there.
-  assert.match(native, /needsDetail = off \?[^;]*\(!p\.stockImage\(slot, 0\) \|\| view\.detailGivenUp\) &&\s*detail::temporalBytes\([^;]*\) != 0/);
+  const web = clean(read('engine/device/webgpu/transport.cpp'));
+  const policy = clean(read('engine/device/upscaling/policy.cpp'));
+  // A history that does not fit, at 6K for example, must not hold back a picture that draws without it. New
+  // pictures of a changed sample count do not mean that the finer history is there.
+  assert.match(policy, /const bool detail = off \?[^;]*\(!live\.pictures \|\| gone \|\| live\.unmade\) &&\s*live\.share\.value_or\(detail::temporalBytes\([^;]*windowBudget\)\) != 0/);
   const transport = clean(read('engine/device/d3d12/transport.cpp'));
   const release = body(transport, 'bool releaseStock(unsigned slot) {');
-  const noted = release.indexOf('detailGivenUp = true'), gone = release.indexOf('stockDetail(slot) = {}');
+  const noted = release.indexOf('policy.gaveUp()'), gone = release.indexOf('stockDetail(slot) = {}');
   assert.ok(noted > 0 && noted < gone, 'the view notes the history before it goes');
-  assert.match(body(transport, 'bool restoreStock('), /stockDetail\(slot\) = std::move\(pair\);\s*view\.detailGivenUp = false;/);
+  const attempt = body(web, 'Answer attempt(upscaling::Choice& choice, const upscaling::PlanInput& input) override');
+  assert.ok(attempt.indexOf('view.policy.gaveUp()') > 0 && attempt.indexOf('view.policy.gaveUp()') < attempt.indexOf('p.releaseStock(images)'));
+  assert.match(body(policy, 'UpscaleHost::Answer UpscalePolicy::restore('), /if \(live\.fields\)\s*gone = false;/);
+  // Until it is back, the first draw of a view does not make it outside the budgets of upscaling.
+  assert.match(body(web, 'bool windowDetail()'), /upscales\[0\]\.policy\.missesHistory\(\)\)\s*return false;/);
   // A refused history leaves complete pictures, and those draw.
-  assert.match(native, /if \(off && !stock\) choice\.draw = bool\(p\.stockImage\(slot, 0\)\) && bool\(p\.stockImage\(slot, 1\)\);/);
+  assert.match(policy, /else if \(off && !restored\) \{\s*choice\.draw = live\.pictures;/);
+  assert.match(body(transport, 'upscaling::Choice Pipeline::prepareUpscale('), /\.pictures = p\.stockImage\(slot, 0\) && p\.stockImage\(slot, 1\)/);
 });
 
 test('the software check of Windows asks for four samples and draws every triangle', () => {

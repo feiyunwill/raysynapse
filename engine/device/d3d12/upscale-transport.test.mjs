@@ -7,6 +7,7 @@ import test from 'node:test';
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
 const transport = read('transport.cpp');
 const targets = read('targets.hpp');
+const policy = read('../upscaling/policy.cpp'), plan = read('../upscaling/plan.cpp');
 function body(source, signature) {
   const start = source.indexOf(signature);
   assert.ok(start >= 0, signature);
@@ -46,12 +47,16 @@ test('a window raster switch waits for window users, not unrelated target submis
 test('Off and back again retries a refusal, also when Off was never drawn', () => {
   const requests = readFileSync(new URL('../transport.cpp', import.meta.url), 'utf8');
   assert.equal(requests.match(/\+\+view(?:\.|->)edits;/g)?.length, 2, 'The window and a target count their edits');
-  const webPrepare = body(readFileSync(new URL('../webgpu/transport.cpp', import.meta.url), 'utf8'), 'upscaling::Choice Pipeline::prepareUpscale(');
-  assert.match(webPrepare, /std::exchange\(view\.edits, edits\) != edits &&\s*\(view\.refused != UpscaleReason::none \|\| view\.stockReason != UpscaleReason::none\)/);
-  assert.match(webPrepare, /const bool edited = again \|\|/);
-  const d3dPrepare = body(transport, 'upscaling::Choice Pipeline::prepareUpscale(');
-  assert.match(d3dPrepare, /std::exchange\(view\.edits, edits\) != edits &&\s*\(view\.refused != UpscaleReason::none \|\| view\.stockReason != UpscaleReason::none \|\|\s*view\.vendorRefused\[0\] != UpscaleReason::none \|\| view\.vendorRefused\[1\] != UpscaleReason::none\)/);
-  assert.match(d3dPrepare, /const bool edited = again \|\|/);
+  const prepare = body(policy, 'Choice UpscalePolicy::prepare(');
+  assert.match(prepare, /std::exchange\(edits, owner\.edits\) != edits && anyRefused\(\);/);
+  assert.match(prepare, /const bool edited = again \|\|/);
+  assert.match(body(policy, 'bool UpscalePolicy::anyRefused()'), /return history \|\| enlarging \|\| std::ranges::any_of\(refused,/);
+  assert.match(body(policy, 'void UpscalePolicy::forget()'), /refused = \{\};\s*history = enlarging = \{\};[\s\S]*wait\.retry\(\);/);
+  for (const adapter of ['transport.cpp', '../webgpu/transport.cpp', '../vulkan/transport.cpp']) {
+    const own = body(read(adapter), 'upscaling::Choice Pipeline::prepareUpscale(');
+    assert.match(own, /policy\.prepare\(std::move\(input\), owner, host\)/, `${adapter} asks the shared policy`);
+    assert.doesNotMatch(own, /\bedits\b|\brefused\[/, `${adapter} keeps no rule of its own`);
+  }
   const raster = body(transport, 'bool Pipeline::switchRaster()');
   assert.match(raster, /rasterEdits != direct\.upscale->edits/);
   assert.match(raster, /rasterReason = UpscaleReason::none;\s*impl_->rasterFault\.clear\(\)/);
@@ -69,7 +74,7 @@ test('history charges are cached at creation and cleared with their images', () 
   const release = body(transport, 'bool releaseStock(');
   assert.match(release, /stockColorBytes\(slot\) = 0/);
   assert.match(release, /spare\.window\.stockColorBytes = 0/);
-  const restore = body(transport, 'bool restoreStock(');
+  const restore = body(transport, 'UpscaleHost::Answer restoreStock(');
   assert.match(restore, /stockColorBytes\(slot\) = 2 \* one/);
   assert.match(restore, /spare\.window\.stockColorBytes = stockColorBytes\(0\)/);
 });
@@ -93,7 +98,7 @@ test('ordinary targets defer their budgeted pair until a temporal view while pro
 
 test('spatial binding refusal retries on an edit while idle off frames skip preparation', () => {
   const prepare = body(transport, 'upscaling::Choice Pipeline::prepareUpscale(');
-  const edit = body(prepare, 'if (edited)');
+  const edit = body(prepare, 'void edited(bool)');
   assert.match(edit, /if\s*\(!view\.part->status\(\)\.spatialReady\)\s*view\.inputColor\.Reset\(\)/);
   assert.match(prepare, /single\s*\?\s*view\.inputColor\.Get\(\) != color\.Get\(\)(?:\s*\|\|\s*view\.inputReflection\.Get\(\) != reflection\.Get\(\))?\s*:\s*bool\(view\.inputColor\)/);
 });
@@ -111,13 +116,17 @@ test('both backends accept reduced FSR render extents on offscreen targets and o
 
 test('restoring temporal fallback waits for the view fence instead of drawing spatial in a loop', () => {
   const prepare = body(transport, 'upscaling::Choice Pipeline::prepareUpscale(');
-  assert.match(prepare, /needsStock\s*&&\s*!stock\s*&&\s*view\.stockReason\s*==\s*UpscaleReason::notPrepared/);
-  const wait = body(prepare, 'if (needsStock && !stock && view.stockReason == UpscaleReason::notPrepared)');
+  assert.match(prepare, /\.busy = !p\.context\.finished\(p\.viewFence\(slot\)\)/);
+  assert.match(prepare, /\.unit = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT\}/);
+  const restore = body(policy, 'UpscaleHost::Answer UpscalePolicy::restore(');
+  const held = restore.indexOf('if (live.busy)\n        return {State::hold};'), made = restore.indexOf('host.restore(asked)');
+  assert.ok(held > 0 && held < made, 'nothing is allocated while a submission reads the old images');
+  assert.match(restore, /beside - beside % unit/, 'the room counts whole allocations');
+  const wait = body(policy, 'const auto hold = [&](Choice choice, std::string detail)');
   assert.match(wait, /choice\.draw = false;/);
   assert.match(wait, /state\.preparing = true;/);
-  assert.match(wait, /return choice;/);
-  const restore = body(transport, 'bool restoreStock(');
-  assert.match(restore, /if\s*\(fields\)\s*\{[^}]*bufferDesc\(bytes/);
+  assert.match(wait, /return report\(choice, /);
+  assert.match(body(policy, 'Choice UpscalePolicy::prepare('), /if \(answer\.state == State::hold\)\s*return hold\(choice, answer\.detail\.empty\(\)/);
   assert.match(body(transport, 'std::optional<UINT64> localHeadroom('), /\|\|\s*!info\.Budget/);
   const refusals = read('../../../examples/kit-check/refusals.cpp');
   assert.match(refusals, /use\.name=="Lighting and history"\s*&&\s*use\.count!=4/);
@@ -132,7 +141,6 @@ test('vendor DLSS/AMD transport preserves reversed depth, held-frame serials, ag
   const owner = read('upscale/transport-owner.cpp');
   const shared = read('../transport.cpp');
   const pipeline = read('../pipeline.hpp');
-  const webgpu = read('../webgpu/transport.cpp');
   const streamlineCmake = read('upscale/streamline.cmake');
   const amdCmake = read('upscale/amd.cmake');
 
@@ -163,9 +171,9 @@ test('vendor DLSS/AMD transport preserves reversed depth, held-frame serials, ag
   const restoreCap = prepare.indexOf('vendors.memoryLimit(', prepareCall);
   assert.ok(prepareCall > 0 && restoreCap > prepareCall, 'restore aggregate memoryLimit after prepareVendor');
   assert.match(prepare, /canAcquireDlssToken\(slot == 0\)/);
-  assert.match(prepare, /if\s*\(camera->reason\(\) != UpscaleReason::none\)[\s\S]*view\.vendorRefused\[i\]/);
-  assert.match(prepare, /view\.support\.dlss\.reason = UpscaleReason::notPrepared;/);
-  assert.match(prepare, /view\.support\.fsrRuntime\.reason = UpscaleReason::notPrepared;/);
+  assert.match(prepare, /if\s*\(camera->reason\(\) != UpscaleReason::none\)\s*view\.policy\.refuseAll\(camera->reason\(\)/);
+  assert.match(prepare, /upscaling::decline\(support\.dlss, UpscaleReason::notPrepared,/);
+  assert.match(prepare, /upscaling::decline\(support\.fsrRuntime, UpscaleReason::notPrepared,/);
   assert.match(vendorPart, /grown\s*>\s*available/);
   assert.match(vendorPart, /provider\.release\(view\)/);
   // Non-fatal per-view encode refusals do not latch device-wide provider refusal; vendor encode is timed.
@@ -186,11 +194,12 @@ test('vendor DLSS/AMD transport preserves reversed depth, held-frame serials, ag
     'Session::prepare must validate candidate before releasing old slot');
   assert.match(slPrepare, /slot->estimate = 0;/);
 
-  // WebGPU preserves fallback state.detail and populates vendor mode reasons.
-  const webPrepare = body(webgpu, 'upscaling::Choice Pipeline::prepareUpscale(');
-  assert.match(webPrepare, /view\.support\.dlss\.provider = UpscaleActive::dlss;/);
-  assert.match(webPrepare, /for\s*\(auto&\s*mode\s*:\s*entry->modes\)\s*mode\.reason = entry->reason;/);
-  assert.match(webPrepare, /if\s*\(choice\.reason == UpscaleReason::none\)\s*state\.detail\.clear\(\);\s*else if\s*\(edited \|\| state\.reason != choice\.reason \|\| state\.detail\.empty\(\)\)\s*state\.detail = upscaling::choiceDetail\(input, choice, state\.support\);/);
+  // Every backend preserves fallback state.detail and populates vendor mode reasons.
+  const menu = body(policy, 'UpscaleSupport offered(');
+  assert.match(menu, /support\.dlss\.provider = UpscaleActive::dlss;/);
+  assert.match(menu, /upscaling::decline\(support\.dlss, UpscaleReason::backendUnavailable\);/);
+  assert.match(body(plan, 'void decline('), /for\s*\(auto&\s*mode\s*:\s*technique\.modes\)\s*mode\.reason = reason;/);
+  assert.match(policy, /else if\s*\(choice\.reason == UpscaleReason::none\)\s*state\.detail\.clear\(\);\s*else if\s*\(!technique \|\| edited \|\| state\.reason != choice\.reason \|\| state\.detail\.empty\(\)\)\s*state\.detail = upscaling::choiceDetail\(input, choice, state\.support\);/);
 
   // Vendor header downloads retry three times while keeping pinned SHA-256 and TLS verification.
   for (const cmake of [streamlineCmake, amdCmake]) {

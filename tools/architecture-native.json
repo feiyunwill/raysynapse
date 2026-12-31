@@ -383,8 +383,9 @@
     "Pipeline::Impl::reserveLight": "CopyBufferRegion GetDesc",
     "Pipeline::Impl::reservedViews": "CreateShaderResourceView*3 GetDesc",
     "Pipeline::Impl::resolveViews": "CreateShaderResourceView",
-    "Pipeline::Impl::restoreStock": "CreateRenderTargetView GetResourceAllocationInfo*2",
+    "Pipeline::Impl::restoreStock": "CreateRenderTargetView",
     "Pipeline::Impl::scene": "CreateShaderResourceView*2 GetGPUVirtualAddress*2",
+    "Pipeline::Impl::stockPicture": "GetResourceAllocationInfo",
     "Pipeline::Impl::targetTables": "CreateShaderResourceView",
     "Pipeline::Impl::windowImages": "GetDesc GetResourceAllocationInfo",
     "Pipeline::loseDevice": "RemoveDevice",
@@ -1177,6 +1178,7 @@
     "Pipeline::Impl::resize": "CreateBindGroup",
     "Pipeline::Impl::resizePages": "Destroy*2",
     "Pipeline::Impl::resolveSampler": "CreateSampler",
+    "Pipeline::Impl::restoreStock": "PopErrorScope PushErrorScope",
     "Pipeline::Impl::retireUpscaleBytes": "OnSubmittedWorkDone",
     "Pipeline::Impl::sceneColour": "CreateView",
     "Pipeline::Impl::shadingGroup": "CreateView",
@@ -1184,7 +1186,6 @@
     "Pipeline::Impl::stockBytes": "GetHeight GetWidth",
     "Pipeline::Impl::updatePages": "CopyTextureToTexture End SetBindGroup SetViewport WriteBuffer*2",
     "Pipeline::Impl::uploadAtlas": "WriteTexture",
-    "Pipeline::Impl::upscaleStock": "PopErrorScope PushErrorScope",
     "passes::warn": "emscripten_log"
   },
   "engine/device/webgpu/upscale-async.hpp": {

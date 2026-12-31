@@ -185,10 +185,11 @@ test('neither backend can override the prepared route through the removed packet
   for (const file of ['engine/device/pipeline.hpp', 'engine/device/view.cpp', 'engine/device/d3d12/transport.cpp', 'engine/device/webgpu/transport.cpp'])
     assert.doesNotMatch(read(file), /upscaleUnsupported|lateStock/);
   assert.doesNotMatch(read('engine/device/pipeline.hpp') + read('engine/device/view.cpp'), /mutable\s+upscaling::Choice/);
+  assert.match(read('engine/device/upscaling/policy.cpp'), /stock = temporal::stockOnly\(input\);/);
+  assert.match(read('engine/device/vulkan/transport.cpp'), /passes::temporal::route\(\s*packet\.upscale\.active, packet\.upscalePrepared, stockOnly,/);
   for (const backend of ['d3d12', 'webgpu']) {
     const text = read(`engine/device/${backend}/transport.cpp`);
-    assert.match(text, /view\.stockOnly = passes::temporal::stockOnly\(input\);/);
-    assert.match(text, /passes::temporal::route\(packet\.upscale\.active, upPart != nullptr, upscale && upscale->stockOnly,[^;]*\{ return [^;]*; \},[^;]*\[&\] \{ return upPart->status\(\)\.spatialReady; \}\);/);
+    assert.match(text, /passes::temporal::route\(packet\.upscale\.active, upPart != nullptr, upscale && upscale->policy\.stockOnly\(\),[^;]*\{ return [^;]*; \},[^;]*\[&\] \{ return upPart->status\(\)\.spatialReady; \}\);/);
   }
   const shared = read('engine/device/passes/temporal.hpp');
   assert.match(shared, /const bool only = input\.spatialNeedsDepth \|\|/);

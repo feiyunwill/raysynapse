@@ -788,6 +788,11 @@ struct TransportPasses::State {
                                .dual = true});
     }
 
+    // The window in slot 0, then every target.
+    const Camera* camera(unsigned slot) const noexcept {
+        return !slot ? window.get() : slot <= feeds.cameras.size() ? feeds.cameras[slot - 1].get() : nullptr;
+    }
+
     // Bytes of one history buffer that a shader can read.
     uint64_t detailLimit() const {
         return (std::min)(context.properties.limits.maxStorageBufferRange, 1u << 27);
@@ -1087,40 +1092,65 @@ void TransportPasses::configureViews(const ViewProfile& profile) {
 }
 
 bool TransportPasses::prepareDetail(unsigned target) {
-    auto& p = *state;
-    if (!p.reconstructs() || (!p.temporalFallback && p.profile.temporalScale == TemporalScale::off))
+    const auto& p = *state;
+    if (!p.reconstructs() || p.profile.temporalScale == TemporalScale::off)
         return false;
     const bool window = target == UINT32_MAX;
     if (!window && target >= p.feeds.cameras.size())
         return false;
-    auto& camera = window ? *p.window : *p.feeds.cameras[target];
-    if (camera.locks.bytes())
+    const unsigned slot = window ? 0 : target + 1;
+    if (hasDetail(slot))
         return true;
-    auto bytes = window ? detail::temporalBytes(p.profile.temporalHistory, camera.shape.width, camera.shape.height,
-                                                p.detailLimit(), passes::temporal::windowBudget)
-                        : camera.pendingField;
+    const auto& shape = p.window->shape;
+    const auto bytes = window ? detail::temporalBytes(p.profile.temporalHistory, shape.width, shape.height,
+                                                      p.detailLimit(), passes::temporal::windowBudget)
+                              : detailShare(slot);
     if (!bytes)
         return false;
+    try {
+        makeDetail(slot, bytes);
+    } catch (const OutOfMemory&) {
+        if (window)
+            throw;
+        // A target refused even the compact pair keeps stock resolve until reconfigured.
+        p.feeds.cameras[target]->pendingField = 0;
+        return false;
+    }
+    return true;
+}
+bool TransportPasses::hasDetail(unsigned slot) const noexcept {
+    const auto* camera = state->camera(slot);
+    return camera && camera->locks.bytes();
+}
+uint64_t TransportPasses::detailLimit() const noexcept {
+    return state->detailLimit();
+}
+uint64_t TransportPasses::detailShare(unsigned slot) const noexcept {
+    const auto* camera = state->camera(slot);
+    return camera ? camera->pendingField : 0;
+}
+uint64_t TransportPasses::stockBytes(unsigned slot) const noexcept {
+    const auto* camera = state->camera(slot);
+    return camera ? uint64_t(camera->shape.width) * camera->shape.height * 16 + camera->locks.bytes() +
+                        2 * camera->pendingField
+                  : 0;
+}
+void TransportPasses::makeDetail(unsigned slot, uint64_t perField) {
+    auto& p = *state;
+    auto& camera = slot ? *p.feeds.cameras.at(slot - 1) : *p.window;
+    const auto compact = uint64_t(camera.shape.width) * camera.shape.height * 8;
     p.context.wait();
-    // Construct both fields before publishing either descriptor. A target
-    // refused even the compact pair keeps stock resolve until reconfigured.
-    while (bytes) {
-        try {
-            camera.locks = DetailPair(p.context, bytes);
-            break;
-        } catch (const OutOfMemory&) {
-            if (window)
-                throw;
-            const auto compact = uint64_t(camera.shape.width) * camera.shape.height * 8;
-            bytes = bytes > compact ? compact : 0;
-        }
+    // Both buffers exist before a descriptor names one.
+    try {
+        camera.locks = DetailPair(p.context, perField);
+    } catch (const OutOfMemory&) {
+        if (!slot || perField <= compact)
+            throw;
+        camera.locks = DetailPair(p.context, compact);
     }
     camera.pendingField = 0;
-    if (!camera.locks.bytes())
-        return false;
     camera.bindDetail(p);
     camera.valid = false;
-    return true;
 }
 
 bool TransportPasses::supportsUpscale() const noexcept {
@@ -1175,19 +1205,17 @@ uint64_t TransportPasses::prepareUpscale(unsigned slot, upscaling::Extent render
     return camera.upscale->bytes();
 }
 
-void TransportPasses::releaseUpscale(unsigned slot) {
+void TransportPasses::releaseUpscale(unsigned slot, bool keepSpatial) {
     auto& p = *state;
     auto& camera = slot ? *p.feeds.cameras.at(slot - 1) : *p.window;
-    if (camera.upscale) {
+    if (camera.upscale && !(keepSpatial && !camera.upscale->active())) {
         p.context.wait();
         camera.upscale.reset();
     }
 }
 
 uint64_t TransportPasses::upscaleBytes(unsigned slot) const noexcept {
-    const auto& p = *state;
-    const auto* camera = !slot ? p.window.get()
-                         : slot <= p.feeds.cameras.size() ? p.feeds.cameras[slot - 1].get() : nullptr;
+    const auto* camera = state->camera(slot);
     return camera && camera->upscale ? camera->upscale->bytes() : 0;
 }
 
@@ -1241,10 +1269,8 @@ std::uint64_t TransportPasses::extraTargetBytes(unsigned index) const noexcept {
 }
 
 std::uint64_t TransportPasses::pendingViewBytes(unsigned slot) const noexcept {
-    const auto& p = *state;
-    if (!slot)
-        return p.pending(*p.window);
-    return slot <= p.feeds.cameras.size() ? p.pending(*p.feeds.cameras[slot - 1]) : 0;
+    const auto* camera = state->camera(slot);
+    return camera ? state->pending(*camera) : 0;
 }
 
 bool TransportPasses::mirrorAvailable(unsigned target) const noexcept {

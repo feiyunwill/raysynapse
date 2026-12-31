@@ -1379,7 +1379,9 @@ class Pipeline final {
     RasterProfile upscaleOffRaster{}; // Explicit selectRaster edits change the saved off profile.
     ViewProfile upscaleNativeProfile{};
     void initializeUpscale(const Quality& quality, bool sceneReaders = false);
-    upscaling::Choice prepareUpscale(unsigned target, upscaling::PlanInput input, UpscaleState& state);
+    // Every view asks planUpscale. An implementation then prepares only a photometric one.
+    upscaling::Choice planUpscale(unsigned target, const upscaling::PlanInput& input, upscaling::View& view);
+    upscaling::Choice prepareUpscale(unsigned target, upscaling::PlanInput input, upscaling::View& view);
     upscaling::PlanInput upscaleInput(const render::ViewInput&, const Effects&, const FieldFrame&,
                                     const upscaling::View&, unsigned, unsigned) const;
     TemporalState activeTemporal{};

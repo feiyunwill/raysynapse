@@ -67,9 +67,10 @@ test('snapshot and comparison restore camera attachments and have no allocation 
     assert.doesNotMatch(body(bridge, name), /\b(?:tryCreate|tryBuffer|CreateCommittedResource|CreateDescriptorHeap|CreateGraphicsPipelineState|CreateComputePipelineState|make_unique|make_shared)\s*\(|\.create\s*\(/);
   assert.match(body(bridge, 'void prepare('), /if \(compositeSnapshot\)\s*texture\(next->snapshot, render, HDR_FORMAT/);
   assert.match(bridge, /memory\(render, output, UpscaleFormatTier::narrow, compositeSnapshot\)/);
-  assert.match(transport, /portableSupport\([^;]+input\.compositeSnapshot\)/);
-  assert.match(transport, /view\.supportSnapshot != input\.compositeSnapshot/);
-  assert.match(transport, /view\.part->prepare\(choice\.render, choice\.output, budget, input\.compositeSnapshot\)/);
+  const policy = readFileSync(new URL('../upscaling/policy.cpp', import.meta.url), 'utf8');
+  assert.match(policy, /portableSupport\([^;]+input\.compositeSnapshot\)/);
+  assert.match(policy, /fresh = [^;]*snapshot != input\.compositeSnapshot;/);
+  assert.match(transport, /view\.part->prepare\(choice\.render, choice\.output, input\.availableBytes, input\.compositeSnapshot\)/);
 });
 
 test('only optional blended camera variants write a third attachment and keep opaque motion', () => {

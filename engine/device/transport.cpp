@@ -1,5 +1,6 @@
 #include "transport.hpp"
 #include "passes/submission.hpp"
+#include "passes/temporal.hpp"
 #include "passes/weather.hpp"
 #include "../render/sun-tiles.hpp"
 #include "raster-options.hpp"
@@ -936,7 +937,11 @@ void Pipeline::initializeUpscale(const Quality& quality, bool sceneReaders) {
     input.output = {width, height};
     input.requestedSamples = upscaleRequestedSamples;
     input.offSamples = activeRaster.sceneSamples;
-    (void)prepareUpscale(UINT32_MAX, input, view.state);
+    input.temporalSampling = false; // No view asks for a history yet.
+    (void)planUpscale(UINT32_MAX, input, view);
+}
+upscaling::Choice Pipeline::planUpscale(unsigned target, const upscaling::PlanInput& input, upscaling::View& view) {
+    return photometric ? prepareUpscale(target, input, view) : passes::temporal::UpscalePolicy::plain(input, view.state);
 }
 void Pipeline::setUpscale(Upscale request) {
     upscaling::validate(request);
@@ -995,6 +1000,7 @@ upscaling::PlanInput Pipeline::upscaleInput(const render::ViewInput& view, const
     } else if (!photometric || tracing() || customResolve || fieldProgram.enabled() || !field.inputs.empty() || effects.resolve.enabled) {
         input.allowSuperResolution = false;
         input.requiresNativeSize = true;
+        input.combinationDetail = "Full ray tracing, a custom resolve and custom field passes need the scene at native size";
     } else if (view.camera.orthographic()) {
         input.allowSuperResolution = false;
         input.combinationReason = UpscaleReason::projectionUnsupported;
@@ -1180,7 +1186,8 @@ void Pipeline::setTargets(std::span<const RenderTarget> list) {
             input.output = {targets[i].width, targets[i].height};
             input.requestedSamples = upscaleRequestedSamples;
             input.offSamples = activeRaster.sceneSamples;
-            (void)prepareUpscale(i, input, view->state);
+            input.temporalSampling = false; // No view asks for a history yet.
+            (void)planUpscale(i, input, *view);
         }
     }
 #endif
