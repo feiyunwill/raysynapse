@@ -1204,6 +1204,23 @@ if(BUILD_TESTING AND (WIN32 OR ENGINE_VULKAN OR (EMSCRIPTEN AND ENGINE_WEB_PROFI
         target_link_libraries(engine-vulkan-window PRIVATE engine::device user32)
         engine_stage_hud(engine-vulkan-window)
     endif()
+    if(WIN32)
+        # Refuses, delays or loses one native call at a time. The program defines the entry points of the API itself,
+        # so the library needs no hook for it.
+        if(ENGINE_VULKAN)
+            set(calls vulkan)
+        else()
+            set(calls d3d12)
+        endif()
+        add_executable(engine-fault-tests EXCLUDE_FROM_ALL tests/faults/faults.cpp tests/faults/calls-${calls}.cpp)
+        target_link_libraries(engine-fault-tests PRIVATE engine::device user32)
+        engine_stage_pipeline(engine-fault-tests)
+        engine_stage_shaders(engine-fault-tests engine-photometric-shaders)
+        engine_stage_hud(engine-fault-tests)
+        engine_stage_output(engine-fault-tests)
+        engine_stage_upscaling(engine-fault-tests)
+        engine_stage_field(engine-fault-tests vulkan/field-test.slang)
+    endif()
 endif()
 if(BUILD_TESTING AND (WIN32 OR ENGINE_VULKAN OR EMSCRIPTEN))
     # Replaces, removes and exchanges staged programs. tests/programs/check.mjs runs it on each API.

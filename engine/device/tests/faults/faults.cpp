@@ -1,0 +1,1116 @@
+// SPDX-License-Identifier: MIT
+// Refuses, delays or loses one call of the graphics API at a time, then draws on and compares with a run that had no
+// fault. Every case runs a second time without its fault and has to notice that.
+#include "../../vulkan/test-scene.hpp"
+#include "calls.hpp"
+#ifdef ENGINE_VULKAN
+#include "../../vulkan/surface.hpp"
+#else
+#include "../../d3d12/context.hpp"
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <map>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+namespace gpu = engine::gpu;
+namespace render = engine::render;
+namespace calls = gpu::test::calls;
+namespace fs = std::filesystem;
+using calls::Call;
+using Event = calls::Event;
+using Kind = Event::Kind;
+using Picture = std::vector<char>;
+#ifdef ENGINE_VULKAN
+constexpr bool vulkan = true;
+#else
+constexpr bool vulkan = false;
+#endif
+
+void require(bool ok, const std::string& message) {
+    if (!ok) throw std::runtime_error(message);
+}
+template <class... Values> void say(const char* format, Values... values) {
+    std::printf("  ");
+    std::printf(format, values...);
+    std::printf("\n");
+}
+// The message of the exception, or nothing.
+std::string failure(const std::function<void()>& action) {
+    try {
+        action();
+    } catch (const std::exception& error) {
+        return *error.what() ? error.what() : "Unknown";
+    }
+    return {};
+}
+unsigned count(const std::vector<Event>& events, Kind kind, std::uint64_t owner = 0) {
+    return unsigned(std::ranges::count_if(events, [&](const Event& e) { return e.kind == kind && (!owner || e.owner == owner); }));
+}
+
+struct Lab {
+    gpu::Config config;
+    fs::path output;
+    bool faulty = true; // The control leaves the fault out.
+
+    void refuse(Call call, unsigned skip = 0, long code = 0) const {
+        if (faulty) calls::refuse(call, skip, code);
+    }
+    void hold() const {
+        if (faulty) calls::hold();
+    }
+};
+
+const gpu::Lighting light{.clear = {.025f, .05f, .08f, 1}, .ambient = glm::vec3(.08f), .direction = {1, 0, 1}, .radiance = glm::vec3(3)};
+const gpu::Effects effects{.extent = 3, .indirect = 0, .reflections = 0};
+
+gpu::Quality stock() {
+    return {.shadowResolution = 256, .photometric = true, .virtualGeometry = 0, .occlusionCulling = false};
+}
+
+// Each frame blends into the history of those before it. A lost or a doubled frame changes the picture.
+gpu::Quality lasting() {
+    auto quality = stock();
+    quality.temporalScale = gpu::TemporalScale::native;
+    return quality;
+}
+
+struct Game {
+    explicit Game(const Lab& owner, gpu::Quality choice = lasting(), void* window = nullptr)
+        : lab(owner), quality(std::move(choice)), scene(gpu::test::receiverAndBlocker()) {
+        auto config = lab.config;
+        config.window = window;
+        view = gpu::test::camera(config);
+        if (quality.upscale || quality.temporalScale != gpu::TemporalScale::off) view.sampling = render::Sampling::temporal;
+        pipeline = std::make_unique<gpu::Pipeline>(scene, config, quality);
+    }
+    void place(unsigned step) {
+        scene.nodes[1].local[3].x = .4f - .05f * float(step);
+        scene.updateWorld();
+    }
+    void draw(unsigned step, const gpu::Effects& chosen = effects) {
+        place(step);
+        pipeline->draw(view, light, chosen);
+    }
+    void draw(unsigned first, unsigned end) {
+        for (; first < end; ++first) draw(first);
+    }
+    Picture picture() const {
+        const auto path = lab.output / "frame.png";
+        pipeline->capture(path);
+        std::ifstream in(path, std::ios::binary);
+        Picture bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        in.close();
+        fs::remove(path);
+        require(!bytes.empty(), "The capture is empty");
+        return bytes;
+    }
+    const Lab& lab;
+    gpu::Quality quality;
+    render::Scene scene;
+    render::ViewInput view;
+    std::unique_ptr<gpu::Pipeline> pipeline;
+};
+
+void same(const Picture& a, const Picture& b, const char* what) {
+    if (a == b) return;
+    std::size_t bytes = 0; // Captures are not compressed, so this says how much differs.
+    for (std::size_t i = 0; i < (std::min)(a.size(), b.size()); ++i) bytes += a[i] != b[i];
+    throw std::runtime_error(std::string(what) + " differs from the run without a fault in " + std::to_string(bytes) + " bytes");
+}
+
+constexpr unsigned frames = 6;
+// A run without a fault. The library starts its history again after a frame that it reported as failed, because the game
+// may go on elsewhere. `again` is the frame where this run does the same on request.
+Picture run(const Lab& lab, unsigned again, unsigned first = 0) {
+    Game game(lab);
+    game.draw(first, again);
+    if (again) game.pipeline->reset();
+    game.draw((std::max)(first, again), frames);
+    return game.picture();
+}
+const Picture& clean(const Lab& lab, unsigned again = 0) {
+    static std::map<unsigned, Picture> pictures;
+    if (pictures.empty()) {
+        pictures[0] = run(lab, 0);
+        require(pictures[0] != run(lab, 0, 1), "The picture does not depend on the frames before it");
+    }
+    auto& picture = pictures[again];
+    if (picture.empty()) {
+        picture = run(lab, again);
+        require(picture != pictures[0], "The picture does not depend on a new history");
+    }
+    return picture;
+}
+
+// Opens the held queue from another thread after a while and leaves a mark, for calls that wait.
+struct Opener {
+    explicit Opener(std::chrono::milliseconds delay = std::chrono::milliseconds(250))
+        : thread([delay] {
+              std::this_thread::sleep_for(delay);
+              calls::mark(1);
+              calls::release();
+          }) {}
+    std::jthread thread;
+};
+// What the device destroyed before the mark.
+unsigned early(const std::vector<Event>& events, std::uint64_t owner) {
+    const auto end = std::ranges::find(events, Kind::mark, &Event::kind);
+    require(end != events.end(), "The queue was not opened");
+    return unsigned(std::count_if(events.begin(), end, [&](const Event& e) { return e.kind == Kind::destroy && e.owner == owner; }));
+}
+
+// ---- Frames that fail.
+// Direct3D 12 cannot tell whether the queue took a frame that failed at its very end, so that pipeline has ended.
+bool ended(Game& game, unsigned step) {
+    const auto error = failure([&] { game.draw(step); });
+    if (error.empty()) return false;
+    require(!vulkan && error.contains("Recreate"), "The next frame failed: " + error);
+    say("Next frame: %s", error.c_str());
+    return true;
+}
+void retry(const Lab& lab) {
+    unsigned total = 0;
+    {
+        Game game(lab);
+        game.draw(0, 3);
+        (void)calls::fallible();
+        game.draw(3);
+        total = calls::fallible();
+    }
+    require(total, "A frame has no call that can fail");
+    unsigned thrown = 0;
+    for (unsigned i = 0; i < total; ++i) {
+        auto game = std::make_unique<Game>(lab);
+        game->draw(0, 3);
+        lab.refuse(Call::any, i);
+        const auto error = failure([&] { game->draw(3); });
+        require(calls::refused(), "The fault did not happen");
+        unsigned restart = error.empty() ? 0 : 3;
+        if (!error.empty()) {
+            ++thrown;
+            say("Call %u of %u refused: %s", i + 1, total, error.c_str());
+            if (ended(*game, 3)) {
+                require(error.contains("Close"), "A frame that never reached the queue ended the pipeline");
+                game.reset();
+                game = std::make_unique<Game>(lab);
+                game->draw(0, 4);
+                restart = 0;
+            }
+        }
+        game->draw(4, frames);
+        same(game->picture(), clean(lab, restart), "The repeated frame");
+    }
+    require(thrown, "No refusal reached the game");
+    say("%u abandoned frames repeated, %u refusals absorbed", thrown, total - thrown);
+}
+
+void failedSubmit(const Lab& lab) {
+    unsigned restart = 3;
+    auto game = std::make_unique<Game>(lab);
+    game->draw(0, 3);
+    const auto device = calls::device();
+    (void)calls::take();
+    lab.refuse(Call::submit);
+    const auto error = failure([&] { game->draw(3); });
+    const auto events = calls::take();
+    require(calls::refused() && !error.empty(), "The fault did not happen");
+    require(!count(events, Kind::submit) && !count(events, Kind::destroy, device), "The refused submission still had an effect");
+    say("Refused: %s", error.c_str());
+    if (ended(*game, 3)) {
+        (void)calls::take();
+        game.reset();
+        game = std::make_unique<Game>(lab);
+        game->draw(0, 4);
+        restart = 0;
+    } else {
+        require(count(calls::take(), Kind::submit, device) == 1, "The repeated frame was not submitted once");
+    }
+    game->draw(4, frames);
+    same(game->picture(), clean(lab, restart), "The picture after the refusal");
+}
+
+void partialUpload(const Lab& lab) {
+    const auto change = [](Game& game) {
+        for (auto& vertex : game.scene.vertices) vertex.position.y *= .8f;
+        for (auto& draw : game.scene.draws) draw.minimum.y *= .8f, draw.maximum.y *= .8f;
+        const render::SceneEdit::Range vertices[]{{0, 2}, {2, 2}}, draws[]{{0, 1}, {1, 1}};
+        return render::SceneEdit{.vertices = {}, .draws = {}}, std::pair{std::to_array(vertices), std::to_array(draws)};
+    };
+    const auto edit = [](Game& game, const auto& parts) { (void)game.pipeline->edit({.vertices = parts.first, .draws = parts.second}); };
+    Picture pictures[2]; // The second starts its history again.
+    unsigned total = 0;
+    for (auto& wanted : pictures) {
+        Game game(lab);
+        game.draw(0, 3);
+        const auto before = game.picture();
+        const auto parts = change(game);
+        (void)calls::fallible();
+        edit(game, parts);
+        if (&wanted == &pictures[1]) game.pipeline->reset();
+        game.draw(3);
+        total = calls::fallible();
+        game.draw(4, frames);
+        wanted = game.picture();
+        require(wanted != before, "The upload does not change the picture");
+    }
+    unsigned thrown = 0;
+    for (unsigned i = 0; i < total; ++i) {
+        auto owner = std::make_unique<Game>(lab);
+        owner->draw(0, 3);
+        const auto parts = change(*owner);
+        lab.refuse(Call::any, i);
+        std::string error = failure([&] { edit(*owner, parts); });
+        const bool during = !error.empty();
+        bool again = false;
+        if (during) edit(*owner, parts);
+        const auto later = failure([&] { owner->draw(3); });
+        require(calls::refused(), "The fault did not happen");
+        if (!later.empty()) {
+            error = later;
+            again = true;
+        }
+        if (!error.empty()) {
+            ++thrown;
+            say("Call %u of %u refused %s: %s", i + 1, total, during ? "in the upload" : "in the frame that takes it", error.c_str());
+        }
+        if (!later.empty() && ended(*owner, 3)) {
+            require(error.contains("Close"), "A frame that never reached the queue ended the pipeline");
+            again = false;
+            owner.reset();
+            owner = std::make_unique<Game>(lab);
+            owner->draw(0, 3);
+            edit(*owner, change(*owner));
+            owner->draw(3);
+        }
+        owner->draw(4, frames);
+        same(owner->picture(), pictures[again], "The repeated upload");
+    }
+    require(thrown, "No refusal reached the game");
+}
+
+// ---- Views and the HUD.
+struct Views {
+    explicit Views(const Lab& lab) : game(lab) {
+        const std::array<gpu::RenderTarget, 2> sizes{{{96, 64}, {96, 64}}};
+        game.pipeline->setTargets(sizes);
+        gpu::Hud hud;
+        hud.target(0, {8, 8, 96, 64}).target(1, {120, 8, 96, 64});
+        game.pipeline->setHud(hud);
+        feed = game.view;
+        feed.width = 96, feed.height = 64;
+    }
+    void render(unsigned target, unsigned step) {
+        game.place(step + target);
+        game.pipeline->renderTo(target, feed, light, effects);
+    }
+    void frame(unsigned step) {
+        render(0, step);
+        render(1, step);
+        game.draw(step);
+    }
+    Game game;
+    render::ViewInput feed;
+};
+// The second view of frame `again` starts its history again.
+Picture cleanViews(const Lab& lab, unsigned again = 4) {
+    Views views(lab);
+    for (unsigned i = 0; i < 4; ++i) {
+        views.render(0, i);
+        views.feed.cut = i == again;
+        views.render(1, i);
+        views.feed.cut = false;
+        views.game.draw(i);
+    }
+    return views.game.picture();
+}
+
+void viewsRefusal(const Lab& lab) {
+    const auto wanted = cleanViews(lab);
+    Views views(lab);
+    if (!lab.faulty) views.render(0, 0), views.render(1, 0);
+    (void)calls::take();
+    const auto error = failure([&] { views.game.draw(0); });
+    const auto events = calls::take();
+    require(!error.empty(), "The HUD showed a view that nobody drew");
+    require(!count(events, Kind::submit) && !count(events, Kind::draw) && !count(events, Kind::dispatch) && !count(events, Kind::copy),
+            "The refused frame reached the graphics card");
+    say("Refused without a draw, dispatch, copy or submission: %s", error.c_str());
+    for (unsigned i = 0; i < 4; ++i) views.frame(i);
+    same(views.game.picture(), wanted, "The picture after the refusal");
+}
+
+void viewsPartial(const Lab& lab) {
+    const auto wanted = cleanViews(lab, 2);
+    require(wanted != cleanViews(lab), "The picture does not depend on the history of the second view");
+    Views views(lab);
+    views.frame(0);
+    views.frame(1);
+    (void)calls::take();
+    (void)calls::fallible();
+    views.render(0, 2);
+    const auto total = calls::fallible();
+    require(count(calls::take(), Kind::submit) == 1, "The first view was not submitted once");
+    // The last call that can fail and leaves a pipeline that goes on.
+    lab.refuse(Call::any, total - (vulkan ? 1 : 2));
+    const auto error = failure([&] { views.render(1, 2); });
+    const auto events = calls::take();
+    require(calls::refused() && !error.empty(), "The fault did not happen");
+    require(!count(events, Kind::submit), "The second view reached the queue");
+    require(!vulkan || count(events, Kind::draw), "The second view did not fail after it was recorded");
+    say("Second view recorded %u draws and was refused: %s", count(events, Kind::draw), error.c_str());
+    views.render(1, 2);
+    views.game.draw(2);
+    views.frame(3);
+    same(views.game.picture(), wanted, "The picture after the second view failed");
+}
+
+render::GlyphQuad paint(render::GlyphSheet& sheet, unsigned x, unsigned y, unsigned size, float left) {
+    for (unsigned row = 0; row < size; ++row)
+        for (unsigned column = 0; column < size; ++column) sheet.coverage[std::size_t(y + row) * sheet.size + x + column] = 255;
+    sheet.writes.push_back({x, y, size, size});
+    const float unit = 1.f / float(sheet.size);
+    return {{left, 12, float(size), float(size)}, {float(x) * unit, float(y) * unit, float(size) * unit, float(size) * unit}};
+}
+// Rows of images that this frame copied.
+std::vector<std::pair<std::uint64_t, std::uint64_t>> rows(const std::vector<Event>& events) {
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> result;
+    for (const auto& e : events)
+        if (e.kind == Kind::copy && e.b) result.emplace_back(e.a, e.b);
+    return result;
+}
+struct Failing final : gpu::LastPass {
+    void draw(const Frame&) override { throw std::runtime_error("The pass of the host failed"); }
+};
+void hudRetry(const Lab& lab) {
+    auto quality = lasting();
+    quality.outputPass = true;
+    Failing pass;
+    auto failing = effects;
+    failing.lastPass = &pass;
+    Picture pictures[2];
+    for (const bool faulty : {false, true}) {
+        auto sheet = std::make_shared<render::GlyphSheet>();
+        sheet->size = render::GlyphSheet::minSize;
+        sheet->coverage.assign(std::size_t(sheet->size) * sheet->size, 0);
+        std::vector<render::GlyphQuad> quads{paint(*sheet, 8, 8, 16, 12)};
+        Game game(lab, quality);
+        const auto show = [&] {
+            gpu::Hud hud;
+            hud.glyphs(sheet, quads, {0, 0}, {1, .3f, .1f, 1});
+            game.pipeline->setHud(hud);
+        };
+        show();
+        game.draw(0, 2);
+        quads.push_back(paint(*sheet, 8, 96, 16, 40));
+        show();
+        (void)calls::take();
+        if (faulty) {
+            // On Direct3D 12 the last call that can fail comes before the HUD or ends the pipeline. There the last pass fails.
+            if (vulkan) lab.refuse(Call::close);
+            const auto error = failure([&] { game.draw(2, lab.faulty && !vulkan ? failing : effects); });
+            const auto failed = rows(calls::take());
+            require((!vulkan || calls::refused()) && !error.empty(), "The fault did not happen");
+            game.draw(2);
+            const auto repeated = rows(calls::take());
+            game.draw(3);
+            const auto after = rows(calls::take());
+            // Direct3D 12 forgets every row that it ever copied, so it may repeat more than the failed frame had.
+            require(!failed.empty() && (vulkan ? failed == repeated : std::ranges::all_of(failed, [&](const auto& row) {
+                return std::ranges::any_of(repeated, [&](const auto& other) {
+                    return other.first <= row.first && other.first + other.second >= row.first + row.second;
+                });
+            })), "The repeated frame did not copy the rows of the failed one");
+            require(after.empty(), "The rows were copied again after they arrived");
+            for (const auto* list : {&failed, &repeated})
+                for (const auto& [first, height] : *list)
+                    say("The %s frame copied rows %llu to %llu", list == &failed ? "failed" : "repeated", static_cast<unsigned long long>(first), static_cast<unsigned long long>(first + height));
+        } else {
+            game.pipeline->reset();
+            game.draw(2, 4);
+        }
+        pictures[faulty] = game.picture();
+    }
+    same(pictures[1], pictures[0], "The HUD after the retry");
+}
+
+// ---- Fields.
+gpu::Quality simulated(bool graph = false) {
+    auto quality = stock();
+    quality.field = {1, 257, graph};
+    return quality;
+}
+using Snapshot = std::array<glm::vec4, 2>;
+void simulate(Game& game, unsigned step, std::uint64_t tag, float input = .25f, bool reset = false) {
+    const std::array inputs{glm::vec4(input)};
+    game.place(step);
+    game.pipeline->drawField(game.view, {.inputs = inputs, .steps = reset ? 0u : 1u, .reset = reset, .copy = {tag, 255, 2}}, light, effects);
+}
+bool poll(Game& game, std::uint64_t tag, Snapshot& data) { return game.pipeline->pollField(tag, data); }
+Snapshot read(Game& game, std::uint64_t tag) {
+    Snapshot data{};
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!poll(game, tag, data)) {
+        require(std::chrono::steady_clock::now() < end, "The copy of the field did not arrive");
+        std::this_thread::yield();
+    }
+    return data;
+}
+std::array<Snapshot, 3> cleanField(const Lab& lab, float input = .25f) {
+    Game game(lab, simulated());
+    std::array<Snapshot, 3> result;
+    for (unsigned i = 0; i < 3; ++i) {
+        simulate(game, i, i + 1, input);
+        result[i] = read(game, i + 1);
+    }
+    require(result[0] != result[1] && result[1] != result[2], "The field does not change from step to step");
+    return result;
+}
+
+void fieldMapFailure(const Lab& lab) {
+    const auto wanted = cleanField(lab);
+    Game game(lab, simulated());
+    simulate(game, 0, 1);
+    Snapshot old = read(game, 1), data = old;
+    // Vulkan maps the memory when a frame first asks for this copy, Direct3D 12 when the game reads it.
+    simulate(game, 1, 2);
+    std::string error;
+    if (vulkan) {
+        lab.refuse(Call::map);
+        error = failure([&] { simulate(game, 2, 3); });
+        require(calls::refused() && !error.empty(), "The fault did not happen");
+        require(read(game, 2) == wanted[1], "The copy before the fault changed");
+        simulate(game, 2, 3);
+    } else {
+        calls::Event unused{};
+        (void)unused;
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        lab.refuse(Call::map);
+        for (bool arrived = false; error.empty() && !arrived;) {
+            error = failure([&] { arrived = poll(game, 2, data); });
+            require(std::chrono::steady_clock::now() < end, "The copy of the field did not arrive");
+        }
+        require(calls::refused() && !error.empty(), "The fault did not happen");
+        require(data == old, "The refused read changed the bytes of the game");
+        require(read(game, 2) == wanted[1], "The copy was lost with the refused read");
+        simulate(game, 2, 3);
+    }
+    say("Refused: %s", error.c_str());
+    require(read(game, 3) == wanted[2], "The next copy is wrong");
+    say("The copies of steps 2 and 3 arrived whole");
+}
+
+void fieldDelayedDestruction(const Lab& lab) {
+    auto game = std::make_unique<Game>(lab, simulated());
+    game->draw(0);
+    const auto device = calls::device();
+    lab.hold();
+    simulate(*game, 1, 1);
+    require(calls::pending(), "The copy had already arrived");
+    Snapshot data{};
+    require(!poll(*game, 1, data), "A copy arrived from a held queue");
+    (void)calls::take();
+    {
+        const Opener opener;
+        game.reset();
+    }
+    const auto events = calls::take();
+    require(!early(events, device), "Something was destroyed before the copy was complete");
+    require(count(events, Kind::destroy, device), "The host kept its memory");
+    say("0 of %u objects destroyed while the copy was pending", count(events, Kind::destroy, device));
+    Game next(lab);
+    next.draw(0, frames);
+    same(next.picture(), clean(lab), "The next host");
+}
+
+void fieldReplacement(const Lab& lab) {
+    const auto wanted = cleanField(lab, .5f);
+    auto old = std::make_unique<Game>(lab, simulated());
+    old->draw(0);
+    const auto device = calls::device();
+    lab.hold();
+    simulate(*old, 1, 1);
+    require(calls::pending(), "No frame was pending");
+    if (!vulkan) simulate(*old, 2, 2); // Vulkan has two frames in flight and the first draw may still use one.
+    // The other program, on a device of its own, begins while those frames wait.
+    Game next(lab, simulated());
+    (void)calls::take();
+    for (unsigned i = 0; i < 3; ++i) {
+        simulate(next, i, i + 1, .5f);
+        require(read(next, i + 1) == wanted[i], "The new field read values of the old one");
+    }
+    require(calls::pending(), "The old frames did not wait");
+    require(!count(calls::take(), Kind::destroy, device), "The replacement destroyed what old frames read");
+    {
+        const Opener opener;
+        old.reset();
+    }
+    require(!early(calls::take(), device), "The old field went before its frames were complete");
+    say("Three steps of the new field arrived while frames of the old one were pending");
+}
+
+void staleGeneration(const Lab& lab) {
+    const auto before = cleanField(lab), wanted = cleanField(lab, .5f);
+    auto old = std::make_unique<Game>(lab, simulated());
+    old->draw(0);
+    lab.hold();
+    simulate(*old, 1, 1);
+    require(calls::pending(), "The old completion had already come");
+    auto next = std::make_unique<Game>(lab, simulated());
+    simulate(*next, 0, 1, .5f);
+    calls::release(); // The completion of the old generation comes now, under the same tag.
+    require(read(*old, 1) == before[0], "The old generation lost its values");
+    require(read(*next, 1) == wanted[0], "The new generation took a completion of the old one");
+    require(before[0] != wanted[0], "Both generations have the same values");
+    say("Tag 1 of both generations kept its own values");
+    old.reset();
+    simulate(*next, 1, 1, .5f);
+    require(read(*next, 1) == wanted[1], "The new generation stopped with the old one");
+}
+
+// ---- Descriptors.
+const render::Texture& paper(unsigned version) {
+    static const std::array textures{
+        render::Texture{"red", 1, 1, 1, render::Format::srgb8, {255, 0, 0, 255}},
+        render::Texture{"green", 1, 1, 1, render::Format::srgb8, {0, 255, 0, 255}},
+        render::Texture{"blue", 1, 1, 1, render::Format::srgb8, {0, 0, 255, 255}},
+    };
+    return textures[version];
+}
+gpu::Quality mapped() {
+    auto quality = stock();
+    quality.materialMaps = true;
+    return quality;
+}
+gpu::MaterialMapVersion cache(Game& game, unsigned version) {
+    const gpu::MaterialMap map{0, gpu::Channel::albedo, &paper(version)};
+    return game.pipeline->cacheMaterialMaps({&map, 1});
+}
+// Places that the draws of these commands read, against places that the processor filled later.
+std::set<std::uint64_t> places(const std::vector<Event>& events, Kind kind) {
+    std::set<std::uint64_t> result;
+    for (const auto& e : events)
+        if (e.kind == kind) result.insert(e.object);
+    return result;
+}
+unsigned shared(const std::set<std::uint64_t>& a, const std::set<std::uint64_t>& b) {
+    return unsigned(std::ranges::count_if(a, [&](auto place) { return b.contains(place); }));
+}
+void delayedDescriptors(const Lab& lab) {
+    Picture wanted[2];
+    for (const unsigned version : {0u, 1u}) {
+        Game game(lab, mapped());
+        (void)cache(game, version);
+        game.draw(0);
+        wanted[version] = game.picture();
+    }
+    require(wanted[0] != wanted[1], "The maps do not change the picture");
+    Game game(lab, mapped());
+    (void)cache(game, 0);
+    game.draw(0);
+    const auto device = calls::device();
+    lab.hold();
+    (void)calls::take();
+    game.draw(0);
+    require(calls::pending(), "No frame was pending");
+    const auto pending = places(calls::take(), Kind::bind);
+    unsigned touched = 0, gone = 0;
+    bool waited = false;
+    {
+        // New versions either take other places or wait until the pending frame is complete.
+        const Opener opener;
+        (void)cache(game, 1);
+        waited = !calls::pending();
+        game.draw(0);
+    }
+    auto events = calls::take();
+    const auto end = std::ranges::find(events, Kind::mark, &Event::kind);
+    require(end != events.end(), "The queue was not opened");
+    events.erase(end, events.end());
+    touched = shared(pending, places(events, Kind::write));
+    gone = count(events, Kind::destroy, device);
+    require(!pending.empty() && !touched && !gone, "Descriptors of a pending frame changed");
+    same(game.picture(), wanted[1], "The new version");
+    say("%zu places of descriptors were pending, %u written and %u objects destroyed before the fence%s", pending.size(), touched, gone,
+        waited ? ". The new version waited for it" : "");
+}
+
+// ---- The upscaler.
+gpu::Quality enlarged() {
+    auto quality = stock();
+    quality.outputPass = true;
+    quality.upscale = gpu::Upscale{gpu::UpscaleMode::quality, gpu::UpscaleTechnique::fsr};
+    return quality;
+}
+// Programs can compile between frames. The game keeps drawing.
+void settle(Game& game, unsigned step, gpu::UpscaleActive wanted) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    do {
+        require(std::chrono::steady_clock::now() < end, "The upscaler did not become ready: " + game.pipeline->upscaleState().detail);
+        game.draw(step);
+    } while (game.pipeline->upscaleState().active != wanted || game.pipeline->upscaleState().preparing);
+}
+void cut(Game& game, unsigned step) {
+    game.view.cut = true;
+    game.draw(step);
+    game.view.cut = false;
+}
+
+void providerReplacement(const Lab& lab) {
+    using enum gpu::UpscaleActive;
+    const gpu::Upscale other{gpu::UpscaleMode::off};
+    const auto finish = [&](Game& game) {
+        settle(game, 3, off);
+        cut(game, 3);
+        game.draw(4, frames);
+        return game.picture();
+    };
+    const auto run = [&](bool wait) {
+        Game game(lab, enlarged());
+        settle(game, 0, fsr31);
+        const auto device = calls::device();
+        if (!wait) lab.hold();
+        (void)calls::take();
+        game.draw(1);
+        if (wait) {
+            game.pipeline->setUpscale(other);
+            return finish(game);
+        }
+        require(calls::pending(), "The old upscaler was not in flight");
+        std::vector<Event> events;
+        {
+            const Opener opener;
+            game.pipeline->setUpscale(other);
+            game.draw(2);
+        }
+        require(!early(events = calls::take(), device), "The old upscaler went before its frame was complete");
+        say("0 objects of the old upscaler destroyed while its frame was pending");
+        return finish(game);
+    };
+    const auto wanted = run(true);
+    same(run(false), wanted, "The picture of the new upscaler");
+}
+
+void asyncCancel(const Lab& lab) {
+    using enum gpu::UpscaleActive;
+    const auto run = [&](bool ask) {
+        Game game(lab, enlarged());
+        game.pipeline->setUpscale({gpu::UpscaleMode::off});
+        settle(game, 0, off);
+        unsigned waiting = 0;
+        if (ask) {
+            calls::holdCompilers();
+            game.pipeline->setUpscale({gpu::UpscaleMode::performance, gpu::UpscaleTechnique::fsr});
+            // Vulkan prepares inside the draw, so there the game can only change its mind before that.
+            if (!vulkan || !lab.faulty) game.draw(1);
+            waiting = game.pipeline->compiling();
+            const auto state = game.pipeline->upscaleState();
+            if (lab.faulty) game.pipeline->setUpscale({gpu::UpscaleMode::off});
+            say("Asked for %u of %u pixels, %u programs still compiling, then took it back", state.width, game.view.width, waiting);
+            calls::releaseCompilers();
+        } else {
+            game.draw(1);
+        }
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ask ? 400 : 0);
+        do game.draw(2); // The preparation finishes in here.
+        while (std::chrono::steady_clock::now() < end || game.pipeline->compiling());
+        const auto state = game.pipeline->upscaleState();
+        require(state.active == off && state.width == game.view.width, "The cancelled upscaler was installed");
+        cut(game, 3);
+        game.draw(4, frames);
+        return game.picture();
+    };
+    const auto wanted = run(false);
+    same(run(true), wanted, "The picture after the cancelled preparation");
+}
+
+// ---- The code of a host in the middle of a frame.
+struct Stranger final : gpu::LastPass {
+    void draw(const Frame& frame) override {
+        calls::mark(1);
+#ifdef ENGINE_VULKAN
+        if (active) calls::disturb(frame.commands);
+#else
+        if (active) calls::disturb(frame.list);
+#endif
+        calls::mark(2);
+    }
+    bool active = true;
+};
+void stateRestoration(const Lab& lab) {
+    Stranger stranger;
+    stranger.active = lab.faulty;
+    auto chosen = effects;
+    chosen.lastPass = &stranger;
+    gpu::Hud hud;
+    hud.rect({16, 200, 90, 30}, {.2f, .7f, .4f, .8f});
+    const auto run = [&](const gpu::Effects& used) {
+        Game game(lab, enlarged());
+        game.pipeline->setHud(hud);
+        settle(game, 0, gpu::UpscaleActive::fsr31);
+        cut(game, 0);
+        (void)calls::take();
+        for (unsigned i = 1; i < frames; ++i) game.draw(i, used);
+        return game.picture();
+    };
+    const auto wanted = run(effects);
+    const auto picture = run(chosen);
+    const auto events = calls::take();
+    unsigned left = 0, checked = 0;
+    // What the host changed has to be set again before the library draws the next time.
+    for (auto at = events.begin(); (at = std::find_if(at, events.end(), [](const Event& e) { return e.kind == Kind::mark && e.a == 1; })) != events.end();) {
+        unsigned open = 0;
+        for (; at != events.end() && !(at->kind == Kind::mark && at->a == 2); ++at)
+            if (at->kind == Kind::state) open |= unsigned(at->a);
+        left |= open;
+        if (!vulkan && stranger.active) open = left = calls::program | calls::viewport | calls::scissor | calls::tables | calls::layout | calls::target;
+        for (; at != events.end() && at->kind != Kind::draw; ++at)
+            if (at->kind == Kind::state) open &= ~unsigned(at->a);
+        if (at == events.end()) break; // The last frame has no next one.
+        require(!open, "The library drew with the state of the host, mask " + std::to_string(open));
+        ++checked;
+    }
+    require(left && checked + 2 == frames, "The host changed nothing");
+    same(picture, wanted, "The picture with a host pass");
+    say("The host left state %u behind in %u frames and the library set all of it before its next draw", left, checked);
+}
+
+// ---- Devices and windows.
+void crossDeviceTeardown(const Lab& lab) {
+    const auto& wanted = clean(lab);
+    Game other(lab);
+    other.draw(0, 2);
+    struct Part {
+        Part() { calls::part(1); }
+        ~Part() { calls::part(0); }
+    };
+    std::optional<Part> part{std::in_place};
+    auto doomed = std::make_unique<Game>(lab);
+    doomed->draw(0);
+    const auto device = calls::device();
+    lab.hold();
+    doomed->draw(1);
+    part.reset();
+    require(calls::pending(), "No work was pending");
+    (void)calls::take();
+    {
+        std::jthread teardown([&] { doomed.reset(); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        other.draw(2, frames);
+        same(other.picture(), wanted, "The other device");
+        require(calls::pending(), "The work was complete before the other device drew");
+        calls::mark(1);
+        calls::release();
+    }
+    const auto events = calls::take();
+    require(!early(events, device) && count(events, Kind::destroy, device), "The teardown did not wait for its own work");
+    say("%u frames of the other device completed during the teardown", frames - 2);
+    other.draw(0);
+}
+
+using Window = std::unique_ptr<std::remove_pointer_t<HWND>, decltype(&DestroyWindow)>;
+Window window(const Lab& lab) {
+    Window made(CreateWindowExW(0, L"STATIC", L"Fault check", WS_POPUP, 0, 0, int(lab.config.width), int(lab.config.height), nullptr, nullptr,
+                                GetModuleHandleW(nullptr), nullptr),
+                &DestroyWindow);
+    require(made != nullptr, "Cannot create the hidden test window");
+    return made;
+}
+unsigned presents(const std::vector<Event>& events) {
+    return unsigned(std::ranges::count_if(events, [](const Event& e) { return e.kind == Kind::present && !(e.a & 0x80000000u); }));
+}
+// Direct3D 12 has no capture of a window, so the test reads the image that goes there.
+Picture look(const Game& game) { return vulkan ? game.picture() : calls::shown(); }
+// The same frames in a window without a fault.
+Picture windowed(const Lab& lab, unsigned again) {
+    const auto surface = window(lab);
+    Game game(lab, lasting(), surface.get());
+    game.draw(0, again);
+    if (again) game.pipeline->reset();
+    game.draw(again, frames);
+    return look(game);
+}
+void presentError(const Lab& lab, Call call, long code, const char* name) {
+    const Picture wanted[]{windowed(lab, 0), windowed(lab, 4)};
+    require(wanted[0] != wanted[1], "The picture does not depend on a new history");
+    const auto surface = window(lab);
+    Game game(lab, lasting(), surface.get());
+    (void)calls::take();
+    game.draw(0, 3);
+    require(presents(calls::take()) >= 3, "The window took no picture");
+    lab.refuse(call, 0, code);
+    const auto error = failure([&] { game.draw(3); });
+    const auto events = calls::take();
+    require(calls::refused(), "The fault did not happen");
+    require(count(events, Kind::submit) == 1, "The frame behind the error was not submitted once");
+    say("%s: %s", name, error.empty() ? "handled inside the library" : error.c_str());
+    // The work was accepted, so this frame counts and is not drawn again.
+    game.draw(4, frames);
+    require(presents(calls::take()) >= 2, "The window did not come back");
+    same(look(game), wanted[!error.empty()], "The picture after the error");
+}
+void presentOrSurfaceError(const Lab& lab) {
+#ifdef ENGINE_VULKAN
+    presentError(lab, Call::acquire, VK_ERROR_OUT_OF_DATE_KHR, "Acquire returned VK_ERROR_OUT_OF_DATE_KHR");
+    presentError(lab, Call::present, VK_ERROR_OUT_OF_DATE_KHR, "Present returned VK_ERROR_OUT_OF_DATE_KHR");
+#else
+    presentError(lab, Call::present, DXGI_ERROR_INVALID_CALL, "Present returned DXGI_ERROR_INVALID_CALL");
+#endif
+}
+
+#ifdef ENGINE_VULKAN
+void presentFailure(const Lab& lab) {
+    presentError(lab, Call::present, VK_ERROR_OUT_OF_DATE_KHR, "Present returned VK_ERROR_OUT_OF_DATE_KHR");
+    const auto surface = window(lab);
+    auto game = std::make_unique<Game>(lab, lasting(), surface.get());
+    game->draw(0, 3);
+    (void)calls::take();
+    lab.refuse(Call::present, 0, VK_ERROR_SURFACE_LOST_KHR);
+    bool typed = false;
+    const auto error = failure([&] {
+        try {
+            game->draw(3);
+        } catch (const gpu::VulkanSurfaceLost&) {
+            typed = true;
+            throw;
+        }
+    });
+    require(calls::refused() && typed, "The fault did not happen");
+    require(count(calls::take(), Kind::submit) == 1, "The frame behind the error was not submitted once");
+    say("Present returned VK_ERROR_SURFACE_LOST_KHR: %s", error.c_str());
+    game->draw(4, frames); // The device works on.
+    same(game->picture(), windowed(lab, 4), "The picture after the lost surface");
+}
+void surfaceReacquire(const Lab& lab) {
+    const auto& wanted = clean(lab);
+    auto first = window(lab);
+    auto game = std::make_unique<Game>(lab, lasting(), first.get());
+    (void)calls::take();
+    game->draw(0, 3);
+    require(presents(calls::take()) == 3, "The window took no picture");
+    if (lab.faulty) first.reset(); // The surface goes with its window.
+    std::string error;
+    bool typed = false;
+    for (unsigned i = 0; i < 8 && error.empty(); ++i)
+        error = failure([&] {
+            try {
+                game->draw(3);
+            } catch (const gpu::VulkanSurfaceLost&) {
+                typed = true;
+                throw;
+            }
+        });
+    require(typed, "The library did not report the lost surface. " + error);
+    say("Reported by the driver: %s", error.c_str());
+    game.reset();
+    const auto second = window(lab);
+    game = std::make_unique<Game>(lab, lasting(), second.get());
+    (void)calls::take();
+    game->draw(0, frames);
+    require(presents(calls::take()) == frames, "The new window took no picture");
+    same(game->picture(), wanted, "The picture in the new window");
+    say("%u frames presented in a new window", frames);
+}
+#else
+// ---- Direct3D 12 alone.
+// The control leaves out one transition, which the validation has to find where a program reads the picture.
+void shaderValidation(const Lab& lab) {
+    auto checked = lab;
+    checked.config.debug = checked.config.debugShaders = true;
+    auto game = std::make_unique<Game>(checked);
+    (void)calls::messages();
+    game->draw(0, 3);
+    if (!lab.faulty) calls::refuse(Call::transition);
+    Picture picture;
+    const auto error = failure([&] {
+        game->draw(3, frames);
+        picture = game->picture();
+    });
+    game.reset();
+    const auto found = calls::messages();
+    if (!lab.faulty) {
+        require(!calls::refused() || !found.inside, std::to_string(found.inside) + " messages from inside the programs, first " + found.first.substr(0, 160));
+        return;
+    }
+    require(error.empty(), error);
+    require(!found.all, std::to_string(found.all) + " messages of the validation, first " + found.first);
+    same(picture, clean(lab), "The validated picture");
+    say("0 messages of the debug layer with validation inside the programs in %u frames", frames);
+}
+
+struct Buffers {
+    explicit Buffers(gpu::d3d12::Context& owner)
+        : context(owner), target(owner.buffer(size, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, L"Target")),
+          result(owner.buffer(size, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_HEAP_TYPE_READBACK, L"Result")), allocator(owner.allocator()),
+          list(owner.commandList(*allocator.Get())) {
+        gpu::d3d12::check(list->Close(), "Close");
+    }
+    void put(unsigned value) {
+        const auto from = context.stage(size);
+        std::fill_n(reinterpret_cast<unsigned*>(from.data), 64, value);
+        auto& ahead = context.ahead();
+        ahead.CopyBufferRegion(target.Get(), 0, from.buffer, from.offset, size);
+        gpu::d3d12::transition(ahead, *target.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+    }
+    void record() {
+        gpu::d3d12::check(allocator->Reset(), "Reset");
+        gpu::d3d12::check(list->Reset(allocator.Get(), nullptr), "Reset");
+        list->CopyBufferRegion(result.Get(), 0, target.Get(), 0, size);
+    }
+    unsigned value() const {
+        const gpu::d3d12::Mapping mapped(*result.Get(), {0, SIZE_T(size)});
+        return *reinterpret_cast<const unsigned*>(mapped.data());
+    }
+    static constexpr UINT64 size = 64 * sizeof(unsigned);
+    gpu::d3d12::Context& context;
+    gpu::d3d12::Resource target, result;
+    gpu::d3d12::ComPtr<ID3D12CommandAllocator> allocator;
+    gpu::d3d12::ComPtr<gpu::d3d12::List> list;
+};
+void partialExecution(const Lab& lab) {
+    gpu::d3d12::Context context({});
+    Buffers buffers(context);
+    buffers.put(1);
+    buffers.record();
+    context.wait(context.submit(*buffers.list.Get()));
+    require(buffers.value() == 1, "The first submission is wrong");
+    const auto device = calls::device();
+    const auto before = context.latest();
+    buffers.put(2); // The queue takes this copy and refuses the frame behind it.
+    buffers.record();
+    (void)calls::take();
+    lab.refuse(Call::tail);
+    const auto error = failure([&] { (void)context.submit(*buffers.list.Get()); });
+    const auto events = calls::take();
+    require(calls::refused() && !error.empty(), "The fault did not happen");
+    const auto sent = std::ranges::find(events, Kind::submit, &Event::kind);
+    require(sent != events.end() && sent->a == 1, "The queue did not take the first list alone");
+    require(context.latest() == before && !context.finished(before + 1), "The refused tail counts as complete");
+    require(!count(events, Kind::destroy, device), "The first list lost what it reads");
+    require(buffers.value() == 1, "The refused tail wrote its result");
+    say("Prefix executed, tail refused: %s", error.c_str());
+    // The game gives the context up. Its end waits for the prefix, which still had its memory.
+    context.forget();
+    context.drain();
+    require(!context.lost(), "The device was lost");
+    Buffers next(context);
+    next.put(3);
+    next.record();
+    context.wait(context.submit(*next.list.Get()));
+    require(next.value() == 3, "The next submission is wrong");
+    say("Serial %llu stayed, the next submission has serial %llu", static_cast<unsigned long long>(before), static_cast<unsigned long long>(context.latest()));
+}
+void descriptorDelay(const Lab& lab) {
+    auto game = std::make_unique<Game>(lab, mapped());
+    const auto red = cache(*game, 0);
+    game->draw(0);
+    const auto device = calls::device();
+    lab.hold();
+    (void)calls::take();
+    game->draw(0);
+    const auto first = places(calls::take(), Kind::bind);
+    require(calls::pending(), "No frame was pending");
+    require(game->pipeline->selectMaterialMaps(red, false), "Could not select the other version");
+    (void)calls::take();
+    game->draw(0);
+    const auto second = places(calls::take(), Kind::bind);
+    unsigned own = 0;
+    for (const auto place : second) own += !first.contains(place);
+    require(own, "Both frames read the same version");
+    say("Two frames pending, %u of %zu places belong to the second version alone", own, second.size());
+    {
+        const Opener opener;
+        game.reset();
+    }
+    const auto events = calls::take();
+    require(!early(events, device) && count(events, Kind::destroy, device), "Descriptors went before both fences");
+    say("0 of %u objects destroyed before both fences", count(events, Kind::destroy, device));
+}
+#endif
+
+struct Case {
+    const char* name;
+    void (*run)(const Lab&);
+};
+constexpr Case cases[]{
+#ifdef ENGINE_VULKAN
+    {"surface-reacquire", surfaceReacquire},
+    {"present-failure", presentFailure},
+#else
+    {"partial-execution", partialExecution},
+    {"descriptor-delay", descriptorDelay},
+#endif
+    {"field-map-failure", fieldMapFailure},
+    {"field-delayed-destruction", fieldDelayedDestruction},
+    {"field-replacement", fieldReplacement},
+    {"views-refusal", viewsRefusal},
+    {"views-partial", viewsPartial},
+    {"hud-retry", hudRetry},
+    {"failed-submit", failedSubmit},
+    {"partial-upload", partialUpload},
+    {"async-cancel", asyncCancel},
+    {"retry", retry},
+    {"present-or-surface-error", presentOrSurfaceError},
+    {"cross-device-teardown", crossDeviceTeardown},
+    {"stale-generation", staleGeneration},
+    {"provider-replacement", providerReplacement},
+    {"state-restoration", stateRestoration},
+    {"delayed-descriptors", delayedDescriptors},
+#ifndef ENGINE_VULKAN
+    {"gpu-based-validation", shaderValidation}, // Last, because it stays on for every later device of the process.
+#endif
+};
+} // namespace
+
+int main(int argc, char** argv) try {
+    require(argc == 3 || argc == 4, "Supply the staged shader directory, an output directory and optionally the names of cases with commas between them");
+    fs::create_directories(argv[2]);
+    Lab lab{{.width = 288, .height = 192, .shaderDirectory = argv[1]}, argv[2]};
+    const std::string chosen = argc == 4 ? "," + std::string(argv[3]) + "," : "";
+    unsigned failed = 0, ran = 0;
+    for (const auto& test : cases) {
+        if (!chosen.empty() && !chosen.contains("," + std::string(test.name) + ",")) continue;
+        ++ran;
+        std::printf("Case %s\n", test.name);
+        std::fflush(stdout);
+        lab.faulty = true;
+        const auto error = failure([&] { test.run(lab); });
+        calls::forget();
+        calls::releaseCompilers();
+        (void)calls::refused();
+        (void)calls::take();
+        lab.faulty = false;
+        const auto control = error.empty() ? failure([&] { test.run(lab); }) : "";
+        calls::forget();
+        calls::releaseCompilers();
+        (void)calls::take();
+        if (error.empty() && !control.empty()) std::printf("  Control: %s\nPassed %s\n", control.c_str(), test.name);
+        else std::printf("Failed %s: %s\n", test.name, error.empty() ? "it also passes without its fault" : error.c_str()), ++failed;
+        std::fflush(stdout);
+    }
+    require(ran, "No such case");
+    Game last(lab);
+    std::printf("%u of %u cases passed on %s\n", ran - failed, ran, last.pipeline->adapter().c_str());
+    return failed ? 1 : 0;
+} catch (const std::exception& error) {
+    std::fprintf(stderr, "Fault test failed. %s\n", error.what());
+    return 1;
+}

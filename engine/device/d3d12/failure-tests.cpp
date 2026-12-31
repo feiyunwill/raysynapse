@@ -1,5 +1,5 @@
 // Marks, reports and messages of a graphics card that fails. Draws nothing, and needs no graphics card:
-// it uses the software adapter of Windows.
+// it uses the software adapter of Windows. With --hardware the checks of the queue alone run on the graphics card.
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -71,10 +71,10 @@ void missingPrograms() {
     require(refused(), "nothing is kept from an earlier read");
 }
 
-void lose() {
-    Context context({.mark = true, .software = true});
+void lose(bool software) {
+    Context context({.mark = true, .software = software});
     std::printf("%s\n", context.name.c_str());
-    require(context.marks.ready(), "the software adapter can mark its passes");
+    require(context.marks.ready(), "the adapter can mark its passes");
     require(!context.lost(), "it works");
     PassTimer timer;
     const auto allocator = context.allocator();
@@ -118,9 +118,9 @@ void lose() {
 }
 
 // Copies that the next submission takes along.
-void ahead() {
-    const auto run = [](bool validate) {
-        Context context({.validate = validate, .software = true, .follow = true});
+void ahead(bool software) {
+    const auto run = [&](bool validate) {
+        Context context({.validate = validate, .software = software, .follow = true});
         constexpr UINT64 size = 64 * sizeof(unsigned);
         const auto target = context.buffer(size, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, L"Target");
         const auto result = context.buffer(size, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_HEAP_TYPE_READBACK, L"Result");
@@ -1311,10 +1311,16 @@ void ownCulling() {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "--hardware") {
+            lose(false);
+            ahead(false);
+            std::puts("The queue checks pass on the graphics card");
+            return 0;
+        }
         missingPrograms();
-        lose();
+        lose(true);
         ownCulling();
         memory();
         targetDetail();
@@ -1333,7 +1339,7 @@ int main() {
         slotReach();
         volumeSolids();
         messages();
-        ahead();
+        ahead(true);
     } catch (const std::exception& problem) {
         std::fprintf(stderr, "Graphics failure: %s\n", problem.what());
         return 1;
