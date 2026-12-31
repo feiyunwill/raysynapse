@@ -206,6 +206,8 @@ async function captureExposure(player, out, kind = 'exposure') {
     console.log('exposure', JSON.stringify(await page.evaluate(() => window.ready)));
     const steps = [];
     if (kind === 'exposure') {
+      const timed = await page.evaluate(() => window.checkPanels());
+      console.log('LastPass refused and restored.', timed ? 'Both panel frames timed.' : 'Timestamp queries unavailable.');
       const { calls, defaultLimit } = await page.evaluate(() => window.checkPresents());
       assert.equal(calls, 3, 'one display query at setup, one per 30 presents');
       console.log('HDR rechecked on target and HUD-only presents. Fog grid boundary:', defaultLimit ? 'passed' : 'different device limit, skipped');

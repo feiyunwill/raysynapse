@@ -53,7 +53,8 @@ window.fetch = (where, how) => usual(where, String(where).endsWith('?whole') ? {
 window.ready = (async () => {
     const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
     if (adapter?.info.isFallbackAdapter !== false) throw Error('Hardware WebGPU required');
-    const gpu = await adapter.requestDevice(timing || viewCost || lampCost ? {requiredFeatures: ['timestamp-query']}
+    const panelTimes = query.has('exposure') && adapter.features.has('timestamp-query');
+    const gpu = await adapter.requestDevice(timing || viewCost || lampCost || panelTimes ? {requiredFeatures: ['timestamp-query']}
         : dense ? {requiredFeatures: ['timestamp-query', ...['texture-compression-bc'].filter((f) => adapter.features.has(f))], requiredLimits: {maxBufferSize: adapter.limits.maxBufferSize, maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize}} : {});
     gpu.addEventListener('uncapturederror', e => window.errors.push(e.error.message));
     gpu.lost.then(info => window.errors.push(info.message));
@@ -266,6 +267,23 @@ window.ready = (async () => {
         for (let frame = 0; frame < window.exposureInfo(step).frames; ++frame)
             readings.push(await window.exposureDraw(step, frame));
         return window.exposureFinish(step, readings);
+    };
+    window.checkPanels = async () => {
+        let baseline;
+        for (let step = 0; step < 6; ++step) {
+            if (mod._panelFrame(step) !== 1) throw Error(window.errors.join('\n') || 'Panel draw failed');
+            if (step !== 2) { // The rejected callback produces no picture.
+                const image = canvas.toDataURL();
+                if (step === 0) baseline = image;
+                if ((image === baseline) !== (step !== 5)) throw Error('Panel restoration failed at ' + step);
+            }
+            await gpu.queue.onSubmittedWorkDone();
+            await new Promise(requestAnimationFrame);
+            if (window.errors.length) throw Error(window.errors.join('\n'));
+        }
+        const measured = mod._panelFrame(-1);
+        if (measured !== (panelTimes ? 2 : 0)) throw Error('Unexpected timed panel count ' + measured);
+        return measured;
     };
     window.checkPresents = async () => {
         const original = window.matchMedia;

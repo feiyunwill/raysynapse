@@ -57,6 +57,8 @@
 #include <vector>
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
+#include <engine/render/profile.hpp>
+#include <webgpu/webgpu.h>
 #endif
 #include "lobe-coat.hpp"
 #include "lobe-eye.hpp"
@@ -801,6 +803,81 @@ struct Reach {
 } // namespace
 
 #ifdef __EMSCRIPTEN__
+// Disturb the borrowed pass, reject the middle call and submit a fresh frame.
+// Yield to the browser between draws so the profiler can collect timestamp maps.
+extern "C" EMSCRIPTEN_KEEPALIVE int panelFrame(int step) try {
+    struct Panel final : gpu::LastPass {
+        enum class Refusal { host };
+        ExposureCheck check{"/", false};
+        render::Profiler profiler;
+        bool refuse = false;
+        unsigned calls = 0;
+        void draw(const Frame& frame) override {
+            if (!frame.pass || !frame.device || !frame.queue || !frame.format || frame.width != width ||
+                frame.height != height || frame.hdr || frame.white != 1)
+                throw std::runtime_error("Wrong LastPass frame");
+            ++calls;
+            wgpuRenderPassEncoderSetViewport(frame.pass, 0, 0, 32, 32, 0, 1);
+            wgpuRenderPassEncoderSetScissorRect(frame.pass, 0, 0, 8, 8);
+            if (refuse)
+                throw Refusal::host;
+        }
+    };
+    static std::unique_ptr<Panel> panel;
+    if (step == 0) {
+        panel = std::make_unique<Panel>();
+        panel->check.showCard(.25f);
+        panel->profiler.start();
+    }
+    if (!panel)
+        throw std::logic_error("Start the panel check at frame zero");
+    auto& profiler = panel->profiler;
+    profiler.frame();
+    if (step < 0) {
+        unsigned measured = 0, timed = 0;
+        for (std::size_t age = 0; age < profiler.kept(); ++age) {
+            const auto frame = profiler.latest(age).value();
+            timed += unsigned(frame.gpu.has_value());
+            if (frame.number == 3 && frame.gpu)
+                throw std::runtime_error("Refused LastPass published GPU times");
+            if ((frame.number == 2 || frame.number == 4) && frame.gpu)
+                ++measured;
+        }
+        double panels = 0;
+        for (const auto& row : profiler.rows(render::ProfileTrack::graphics))
+            if (row.name == "Last pass")
+                panels += row.calls * timed;
+        if (std::lround(panels) != measured)
+            throw std::runtime_error("Missing or repeated LastPass timestamps");
+        panel.reset();
+        return int(measured);
+    }
+    auto& pipe = *panel->check.pipeline;
+    gpu::Hud hud;
+    if (step != 5)
+        hud.rect({800, 360, 120, 110}, {0, 1, 0, 1});
+    pipe.setHud(hud);
+    gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
+    if (step >= 1 && step <= 3)
+        effects.lastPass = panel.get();
+    panel->refuse = step == 2;
+    const auto calls = panel->calls;
+    try {
+        auto view = camera();
+        view.cut = true;
+        pipe.draw(view, {}, effects);
+    } catch (Panel::Refusal) {
+        if (panel->refuse && panel->calls == calls + 1)
+            return 1;
+    }
+    if (panel->refuse || panel->calls != calls + unsigned(effects.lastPass != nullptr))
+        throw std::runtime_error("Wrong LastPass invocation or rejection");
+    return 1;
+} catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return -1;
+}
+
 // Exercise output changes before the first exposure frame acquires this canvas.
 extern "C" EMSCRIPTEN_KEEPALIVE int checkPresents(int defaultLimit) try {
     ExposureCheck check("/", false);
