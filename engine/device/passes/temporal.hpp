@@ -274,7 +274,7 @@ class SampleSwitch {
     struct Wanted {
         upscaling::Extent size{};
         unsigned edits = 0;                  // upscaling::View::edits. Off and back again counts.
-        unsigned targets = 0, profiles = 0;  // How often the render targets and the view profile changed.
+        unsigned targets = 0, profiles = 0;  // How often other render targets were asked for and the view profile changed.
         bool operator==(const Wanted&) const = default;
     };
 

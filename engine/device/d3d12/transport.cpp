@@ -2301,7 +2301,7 @@ struct Pipeline::Impl {
     }
     // Called between frames. Descriptors change only after every old user has
     // finished; until the candidate succeeds, the selected profile stays intact.
-    bool switchRaster() {
+    bool switchRaster(bool wait) {
         auto* next = raster == &primary ? alternate.get() : &primary;
         if (!next)
             return false;
@@ -2310,6 +2310,7 @@ struct Pipeline::Impl {
                 return false;
             // Only direct window submissions read these attachments. Targets
             // own their images and must not postpone a window-only switch.
+            if (wait) context.wait(viewFence(0));
             if (!context.finished(viewFence(0))) {
                 sampleSwitch.hold(UpscaleReason::notPrepared, "Waiting for the previous view before replacing raster images");
                 return false;
@@ -4910,10 +4911,10 @@ void Pipeline::finishVendorFrame() noexcept {
         if (auto* vendors = impl_->context.vendors())
             vendors->advanceFrame();
 }
-bool Pipeline::switchRaster() {
+bool Pipeline::switchRaster(bool wait) {
     if (direct.upscale)
-        impl_->sampleSwitch.ask({{width, height}, direct.upscale->edits, targetSet, viewSet});
-    if (impl_->switchRaster())
+        impl_->sampleSwitch.ask({{width, height}, direct.upscale->edits, targetTries, viewSet});
+    if (impl_->switchRaster(wait))
         return true;
     if (direct.upscale)
         impl_->sampleSwitch.report(direct.upscale->state);

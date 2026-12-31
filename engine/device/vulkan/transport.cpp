@@ -320,12 +320,12 @@ void Pipeline::resize(unsigned w, unsigned h) try {
     impl_->watch.stop(e);
 }
 
-bool Pipeline::switchRaster() try {
+bool Pipeline::switchRaster(bool) try { // Every try waits for the queue.
     impl_->watch.require();
     auto& memory = impl_->sampleSwitch;
     auto* view = direct.upscale.get();
     if (view)
-        memory.ask({{width, height}, view->edits, targetSet, viewSet});
+        memory.ask({{width, height}, view->edits, targetTries, viewSet});
     if (!view || !memory.rests()) {
         impl_->context.wait();
         impl_->geometry->flush();

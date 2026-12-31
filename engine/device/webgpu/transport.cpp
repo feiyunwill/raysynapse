@@ -1989,7 +1989,7 @@ struct Pipeline::Impl final : MapScene {
     void askRaster(const Pipeline& owner) {
         auto edits = owner.direct.upscale->edits;
         for (const auto& view : owner.views) edits += view->history.upscale->edits;
-        if (sampleSwitch.ask({{owner.width, owner.height}, edits, owner.targetSet, owner.viewSet})) retryRaster();
+        if (sampleSwitch.ask({{owner.width, owner.height}, edits, owner.targetTries, owner.viewSet})) retryRaster();
     }
     bool prepareRasterPrograms(Camera& next) {
         bool ready = prepareRasterAuxiliary(next.samples);
@@ -4248,7 +4248,7 @@ bool Pipeline::prepareTargetFrame() {
     }
     return true;
 }
-bool Pipeline::switchRaster() {
+bool Pipeline::switchRaster(bool) { // setTargets leaves the change to prepareTargetFrame here.
     if (direct.upscale) impl_->askRaster(*this);
     const bool ready = impl_->switchRaster();
     if (!ready && direct.upscale) {

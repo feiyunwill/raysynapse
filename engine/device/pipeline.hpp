@@ -1389,7 +1389,9 @@ class Pipeline final {
     detail::RasterOptions preparedOptions;
     bool simpleLobes = false; // plainLobes().
     std::optional<RasterProfile> spareRaster;
-    bool switchRaster(); // False while an optional profile prepares; the submitted picture stays.
+    // False while an optional profile prepares; the submitted picture stays. With `wait` a window frame in flight ends
+    // first, for a caller that has no later try.
+    bool switchRaster(bool wait = false);
 #ifdef __EMSCRIPTEN__
     bool prepareTargetFrame(); // Accept camera and target attachments together before a batch starts.
 #endif
@@ -1661,6 +1663,7 @@ class Pipeline final {
     };
     std::vector<RenderTarget> targets;
     unsigned targetSet = 0; // How often they changed. A policy forgets the targets of an earlier set.
+    unsigned targetTries = 0; // How often setTargets asked for others, also in vain. SampleSwitch counts these.
     std::vector<std::unique_ptr<View>> views;
     void configureTargets(std::span<const RenderTarget> list);
     void presentTargets(const Hud& hud, glm::vec4 clear);

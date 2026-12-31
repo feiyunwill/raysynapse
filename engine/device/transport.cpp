@@ -1150,18 +1150,19 @@ void Pipeline::setTargets(std::span<const RenderTarget> list) {
             up.state.requestedSamples = upscaleRequestedSamples;
         }
     }
+    ++targetTries; // Before the change of the samples: another set is another try.
 #ifdef __EMSCRIPTEN__
     configureTargets(list);
 #else
     const bool retirePair = upscaleInitial && !list.empty() && spareRaster;
-    const bool switchPair = retirePair && activeRaster.sceneSamples != 1 && spareRaster->sceneSamples == 1 && switchRaster();
+    const bool switchPair = retirePair && activeRaster.sceneSamples != 1 && spareRaster->sceneSamples == 1 && switchRaster(true);
     if (switchPair) {
         std::swap(activeRaster, *spareRaster);
     }
     try {
         configureTargets(list);
     } catch (...) {
-        if (switchPair && switchRaster()) {
+        if (switchPair && switchRaster(true)) {
             std::swap(activeRaster, *spareRaster);
         }
         throw;

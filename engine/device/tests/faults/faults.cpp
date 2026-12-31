@@ -759,6 +759,106 @@ void samplesRefusal(const Lab& lab) {
     }
 }
 
+// The first render targets fix how many scene samples the pipeline has from then on. Upscaling needs one. The change
+// from four must not depend on whether the last window frame is complete, or on what was refused before.
+void firstTargets(const Lab& lab) {
+    using enum gpu::UpscaleActive;
+    enum class Before { nothing, refusal, frame, failure, later, denied };
+    const auto run = [&](Before before) {
+        auto quality = enlarged();
+        quality.sceneSamples = 4;
+        const auto wanted = *std::exchange(quality.upscale, gpu::Upscale{gpu::UpscaleMode::off});
+        Game game(lab, quality);
+        auto& p = *game.pipeline;
+        settle(game, 0, off);
+        require(p.rasterProfile().sceneSamples == 4, "The camera does not begin with four samples");
+        if (before == Before::refusal) {
+            p.setUpscale(wanted);
+            lab.refuse(Call::create);
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+            do game.draw(1); // Direct3D 12 waits for the last frame first.
+            while (p.upscaleState().preparing && std::chrono::steady_clock::now() < end);
+            require(calls::refused(), "The fault did not happen");
+            require(p.upscaleState().reason == gpu::UpscaleReason::memoryRefused, "The refusal is not reported");
+        } else if (before == Before::failure) {
+            const std::vector<gpu::RenderTarget> large(gpu::maxTargets, {8192, 8192});
+            const auto error = failure([&] { p.setTargets(large); });
+            require(!error.empty(), "Targets beyond the budget were accepted");
+            say("Beyond the budget: %s", error.c_str());
+            settle(game, 1, off);
+            require(p.rasterProfile().sceneSamples == 4, "Refused targets changed the samples of the window");
+        }
+        const std::array<gpu::RenderTarget, 1> sizes{{{288, 192}}}; // A much smaller one has no upscaling.
+        if (before != Before::frame) (void)game.picture(); // Waits for the last frame.
+        if (before == Before::frame) {
+            lab.hold();
+            game.draw(1);
+            require(calls::pending(), "No window frame was in flight");
+            const Opener opener;
+            p.setTargets(sizes);
+        } else {
+            if (before == Before::denied) lab.refuse(Call::create);
+            p.setTargets(sizes);
+        }
+        gpu::Hud hud;
+        hud.target(0, {8, 8, 96, 64});
+        p.setHud(hud);
+        auto feed = game.view;
+        const auto frame = [&](unsigned step) {
+            game.place(step);
+            p.renderTo(0, feed, light, effects);
+            game.draw(step);
+        };
+        p.setUpscale(wanted);
+        p.setUpscale(0, wanted);
+        if (before == Before::denied) { // Four samples stay for good. Both views draw without a history and say why.
+            require(calls::refused(), "The change of the samples was not refused");
+            for (unsigned i = 2; i < 4; ++i) frame(i);
+            require(p.rasterProfile().sceneSamples == 4, "A refused change took effect");
+            for (const auto& state : {p.upscaleState(), p.upscaleState(0)})
+                require(state.active == single && state.reason == gpu::UpscaleReason::combinationUnsupported && !state.detail.empty() &&
+                        !state.heldLastPicture && !state.preparing, "A view does not draw by itself or gives no reason");
+            return Picture{};
+        }
+        const auto ready = [&](const gpu::UpscaleState& state) { return state.active == fsr31 && !state.preparing; };
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        do {
+            frame(2);
+            const auto state = p.upscaleState(0);
+            require(p.rasterProfile().sceneSamples == 1, "The pipeline kept four samples: " + state.detail);
+            require(std::chrono::steady_clock::now() < end, "The target did not become ready, reason " +
+                    std::to_string(int(state.reason)) + ": " + state.detail);
+        } while (!ready(p.upscaleState(0)) || !ready(p.upscaleState()));
+        game.view.cut = feed.cut = true;
+        frame(3);
+        game.view.cut = feed.cut = false;
+        for (unsigned i = 4; i < frames; ++i) {
+            if (before == Before::later && i == 5) { // The old target goes on as if nobody had asked.
+                const std::array<gpu::RenderTarget, 1> others{{{360, 240}}};
+                lab.refuse(Call::create);
+                const auto error = failure([&] { p.setTargets(others); });
+                require(calls::refused() && !error.empty(), "The other targets were not refused");
+            }
+            frame(i);
+        }
+        return game.picture();
+    };
+    const auto picture = run(Before::nothing);
+    std::string failed; // Each start by itself, so that one does not hide the other.
+    for (const auto& [before, name] : {std::pair{Before::refusal, "After refused samples"}, {Before::frame, "During a window frame"},
+                                       {Before::failure, "After refused targets"}, {Before::later, "With other targets refused"},
+                                       {Before::denied, "Without memory for one sample"}}) {
+        const auto error = failure([&] {
+            const auto after = run(before);
+            if (before != Before::denied) same(after, picture, name);
+        });
+        calls::forget();
+        say("%s: %s", name, error.empty() ? "as expected" : error.c_str());
+        if (!error.empty()) failed += (failed.empty() ? "" : "; ") + std::string(name) + ": " + error;
+    }
+    require(failed.empty(), failed);
+}
+
 void asyncCancel(const Lab& lab) {
     using enum gpu::UpscaleActive;
     const auto run = [&](bool ask) {
@@ -1127,6 +1227,7 @@ constexpr Case cases[]{
     {"stale-generation", staleGeneration},
     {"provider-replacement", providerReplacement},
     {"samples-refusal", samplesRefusal},
+    {"first-targets", firstTargets},
     {"state-restoration", stateRestoration},
     {"delayed-descriptors", delayedDescriptors},
 #ifndef ENGINE_VULKAN

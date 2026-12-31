@@ -35,9 +35,13 @@ test('only an upscaling resolve restores the descriptor heap it replaced', () =>
 });
 
 test('a window raster switch waits for window users, not unrelated target submissions', () => {
-  const switchRaster = body(transport, 'bool switchRaster()');
+  const switchRaster = body(transport, 'bool switchRaster(bool wait)');
   assert.match(switchRaster, /context\.finished\(viewFence\(0\)\)/);
-  assert.doesNotMatch(switchRaster, /context\.(?:latest|drain|wait)\s*\(/);
+  // A frame never waits. The first render targets have one try and end the window frame first.
+  const asked = 'if (wait) context.wait(viewFence(0));';
+  assert.equal(switchRaster.split(asked).length, 2, 'One wait, for a caller that asks for it');
+  assert.doesNotMatch(switchRaster.replace(asked, ''), /context\.(?:latest|drain|wait)\s*\(/);
+  assert.match(readFileSync(new URL('../view.cpp', import.meta.url), 'utf8'), /if \(!switchRaster\(\)\) \{\s*upscaling::abandoned/);
   const fence = body(transport, 'UINT64 viewFence(');
   assert.match(fence, /if\s*\(slot\)/);
   assert.match(fence, /targets\.at\(slot - 1\)\.flights/);
@@ -60,11 +64,14 @@ test('Off and back again retries a refusal, also when Off was never drawn', () =
   // A refused change of the scene samples has one memory too. In the browser the targets' requests count as well.
   assert.match(body(policy, 'bool SampleSwitch::ask('), /if \(wanted == next\)\s*return false;\s*wanted = next;\s*done\(\);/);
   const web = read('../webgpu/transport.cpp');
-  assert.match(body(web, 'void askRaster('), /edits \+= view->history\.upscale->edits;[\s\S]*sampleSwitch\.ask\(\{\{owner\.width, owner\.height\}, edits, owner\.targetSet, owner\.viewSet\}\)/);
+  assert.match(body(web, 'void askRaster('), /edits \+= view->history\.upscale->edits;[\s\S]*sampleSwitch\.ask\(\{\{owner\.width, owner\.height\}, edits, owner\.targetTries, owner\.viewSet\}\)/);
   assert.match(body(web, 'bool Pipeline::prepareTargetFrame()'), /p\.askRaster\(\*this\);[\s\S]*prepareRasterTargets\(samples\)/);
   for (const [adapter, memory, edits] of [['transport.cpp', 'impl_->sampleSwitch', 'direct\\.upscale'], ['../vulkan/transport.cpp', 'memory', 'view']])
-    assert.match(body(read(adapter), 'bool Pipeline::switchRaster()'),
-      new RegExp(`${memory}\\.ask\\(\\{\\{width, height\\}, ${edits}->edits, targetSet, viewSet\\}\\)`), `${adapter} asks the shared memory`);
+    assert.match(body(read(adapter), 'bool Pipeline::switchRaster(bool'),
+      new RegExp(`${memory}\\.ask\\(\\{\\{width, height\\}, ${edits}->edits, targetTries, viewSet\\}\\)`), `${adapter} asks the shared memory`);
+  // The one try of the first render targets counts as a new one.
+  const set = body(requests, 'void Pipeline::setTargets(');
+  assert.match(set, /\+\+targetTries;[\s\S]*?sceneSamples == 1 && switchRaster\(true\);[\s\S]*?configureTargets\(list\);\s*\} catch/);
 });
 
 test('history charges are cached at creation and cleared with their images', () => {

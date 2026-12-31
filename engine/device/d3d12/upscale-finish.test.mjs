@@ -12,7 +12,7 @@ const pipeline = ['../pipeline.hpp', '../view.cpp'].map(name => readFileSync(new
 const focus = readFileSync(new URL('./focus.hpp', import.meta.url), 'utf8');
 const output = readFileSync(new URL('./output.hpp', import.meta.url), 'utf8');
 const record = source.slice(source.indexOf('bool record(const Packet&'), source.indexOf('\nPipeline::Pipeline('));
-const prepare = source.slice(source.indexOf('upscaling::Choice Pipeline::prepareUpscale('), source.indexOf('bool Pipeline::switchRaster()'));
+const prepare = source.slice(source.indexOf('upscaling::Choice Pipeline::prepareUpscale('), source.indexOf('bool Pipeline::switchRaster('));
 
 function body(text, signature) {
     const start = text.indexOf(signature);
