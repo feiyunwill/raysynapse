@@ -45,19 +45,29 @@ function compare(a, b, limit) {
   return worst;
 }
 
-// One technique on, off and on again. In the area [left, top, right, bottom) at least `share` of the pixels
-// must differ by more than `amount` in some channel without it. The last picture has to repeat the first.
-function toggled([on, off, again], [left, top, right, bottom], amount, share = .9) {
-  compare(on, again, 0);
+// How many pixels of the area [left, top, right, bottom) differ by more than `amount` in some channel.
+function changedPixels(a, b, [left, top, right, bottom], amount) {
   let changed = 0;
   for (let y = top; y < bottom; ++y)
     for (let x = left; x < right; ++x) {
-      const i = 4 * (y * on.width + x);
-      if ([0, 1, 2].some(c => Math.abs(on.data[i + c] - off.data[i + c]) > amount)) ++changed;
+      const i = 4 * (y * a.width + x);
+      if ([0, 1, 2].some(c => Math.abs(a.data[i + c] - b.data[i + c]) > amount)) ++changed;
     }
-  const total = (right - left) * (bottom - top);
+  return changed;
+}
+
+// Without one effect at least `share` of the area has to look different.
+function leavesMark(on, off, area, amount, share) {
+  const total = (area[2] - area[0]) * (area[3] - area[1]), changed = changedPixels(on, off, area, amount);
   if (changed < share * total)
     throw new Error(`${on.path} vs ${off.path} only ${changed} of ${total} pixels changed by more than ${amount}`);
+}
+
+// One technique on, off and on again. In the area [left, top, right, bottom) at least `share` of the pixels
+// must differ by more than `amount` in some channel without it. The last picture has to repeat the first.
+function toggled([on, off, again], area, amount, share = .9) {
+  compare(on, again, 0);
+  leavesMark(on, off, area, amount, share);
 }
 
 function forward(folder, load) {
@@ -743,6 +753,44 @@ function weather(load) {
     }
     if (bright < 5000 || dark < 5000)
       throw new Error(`${resized.path} missing ground or sky after resize`);
+  }
+}
+
+// Fog, rain, smoke and the sky each go away alone. The view with all of them has to miss each one.
+function underSky(load) {
+  const get = name => load('weather-sky-' + name);
+  const all = get('all'), whole = [0, 0, 384, 256];
+  leavesMark(all, get('fogless'), whole, 4, .2);
+  leavesMark(all, get('dry'), whole, 4, .05);
+  leavesMark(all, get('skyless'), whole, 8, .5);
+  leavesMark(all, get('smokeless'), [262, 150, 310, 200], 8, .3);
+  leavesMark(all, get('held'), whole, 4, .001);
+}
+
+function stormyNight(load) {
+  const get = name => load('weather-night-' + name);
+  const strike = get('strike'), dark = get('dark'), whole = [0, 0, 384, 256];
+  leavesMark(get('stars'), get('starless'), [192, 0, 384, 150], 8, .002);
+  leavesMark(strike, dark, whole, 8, .5);
+  leavesMark(get('fading'), dark, whole, 8, .2);
+  // The channel itself comes down beside the roof.
+  leavesMark(strike, get('unlined'), [192, 0, 260, 165], 40, .015);
+}
+
+// The picture of the offscreen view fills the window.
+function heatAndSparks(load) {
+  for (const samples of [1, 4]) {
+    const get = name => load(`volume-target-${samples}-${name}`, 192, 128);
+    const fire = get('fire'), sparks = get('sparks');
+    const flame = [84, 62, 108, 78], above = [76, 24, 116, 78], around = [56, 0, 136, 90];
+    compare(get('off'), get('clear'), 0);
+    leavesMark(fire, get('off'), flame, 8, .5);
+    leavesMark(sparks, fire, around, 8, .002);
+    if (samples === 4) continue;
+    const haze = get('haze'), both = get('both');
+    leavesMark(haze, fire, above, 8, .02);
+    leavesMark(both, sparks, above, 8, .02);
+    leavesMark(both, haze, around, 8, .002);
   }
 }
 
@@ -2269,6 +2317,7 @@ function check(folder) {
   if (existsSync(join(folder, 'fog-1-off.png'))) fog(load);
   if (existsSync(join(folder, 'upscale-volumes-forward-off.png'))) upscaleVolumes(load);
   if (existsSync(join(folder, 'volume-1-full-off.png'))) volumes(load);
+  if (existsSync(join(folder, 'volume-target-1-off.png'))) heatAndSparks(load);
   if (existsSync(join(folder, 'thin-1-ordinary.png'))) thinGeometry(load);
   if (existsSync(join(folder, 'upscale-materials-opaque.png'))) upscaleMaterials(load);
   if (existsSync(join(folder, 'material-1-empty.png'))) paintedMaterial(load);
@@ -2279,6 +2328,8 @@ function check(folder) {
   if (existsSync(join(folder, 'field-1-bypass.png'))) field(load, false);
   if (existsSync(join(folder, 'graph-1-bypass.png'))) field(load, true);
   if (existsSync(join(folder, 'weather-1-dry.png'))) weather(load);
+  if (existsSync(join(folder, 'weather-sky-all.png'))) underSky(load);
+  if (existsSync(join(folder, 'weather-night-stars.png'))) stormyNight(load);
   if (existsSync(join(folder, 'reflection-1-off.png'))) reflections(load);
   if (existsSync(join(folder, 'planar-1-off.png'))) planar(load);
   if (existsSync(join(folder, 'upscale-planar-forward-off.png'))) upscalePlanar(load);

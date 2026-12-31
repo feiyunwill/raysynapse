@@ -1,22 +1,30 @@
 // SPDX-License-Identifier: MIT
 // A roof shelters one half of a matte floor without casting a sun shadow.
 // A fixed precipitation clock lets a cut repeat the same streaks.
-#include "test-scene.hpp"
+#include "../../render/weather-sky.hpp"
+#include "test-sky.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
 namespace {
+using engine::render::SkyTier;
 namespace gpu = engine::gpu;
 namespace fs = std::filesystem;
 
-void check(const gpu::Config& config, const fs::path& output, unsigned samples) {
+engine::render::Scene shelteredFloor() {
     auto scene = gpu::test::receiverAndBlocker();
     scene.materials = {{.name = "floor", .base = {.23f, .23f, .23f, 1}, .roughness = .78f},
                        {.name = "roof", .base = {.1f, .04f, .015f, 1}, .doubleSided = true}};
-    auto& roof = scene.nodes[1].local;
     scene.nodes[0].local = glm::mat4({6, 0, 0, 0}, {0, 0, -4, 0}, {0, 1, 0, 0}, {0, -1, -2, 1});
-    roof = glm::mat4({2.5f, 0, 0, 0}, {0, 0, -3, 0}, {0, 1, 0, 0}, {-2.5f, 2, -1, 1});
+    scene.nodes[1].local = glm::mat4({2.5f, 0, 0, 0}, {0, 0, -3, 0}, {0, 1, 0, 0}, {-2.5f, 2, -1, 1});
     scene.updateWorld();
+    return scene;
+}
+
+void check(const gpu::Config& config, const fs::path& output, unsigned samples) {
+    auto scene = shelteredFloor();
+    auto& roof = scene.nodes[1].local;
     gpu::Pipeline pipeline(scene, config,
                            {.shadowResolution = 128,
                             .sceneSamples = samples,
@@ -139,12 +147,167 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples) 
     std::printf("State water on %swater-on, off %swater-off, again %swater-again: shelter map read %d, %d, %d\n",
                 prefix.c_str(), prefix.c_str(), prefix.c_str(), wet, dry, pipeline.weatherState().sheltered);
 }
+
+// Rain from a closed sky, fog and smoke in one view. All of them share the air
+// and take their light from the sky. Each one then goes away alone.
+void underSky(const gpu::Config& config, const fs::path& output) {
+    auto scene = shelteredFloor();
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .photometric = true,
+                            .shadowPages = 1,
+                            .pageSize = 256,
+                            .virtualGeometry = 0,
+                            .occlusionCulling = false,
+                            .openSky = true,
+                            .weather = true,
+                            .outputPass = true,
+                            .fogTile = 16,
+                            .volumes = 1,
+                            .volumeCells = 16384,
+                            .sunCache = false});
+    pipeline.setSunCascades(1, 8);
+    auto view = gpu::test::camera(config);
+    view.cut = true;
+    const gpu::Lighting light{
+        .clear = {0, 0, 0, 1}, .ambient = glm::vec3(.02f), .exposure = 4, .radiance = glm::vec3(0)};
+    gpu::Effects effects{.extent = 8, .indirect = 0, .reflections = 0, .shadows = true};
+    effects.openSky = {.tier = SkyTier::low, .sun = {.6f, .8f, .5f}, .stars = 0};
+    pipeline.draw(view, light, effects);
+    gpu::test::settleClearAir(pipeline, view, light, effects);
+    effects.weather = {.precipitation = 18, .gustiness = 0, .seconds = 2};
+    effects.weatherLook = {.brightness = 2, .detail = .5f};
+    effects.groundWater = {.wetness = 1};
+    effects.fog = {.extinction = .05f, .distance = 12};
+    effects.openSky = weatherSky(effects.openSky, effects.weather, effects.groundWater);
+    gpu::test::waitForClouds(pipeline, view, light, effects);
+
+    const gpu::VolumeSource source{.a = {.9f, -.7f, 0},
+                                   .b = {1.3f, -.7f, 0},
+                                   .radius = .2f,
+                                   .strength = 4,
+                                   .fuel = 0,
+                                   .heat = .6f,
+                                   .soot = 1,
+                                   .breakup = 0};
+    const gpu::Volume smoke{.id = 3,
+                            .lower = {.6f, -.98f, -.5f},
+                            .upper = {1.6f, 1, .5f},
+                            .sources = std::span(&source, 1),
+                            .turbulence = 0,
+                            .roll = 0,
+                            .smoke = {.albedo = glm::vec3(.2f), .density = 4},
+                            .steady = true};
+    const auto list = std::span(&smoke, 1);
+    for (unsigned i = 0; i < 12; ++i) {
+        pipeline.setVolumes(list, i ? 1. / 60 : 0);
+        pipeline.draw(view, light, effects);
+    }
+    const auto draw = [&](const char* name, const gpu::Effects& now, std::span<const gpu::Volume> gas) {
+        pipeline.setVolumes(gas, 0);
+        pipeline.draw(view, light, now);
+        const auto& sky = pipeline.openSkyState();
+        const auto& weather = pipeline.weatherState();
+        const auto volumes = pipeline.volumeState();
+        std::printf("weather-sky-%s, sky %u, %u drops, %u volumes\n", name, unsigned(sky.tier),
+                    weather.drops, volumes.drawn);
+        const bool rains = now.weather.precipitation > 0;
+        if (sky.tier != now.openSky.tier || !sky.reason.empty() || sky.cloudsComing ||
+            (weather.drops > 0) != rains || weather.sheltered != rains || !weather.reason.empty() ||
+            volumes.technique != gpu::VolumeTechnique::full || volumes.drawn != gas.size())
+            throw std::runtime_error(std::string("Unexpected air in weather-sky-") + name);
+        pipeline.capture(output / (std::string("weather-sky-") + name + ".png"));
+    };
+    std::printf("Open sky with fog, rain and smoke on %s\n", pipeline.adapter().c_str());
+    draw("all", effects, list);
+    view.cut = false;
+    effects.weather.seconds += .0625;
+    effects.openSky.time += .0625;
+    draw("held", effects, list);
+    view.cut = true;
+    auto without = effects;
+    without.fog = {};
+    draw("fogless", without, list);
+    without = effects;
+    without.weather = {};
+    without.weatherLook = {};
+    without.groundWater = {};
+    draw("dry", without, list);
+    without = effects;
+    without.openSky = {};
+    draw("skyless", without, list);
+    draw("smokeless", effects, {});
+}
+
+// A clear night with stars and the milky way. Then a storm with rain, whose
+// lightning strikes 900 m ahead.
+void stormyNight(const gpu::Config& config, const fs::path& output) {
+    auto scene = shelteredFloor();
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .sceneSamples = 4,
+                            .photometric = true,
+                            .reversedDepth = true,
+                            .virtualGeometry = 0,
+                            .occlusionCulling = false,
+                            .openSky = true,
+                            .weather = true,
+                            .outputPass = true});
+    auto view = gpu::test::camera(config);
+    view.camera.forward = glm::normalize(glm::vec3(0, .12f, -1));
+    view.camera.farClip = 10000;
+    view.cut = true;
+    gpu::Lighting light{.clear = {0, 0, 0, 1}, .ambient = glm::vec3(0), .radiance = glm::vec3(0)};
+    gpu::Effects effects{.extent = 8, .indirect = 0, .reflections = 0, .shadows = false};
+    auto& sky = effects.openSky;
+    const auto draw = [&](const char* name) {
+        gpu::test::waitForClouds(pipeline, view, light, effects);
+        const auto& weather = pipeline.weatherState();
+        std::printf("weather-night-%s, %u drops, %llu bytes of sky\n", name, weather.drops,
+                    static_cast<unsigned long long>(pipeline.openSkyState().bytes));
+        const bool rains = effects.weather.precipitation > 0;
+        if ((weather.drops > 0) != rains || weather.sheltered != rains || !weather.reason.empty())
+            throw std::runtime_error(std::string("Unexpected weather in weather-night-") + name);
+        pipeline.capture(output / (std::string("weather-night-") + name + ".png"));
+    };
+    std::printf("Night and storm at 4 samples on %s\n", pipeline.adapter().c_str());
+    sky = {.tier = SkyTier::medium, .sun = {.3f, -.8f, .4f}, .moon = {-.3f, -.6f, .5f}};
+    light.exposure = std::exp2(22.f);
+    draw("stars");
+    sky.stars = 0;
+    draw("starless");
+    light.exposure = .25f;
+    gpu::test::settleClearAir(pipeline, view, light, effects);
+
+    effects.weather = {.precipitation = 12, .wind = {2, 0}, .gustiness = 0, .seconds = 2};
+    effects.groundWater = {.wetness = 1, .puddles = .6f};
+    sky = weatherSky(sky, effects.weather, effects.groundWater);
+    auto& storm = sky.clouds.storms[0];
+    storm = {.radius = 2600, .flashes = 10};
+    sky.lightning = {.strength = 1000, .bolts = 1, .crawlers = 0};
+    // Every place moves with its storm.
+    const auto flash = engine::render::flashes(engine::render::skyStorm(sky, 0), 0, 600).at(4);
+    storm.x = -flash.place.x;
+    storm.z = -900 - flash.place.y;
+    sky.time = flash.start + .06;
+    draw("strike");
+    sky.lightning.line = 0; // The light of the flash without its channel.
+    draw("unlined");
+    sky.lightning.strength = 0;
+    draw("dark");
+    sky.lightning = {.strength = 1000, .bolts = 1, .crawlers = 0};
+    sky.time += .1;
+    view.cut = false;
+    draw("fading");
+}
 } // namespace
 
 int main(int argc, char** argv) try {
     const auto config = gpu::test::captureConfig(argc, argv);
     for (const auto samples : {1u, 4u})
         check(config, argv[2], samples);
+    underSky(config, argv[2]);
+    stormyNight(config, argv[2]);
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "Weather test failed. %s\n", e.what());

@@ -441,6 +441,85 @@ void overlapOffscreen(const gpu::Config& config, const fs::path& output) {
         throw std::runtime_error("Overlapped volume+offscreen output diverged from serialized path");
     std::puts("Overlapped volume and offscreen zero-lamp view matched serialized output");
 }
+
+// A fire in front of bars, drawn into an offscreen picture that fills the
+// window. Heat bends the bars above it and sparks fly out of it. Each of the
+// two is drawn alone and with the other.
+void heatAndSparks(gpu::Config config, const fs::path& output, unsigned samples) {
+    config.width = 192;
+    config.height = 128;
+    auto scene = gpu::test::receiverAndBlocker();
+    scene.materials = {{.name = "wall", .base = {0, 0, .1f, 1}, .unlit = true},
+                       {.name = "bar", .base = {.1f, .5f, .5f, 1}, .unlit = true}};
+    scene.nodes.resize(1);
+    scene.draws.resize(1);
+    for (int i = -8; i <= 8; ++i) {
+        glm::mat4 bar(1);
+        bar[0][0] = .04f;
+        bar[1][1] = 1.1f;
+        bar[3] = {.16f * float(i), 0, .05f, 1};
+        scene.nodes.push_back({"bar", -1, bar});
+        scene.draws.push_back({unsigned(scene.nodes.size() - 1), 1, 0, 6, {-1, -1, 0}, {1, 1, 0}});
+    }
+    scene.updateWorld();
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .sceneSamples = samples,
+                            .photometric = true,
+                            .volumes = 1,
+                            .volumeCells = 16384});
+    const gpu::RenderTarget target{config.width, config.height};
+    pipeline.setTargets({&target, 1});
+    gpu::Hud hud;
+    hud.target(0, {0, 0, config.width, config.height});
+    pipeline.setHud(hud);
+    const auto view = gpu::test::camera(config);
+    auto window = view; // Behind the picture. Its own place shows that the two views keep apart.
+    window.camera.eye.x = .4f;
+    const gpu::Lighting light{.clear = {0, 0, 0, 1}, .ambient = glm::vec3(0), .radiance = glm::vec3(0)};
+    const gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
+    const gpu::VolumeSource source{.a = {-.18f, -.21f, .6f},
+                                   .b = {.18f, -.21f, .6f},
+                                   .radius = .2f,
+                                   .strength = 2,
+                                   .fuel = .15f,
+                                   .heat = 1,
+                                   .breakup = 0};
+    const auto prefix = "volume-target-" + std::to_string(samples) + "-";
+    const auto draw = [&](const char* name, bool burns, float haze, unsigned sparks) {
+        gpu::Volume fire{.id = 5,
+                         .lower = {-.4f, -.48f, .2f},
+                         .upper = {.4f, 1.12f, 1},
+                         .sources = std::span(&source, 1),
+                         .turbulence = 0,
+                         .roll = 0,
+                         .flame = {.haze = haze},
+                         .sparks = {.count = sparks, .size = .012f, .ash = 0},
+                         .steady = true,
+                         .reset = true};
+        const auto list = std::span<const gpu::Volume>(&fire, burns);
+        for (unsigned i = 0; i < (burns ? 10u : 1u); ++i) {
+            pipeline.setVolumes(list, i ? 1. / 60 : 0);
+            pipeline.renderTo(0, view, light, effects);
+            const auto state = pipeline.volumeState();
+            if (state.technique != Technique::full || state.drawn != list.size() ||
+                state.steps != list.size())
+                throw std::runtime_error(prefix + name + " unexpected volume state");
+            pipeline.draw(window, light, effects);
+            fire.reset = false;
+        }
+        pipeline.capture(output / (prefix + name + ".png"));
+    };
+    draw("off", false, 0, 0);
+    draw("fire", true, 0, 0);
+    draw("sparks", true, 0, 256);
+    if (samples == 1) {
+        draw("haze", true, 20, 0);
+        draw("both", true, 20, 256);
+    }
+    draw("clear", false, 0, 0);
+    std::printf("Heat and sparks in a target at %ux on %s\n", samples, pipeline.adapter().c_str());
+}
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -453,6 +532,8 @@ int main(int argc, char** argv) try {
     mixedTransmission(config, argv[2], 1);
     mixedTransmission(config, argv[2], 4);
     overlapOffscreen(config, argv[2]);
+    heatAndSparks(config, argv[2], 1);
+    heatAndSparks(config, argv[2], 4);
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Volume test failed. %s\n", error.what());
