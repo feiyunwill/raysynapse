@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>Techniques that no browser has</title>
+<style>body{margin:0}canvas{display:block}</style>
+<canvas id="view" width="480" height="270" aria-label="A red box and its shadow on a white floor"></canvas>
+<script type="module">
+// The steps of techniques.cpp, in order. draw(step) gives what the renderer said about it.
+window.errors = [];
+window.ready = (async () => {
+    const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+    if (adapter?.info.isFallbackAdapter !== false) throw Error('Hardware WebGPU required');
+    const gpu = await adapter.requestDevice();
+    gpu.addEventListener('uncapturederror', e => window.errors.push(e.error.message));
+    gpu.lost.then(info => window.errors.push(info.message));
+    const { default: create } = await import('./kit-check-techniques.js');
+    const mod = await create({ canvas: document.querySelector('#view'), preinitializedWebGPUDevice: gpu,
+                               printErr: message => { console.error(message); window.errors.push(message); } });
+    window.draw = async step => {
+        const start = performance.now();
+        for (let frame = 0, drawn = 2; drawn === 2; ++frame) {
+            // A new browser compiles the programs of the upscaler one after another. A busy computer needs its time.
+            if (performance.now() - start > 90000) throw Error('The programs did not arrive. ' + mod.UTF8ToString(mod._techniqueSaid()));
+            drawn = mod._drawTechnique(step, frame);
+            await gpu.queue.onSubmittedWorkDone();
+            await new Promise(done => requestAnimationFrame(done));
+            if (!drawn || window.errors.length) throw Error(window.errors.join('\n') || 'The step did not draw');
+        }
+        return JSON.parse(mod.UTF8ToString(mod._techniqueSaid()));
+    };
+    const { vendor, architecture, description, isFallbackAdapter } = adapter.info;
+    return { adapter: { vendor, architecture, description, isFallbackAdapter }, steps: mod.UTF8ToString(mod._techniqueSteps()).split(',') };
+})();
+</script>
+</html>

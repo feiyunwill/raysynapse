@@ -502,6 +502,18 @@ It compiles every camera program of the kit check with the open sky and weather 
 
 `node examples/kit-check/memory.mjs <player folder>` opens and closes renderers on six pages of the browser player, ten times each. The buffers and images that are left must take as many bytes after every turn as after the first. Then it closes some while they still draw. The browser must not report an error.
 
+## Techniques that no browser has
+
+`kit-check-techniques` is a small player of its own for the browser. It asks for [ray-traced shadows](../../docs/ray-traced-shadows.md), a ray-traced scene and an upscaler of the graphics driver. A request that may choose has to draw the nearest technique and give the reason. One that insists has to be refused with a reason. The next pipeline then draws the same picture, byte for byte, as if nobody had asked.
+
+```sh
+emcmake cmake -S examples/kit-check -B out/kit-check-web -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build out/kit-check-web --target kit-check-techniques
+node examples/kit-check/techniques.mjs out/kit-check-web/techniques-player out/techniques
+```
+
+It ends with `techniques: 8 steps, 3 refusals and 6 equal pictures passed`. The upscaler compiles its programs one after another, so the first run in a new browser can take a minute or more.
+
 ## A card without memory
 
 `kit-check-refusals` is a player of its own, for Windows only. It stands between the renderer and `CreateCommittedResource` and refuses each piece of memory that a frame asks for: one at a time and then all of them, in the first two frames and in one where bodies, fires, painted pictures, night, another quality of the sky or a storm arrive. It also refuses twice in a row, and while the window grows or shrinks. Once more, a panel of the game fails when everything else has been recorded.

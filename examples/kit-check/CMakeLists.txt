@@ -423,3 +423,19 @@ if(COMMAND engine_stage_weather AND NOT KIT_CHECK_RECORD_INPUTS AND NOT KIT_CHEC
         configure_file(weather.html "${weatherFolder}/index.html" COPYONLY)
     endif()
 endif()
+
+# Techniques that no browser has: kit-check-techniques (techniques.cpp), a page of its own.
+if(EMSCRIPTEN AND NOT KIT_CHECK_RECORD_INPUTS)
+    set(techniqueFolder "${CMAKE_CURRENT_BINARY_DIR}/techniques-player")
+    add_executable(kit-check-techniques techniques.cpp)
+    set_target_properties(kit-check-techniques PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${techniqueFolder}")
+    target_link_libraries(kit-check-techniques PRIVATE engine::device engine::stage)
+    engine_stage_pipeline(kit-check-techniques)
+    engine_stage_photometric(kit-check-techniques)
+    engine_stage_output(kit-check-techniques)
+    engine_stage_ray_shadows(kit-check-techniques)
+    engine_stage_upscaling(kit-check-techniques)
+    target_link_options(kit-check-techniques PRIVATE -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 -sENVIRONMENT=web -sNO_EXIT_RUNTIME=1 -sMODULARIZE=1
+        -sEXPORT_ES6=1 --no-entry -sEXPORTED_RUNTIME_METHODS=UTF8ToString)
+    configure_file(techniques.html "${techniqueFolder}/index.html" COPYONLY)
+endif()
