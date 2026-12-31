@@ -98,8 +98,7 @@ Choice UpscalePolicy::plain(PlanInput input, UpscaleState& state) {
 // The device said no. The next views rest, because another try costs a wait and a failed allocation.
 void UpscalePolicy::rest(Answer& answer) {
     history = {answer.reason, answer.detail};
-    hidden::Plan none;
-    wait.refuse(none);
+    wait.refuse();
 }
 
 UpscaleHost::Answer UpscalePolicy::restore(UpscaleHost& host, const UpscaleHost::Offer& offer,
