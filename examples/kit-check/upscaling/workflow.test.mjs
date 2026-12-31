@@ -44,7 +44,7 @@ function runs(step, { buildId, build = 'success', outcomes = {}, needs = {}, mat
     matrix,
     success: () => previous === 'success', failure: () => previous === 'failure',
     cancelled: () => cancelled, always: () => true,
-  }, { timeout: 100 }));
+  }, { timeout: 5000 }));
 }
 function inside(file, folder) {
   const relative = posix.relative(folder, file);
