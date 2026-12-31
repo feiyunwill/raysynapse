@@ -239,11 +239,11 @@ struct Pipeline::Impl final : MapScene {
         return ready;
     }
     detail::PointDepthCoverage depthCoverage;
-    bool depthHolds(std::span<const unsigned> draws, std::span<const render::Instance> instances,
+    bool depthHolds(std::span<const unsigned> draws, const detail::Holes& holes,
                     const detail::LobeRoute& route, bool offscreen) {
         using Status = detail::PointDepthSupport;
         const bool split = std::ranges::find(thin.enabled, 1) != thin.enabled.end();
-        return depthCoverage.complete(offscreen, split, draws, scene, route, seeing, detail::Holes(instances),
+        return depthCoverage.complete(offscreen, split, draws, scene, route, seeing, holes,
                                       [&](const render::Material& material, bool cut) {
             if (material.shader < 0)
                 return cut && (!camera.holes || masked) ? Status::missing : Status::ready;
@@ -2892,7 +2892,7 @@ struct Pipeline::Impl final : MapScene {
         const auto pointWork = li::points(
             effects, {packet.temporal.width, packet.temporal.height}, occlude, lightPoints.ready(camera.samples) && camera.depth,
             packet.diffuseField != 0, occlusion.ready(), room,
-            [&] { return depthHolds(packet.opaque, packet.instances, route, target != nullptr); });
+            [&] { return depthHolds(packet.opaque, {packet.instances, uniforms}, route, target != nullptr); });
         const auto atPoints = pointWork.selected;
         const bool points = pointWork.bytes != 0;
         // The shade of the view lies behind its light points.

@@ -43,3 +43,18 @@ test('the Vulkan camera depth holds skin beside the solid surfaces', () => {
   check(source);
   assert.throws(() => check(source.replace('{opaque, std::span<const unsigned>(p.late.skin)}', '{opaque}')));
 });
+
+// A cutaway cuts holes into draws that have no cutoff of their own. Without its frame, a view would trust depth
+// that such a draw never wrote and light the ground behind it at the wrong place.
+test('light points learn about open cutaways on every adapter', () => {
+  const calls = {
+    'd3d12/transport.cpp': /depthHolds\(states, packet\.opaque, \{packet\.instances, frame\},/,
+    'webgpu/transport.cpp': /depthHolds\(packet\.opaque, \{packet\.instances, uniforms\},/,
+    'vulkan/transport-passes.cpp': /const detail::Holes cutOut\(packet\.instances, frame\);[^]*?depthCoverage\.complete\([^;]*?, cutOut,/,
+  };
+  for (const [file, call] of Object.entries(calls)) {
+    const source = read(file);
+    assert.match(source, call, file);
+    assert.doesNotMatch(source, /depthCoverage\.complete\([^;]*?detail::Holes\((?:packet\.)?instances\)/, file);
+  }
+});
