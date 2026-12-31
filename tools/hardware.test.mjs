@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-for (const api of ['native', 'web']) {
+for (const api of ['native', 'web', 'programs']) {
   test('Offscreen ' + api + ' verifier rejects false evidence without a GPU', () => {
     const script = fileURLToPath(new URL('./staging/hardware/check-' + api + '.mjs', import.meta.url));
     const result = spawnSync(process.execPath, [script, '--self-test'], { encoding: 'utf8', timeout: 15_000 });

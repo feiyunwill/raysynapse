@@ -1,79 +1,28 @@
 // SPDX-License-Identifier: MIT
-#include "../../../engine/device/rhi/device.hpp"
+#include "modes.hpp"
+#include "triangle.hpp"
 
-#include <algorithm>
-#include <array>
-#include <cmath>
-#include <cstdio>
-#include <fstream>
 #include <iostream>
-#include <string>
-#include <vector>
 #ifdef __EMSCRIPTEN__
+#include "../../../engine/device/webgpu/depth-shaders.hpp"
 #include <emscripten/emscripten.h>
 #else
+#include "programs.hpp"
 #include <chrono>
 #include <thread>
 #endif
 
 namespace {
 using namespace engine::gpu::rhi;
+using namespace hardware;
 
-std::vector<std::byte> read(const char* name) {
-    std::ifstream input(std::string("shaders/") + name, std::ios::binary | std::ios::ate);
-    const auto size = input.tellg();
-    if (size <= 0 || size > 1'048'576) throw std::runtime_error(std::string("Bad program ") + name);
-    std::vector<std::byte> code(static_cast<std::size_t>(size));
-    input.seekg(0);
-    if (!input.read(reinterpret_cast<char*>(code.data()), size)) throw std::runtime_error("Incomplete program");
-    return code;
-}
-
-struct Vertex { float x, y, red, green, blue; };
-static_assert(sizeof(Vertex) == 20);
-constexpr std::array geometry{
-    Vertex{4, 4, 1, 1, 1}, Vertex{-0.75f, -0.75f, 1, 0, 0},
-    Vertex{0, 0.75f, 0, 1, 0}, Vertex{0.75f, -0.75f, 0, 0, 1},
-};
-constexpr std::array<std::uint16_t, 3> order{1, 2, 3};
-constexpr std::array attributes{Attribute{Attribute::Type::float2, 0}, Attribute{Attribute::Type::float3, 8}};
-constexpr Color clear{8.0f / 255, 16.0f / 255, 32.0f / 255, 64.0f / 255};
-struct Case { Extent size; bool draw; const char* file; };
+constexpr Color clear{background[0], background[1], background[2], background[3]};
 constexpr std::array cases{
     Case{{127, 73}, true, "odd.rgba"},
     Case{{127, 73}, false, "clear.rgba"},
     Case{{64, 64}, true, "even.rgba"},
     Case{{127, 73}, true, "repeat.rgba"},
 };
-
-void compare(Case test, std::span<const std::byte> pixels) {
-    const auto [width, height] = test.size;
-    for (unsigned y = 0; y < height; ++y) {
-        for (unsigned x = 0; x < width; ++x) {
-            const double nx = (2.0 * x + 1) / width - 1;
-            const double ny = 1 - (2.0 * y + 1) / height;
-            const double g = (ny + 0.75) / 1.5;
-            const double b = (1 - g + nx / 0.75) * 0.5;
-            const double r = 1 - b - g;
-            const double edge = std::min({r, g, b});
-            const auto offset = 4 * (y * width + x);
-            const auto alpha = std::to_integer<int>(pixels[offset + 3]);
-            if (alpha != 64 && alpha != 192) throw std::runtime_error("Unexpected alpha or incomplete readback");
-            if (test.draw && std::abs(edge) < 0.0002) continue;
-            const bool inside = test.draw && edge > 0;
-            const std::array<int, 4> expected = inside
-                ? std::array<int, 4>{int(std::round(r * 255)), int(std::round(g * 255)), int(std::round(b * 255)), 192}
-                : std::array<int, 4>{8, 16, 32, 64};
-            for (std::size_t k = 0; k < expected.size(); ++k) {
-                const auto actual = std::to_integer<int>(pixels[offset + k]);
-                if (std::abs(actual - expected[k]) > (inside && k < 3 ? 1 : 0))
-                    throw std::runtime_error(std::string(test.file) + " unexpected pixel at " + std::to_string(x)
-                        + "," + std::to_string(y) + " channel " + std::to_string(k) + " got "
-                        + std::to_string(actual) + " expected " + std::to_string(expected[k]));
-            }
-        }
-    }
-}
 
 class Example {
     Device device;
@@ -123,7 +72,7 @@ class Example {
 #else
     Example() {
 #endif
-        const auto vs = read(RHI_VS), fs = read(RHI_PS);
+        const auto vs = load(RHI_VS), fs = load(RHI_PS);
         graphics = device.create(GraphicsDesc{vs, fs, sizeof(Vertex), attributes});
         std::cout << "Hardware adapter " << device.name() << '\n';
     }
@@ -141,10 +90,7 @@ class Example {
         compare(test, pixels);
         if (!index) initial = pixels;
         if (index + 1 == cases.size() && initial != pixels) throw std::runtime_error("Repeat image changed");
-        std::ofstream output(test.file, std::ios::binary);
-        output.write(reinterpret_cast<const char*>(pixels.data()), static_cast<std::streamsize>(pixels.size()));
-        output.close();
-        if (!output) throw std::runtime_error("Cannot save readback");
+        save(test.file, pixels);
         std::cout << test.file << " checked " << test.size.width << " x " << test.size.height << '\n';
         return ++index == cases.size();
     }
@@ -213,19 +159,52 @@ extern "C" EMSCRIPTEN_KEEPALIVE int hardware_step() {
         return -1;
     }
 }
+// The programs that the library holds as text, one after another, and null behind the last.
+extern "C" EMSCRIPTEN_KEEPALIVE const char* hardware_text(int index) {
+    using namespace engine::webgpu::depthShaders;
+    const char* texts[]{opaque.data(), cutouts<false>.data(), cutouts<true>.data(), nullptr};
+    return texts[index];
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE int hardware_mode(const char* name, int control) {
+    static Task task;
+    try {
+        if (!task) task = begin(name, control != 0);
+        if (!task.step()) return 0;
+        task = {};
+        return 1;
+    } catch (const std::exception& error) {
+        task = {};
+        std::cout << "Refused " << error.what() << '\n';
+        return -1;
+    }
+}
 #else
-int main() try {
+template<class Step> void finish(Step step) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!step()) {
+        if (std::chrono::steady_clock::now() > deadline) throw std::runtime_error("Readback timed out");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+int main(int count, char** arguments) try {
+    if (count > 3 && std::string_view(arguments[1]) == "programs") {
+        programs::createAll(arguments[2], arguments[3], count > 4 ? arguments[4] : "");
+        return 0;
+    }
+    if (count > 1) {
+        auto task = begin(arguments[1], count > 2 && std::string_view(arguments[2]) == "control");
+        finish([&] { return task.step(); });
+        return 0;
+    }
 #ifdef RHI_TEST_FAILURES
     exerciseFailures();
 #endif
     Example app;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-    while (!app.step()) {
-        if (std::chrono::steady_clock::now() > deadline) throw std::runtime_error("Readback timed out");
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
+    finish([&] { return app.step(); });
     return 0;
 } catch (const std::exception& error) {
+    std::cout.flush();
     std::cerr << error.what() << '\n';
     return 1;
 }
