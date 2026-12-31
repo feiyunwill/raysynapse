@@ -98,8 +98,7 @@ void check(const gpu::Config& config, const fs::path& output, bool reverse) {
                           Reason reason = Reason::none, bool feed = false) {
         scene.updateWorld();
         view.time = monitor.time = float(++tick) / 60;
-        const auto deadline =
-            std::chrono::steady_clock::now() + std::chrono::seconds(config.softwareAdapter ? 45 : 5);
+        const auto deadline = gpu::test::preparationLimit(config);
         for (;;) {
             if (feed)
                 pipeline.renderTo(0, monitor, {}, effects);
@@ -201,8 +200,7 @@ void check(const gpu::Config& config, const fs::path& output, bool reverse) {
         const gpu::Upscale wanted{Mode::quality, technique};
         pipeline.setUpscale(wanted);
         view.cut = true;
-        const auto deadline =
-            std::chrono::steady_clock::now() + std::chrono::seconds(config.softwareAdapter ? 45 : 5);
+        const auto deadline = gpu::test::preparationLimit(config);
         gpu::UpscaleState drawn;
         for (;;) {
             view.time = float(++tick) / 60;

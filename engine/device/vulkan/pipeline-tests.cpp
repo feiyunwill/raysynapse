@@ -284,11 +284,14 @@ void instruments(const gpu::Config& config, const fs::path& output) {
         for (unsigned i = 0; i < 8 || (enabled && rows.empty() && i < 64); ++i) {
             if (enabled)
                 profiler.frame();
+            gpu::test::nextFrame();
             pipeline.draw(view, light, effects);
             if (enabled)
                 rows = profiler.rows(render::ProfileTrack::graphics);
         }
-        const bool opaque = std::ranges::find(rows, "Opaque", &render::ProfileRow::name) != rows.end();
+        const bool opaque = std::ranges::any_of(rows, [](const auto& row) {
+            return std::string_view(row.name).starts_with("Opaque"); // "Opaque and transparent" where one pass draws both
+        });
         if (enabled ? opaque == rows.empty() || bool(profiler.summary().gpu) == rows.empty()
                     : render::Profiler::active() != nullptr)
             throw std::runtime_error("The profiler lost the passes of a frame");

@@ -47,7 +47,11 @@ const read = async () => {
   if (wide) kept.raw = new Float32Array(4 * width * height);
   for (let y = 0; y < height; ++y) {
     const line = new (wide ? Float16Array : Uint8Array)(data, y * row, 4 * width);
-    if (wide) { kept.raw.set(line, 4 * width * y); continue; }
+    if (wide) { // The canvas holds sRGB codes, where 1 is paper white. An eight-bit picture ends there.
+      kept.raw.set(line, 4 * width * y);
+      for (let i = 0; i < line.length; ++i) pixels[4 * width * y + i] = Math.round(255 * Math.min(Math.max(line[i], 0), 1));
+      continue;
+    }
     pixels.set(line, 4 * width * y);
     if (format === 'bgra8unorm') for (let i = 4 * width * y; i < 4 * width * (y + 1); i += 4) [pixels[i], pixels[i + 2]] = [pixels[i + 2], pixels[i]];
   }
@@ -78,13 +82,33 @@ async function png({width, height, pixels}) {
   head.set([8, 6], 8);
   return new Blob([Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10), chunk('IHDR', head), chunk('IDAT', packed), chunk('IEND', new Uint8Array())]).bytes();
 }
-canvas.save = async () => {
-  keep();
-  return kept && png(await read());
+// Linear scRGB as a native HDR surface holds it, where 1 is 80 cd/m². The bottom row comes first.
+const pfm = ({width, height, raw}, paperWhite) => {
+  const head = new TextEncoder().encode(`PF\n${width} ${height}\n-1\n`), out = new Uint8Array(head.length + 12 * width * height);
+  const view = new DataView(out.buffer), linear = v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+  out.set(head);
+  for (let y = 0, at = head.length; y < height; ++y)
+    for (let x = 0; x < width; ++x)
+      for (let c = 0; c < 3; ++c, at += 4) {
+        const v = raw[4 * (width * (height - 1 - y) + x) + c];
+        view.setFloat32(at, Math.sign(v) * linear(Math.abs(v)) * paperWhite / 80, true);
+      }
+  return out;
 };
-canvas.settle = async milliseconds => {
+canvas.save = async (name, paperWhite) => {
+  keep();
+  if (!kept) return null;
+  const picture = await read();
+  return picture.raw && name.endsWith('.pfm') ? pfm(picture, paperWhite) : png(picture);
+};
+canvas.settle = async () => {
   keep();
   await device.queue.onSubmittedWorkDone();
+  await new Promise(done => setTimeout(done));
+};
+// Only time passes. The work of the graphics card may still run, as behind a native sleep.
+canvas.rest = async milliseconds => {
+  keep();
   await new Promise(done => setTimeout(done, milliseconds));
 };
 
@@ -99,7 +123,7 @@ window.ready = (async () => {
   const requiredLimits = Object.fromEntries(['maxBufferSize', 'maxStorageBufferBindingSize'].map(name => [name, Math.min(adapter.limits[name], 2 ** 30)]));
   device = await adapter.requestDevice({requiredFeatures, requiredLimits});
   device.addEventListener('uncapturederror', event => errors.push(event.error.message));
-  device.lost.then(lost => errors.push('Device lost. ' + lost.message));
+  device.lost.then(lost => (lost.reason === 'destroyed' ? lines : errors).push('Device lost. ' + lost.message)); // A profile may end its device.
   const response = await fetch(`${profile}/shaders.json`);
   if (!response.ok) throw Error(`No programs for the profile ${profile}`);
   const shaders = await response.json();
@@ -116,7 +140,7 @@ window.ready = (async () => {
 window.run = async () => {
   const {program} = await window.ready;
   const code = await program.ccall('engine_web_profile', 'number', ['string', 'string'], [profile, query.get('option') ?? ''], {async: true});
-  await canvas.settle(0);
+  await canvas.settle();
   const files = {}, folder = '/output';
   for (const name of program.FS.analyzePath(folder).exists ? program.FS.readdir(folder) : []) {
     if (!program.FS.isFile(program.FS.stat(`${folder}/${name}`).mode)) continue;

@@ -6,6 +6,7 @@
 #include <cstring>
 #include <ctime>
 #include <emscripten.h>
+#include <sched.h>
 #include <stdexcept>
 
 // The build writes this table from its list of image profiles. An empty row ends it.
@@ -17,36 +18,42 @@ extern const Profile engineWebProfiles[];
 
 namespace {
 // False when the canvas shows no picture, as after a change of its size.
-EM_ASYNC_JS(int, saveCanvas, (const char* path), {
+EM_ASYNC_JS(int, saveCanvas, (const char* path, float paperWhite), {
     const name = UTF8ToString(path);
-    const bytes = await Module['canvas'].save(name);
+    const bytes = await Module['canvas'].save(name, paperWhite);
     if (!bytes) return 0;
     FS.writeFile(name, bytes);
     return 1;
 });
-EM_ASYNC_JS(void, settle, (double milliseconds), { await Module['canvas'].settle(milliseconds); });
+EM_ASYNC_JS(void, settle, (), { await Module['canvas'].settle(); });
+EM_ASYNC_JS(void, rest, (double milliseconds), { await Module['canvas'].rest(milliseconds); });
 
-void save(const std::filesystem::path& path) {
-    if (!saveCanvas(path.c_str()))
+void save(const std::filesystem::path& path, float paperWhite) {
+    if (!saveCanvas(path.c_str(), paperWhite))
         throw std::logic_error("The canvas shows no picture to save");
-    settle(0);
+    settle();
 }
 } // namespace
 
 namespace engine::gpu {
 void Pipeline::capture(const std::filesystem::path& path) const {
-    save(path);
+    save(path, output().paperWhite);
 }
 void Device::capture(const std::filesystem::path& path) const {
-    save(path);
+    save(path, 0);
 }
 } // namespace engine::gpu
 
 // std::this_thread::sleep_for would keep the page busy. Programs that compile meanwhile arrive between tasks.
 extern "C" int nanosleep(const timespec* time, timespec* left) {
-    settle(double(time->tv_sec) * 1000 + double(time->tv_nsec) / 1e6);
+    rest(double(time->tv_sec) * 1000 + double(time->tv_nsec) / 1e6);
     if (left)
         *left = {};
+    return 0;
+}
+// Behind std::this_thread::yield. A loop that waits for a reading needs the callbacks as well.
+extern "C" int sched_yield() {
+    rest(0);
     return 0;
 }
 

@@ -436,6 +436,7 @@ void checkOverlapExposure(const gpu::Config& config, const fs::path& output) {
             pipeline.draw(view, {}, mainEffects);
             if (waitEach)
                 pipeline.capture(temp.path);
+            gpu::test::nextFrame();
         };
 
         // Warmup establishes initial exposure readings for both views and valid capture state.

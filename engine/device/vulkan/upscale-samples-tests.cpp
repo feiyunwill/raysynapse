@@ -66,6 +66,12 @@ void checkMeter(const gpu::Config& config, gpu::Quality quality) {
             p.draw(view, {}, effects, render::ScenePolicy{}, nullptr, &stats);
             const auto state = p.upscaleState();
             if (stats.views) {
+                if (state.preparing && std::chrono::steady_clock::now() < limit) {
+                    // A browser shows the profile before until the new one is ready. Its views count too.
+                    view.time = float(++frames + 1) / 60;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    continue;
+                }
                 if (p.rasterProfile() != expected || state.active != provider)
                     throw std::runtime_error("Meter used the wrong raster profile");
                 break;
@@ -89,8 +95,13 @@ void checkMeter(const gpu::Config& config, gpu::Quality quality) {
     sample(native, 2);
     sample(native, 2);
     const auto change = [&](gpu::RasterProfile profile, float luminance) {
-        if (!p.selectRaster(profile))
-            throw std::runtime_error("Completed window refused a reserved raster profile");
+        // A browser confirms new images behind the call, so the first use of a profile there is still preparing.
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (!p.selectRaster(profile)) {
+            if (!p.upscaleState().preparing || std::chrono::steady_clock::now() >= limit)
+                throw std::runtime_error("Completed window refused a reserved raster profile");
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
         const auto held = p.exposure();
         if (!held || held->frame != frames)
             throw std::runtime_error("Raster change discarded the last completed exposure");

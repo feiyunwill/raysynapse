@@ -38,7 +38,12 @@ void check(const gpu::Config& config, const std::filesystem::path& output, unsig
     const gpu::Lighting lighting{.clear = {0, 0, 0, 1}};
     const gpu::Effects effects{.feedback = 0, .reflections = 0, .shadows = true};
     const auto draw = [&](const char* name, float error) {
-        pipeline.draw(view, lighting, effects, gpu::test::PanelCut{.error = error});
+        const auto frame = [&] { pipeline.draw(view, lighting, effects, gpu::test::PanelCut{.error = error}); };
+        frame();
+        for (unsigned i = 0; i < 600 && gpu::test::clustersComing(pipeline); ++i) {
+            gpu::test::nextFrame();
+            frame();
+        }
         pipeline.capture(output / (prefix + name + ".png"));
         const auto g = pipeline.virtualGeometry();
         if (g.technique != gpu::GeometryTechnique::clusters || g.draws != unsigned(error > 0) ||
@@ -116,7 +121,12 @@ void surfaces(const gpu::Config& config, const std::filesystem::path& output, un
     const auto prefix = "clusters-" + std::to_string(samples) + "-";
     const auto draw = [&](const char* name, float error) {
         scene.updateWorld();
-        pipeline.draw(view, light, effects, Panels{.error = error});
+        const auto frame = [&] { pipeline.draw(view, light, effects, Panels{.error = error}); };
+        frame();
+        for (unsigned i = 0; i < 600 && gpu::test::clustersComing(pipeline); ++i) {
+            gpu::test::nextFrame();
+            frame();
+        }
         const auto g = pipeline.virtualGeometry();
         if (g.technique != gpu::GeometryTechnique::clusters || g.draws != 2 || g.missing || g.failed ||
             !pipeline.hasLobes() || pipeline.plainLobes())

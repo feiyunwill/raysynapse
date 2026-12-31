@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "../pipeline.hpp"
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 
 namespace engine::gpu::test {
 inline Config captureConfig(int argc, char** argv) {
@@ -47,5 +49,23 @@ inline render::ViewInput camera(const Config& config) {
         .width = config.width,
         .height = config.height,
     };
+}
+
+// The end of a wait for programs. A software adapter compiles them for longer, and so does a browser without a cache.
+inline std::chrono::steady_clock::time_point preparationLimit([[maybe_unused]] const Config& config) {
+#ifdef __EMSCRIPTEN__
+    constexpr bool slow = true;
+#else
+    const bool slow = config.softwareAdapter;
+#endif
+    return std::chrono::steady_clock::now() + std::chrono::seconds(slow ? 45 : 5);
+}
+
+// Call between two frames whose readings the test needs. They reach a page only between two of its tasks, and a
+// game there draws each frame in a task of its own.
+inline void nextFrame() {
+#ifdef __EMSCRIPTEN__
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+#endif
 }
 } // namespace engine::gpu::test

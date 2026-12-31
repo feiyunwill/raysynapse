@@ -55,4 +55,9 @@ struct PanelCut : render::ScenePolicy {
         style.clusterError = error;
     }
 };
+
+// A browser sends the clusters to the graphics card behind the first frames. Those draw ordinary meshes.
+inline bool clustersComing(const Pipeline& pipeline) {
+    return pipeline.virtualGeometry().reason == clusters::COMING;
+}
 } // namespace engine::gpu::test

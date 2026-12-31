@@ -3,6 +3,7 @@
 #include "test-scene.hpp"
 #include <cmath>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -10,6 +11,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -80,6 +82,13 @@ std::uint64_t measured(const gpu::Pipeline& pipeline) {
     return sum;
 }
 
+void moveRight(render::Scene& scene) {
+    for (auto& vertex : scene.vertices)
+        vertex.position.x += 1.5f;
+    scene.draws[0].minimum.x += 1.5f;
+    scene.draws[0].maximum.x += 1.5f;
+}
+
 void editAndLose(render::Scene& scene, const gpu::Config& config, const fs::path& output) {
     gpu::Pipeline pipeline(scene, config, {.shadowResolution = 128, .photometric = true});
     std::printf("State on %s\n", pipeline.adapter().c_str());
@@ -95,10 +104,7 @@ void editAndLose(render::Scene& scene, const gpu::Config& config, const fs::path
         },
         "Accepted a missing draw");
     // Rewrite the vertices, leaving the node transform unchanged.
-    for (auto& vertex : scene.vertices)
-        vertex.position.x += 1.5f;
-    scene.draws[0].minimum.x += 1.5f;
-    scene.draws[0].maximum.x += 1.5f;
+    moveRight(scene);
     const render::SceneEdit::Range vertices{0, 3}, draws{0, 1};
     const auto storage = pipeline.edit({.vertices = {&vertices, 1}, .draws = {&draws, 1}});
     require(storage.uploaded && storage.reserved, "Scene edit reported no geometry upload");
@@ -133,6 +139,7 @@ void editAndLose(render::Scene& scene, const gpu::Config& config, const fs::path
 
     require(!pipeline.lost(), "Device lost before simulation");
     pipeline.loseDevice();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50)); // A browser reports the loss in a later task.
     for (unsigned i = 0; i != 2; ++i) {
         try {
             pipeline.draw(view(), light, effects);
@@ -294,12 +301,23 @@ int main(int argc, char** argv) try {
     config.height = 192;
     config.trackMemory = true;
     auto scene = triangle();
+#ifdef __EMSCRIPTEN__
+    // Only a new Wasm module goes on after a loss (../webgpu/README.md), so the loss comes last. The other
+    // tests start from the scene that it leaves.
+    auto edited = scene;
+    moveRight(edited);
+#else
     editAndLose(scene, config, argv[2]);
-    recreate(scene, config, argv[2]);
-#ifdef ENGINE_MATERIAL_MAPS
-    versions(scene, config, argv[2]);
+    auto& edited = scene;
 #endif
-    inlineGlyphUploads(scene, config, argv[2]);
+    recreate(edited, config, argv[2]);
+#ifdef ENGINE_MATERIAL_MAPS
+    versions(edited, config, argv[2]);
+#endif
+    inlineGlyphUploads(edited, config, argv[2]);
+#ifdef __EMSCRIPTEN__
+    editAndLose(scene, config, argv[2]);
+#endif
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Pipeline state test failed. %s\n", error.what());

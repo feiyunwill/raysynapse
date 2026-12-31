@@ -998,6 +998,7 @@ if(BUILD_TESTING AND (WIN32 OR ENGINE_VULKAN OR (EMSCRIPTEN AND ENGINE_WEB_PROFI
     _engine_compare_pipeline(deformation deformation)
     engine_stage_bend(engine-vulkan-deformation)
     engine_stage_skinning(engine-vulkan-deformation)
+    engine_stage_hud(engine-vulkan-deformation)
     _engine_compare_pipeline(occlusion occlusion)
     engine_stage_ambient_occlusion(engine-vulkan-occlusion)
     engine_stage_contact_shadows(engine-vulkan-occlusion)

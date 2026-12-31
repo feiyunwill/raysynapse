@@ -84,6 +84,7 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
     const gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
     const std::string profile = "hidden-" + std::to_string(samples) + (enabled ? "-on-" : "-off-");
     const auto draw = [&](const char* name) {
+        gpu::test::nextFrame();
         pipeline.draw(view, light, effects, Colours{});
         if (name)
             pipeline.capture(output / (profile + name + ".png"));
@@ -142,8 +143,10 @@ void checkSwitch(const gpu::Config& config, const fs::path& output, unsigned sam
     const auto draw = [&](const char* step, bool enabled) {
         effects.finish.debug = enabled ? 0 : gpu::Finish::layers;
         // The counts of a frame come back with a later one.
-        for (unsigned i = 0; i < 6; ++i)
+        for (unsigned i = 0; i < 6; ++i) {
+            gpu::test::nextFrame();
             pipeline.draw(view, light, effects, Colours{});
+        }
         const auto state = pipeline.occlusionCulling();
         if (enabled ? state.technique != gpu::CullingTechnique::occlusion || !state.reason.empty() ||
                           state.tested != 64 || state.hidden != 32 || state.triangles != 32 * triangles
@@ -182,6 +185,7 @@ render::Scene litBanks() {
 bool hasAmbientOcclusionShaders(const fs::path& dir, unsigned samples) {
     const std::string ext = fs::exists(dir / "scene-vs.spv")    ? ".spv"
                             : fs::exists(dir / "scene-vs.dxil") ? ".dxil"
+                            : fs::exists(dir / "scene-vs.wgsl") ? ".wgsl"
                                                                 : "";
     if (ext.empty())
         return false;
@@ -243,6 +247,7 @@ void checkDepthPoints(const gpu::Config& config, const fs::path& output, unsigne
         const auto expectedPoints = gpu::LightPointState{.probes = false, .occlusion = true};
         const auto expectedBytes = gpu::detail::pointLayout(config.width, config.height).bytes();
         const auto step = [&](bool capture, bool aoOn = true) -> std::vector<char> {
+            gpu::test::nextFrame();
             pipeline.draw(view, light, effects, LitColours{});
             const auto wantPoints = aoOn ? expectedPoints : gpu::LightPointState{};
             const auto wantBytes = aoOn ? expectedBytes : 0;
@@ -355,6 +360,11 @@ render::Scene growingTiles(unsigned total) {
 void checkGrowth(const gpu::Config& config, const fs::path& output) {
     constexpr unsigned total = 320;
     const std::array<unsigned, 5> stages{64, 80, 160, 200, total};
+#ifdef __EMSCRIPTEN__
+    constexpr unsigned frames = 30; // A browser first confirms the larger memory, some frames after it was asked for.
+#else
+    constexpr unsigned frames = 5;
+#endif
     const TempFile scratch{output / ".hidden-growth.png"};
     const auto run = [&](bool enabled) {
         auto scene = growingTiles(total);
@@ -377,15 +387,18 @@ void checkGrowth(const gpu::Config& config, const fs::path& output) {
             for (unsigned i = 0; i < total; ++i)
                 scene.nodes[i + 1].visible = i < count;
             scene.updateWorld();
-            for (unsigned step = 0; step < 5; ++step)
+            for (unsigned step = 0; step < frames; ++step) {
+                gpu::test::nextFrame();
                 pipeline.draw(view, light, effects, Colours{});
+            }
             if (enabled) {
                 const auto state = pipeline.occlusionCulling();
                 if (state.technique != gpu::CullingTechnique::occlusion || !state.reason.empty() ||
                     !state.bytes || state.bytes < lastBytes || state.tested != count ||
                     state.hidden < count / 2)
                     throw std::runtime_error("Unexpected occlusion state during visibility growth to " +
-                                             std::to_string(count));
+                                             std::to_string(count) + ". " + std::to_string(state.tested) +
+                                             " tested, " + std::to_string(state.hidden) + " hidden. " + state.reason);
                 lastBytes = state.bytes;
             }
             shots.push_back(captureBytes(pipeline, scratch.path));

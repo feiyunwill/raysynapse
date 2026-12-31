@@ -40,13 +40,14 @@ void check(const gpu::Config& config, const fs::path& output, bool reverse, bool
     view.sampling = render::Sampling::temporal;
     const gpu::Lighting light{
         .clear = {0, 0, 0, 1}, .ambient = glm::vec3(mirror ? 0.f : 1.f), .radiance = glm::vec3(0)};
-    gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
+    // Without shadow pages only a browser would choose light points here. Compare one technique.
+    gpu::Effects effects{
+        .indirect = 0, .reflections = 0, .shadows = false, .lightPoints = gpu::LightPoints::everyPixel};
     unsigned tick = 0;
     const auto draw = [&](const char* name, unsigned count = 1) {
         for (unsigned i = 0; i < count; ++i) {
             view.time = float(++tick) / 60;
-            const auto deadline =
-                std::chrono::steady_clock::now() + std::chrono::seconds(config.softwareAdapter ? 45 : 5);
+            const auto deadline = gpu::test::preparationLimit(config);
             for (;;) {
                 gpu::FrameStats::Totals stats{};
                 pipeline.draw(view, light, effects, render::ScenePolicy{}, nullptr, &stats);

@@ -93,8 +93,13 @@ void weights(const gpu::Config& config, const fs::path& output, const std::strin
     };
     draw("rest");
     const auto storage = pipeline.edit({});
-    const auto skinBytes = (setup.restRows() + (direct ? 0 : setup.vertices())) * sizeof(render::Vertex) +
-                           setup.weightRows() * width;
+#ifdef __EMSCRIPTEN__
+    // A browser keeps one row for each vertex, see docs/skinning.md.
+    const auto rests = setup.vertices(), influences = rests;
+#else
+    const auto rests = setup.restRows(), influences = setup.weightRows();
+#endif
+    const auto skinBytes = (rests + (direct ? 0 : setup.vertices())) * sizeof(render::Vertex) + influences * width;
     if (storage.skinning != skinBytes || storage.uploaded || storage.grew)
         throw std::runtime_error(profile + " unexpected skin storage after empty edit");
     if (direct) {

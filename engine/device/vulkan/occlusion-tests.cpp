@@ -45,7 +45,9 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
     const gpu::Lighting light{.ambient = glm::vec3(contact ? .08f : 1.f),
                               .direction = {1, .15f, .65f},
                               .radiance = glm::vec3(contact ? 4.f : 0.f)};
-    gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = contact};
+    // Without shadow pages only a browser would choose light points here. Compare one technique.
+    gpu::Effects effects{
+        .indirect = 0, .reflections = 0, .shadows = contact, .lightPoints = gpu::LightPoints::everyPixel};
     const auto draw = [&](bool enabled, const char* name) {
         if (contact)
             effects.contactShadows = {.enabled = enabled, .thickness = .015f, .lamps = 0};

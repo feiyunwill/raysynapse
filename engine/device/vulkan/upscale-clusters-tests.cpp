@@ -54,7 +54,8 @@ void check(const gpu::Config& config, const fs::path& output, bool reverse) {
             gpu::FrameStats::Totals stats{};
             pipeline.draw(view, light, effects, gpu::test::PanelCut{.error = error}, nullptr, &stats);
             const auto& up = pipeline.upscaleState();
-            if (!up.preparing && stats.views) {
+            const bool coming = gpu::test::clustersComing(pipeline);
+            if (!up.preparing && !coming && stats.views) {
                 const auto size = [&](unsigned pixels) { return fsr ? 2 * pixels / 3 : pixels; };
                 if (up.heldLastPicture || up.requested != request(fsr ? Mode::quality : Mode::off) ||
                     up.active != (fsr ? gpu::UpscaleActive::fsr31 : gpu::UpscaleActive::off) ||
@@ -65,7 +66,7 @@ void check(const gpu::Config& config, const fs::path& output, bool reverse) {
                     throw std::runtime_error(prefix + name + " unexpected FSR mode or sampling grid");
                 break;
             }
-            if (!up.preparing || std::chrono::steady_clock::now() >= deadline)
+            if (!(up.preparing || coming) || std::chrono::steady_clock::now() >= deadline)
                 throw std::runtime_error(prefix + name + " failed to prepare FSR 3.1. " + up.detail);
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
