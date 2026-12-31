@@ -20,8 +20,9 @@
 #endif
 
 namespace {
-// `plain` spares the memory of acceleration structures, so that only what reads them is short.
-enum class Full { no, plain, all };
+// `plain` spares the memory of acceleration structures, so that only what reads them is short. `room` lets every
+// allocation pass and says that nothing is free, on Direct3D 12.
+enum class Full { no, plain, all, room };
 std::atomic<Full> full = Full::no;
 std::atomic<unsigned> refusals = 0;
 std::string step; // Names the place when the renderer throws.
@@ -69,25 +70,37 @@ Create driver = nullptr;
 HRESULT STDMETHODCALLTYPE create(ID3D12Device* device, const D3D12_HEAP_PROPERTIES* heap, D3D12_HEAP_FLAGS flags,
                                  const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear,
                                  REFIID type, void** result) {
-    if (full != Full::no && heap->Type == D3D12_HEAP_TYPE_DEFAULT)
+    if ((full == Full::all || full == Full::plain) && heap->Type == D3D12_HEAP_TYPE_DEFAULT)
         return ++refusals, E_OUTOFMEMORY;
     return driver(device, heap, flags, desc, state, clear, type, result);
+}
+using Query = HRESULT(STDMETHODCALLTYPE*)(IDXGIAdapter3*, UINT, DXGI_MEMORY_SEGMENT_GROUP, DXGI_QUERY_VIDEO_MEMORY_INFO*);
+Query budget = nullptr;
+HRESULT STDMETHODCALLTYPE query(IDXGIAdapter3* adapter, UINT node, DXGI_MEMORY_SEGMENT_GROUP group, DXGI_QUERY_VIDEO_MEMORY_INFO* info) {
+    const auto result = budget(adapter, node, group, info);
+    if (full == Full::room && SUCCEEDED(result) && group == DXGI_MEMORY_SEGMENT_GROUP_LOCAL)
+        ++refusals, info->Budget = info->CurrentUsage;
+    return result;
+}
+template<class Function> Function replace(void* object, unsigned index, Function with) {
+    auto** const slot = *reinterpret_cast<void***>(object) + index;
+    DWORD before = 0;
+    require(VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &before), "Cannot replace the driver's answer");
+    const auto old = reinterpret_cast<Function>(std::exchange(*slot, reinterpret_cast<void*>(with)));
+    VirtualProtect(slot, sizeof(*slot), before, &before);
+    return old;
 }
 // All devices of an adapter share one table of functions. This process alone sees the change.
 void intercept() {
     IDXGIFactory6* factory = nullptr;
-    IDXGIAdapter1* adapter = nullptr;
+    IDXGIAdapter3* adapter = nullptr;
     ID3D12Device* device = nullptr;
     require(SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) &&
                 SUCCEEDED(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter))) &&
                 SUCCEEDED(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device))),
             "Cannot open the hardware adapter");
-    constexpr unsigned committed = 27; // ID3D12Device::CreateCommittedResource
-    auto** const slot = *reinterpret_cast<void***>(device) + committed;
-    DWORD before = 0;
-    require(VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &before), "Cannot replace the driver's answer");
-    driver = reinterpret_cast<Create>(std::exchange(*slot, reinterpret_cast<void*>(&create)));
-    VirtualProtect(slot, sizeof(*slot), before, &before);
+    driver = replace(device, 27, &create); // ID3D12Device::CreateCommittedResource
+    budget = replace(adapter, 14, &query); // IDXGIAdapter3::QueryVideoMemoryInfo
 }
 #endif
 
@@ -165,6 +178,37 @@ void clusters(const gpu::Config& config) {
     });
 }
 
+// A fine tile behind nothing. The view that the card refuses has to say so itself, not only the views after it.
+void culling(const gpu::Config& config) {
+    auto scene = gpu::test::receiverAndBlocker();
+    constexpr unsigned copies = gpu::hidden::LEAST;
+    scene.draws[1].firstIndex = unsigned(scene.indices.size());
+    scene.draws[1].indexCount = 6 * copies;
+    for (unsigned i = 0; i < copies; ++i)
+        scene.indices.insert(scene.indices.end(), {0, 1, 2, 0, 2, 3});
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .photometric = true,
+                            .shadowPages = 1,
+                            .pageSize = 256,
+                            .virtualGeometry = 0,
+                            .occlusionCulling = true,
+                            .sunCache = false});
+    pipeline.setSunCascades(1, 5);
+    const auto draw = [&] {
+        pipeline.draw(gpu::test::camera(config), {.clear = {0, 0, 0, 1}}, {.feedback = 0, .reflections = 0});
+        return pipeline.occlusionCulling().reason;
+    };
+    scene.nodes[1].visible = false;
+    for (unsigned i = 0; i < 4; ++i)
+        (void)draw();
+    scene.nodes[1].visible = true;
+    starve("Occlusion culling", Full::all, gpu::passes::visibility::MemoryWait::noMemory, draw, [&] {
+        const render::SceneEdit::Range tile{1, 1};
+        pipeline.edit({.draws = {&tile, 1}});
+    });
+}
+
 struct Casters : render::ScenePolicy {
     void configure(unsigned id, const render::Material&, render::DrawStyle& style) const {
         style.castsShadow = id == 1;
@@ -222,10 +266,13 @@ int main(int argc, char** argv) try {
         full = Full::no;
     };
     check([&] { clusters(config); });
+    check([&] { culling(config); });
     check([&] { rays(config, "Trees of traced shadows", false, Full::all); });
 #ifdef ENGINE_VULKAN_MEMORY
     check([&] { rays(config, "Samples of traced shadows", false, Full::plain); });
     check([&] { rays(config, "Cutout masks of traced shadows", true, Full::plain); });
+#else
+    check([&] { rays(config, "Room for the trees of traced shadows", false, Full::room); });
 #endif
     if (failed)
         return 1;

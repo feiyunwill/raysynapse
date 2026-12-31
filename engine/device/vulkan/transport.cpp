@@ -474,12 +474,8 @@ passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& li
         // Decide from the actual raster extent. A smaller temporal view can
         // still fit on a device which cannot hold the full output pyramid.
         const pyramid::Pyramid pyramid({packet.temporal.width, packet.temporal.height});
-        if (4ull * pyramid.texels > std::min(limits().storage, limits().buffer)) {
-            auto& view = cullingViews.at(slot);
-            view.reason = "The depth pyramid exceeds the Vulkan buffer limit";
-            view.tested = false;
-            packet.hidden.begin(0);
-        }
+        if (4ull * pyramid.texels > std::min(limits().storage, limits().buffer))
+            packet.hidden.refuse("The depth pyramid exceeds the Vulkan buffer limit");
     }
     auto* picks = packet.store && packet.picked.active() ? impl_->picks.get() : nullptr;
     // Without photometric light no view has a policy, and none has a smaller scene to enlarge.

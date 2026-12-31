@@ -102,10 +102,11 @@ class MemoryWait {
 
   public:
     static constexpr unsigned pause = 300;
+    static constexpr const char* noMemory = "The graphics card has too little free memory for occlusion culling";
     void refuse() noexcept { left = pause; }
     // Without the lists of the object test every object draws.
     void refuse(hidden::Plan& plan) {
-        plan.begin(0);
+        plan.refuse(noMemory);
         refuse();
     }
     // A scene edit can free memory or need less of it.
@@ -113,7 +114,7 @@ class MemoryWait {
     // Whether the next view goes without.
     [[nodiscard]] bool rests() const noexcept { return left > 1; }
     // Once for each view, before it asks. Null when it may.
-    [[nodiscard]] const char* next(const char* reason = "The graphics card has too little free memory for occlusion culling") noexcept {
+    [[nodiscard]] const char* next(const char* reason = noMemory) noexcept {
         return left && --left ? reason : nullptr;
     }
     // Instead of next() for an API that answers later and remembers a no. Once for each view, with whether it knows of
@@ -139,7 +140,7 @@ class MemoryWait {
     [[nodiscard]] bool reserve(hidden::Plan& plan, Allocate&& allocate) {
         const bool fits = reserve<Refused>(std::forward<Allocate>(allocate));
         if (!fits)
-            plan.begin(0);
+            plan.refuse(noMemory);
         return fits;
     }
 };

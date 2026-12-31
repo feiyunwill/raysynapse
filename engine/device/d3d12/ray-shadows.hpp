@@ -496,8 +496,10 @@ class RayScene {
         // A packed triangle takes about 64 bytes. A new one takes 160 more until the card has packed it. Both
         // sides shrink as trees arrive, the left one faster, so a scene that fits at first fits to the end.
         if (missing)
-            if (const std::optional<std::uint64_t> free = memory(); free && whole * 64 + (std::min)(missing, BUDGET) * 160 > *free / 2)
+            if (const std::optional<std::uint64_t> free = memory(); free && whole * 64 + (std::min)(missing, BUDGET) * 160 > *free / 2) {
+                pause(); // As after a failed allocation.
                 result.full = true, wanted.clear();
+            }
         result.empty = objects.empty();
         result.ready = missing <= BUDGET && !result.full && !result.empty;
         try {

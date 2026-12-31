@@ -2,6 +2,15 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Report a refused culling test in the same view
+
+31 December 2026. Rendering. An independent review of the shared passes found two rules that did not hold in every case.
+
+- **The first view after a refusal.** Occlusion culling needs memory for its lists. When the graphics card refused them, every object drew, but `occlusionCulling()` still named occlusion as the technique in that view, without a reason. Only the next view said why. The [plan of the test](../engine/device/hidden.hpp) now keeps the reason, and the shared code reports it for the same view on all three backends. Vulkan had written its own report for a depth pyramid above its buffer limit. It uses the same way now.
+- **A pause on Direct3D 12.** Traced shadows ask how much memory is free before they build structures. With too little, Direct3D 12 went through all casters and asked again in every view, while Vulkan rested for 300 views. Both rest now, as after a failed allocation.
+
+The [memory test](../engine/device/vulkan/memory-tests.cpp) gained both cases: a full card with occlusion culling on, and a Direct3D 12 card that allocates but reports no free memory.
+
 ## Keep the fine half of a distance on Vulkan
 
 31 December 2026. Rendering. A host shader that asks [what lies behind its surface](shaders.md#look-behind-the-surface) got a coarser distance on Vulkan than on the other two backends. The [distance pass](../engine/device/shaders/behind-depth.slang) stores a distance as two 16-bit halves. The Vulkan driver took unpacking after packing for the number itself, so the second half was always 0 and a distance at 3 m was off by up to a millimetre. Reflections had met the same behaviour and round by themselves there. Both now use [one function](../engine/device/shaders/types.slang), `halfPart`. Direct3D 12 runs the same instructions as before.

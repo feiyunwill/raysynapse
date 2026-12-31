@@ -80,8 +80,10 @@ void memory() {
     fill();
     require(!wait.next() && wait.reserve<Refused>(plan, [] {}) && plan.active() && !wait.next(),
             "Lists that fit must keep the object test");
+    require(!plan.refused(), "Lists that fit must report nothing");
     require(!wait.reserve<Refused>(plan, [] { throw Refused("lists"); }) && !plan.active() && !plan.looks(),
             "A refusal left objects to test");
+    require(plan.refused() == std::string_view(vis::MemoryWait::noMemory), "The view of a refusal must name its reason");
     plan.enter(hidden::BOTH);
     require(plan.ask(0, 3, 0, 36).way == hidden::Plan::Way::direct, "A refusal must draw every object");
     for (unsigned view = 1; view < vis::MemoryWait::pause; ++view)
@@ -90,7 +92,9 @@ void memory() {
     wait.refuse(plan);
     wait.retry();
     require(!wait.next(), "A scene edit must ask again at once");
+    require(plan.refused(), "Every way to refuse must name the reason");
     fill();
+    require(!plan.refused(), "The next view must not repeat an old reason");
     reject<std::logic_error>("lists in use", [&] {
         (void)wait.reserve<Refused>(plan, [] { throw std::logic_error("lists in use"); });
     });

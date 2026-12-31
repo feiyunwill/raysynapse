@@ -61,6 +61,10 @@ bool Pipeline::submit(const Packet& packet, const Lighting& light, const Effects
     auto& history = window ? direct : views.at(packet.target)->history;
     const auto slot = window ? 0u : packet.target + 1;
     auto result = encodeView(packet, light, effects, slot, stats);
+    if (const auto* const why = packet.hidden.refused()) { // Known only while the view was recorded.
+        cullingViews.at(slot).reason = why;
+        cullingViews[slot].tested = false;
+    }
     if (!result.picture) {
         if (packet.upscalePrepared)
             result.pending.report(history.upscale->state);

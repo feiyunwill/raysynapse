@@ -88,7 +88,14 @@ class Plan {
         states.assign(draws, UNTESTED);
         used = expected = 0;
         now = NONE;
+        why = nullptr;
     }
+    // The device cannot hold what the test needs. Every object draws, and the view reports `reason`, a text that stays.
+    void refuse(const char* reason) {
+        begin(0);
+        why = reason;
+    }
+    [[nodiscard]] const char* refused() const { return why; }
     void add(unsigned id, const render::Bounds& bounds, unsigned triangles) {
         if (id >= states.size())
             throw std::invalid_argument("Occlusion object outside the scene");
@@ -163,6 +170,7 @@ class Plan {
 
   private:
     enum State : std::uint8_t { UNTESTED, TESTED, EXPECTED };
+    const char* why = nullptr;
     std::vector<State> states;
     unsigned used = 0, expected = 0;
     Round now = NONE;

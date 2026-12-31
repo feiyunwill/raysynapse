@@ -3074,7 +3074,7 @@ struct Pipeline::Impl final : MapScene {
         passes::visibility::Occlusion hiddenWork;
         bool culling = packet.hidden.active();
         if (culling && !covers(outputSlot, pixels, packet.hidden.boxes.size(), packet.hidden.words())) {
-            packet.hidden.begin(scene.draws.size()); // Every object draws.
+            packet.hidden.refuse(uncovered[outputSlot].why); // Every object draws.
             culling = false;
         }
         // Draw every object, for a view without lists of its own.
