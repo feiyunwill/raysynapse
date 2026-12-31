@@ -406,6 +406,10 @@ function lobes(load) {
     checkPixel(get('opaque'), 192, 128, [0, 0, 0, 255], 'opaque control');
     checkPixel(pane, 192, 128, [sdr(.96), 0, 0, 255], 'transmitted red');
     checkPixel(get('green'), 192, 128, [0, sdr(.96), 0, 255], 'transmitted green');
+    // A scene with hair always keeps precise depth in the sun map.
+    const hair = get('hair');
+    compare(hair, get('hair-precise'), 0);
+    if (value(hair, 192) < 40) throw new Error(`${hair.path} hair shades itself from the sun`);
   }
 }
 

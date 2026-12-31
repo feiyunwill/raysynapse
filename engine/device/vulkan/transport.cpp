@@ -513,10 +513,12 @@ passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& li
     if (packet.patchOffset)
         frame.bounce.w = -float(packet.patchOffset);
     if (photometric) {
+        const detail::LobeRoute route(int(impl_->quality.shaders.size()), lobedHosts);
         detail::configurePhotometry(frame, effects,
                                     impl_->quality.environment != nullptr ||
                                         (impl_->quality.openSky && effects.openSky.enabled()),
-                                    packet.hasLocalLights(), packet.reconstructSpots, false);
+                                    packet.hasLocalLights(), packet.reconstructSpots,
+                                    impl_->quality.lobes && detail::anyHair(g.source, route));
         if (packet.plainSpots)
             frame.reserved[0].x = 2;
         frame.radiance.w = detail::layerWord(light, packet.layeredLamps);

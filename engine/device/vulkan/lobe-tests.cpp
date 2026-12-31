@@ -124,6 +124,30 @@ void glass(const gpu::Config& config, const fs::path& output, unsigned samples) 
     scene.materials[0].base = {1, 0, 0, 1};
     draw("red", true);
 }
+
+// Hair reads its own thickness from the sun map. With this extent the default
+// format keeps depth in steps of 62.5 mm. The card lies 45% of a step behind
+// one, which would count as 12.5 mm of hair in front of it.
+void hair(const gpu::Config& config, const fs::path& output, unsigned samples) {
+    auto scene = gpu::test::receiverAndBlocker();
+    scene.materials[0] = {.name = "hair", .base = {.45f, .3f, .2f, 1}, .roughness = .6f};
+    scene.materials[0].lobes = {.ior = 1.55f, .hair = .004f};
+    scene.nodes[0].local[3].z = -.028125f;
+    scene.nodes[1].visible = false;
+    scene.updateWorld();
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 2048, .sceneSamples = samples, .photometric = true, .lobes = true});
+    const auto view = gpu::test::camera(config);
+    const gpu::Lighting light{
+        .clear = {0, 0, 0, 1}, .ambient = glm::vec3(0), .direction = {0, 0, 1}, .radiance = glm::vec3(2)};
+    gpu::Effects effects{.extent = 32, .bias = 0, .indirect = 0, .reflections = 0};
+    for (const bool precise : {false, true}) {
+        effects.preciseShadowDepth = precise;
+        pipeline.draw(view, light, effects);
+        checkState(pipeline);
+        pipeline.capture(output / ("lobe-" + std::to_string(samples) + (precise ? "-hair-precise" : "-hair") + ".png"));
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -133,6 +157,7 @@ int main(int argc, char** argv) try {
         pairs(config, argv[2], samples, false);
         pairs(config, argv[2], samples, true);
         glass(config, argv[2], samples);
+        hair(config, argv[2], samples);
     }
     return 0;
 } catch (const std::exception& error) {
