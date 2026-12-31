@@ -785,10 +785,9 @@ struct TransportPasses::State {
                                .dual = true});
     }
 
-    VkDeviceSize detailBytes(const RenderTarget& shape, TemporalHistory history,
-                             VkDeviceSize available) const {
-        const auto limit = (std::min)(context.properties.limits.maxStorageBufferRange, 1u << 27);
-        return detail::temporalBytes(history, shape.width, shape.height, limit, available);
+    // Bytes of one history buffer that a shader can read.
+    uint64_t detailLimit() const {
+        return (std::min)(context.properties.limits.maxStorageBufferRange, 1u << 27);
     }
 
     uint64_t pending(const Camera& camera) const noexcept {
@@ -802,7 +801,7 @@ struct TransportPasses::State {
     std::vector<Budget> detailBudget(std::span<const RenderTarget> targets, const ViewProfile& views) const {
         // The entire group shares a budget. Each sample has two RGBA16F surfaces
         // and depth, followed by two stock histories and a single-sample output.
-        VkDeviceSize available = uint64_t(768) << 20;
+        auto available = passes::temporal::targetBudget;
         for (const auto& target : targets) {
             auto bytes = uint64_t(target.width) * target.height * (20u * unsigned(samples) + 20u);
             if (copy)
@@ -815,27 +814,17 @@ struct TransportPasses::State {
             available -= bytes;
         }
         std::vector<Budget> result(targets.size());
-        // Give every camera a chance at compact locks before spending any
-        // surplus on the more expensive surface samples in target order.
         if (reconstructs() && (temporalFallback || views.temporalScale != TemporalScale::off)) {
-            for (const auto tier : {TemporalHistory::output, views.temporalHistory}) {
-                for (size_t i = 0; i < targets.size(); ++i) {
-                    available += result[i].locks * 2;
-                    result[i].locks = detailBytes(targets[i], tier, available);
-                    available -= result[i].locks * 2;
-                }
-            }
+            const auto shares = passes::temporal::shareTargets(targets, available, views.temporalHistory, detailLimit());
+            for (size_t i = 0; i < targets.size(); ++i)
+                result[i].locks = shares[i];
         }
         // Mirrors are optional. A view without room for all attachments,
         // histories and mip levels still has its ordinary screen-space trace.
         if (views.screenReflections && reflections) {
-            for (size_t i = 0; i < targets.size(); ++i) {
-                const auto bytes = reflections->mirrorBytes(targets[i].width, targets[i].height);
-                if (bytes && bytes <= available) {
-                    available -= bytes;
-                    result[i].mirror = true;
-                }
-            }
+            for (size_t i = 0; i < targets.size(); ++i)
+                result[i].mirror =
+                    passes::temporal::take(available, reflections->mirrorBytes(targets[i].width, targets[i].height));
         }
         return result;
     }
@@ -1104,7 +1093,8 @@ bool TransportPasses::prepareDetail(unsigned target) {
     auto& camera = window ? *p.window : *p.feeds.cameras[target];
     if (camera.locks.bytes())
         return true;
-    auto bytes = window ? p.detailBytes(camera.shape, p.profile.temporalHistory, uint64_t(256) << 20)
+    auto bytes = window ? detail::temporalBytes(p.profile.temporalHistory, camera.shape.width, camera.shape.height,
+                                                p.detailLimit(), passes::temporal::windowBudget)
                         : camera.pendingField;
     if (!bytes)
         return false;
@@ -1603,7 +1593,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                                                           camera.scene.depth, camera.history);
     const auto scatterFits = [&] {
         return passes::scatter::fits(view, bool(camera.scatter), {extent.width, extent.height}, unsigned(p.samples),
-                                     p.feeds.cameras.size(), uint64_t(768) << 20, [&](unsigned index, bool) {
+                                     p.feeds.cameras.size(), passes::temporal::targetBudget, [&](unsigned index, bool) {
             const auto& feed = *p.feeds.cameras[index];
             const auto target = feed.scene.a.extent;
             return uint64_t(target.width) * target.height * (20u * unsigned(p.samples) + 20u) +

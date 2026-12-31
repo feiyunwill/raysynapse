@@ -101,6 +101,47 @@ void sampling() {
           "Temporal age did not reset or saturate");
 }
 
+void sharing() {
+    using namespace engine::gpu;
+    using Shares = std::vector<std::uint64_t>;
+    static_assert(targetBudget == 805306368 && windowBudget == 268435456);
+    constexpr RenderTarget hd{1920, 1080}, uhd{3840, 2160}, tiny{64, 32};
+    constexpr std::uint64_t binding = 1u << 27, small = 16588800, large = 82944000, page = 65536;
+    const auto share = [&](std::vector<RenderTarget> views, std::uint64_t room, std::uint64_t left, Shares expected,
+                           const char* message, std::uint64_t unit = 1, TemporalHistory tier = TemporalHistory::automatic) {
+        check(shareTargets(views, room, tier, binding, unit) == expected && room == left, message);
+    };
+    // Room for two and a half. The last view goes without, not the first.
+    share({hd, hd, hd}, 5 * small, small, {small, small, 0}, "An earlier view lost its history to a later one");
+    share({hd, hd, hd}, 6 * small, 0, {small, small, small}, "The exact room did not serve three views");
+    share({hd, hd, hd}, 6 * small - 1, 2 * small - 1, {small, small, 0}, "One missing byte still served three views");
+    // A device that rounds each buffer up needs the rounded room.
+    constexpr auto rounded = pairBytes(small, page);
+    static_assert(rounded == 33292288 && pairBytes(small) == 2 * small && pairBytes(page, page) == 2 * page && !pairBytes(0, page));
+    share({hd, hd, hd}, 5 * rounded / 2, rounded / 2, {small, small, 0}, "Rounded buffers changed the order", page);
+    share({hd, hd, hd}, 3 * rounded, 0, {small, small, small}, "The exact rounded room did not serve three views", page);
+    share({hd, hd, hd}, 3 * rounded - 1, rounded - 1, {small, small, 0}, "Rounding was not charged", page);
+    // With 170 MiB two small pairs fit. A large first one would leave the second with nothing.
+    share({hd, hd}, 170u << 20, (170u << 20) - 2 * rounded, {small, small}, "A surplus was spent before every view had its share", page);
+    share({hd, hd}, 2 * (large + small), 0, {large, small}, "The first view did not get the surplus");
+    share({hd, hd}, 2 * (large + small) - 1, 2 * large - 2 * small - 1, {small, small}, "The larger history overran the room");
+    share({hd, hd}, 4 * large, 4 * large - 4 * small, {small, small}, "The smaller tier was not kept", 1, TemporalHistory::output);
+    // A view that cannot fit leaves the room to the next. An empty one takes nothing.
+    share({uhd, hd}, 4 * small, 2 * small, {0, small}, "A view too large for the room blocked a smaller one");
+    share({{}, hd, {}, hd}, 4 * small, 0, {0, small, 0, small}, "A view without stock pictures was charged");
+    share({}, 7, 7, {}, "An empty group was charged");
+    share({uhd}, targetBudget, targetBudget - 8 * small, {4 * small}, "One binding exceeded its limit");
+
+    // Mirrors come last. One that does not fit leaves every history and the room alone.
+    std::uint64_t room = 2 * small + 100;
+    const std::array views{hd, tiny};
+    const auto kept = shareTargets(views, room, TemporalHistory::output, binding);
+    check(kept == Shares{small, 0} && room == 100, "Wrong room for the mirrors");
+    check(!take(room, 101) && room == 100, "A mirror that does not fit was charged");
+    check(!take(room, 0) && room == 100, "An absent mirror was granted");
+    check(take(room, 100) && !room && !take(room, 1), "The exact room did not hold a later mirror");
+}
+
 void publication() {
     using engine::gpu::detail::OutputTrack;
     OutputTrack track(2);
@@ -295,6 +336,7 @@ void coverage() {
 int main() {
     reflections();
     sampling();
+    sharing();
     publication();
     filters();
     projection();

@@ -1,9 +1,40 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "../hud.hpp"
 #include "../output.hpp"
 #include "../upscaling/fsr31.hpp"
 
+namespace engine::gpu {
+enum class TemporalHistory;
+}
+
 namespace engine::gpu::passes::temporal {
+
+// All render targets share the first budget. The window keeps its own history.
+inline constexpr std::uint64_t targetBudget = std::uint64_t(768) << 20;
+inline constexpr std::uint64_t windowBudget = std::uint64_t(256) << 20;
+
+// What two buffers take when the device rounds each one up to `unit` bytes.
+[[nodiscard]] constexpr std::uint64_t pairBytes(std::uint64_t each, std::uint64_t unit = 1) {
+    return 2 * ((each + unit - 1) / unit * unit);
+}
+
+// Divides the room left beside the pictures of a group. Returns the bytes of
+// one history buffer for each view, or zero to keep the stock resolve. Every
+// view first gets the small history. The surplus then buys larger ones. Both
+// rounds serve the views in order, so an earlier view never loses to a later
+// one. An empty view takes nothing. `available` keeps what is left.
+[[nodiscard]] std::vector<std::uint64_t> shareTargets(std::span<const RenderTarget> views, std::uint64_t& available,
+                                                      TemporalHistory tier, std::uint64_t limit,
+                                                      std::uint64_t unit = 1);
+
+// An optional part of a view, such as its mirror, fits whole or not at all.
+[[nodiscard]] constexpr bool take(std::uint64_t& available, std::uint64_t bytes) {
+    if (!bytes || bytes > available)
+        return false;
+    available -= bytes;
+    return true;
+}
 
 // A frame number, cut and gain belong to a resolved picture. Preparing a
 // camera or submitting a scene-only prefix must leave all three unchanged.

@@ -1661,14 +1661,13 @@ struct Pipeline::Impl final : MapScene {
                    ? 0
                    : detail::temporalBytes(profile.temporalHistory, w, h, historyLimit(), available);
     }
-    static constexpr auto windowBudget = std::uint64_t(256) << 20;
 
     // The window makes its history on its first draw. A game that shows only render targets has none.
     bool windowDetail() {
         auto& window = camera.window;
         if (!reconstruction || field.program.enabled() || window.temporal.bytes)
             return window.temporal.bytes != 0;
-        const auto history = detailBytes(size.width, size.height, windowBudget);
+        const auto history = detailBytes(size.width, size.height, passes::temporal::windowBudget);
         if (!history)
             return false;
         window.temporal = makeHistory(size, history);
@@ -1729,7 +1728,7 @@ struct Pipeline::Impl final : MapScene {
         if (view.stockReason == UpscaleReason::memoryRefused)
             return false;
         const auto detailSize = detail && !images.temporal.bytes
-            ? detail::temporalBytes(TemporalHistory::output, extent.width, extent.height, historyLimit(), windowBudget) : 0;
+            ? detail::temporalBytes(TemporalHistory::output, extent.width, extent.height, historyLimit(), passes::temporal::windowBudget) : 0;
         const auto required = (!images.history[0].texture ? std::uint64_t(extent.width) * extent.height * 16 : 0) + 2 * detailSize;
         if (detail && !images.temporal.bytes && !detailSize) {
             const auto one = std::uint64_t(extent.width) * extent.height * 8;
@@ -1744,7 +1743,8 @@ struct Pipeline::Impl final : MapScene {
                     return false;
                 }
             view.stockReason = UpscaleReason::memoryBudget;
-            view.stockFault = upscaling::budgetDetail("Upscaling fallback temporal history", 2 * one, windowBudget);
+            view.stockFault = upscaling::budgetDetail("Upscaling fallback temporal history", 2 * one,
+                                                       passes::temporal::windowBudget);
             return false;
         }
         if (required > available) {
@@ -2469,7 +2469,7 @@ struct Pipeline::Impl final : MapScene {
     // The blur of a render target counts against what all of them may hold. Without room it draws the edge.
     bool scatterFits(unsigned slot, unsigned w, unsigned h) const {
         return passes::scatter::fits(slot, scatter.fits(slot, w, h), {w, h}, camera.samples,
-                                     display.items.size(), maxTargetBytes, [&](unsigned i, bool replacing) {
+                                     display.items.size(), passes::temporal::targetBudget, [&](unsigned i, bool replacing) {
                                          return targetImages(i) + (replacing ? 0 : scatter.bytes(1 + i));
                                      });
     }
@@ -2487,33 +2487,21 @@ struct Pipeline::Impl final : MapScene {
     std::vector<ViewBudget> shareBudget(std::span<const RenderTarget> list, unsigned samples = 0) const {
         if (!samples) samples = camera.samples;
         const bool reflections = reflect.ready() && profile.screenReflections;
-        auto available = validateTargetMemory(list, samples, reflections);
+        auto available = validateTargetMemory(list, samples, reflections, passes::temporal::targetBudget);
         std::vector<ViewBudget> shares(list.size());
-        // Make room for a lock on every view first. Spend only the surplus on
-        // higher-resolution histories, in target order, before creating any resources.
         if (profile.temporalScale != TemporalScale::off) {
-            for (std::size_t i = 0; i < list.size(); ++i) {
-                const auto& t = list[i];
-                shares[i].history =
-                    detail::temporalBytes(TemporalHistory::output, t.width, t.height, historyLimit(), available);
-                available -= 2 * shares[i].history;
-            }
-            for (std::size_t i = 0; i < list.size(); ++i) {
-                available += 2 * shares[i].history;
-                shares[i].history = detailBytes(list[i].width, list[i].height, available);
-                available -= 2 * shares[i].history;
-            }
+            const auto histories = passes::temporal::shareTargets(list, available, profile.temporalHistory, historyLimit());
+            for (std::size_t i = 0; i < list.size(); ++i)
+                shares[i].history = histories[i];
         }
         // Keep every compact mirror that already fits. Only the remaining budget
         // may be spent on combining the surface and mirror passes.
         if (mirrorFrame && reflections) {
             for (std::size_t i = 0; i < list.size(); ++i) {
                 const auto& t = list[i];
-                const auto bytes = detail::mirrorBytes(t.width, t.height, samples, temporalMirror);
-                if (bytes <= available && detail::canMirror(t.width, t.height, samples, temporalMirror)) {
-                    shares[i].mirror = true;
-                    available -= bytes;
-                }
+                shares[i].mirror =
+                    detail::canMirror(t.width, t.height, samples, temporalMirror) &&
+                    passes::temporal::take(available, detail::mirrorBytes(t.width, t.height, samples, temporalMirror));
             }
             for (std::size_t i = 0; i < list.size(); ++i) {
                 shares[i].extra = available;
@@ -4294,7 +4282,7 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
     const bool spatialLive = status.spatialReady && !stockReaders && p.camera.samples == 1;
     // Off restores the ordinary history only after another technique gave it up together with the pictures. Until
     // then the view makes its own, and a size whose history does not fit draws without one, as without upscaling.
-    const bool needsDetail = off ? !images.history[0].texture && p.detailBytes(input.output.width, input.output.height, Impl::windowBudget) != 0
+    const bool needsDetail = off ? !images.history[0].texture && p.detailBytes(input.output.width, input.output.height, passes::temporal::windowBudget) != 0
                                  : upscaling::canRestoreTemporal(input);
     const bool canSpatial = !fsrPending && status.spatialReady && !needsDetail && !off && !stockReaders;
     bool keepLiveFsr = !fsrPending && hasPicture && currentActive == UpscaleActive::fsr31 && fsrLive &&

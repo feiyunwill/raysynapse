@@ -13,8 +13,6 @@
 
 namespace engine::gpu::d3d12 {
 
-// Allocation size of one complete target set. Replacing a set briefly holds both.
-inline constexpr UINT64 targetMemoryLimit = UINT64(768) << 20;
 constexpr UINT64 minimumHistory(UINT64 w, UINT64 h) {
     constexpr UINT64 alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
     return 2 * ((w * h * 8 + alignment - 1) / alignment) * alignment;
@@ -107,14 +105,15 @@ inline D3D12_RESOURCE_DESC targetDesc(const RenderTarget& shape, UINT image, UIN
 }
 
 // Uses the adapter's own allocation sizes. Call before creating anything.
+// The limit covers one complete set. Replacing a set briefly holds both.
 inline std::array<UINT64, maxTargets> checkTargetMemory(Context& context, std::span<const RenderTarget> list,
-                                                       UINT samples, bool reflections) {
+                                                       UINT samples, bool reflections, UINT64 limit) {
     std::array<UINT64, maxTargets> bytes{};
     UINT64 total = 0;
     for (size_t t = 0; t < list.size(); ++t) {
         const auto charge = [&](const D3D12_RESOURCE_DESC& desc, UINT count) {
             const auto info = context.gpu->GetResourceAllocationInfo(0, 1, &desc);
-            if (info.SizeInBytes > (targetMemoryLimit - total) / count)
+            if (info.SizeInBytes > (limit - total) / count)
                 throw std::length_error("Pipeline render targets exceed 768 MiB. Use fewer or smaller targets, "
                                         "or one scene sample");
             total += info.SizeInBytes * count;

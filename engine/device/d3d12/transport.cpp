@@ -107,19 +107,6 @@ struct PipelineVendors final : VendorSession {
 constexpr auto READ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr auto DRAWING = D3D12_RESOURCE_STATE_RENDER_TARGET;
 constexpr auto PRESENTING = D3D12_RESOURCE_STATE_PRESENT;
-// What one view may spend while every pending pair still fits the target cap and the adapter
-// budget. Zero leaves that view on the stock resolve.
-constexpr UINT64 historyAllowance(UINT64 cap, UINT64 headroom, UINT64 pending) {
-    const auto available = std::min(cap, headroom);
-    return available - std::min(pending, available);
-}
-// With 170 MiB left two 1080p output pairs fit, but upgrading the first would starve the second.
-static_assert([] {
-    constexpr auto pair = minimumHistory(1920, 1080);
-    constexpr auto spare = historyAllowance(UINT64(512) << 20, UINT64(170) << 20, 2 * pair);
-    return engine::gpu::detail::temporalStorage(TemporalHistory::automatic, 1920, 1080, UINT64(1) << 27,
-                                                spare + pair) == 1920 * 1080 * 8;
-}());
 enum Root : UINT {
     FRAME,
     DRAW,
@@ -1872,7 +1859,7 @@ struct Pipeline::Impl {
     // The blur of a render target counts against what all of them may hold. Without room it draws the edge.
     bool scatterFits(UINT slot, UINT w, UINT h) const {
         return passes::scatter::fits(slot, scatter.fits(slot, w, h), {w, h}, primary.profile.sceneSamples,
-                                     views ? views->targets.size() : 0, d3d12::targetMemoryLimit,
+                                     views ? views->targets.size() : 0, passes::temporal::targetBudget,
                                      [&](unsigned i, bool replacing) {
                                          return views->targets[i].imageBytes + (replacing ? 0 : scatter.bytes(1 + i));
                                      });
@@ -1990,17 +1977,15 @@ struct Pipeline::Impl {
         const auto room = info.Budget - std::min(info.CurrentUsage, info.Budget);
         return room - std::min(room, reserved);
     }
-    // A failed DXGI query cannot establish headroom for the larger tier.
-    d3d12::TemporalPair prepareHistory(unsigned w, unsigned h, UINT64 budget, UINT64& charge,
-                                       bool defer = false, UINT64 reserved = 0) const {
+    // The window's pair. A failed DXGI query cannot establish headroom for the larger tier.
+    d3d12::TemporalPair prepareHistory(unsigned w, unsigned h, UINT64 reserved = 0) const {
         using namespace d3d12;
         TemporalPair pair;
         const auto headroom = localHeadroom(reserved);
-        budget = std::min(budget, headroom.value_or(budget));
+        auto budget = std::min(passes::temporal::windowBudget, headroom.value_or(passes::temporal::windowBudget));
         // A separate committed allocation is rounded up for each member.
         const auto alignment = UINT64(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT);
         budget -= budget % (2 * alignment);
-        charge = 0;
         if (profile.temporalScale == TemporalScale::off)
             return pair;
         const auto bytes = detail::temporalBytes(headroom ? profile.temporalHistory : TemporalHistory::output, w, h,
@@ -2011,17 +1996,8 @@ struct Pipeline::Impl {
         const auto size = 2 * context.gpu->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
         if (size > budget)
             return pair;
-        charge = size;
-        if (defer) {
-            pair.plan = {bytes, size};
-            return pair;
-        }
         pair = historyPair(bytes, upscalePrepared);
-        if (!pair.bytes) {
-            charge = 0;
-            return pair;
-        }
-        pair.enhanced = bytes == UINT64(w) * h * 40;
+        pair.enhanced = pair.bytes && bytes == UINT64(w) * h * 40;
         return pair;
     }
     d3d12::TemporalPair historyPair(UINT64 bytes, bool optional = false) const {
@@ -2050,7 +2026,7 @@ struct Pipeline::Impl {
         next.mirror.prepareTrace(context, w, h);
         if (mirrors)
             next.mirror.prepare(context, w, h, primary.profile.sceneSamples, reverse,
-                                localHeadroom(reserved).value_or(targetMemoryLimit), temporalMirror);
+                                localHeadroom(reserved).value_or(passes::temporal::targetBudget), temporalMirror);
         return next;
     }
     // At a view's edit boundary, after its preceding submission has finished.
@@ -2078,6 +2054,10 @@ struct Pipeline::Impl {
         windowReflection = std::move(next);
         reflectionViews(0, w, h);
     }
+    // Every committed buffer is rounded up, and a binding holds at most 128 MiB.
+    static std::vector<std::uint64_t> shareHistory(std::span<const RenderTarget> shapes, std::uint64_t room, TemporalHistory tier) {
+        return passes::temporal::shareTargets(shapes, room, tier, UINT64(1) << 27, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT);
+    }
     // Give prospective targets what the view profile keeps. imageBytes holds the images' charge.
     // A profile edit passes which existing views still keep stock colour history;
     // an absent pair also defers detail storage until the off/fallback path asks.
@@ -2091,29 +2071,31 @@ struct Pipeline::Impl {
                 view.reflection = ReflectionPass::result(context, w, h);
                 view.mirror.prepareTrace(context, w, h);
             }
-        UINT64 remaining = targetMemoryLimit;
+        UINT64 remaining = passes::temporal::targetBudget;
         for (const auto& view : next)
             remaining -= std::min(view.imageBytes, remaining);
-        // Attachments are already resident. Reserve every minimum once against the smaller of
-        // the remaining cap and current headroom, before considering larger histories.
-        remaining = std::min(remaining, localHeadroom().value_or(remaining));
+        // Attachments are already resident. The card may have less room than the cap leaves.
+        // A failed DXGI query cannot establish headroom for the larger tier.
+        const auto headroom = localHeadroom();
+        remaining = std::min(remaining, headroom.value_or(remaining));
         if (profile.temporalScale != TemporalScale::off) {
-            const auto keepsStock = [&](std::size_t i) { return stock.empty() || stock[i] != 0; };
-            UINT64 pending = 0, planned = 0;
+            std::vector<RenderTarget> shapes(next.size());
             for (std::size_t i = 0; i != next.size(); ++i)
-                if (keepsStock(i)) pending += minimumHistory(next[i].shape.width, next[i].shape.height);
+                if (stock.empty() || stock[i]) shapes[i] = next[i].shape;
+            const auto shares = shareHistory(shapes, remaining, headroom ? profile.temporalHistory : TemporalHistory::output);
             for (std::size_t i = 0; i != next.size(); ++i) {
-                if (!keepsStock(i)) continue;
-                auto& view = next[i];
-                pending -= minimumHistory(view.shape.width, view.shape.height);
-                UINT64 charge = 0;
+                if (!shares[i]) continue;
+                auto& pair = next[i].temporal;
                 // Provider fallback checks resident pairs before prepareDetail.
-                // Keep those eager, and budget all others in the same order.
-                view.temporal = prepareHistory(view.shape.width, view.shape.height,
-                                               historyAllowance(remaining, remaining, pending), charge, !upscalePrepared,
-                                               upscalePrepared ? 0 : planned + pending);
-                planned += view.temporal.plan.charge;
-                view.imageBytes += charge;
+                // Keep those eager. All others wait for their first temporal view.
+                if (upscalePrepared) {
+                    pair = historyPair(shares[i], true);
+                    pair.enhanced = pair.bytes && shares[i] == UINT64(shapes[i].width) * shapes[i].height * 40;
+                } else {
+                    pair.plan = {shares[i], passes::temporal::pairBytes(shares[i], D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT)};
+                }
+                const auto charge = pair.plan.charge + pair.allocationBytes;
+                next[i].imageBytes += charge;
                 remaining -= charge;
             }
         }
@@ -2142,12 +2124,11 @@ struct Pipeline::Impl {
         requireUsable();
         const auto old = std::exchange(profile, next);
         try {
-            UINT64 charge = 0;
             // Save the new profile while SR owns this view. Do not silently
             // reconstruct stock histories that releaseStock() deliberately freed.
             TemporalPair history;
             if (!upscalePrepared || (stockImage(0, 0) && stockImage(0, 1)))
-                history = prepareHistory(width, height, UINT64(256) << 20, charge);
+                history = prepareHistory(width, height);
             auto reflection = reflectWindow(width, height);
             std::vector<TargetView> parts;
             if (views) {
@@ -2155,7 +2136,8 @@ struct Pipeline::Impl {
                 for (const auto& target : views->targets)
                     shapes.push_back(target.shape);
                 const auto bytes =
-                    checkTargetMemory(context, shapes, primary.profile.sceneSamples, profile.screenReflections);
+                    checkTargetMemory(context, shapes, primary.profile.sceneSamples, profile.screenReflections,
+                                      passes::temporal::targetBudget);
                 parts.resize(shapes.size());
                 std::vector<uint8_t> stock;
                 if (upscalePrepared) stock.resize(shapes.size());
@@ -2257,7 +2239,7 @@ struct Pipeline::Impl {
         if (colors) charge = 2 * one;
         const bool fields = detailNeeded && !stockDetail(slot).bytes;
         const auto bytes = fields ? detail::temporalBytes(profile.temporalHistory, size.width, size.height,
-            UINT64(1) << 27, std::min(UINT64(256) << 20, budget - std::min(budget, charge))) : 0;
+            UINT64(1) << 27, std::min(passes::temporal::windowBudget, budget - std::min(budget, charge))) : 0;
         if (fields && !bytes) {
             view.stockReason = UpscaleReason::memoryBudget;
             view.stockFault = upscaling::budgetDetail("Upscale fallback history", charge + UINT64(size.width) * size.height * 16, budget);
@@ -2461,8 +2443,7 @@ struct Pipeline::Impl {
         const auto planned = views ? views->pendingHistory() : 0;
         if (primary.states.historyState) {
             checkExtent(w, h);
-            UINT64 charge = 0;
-            history = prepareHistory(w, h, UINT64(256) << 20, charge, false, planned);
+            history = prepareHistory(w, h, planned);
         }
         SceneColour::Allocation nextColour;
         if (sceneUsesColour() && !colour->fits(w, h)) {
@@ -2568,7 +2549,7 @@ struct Pipeline::Impl {
         if (descriptors > D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 / list.size())
             throw std::length_error("Too many materials for this number of pipeline render targets");
         const auto samples = primary.profile.sceneSamples;
-        const auto bytes = checkTargetMemory(context, list, samples, profile.screenReflections);
+        const auto bytes = checkTargetMemory(context, list, samples, profile.screenReflections, passes::temporal::targetBudget);
         if (sceneUsesColour()) {
             unsigned maxW = 0, maxH = 0;
             for (const auto& shape : list) {
@@ -5053,7 +5034,7 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
     const bool needsDetail = off ? activeViews.temporalScale != TemporalScale::off &&
                                        (!p.stockImage(slot, 0) || view.detailGivenUp) &&
                                        detail::temporalBytes(activeViews.temporalHistory, input.output.width, input.output.height,
-                                                             UINT64(1) << 27, UINT64(256) << 20) != 0
+                                                             UINT64(1) << 27, passes::temporal::windowBudget) != 0
                                 : upscaling::canRestoreTemporal(input);
     const auto remaining = budget - std::min(budget, p.stockBytes(slot) + status.bytes);
     const bool canSpatial = status.spatialReady && !off && !view.stockOnly;
@@ -5228,8 +5209,14 @@ bool Pipeline::prepareDetail(unsigned target) {
     auto& view = configured->targets[target];
     if (!view.temporal.plan.perBuffer)
         return view.temporal.bytes != 0;
-    const auto others = configured->pendingHistory() - view.temporal.plan.charge;
-    return view.prepareDetail(impl_->localHeadroom(others).value_or(view.temporal.plan.charge),
+    // The card can have less room than at the edit. Divide it again among the pairs still to come.
+    const auto pending = configured->pendingHistory();
+    std::vector<RenderTarget> waiting(configured->targets.size());
+    for (std::size_t i = 0; i != waiting.size(); ++i)
+        if (configured->targets[i].temporal.plan.perBuffer) waiting[i] = configured->targets[i].shape;
+    const auto shares = Impl::shareHistory(waiting, std::min(pending, impl_->localHeadroom().value_or(pending)),
+                                           impl_->profile.temporalHistory);
+    return view.prepareDetail(passes::temporal::pairBytes(shares[target], D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT),
                               [&](UINT64 bytes) { return impl_->historyPair(bytes, true); });
 }
 bool Pipeline::mirrorAvailable(unsigned target) const noexcept {

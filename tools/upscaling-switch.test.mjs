@@ -212,7 +212,7 @@ test('Off leaves the ordinary history to the view until another technique gave i
   const web = body(clean(read('engine/device/webgpu/transport.cpp')), 'upscaling::Choice Pipeline::prepareUpscale(');
   const native = body(clean(read('engine/device/d3d12/transport.cpp')), 'upscaling::Choice Pipeline::prepareUpscale(');
   // A history that does not fit, at 6K for example, must not hold back a picture that draws without it.
-  assert.match(web, /needsDetail = off \? !images\.history\[0\]\.texture && p\.detailBytes\([^;]*Impl::windowBudget\) != 0/);
+  assert.match(web, /needsDetail = off \? !images\.history\[0\]\.texture && p\.detailBytes\([^;]*passes::temporal::windowBudget\) != 0/);
   // New pictures of a changed sample count do not mean that the finer history is there.
   assert.match(native, /needsDetail = off \?[^;]*\(!p\.stockImage\(slot, 0\) \|\| view\.detailGivenUp\) &&\s*detail::temporalBytes\([^;]*\) != 0/);
   const transport = clean(read('engine/device/d3d12/transport.cpp'));

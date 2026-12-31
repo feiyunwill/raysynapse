@@ -105,23 +105,21 @@ struct DisplayTargets {
     std::uint64_t frame = 0;
 };
 
-// Fits three 1920 x 1080 views at four samples without optional effects. Window images are separate.
-inline constexpr uint64_t maxTargetBytes = uint64_t(768) << 20;
-
 // Two RGBA16F attachments and D32 per sample, two RGBA16F histories and BGRA8.
 constexpr uint64_t targetBytes(const gpu::RenderTarget& target, unsigned samples, bool reflections) {
     const auto base = uint64_t(target.width) * target.height * (uint64_t(samples) * (8 + 8 + 4) + 2 * 8 + 4);
     return base + (reflections ? gpu::detail::reflectionBytes(target.width, target.height) : 0);
 }
 
-// Call after detail::validateTargets, which bounds every extent.
-inline uint64_t validateTargetMemory(std::span<const gpu::RenderTarget> targets, unsigned samples, bool reflections) {
+// Returns what is left of the limit. Call after detail::validateTargets, which bounds every extent.
+inline uint64_t validateTargetMemory(std::span<const gpu::RenderTarget> targets, unsigned samples, bool reflections,
+                                     uint64_t limit) {
     uint64_t bytes = 0;
     for (const auto& target : targets)
         bytes += targetBytes(target, samples, reflections);
-    if (bytes > maxTargetBytes)
+    if (bytes > limit)
         throw std::length_error("HDR render targets exceed 768 MiB. Reduce their size, count or samples");
-    return maxTargetBytes - bytes;
+    return limit - bytes;
 }
 
 // Show feeds on their materials for the lifetime of the scope, including when
