@@ -4,6 +4,7 @@
 #include "../rhi/effects.hpp"
 #include "scene-pass.hpp"
 #include "timing.hpp"
+#include <array>
 #include <functional>
 #include <utility>
 #include <vector>
@@ -79,6 +80,27 @@ class EffectContext {
     };
     struct Lent {
         Source source;
+    };
+    // What the programs of the scene are made for.
+    struct SceneLayout {
+        wgpu::BindGroupLayout bindings;
+        unsigned samples = 1;
+    };
+    struct Backdrop {
+        wgpu::BindGroup beside;
+        wgpu::RenderPipeline program;
+    };
+    // The open pass of the scene, with its first group bound. Later draws bind their own maps again.
+    struct Scene {
+        const wgpu::RenderPassEncoder& pass;
+
+        // The program takes the direction of depth from the first vertex.
+        void draw(const Backdrop& backdrop, bool reversed) const {
+            pass.SetPipeline(backdrop.program);
+            if (backdrop.beside)
+                pass.SetBindGroup(1, backdrop.beside);
+            pass.Draw(3, 1, reversed ? 3 : 0);
+        }
     };
     class Tables {
         friend class EffectContext;
@@ -167,6 +189,60 @@ class EffectContext {
         made.view = made.texture.CreateView();
         return made;
     }
+    [[nodiscard]] Image picture(const gpu::rhi::ImageDesc& wanted, std::span<const std::byte> texels) {
+        const wgpu::TextureDescriptor desc{.label = wanted.label,
+                                           .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst,
+                                           .size = {wanted.size.width, wanted.size.height, 1},
+                                           .format = native(wanted.format),
+                                           .mipLevelCount = wanted.levels};
+        Image made;
+        made.texture = device.CreateTexture(&desc);
+        made.view = made.texture.CreateView();
+        for (unsigned level = 0; level < wanted.levels; ++level) {
+            const wgpu::Extent3D size{std::max(1u, wanted.size.width >> level), std::max(1u, wanted.size.height >> level), 1};
+            const wgpu::TexelCopyTextureInfo out{.texture = made.texture, .mipLevel = level};
+            const wgpu::TexelCopyBufferLayout rows{.bytesPerRow = size.width * gpu::rhi::texelBytes(wanted.format), .rowsPerImage = size.height};
+            const auto bytes = std::size_t(rows.bytesPerRow) * size.height;
+            device.GetQueue().WriteTexture(&out, texels.first(bytes).data(), bytes, &rows, &size);
+            texels = texels.subspan(bytes);
+        }
+        return made;
+    }
+    [[nodiscard]] Backdrop backdrop(const SceneLayout& scene, const gpu::rhi::BackdropDesc& wanted, const Image* beside) {
+        using namespace wgpu;
+        Backdrop made;
+        std::array groups{scene.bindings, BindGroupLayout()};
+        if (beside) {
+            const BindGroupLayoutEntry sampled{.binding = 0, .visibility = ShaderStage::Fragment,
+                                               .texture = {.sampleType = TextureSampleType::Float}};
+            const BindGroupLayoutDescriptor schema{.label = wanted.label, .entryCount = 1, .entries = &sampled};
+            groups[1] = device.CreateBindGroupLayout(&schema);
+            const auto entry = bind(0, beside->view);
+            const BindGroupDescriptor bound{.label = wanted.label, .layout = groups[1], .entryCount = 1, .entries = &entry};
+            made.beside = device.CreateBindGroup(&bound);
+        }
+        const PipelineLayoutDescriptor layout{.bindGroupLayoutCount = beside ? 2u : 1u, .bindGroupLayouts = groups.data()};
+        std::array<ColorTargetState, 2> colors{};
+        colors[0].format = colors[1].format = HDR;
+        const BlendComponent over{.operation = BlendOperation::Add, .srcFactor = BlendFactor::One, .dstFactor = BlendFactor::OneMinusSrcAlpha};
+        const BlendState blend{.color = over, .alpha = over};
+        if (wanted.over) {
+            colors[0].blend = &blend;
+            colors[1].writeMask = ColorWriteMask::None;
+        }
+        const FragmentState fragment{.module = modules(wanted.pixel), .entryPoint = wanted.pixelEntry, .targetCount = colors.size(),
+                                     .targets = colors.data()};
+        const DepthStencilState equal{.format = DEPTH, .depthWriteEnabled = false, .depthCompare = CompareFunction::Equal};
+        const RenderPipelineDescriptor desc{.label = wanted.label,
+                                            .layout = device.CreatePipelineLayout(&layout),
+                                            .vertex = {.module = modules(wanted.vertex), .entryPoint = wanted.vertexEntry},
+                                            .primitive = {.topology = PrimitiveTopology::TriangleList},
+                                            .depthStencil = &equal,
+                                            .multisample = {.count = scene.samples},
+                                            .fragment = &fragment};
+        made.program = device.CreateRenderPipeline(&desc);
+        return made;
+    }
     [[nodiscard]] Buffer buffer(const gpu::rhi::BufferDesc& desc) {
         return make(desc.label, wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst, desc.bytes);
     }
@@ -231,6 +307,7 @@ class EffectContext {
     [[nodiscard]] static wgpu::TextureFormat native(gpu::rhi::Format format) {
         switch (format) {
         case gpu::rhi::Format::rgba16f: return HDR;
+        case gpu::rhi::Format::rgb9e5: return wgpu::TextureFormat::RGB9E5Ufloat;
         case gpu::rhi::Format::none: break;
         }
         throw std::invalid_argument("Unknown image format of an effect");

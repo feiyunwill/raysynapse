@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../rhi/effects.hpp"
+#include "geometry.hpp"
 #include "pipeline.hpp"
 #include "timing.hpp"
 #include <array>
@@ -74,6 +75,31 @@ class EffectContext {
     struct Lent {
         Source source;
         D3D12_RESOURCE_STATES rest, use;
+    };
+    // What the programs of the scene are made for.
+    struct SceneLayout {
+        ID3D12RootSignature* root;
+        UINT samples = 1;
+    };
+    struct Backdrop {
+        Pipeline program;
+        bool beside = false;
+    };
+    // The open pass of the scene, with its root signature bound. A picture beside it stands in the heap of the scene, where a
+    // material has its maps, so all other root arguments stay.
+    struct Scene {
+        List& list;
+        UINT direction, maps; // Root parameters.
+        D3D12_GPU_DESCRIPTOR_HANDLE beside{};
+
+        // SV_VertexID starts at 0 whatever the first vertex is, so a constant tells the direction of depth.
+        void draw(const Backdrop& backdrop, bool reversed) const {
+            if (backdrop.beside)
+                list.SetGraphicsRootDescriptorTable(maps, beside);
+            list.SetPipelineState(backdrop.program.Get());
+            list.SetGraphicsRoot32BitConstant(direction, reversed, 0);
+            list.DrawInstanced(3, 1, 0, 0);
+        }
     };
     class Tables {
       public:
@@ -209,6 +235,36 @@ class EffectContext {
         return {context.create(imageDesc(desc.size.width, desc.size.height, native(desc.format), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
                                READABLE, D3D12_HEAP_TYPE_DEFAULT, wide(desc.label))};
     }
+    [[nodiscard]] Image picture(const rhi::ImageDesc& desc, std::span<const std::byte> texels) {
+        return {uploadLevels(context, desc.size.width, desc.size.height, desc.levels, native(desc.format), texels, desc.label)};
+    }
+    [[nodiscard]] Backdrop backdrop(const SceneLayout& scene, const rhi::BackdropDesc& wanted, const Image* beside) {
+        const Shader vs(directory / (std::string(wanted.vertex) + ".dxil")), ps(directory / (std::string(wanted.pixel) + ".dxil"));
+        auto desc = graphics(scene.root, vs, ps.code(), true, true);
+        desc.NumRenderTargets = 2;
+        desc.RTVFormats[0] = desc.RTVFormats[1] = HDR_FORMAT;
+        if (wanted.over) {
+            desc.BlendState.IndependentBlendEnable = TRUE;
+            auto& over = desc.BlendState.RenderTarget[0];
+            over.BlendEnable = TRUE;
+            over.SrcBlend = over.SrcBlendAlpha = D3D12_BLEND_ONE;
+            over.DestBlend = over.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+            over.BlendOp = over.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+            desc.BlendState.RenderTarget[1].RenderTargetWriteMask = 0;
+        }
+        desc.DepthStencilState.DepthEnable = TRUE;
+        desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
+        desc.DSVFormat = DEPTH_FORMAT;
+        desc.SampleDesc.Count = scene.samples;
+        desc.RasterizerState.MultisampleEnable = scene.samples > 1;
+        return {build(context, desc), beside != nullptr};
+    }
+    // Puts a picture where a heap of the scene has the maps of a material.
+    void show(const Image& image, const Descriptors& scene, UINT first, UINT count) const {
+        for (UINT i = 0; i < count; ++i)
+            context.gpu->CreateShaderResourceView(image.resource.Get(), nullptr, scene.cpu(first + i));
+    }
     [[nodiscard]] Buffer buffer(const rhi::BufferDesc& desc) {
         return {context.buffer(desc.bytes, READABLE, D3D12_HEAP_TYPE_DEFAULT, wide(desc.label),
                                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)};
@@ -289,6 +345,7 @@ class EffectContext {
     [[nodiscard]] static DXGI_FORMAT native(rhi::Format format) {
         switch (format) {
         case rhi::Format::rgba16f: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+        case rhi::Format::rgb9e5: return DXGI_FORMAT_R9G9B9E5_SHAREDEXP;
         case rhi::Format::none: break;
         }
         throw std::invalid_argument("Unknown image format of an effect");

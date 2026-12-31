@@ -91,6 +91,36 @@ struct Recorded {
         unsigned width = 0, constantBytes = 0;
     };
 
+    struct SceneLayout {
+        unsigned samples = 1;
+    };
+    struct Backdrop {
+        rhi::BackdropDesc desc;
+        unsigned samples = 0;
+        int beside = 0;
+    };
+    // The open pass of a scene with this many samples.
+    struct Scene {
+        struct Draw {
+            std::string program;
+            bool over, reversed;
+            int beside;
+        };
+        Recorded& gpu;
+        unsigned samples = 1;
+        std::vector<Draw> draws{};
+        void draw(const Backdrop& backdrop, bool reversed) {
+            auto& card = *gpu.world;
+            card.require(backdrop.samples == samples, "A backdrop was made for another scene");
+            if (backdrop.beside) {
+                auto& item = card.items.at(backdrop.beside);
+                card.require(item.alive && item.written && item.state == rhi::State::read, "A backdrop reads a picture that is not there");
+                item.used = card.frame;
+            }
+            draws.push_back({backdrop.desc.pixel, backdrop.desc.over, reversed, backdrop.beside});
+        }
+    };
+
     struct Recorder {
         struct Work {
             std::string kernel;
@@ -209,6 +239,19 @@ struct Recorded {
         return {desc.file, {desc.slots.begin(), desc.slots.end()}, desc.constantBytes};
     }
     Image image(const rhi::ImageDesc& desc) { return {make(8ull * desc.size.width * desc.size.height), desc.size, world}; }
+    Image picture(const rhi::ImageDesc& desc, std::span<const std::byte> texels) {
+        std::uint64_t bytes = 0;
+        for (unsigned level = 0; level < desc.levels; ++level)
+            bytes += std::uint64_t(std::max(1u, desc.size.width >> level)) * std::max(1u, desc.size.height >> level) * rhi::texelBytes(desc.format);
+        world->require(bytes && texels.size() == bytes, "A picture needs all its texels");
+        Image made(make(bytes), desc.size, world);
+        world->items.at(made.id).written = true;
+        return made;
+    }
+    Backdrop backdrop(const SceneLayout& scene, const rhi::BackdropDesc& desc, const Image* beside) {
+        ++kernels;
+        return {desc, scene.samples, beside ? beside->id : 0};
+    }
     // Graphics cards do not all clear a new buffer, so it holds nothing yet.
     Buffer buffer(const rhi::BufferDesc& desc) { return {make(desc.bytes), {}, world}; }
     Source source(const Own& own) const { return {own.id}; }

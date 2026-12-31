@@ -39,6 +39,32 @@ class EffectContext {
         Source source;
         bool written = false; // A buffer.
     };
+    // What the programs of the scene are made for.
+    struct SceneLayout {
+        VkRenderPass pass;
+        VkPipelineLayout layout;
+        VkDescriptorSetLayout bindings;
+        VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+    };
+    struct Backdrop {
+        SetLayout bindings;
+        Layout layout;
+        Pool pool;
+        VkDescriptorSet beside{};
+        Program program;
+    };
+    // The open pass of the scene, with its set bound.
+    struct Scene {
+        VkCommandBuffer cmd;
+
+        // The program takes the direction of depth from the first vertex.
+        void draw(const Backdrop& backdrop, bool reversed) const {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, backdrop.program);
+            if (backdrop.beside)
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, backdrop.layout, 1, 1, &backdrop.beside, 0, nullptr);
+            vkCmdDraw(cmd, 3, 1, reversed ? 3 : 0, 0);
+        }
+    };
     class Tables {
         friend class EffectContext;
         Pool pool;
@@ -147,6 +173,38 @@ class EffectContext {
         return Image(context, {desc.size.width, desc.size.height}, native(desc.format),
                      VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
     }
+    [[nodiscard]] Image picture(const rhi::ImageDesc& desc, std::span<const std::byte> texels) {
+        return uploadedImage(context, {desc.size.width, desc.size.height}, desc.levels, native(desc.format), texels);
+    }
+    [[nodiscard]] Backdrop backdrop(const SceneLayout& scene, const rhi::BackdropDesc& desc, const Image* beside) {
+        const auto d = context.device;
+        Backdrop made;
+        if (beside) {
+            made.bindings = descriptorLayout(d, {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT}});
+            made.layout = pipelineLayout(d, {scene.bindings, made.bindings});
+            made.pool = descriptorPool(d, 1, {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1}});
+            made.beside = allocate(d, made.pool, made.bindings);
+            bindTexture(d, made.beside, 0, beside->view);
+        }
+        const auto load = [&](const char* file) { return shader(d, directory / (std::string(file) + ".spv")); };
+        const auto vs = load(desc.vertex), ps = load(desc.pixel);
+        // Without independentBlend a second subpass blends into the colour alone.
+        const bool alone = desc.over && !context.features.independentBlend;
+        made.program = graphics(context, {.pass = scene.pass,
+                                          .layout = beside ? VkPipelineLayout(made.layout) : scene.layout,
+                                          .vs = vs,
+                                          .ps = ps,
+                                          .mesh = false,
+                                          .twoSided = true,
+                                          .depthWrite = false,
+                                          .blended = desc.over,
+                                          .premultiplied = desc.over,
+                                          .dual = !alone,
+                                          .samples = scene.samples,
+                                          .compare = VK_COMPARE_OP_EQUAL,
+                                          .subpass = alone ? 1u : 0u});
+        return made;
+    }
     [[nodiscard]] Buffer buffer(const rhi::BufferDesc& desc) {
         return Buffer(context, desc.bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                       Buffer::Placement::local);
@@ -232,6 +290,7 @@ class EffectContext {
     [[nodiscard]] static VkFormat native(rhi::Format format) {
         switch (format) {
         case rhi::Format::rgba16f: return hdr;
+        case rhi::Format::rgb9e5: return VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;
         case rhi::Format::none: break;
         }
         throw std::invalid_argument("Unknown image format of an effect");

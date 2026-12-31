@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "../../passes/sky.hpp"
 #include "../../transport.hpp"
+#include "recorded.hpp"
 
 #include <cstdio>
 
@@ -252,6 +253,40 @@ void parallelCameras() {
                 check((vp[0].w == 0 && vp[1].w == 0 && vp[2].w == 0) == camera.orthographic(), "The matrix and the camera disagree on a parallel view");
             }
 }
+
+void refused(const char* message, auto call) {
+    bool caught = false;
+    try {
+        call();
+    } catch (const std::logic_error&) {
+        caught = true;
+    }
+    check(caught, message);
+}
+
+// The rules of a picture and of a draw on the far plane, which the adapters rely on.
+void farPlane() {
+    using namespace engine::gpu;
+    using test::Recorded;
+    Recorded gpu;
+    const std::vector<std::byte> texels((8 * 4 + 4 * 2 + 2 * 1) * 4);
+    const rhi::ImageDesc desc{{8, 4}, rhi::Format::rgb9e5, "Picture", 3};
+    refused("a picture without its last level", [&] { (void)gpu.picture(desc, std::span(texels).first(texels.size() - 4)); });
+    auto picture = gpu.picture(desc, texels);
+    const Recorded::SceneLayout four{4};
+    const auto shown = gpu.backdrop(four, {"vs", "picture", "", "", "Picture"}, &picture);
+    const auto over = gpu.backdrop(four, {.vertex = "vs", .pixel = "over", .over = true}, nullptr);
+    Recorded::Scene scene{gpu, 4}, single{gpu, 1};
+    scene.draw(shown, true);
+    scene.draw(over, false);
+    check(scene.draws.size() == 2 && scene.draws[0].reversed && !scene.draws[0].over && scene.draws[0].beside &&
+              !scene.draws[1].reversed && scene.draws[1].over && !scene.draws[1].beside, "a backdrop is drawn as it was asked for");
+    refused("a backdrop for other samples", [&] { single.draw(shown, false); });
+    gpu.idle();
+    picture = {};
+    refused("a picture that went away", [&] { scene.draw(shown, false); });
+    scene.draw(over, false);
+}
 } // namespace
 
 int main() {
@@ -262,6 +297,7 @@ int main() {
         viewInputs();
         visibleSky();
         parallelCameras();
+        farPlane();
         std::puts("sky schedule: ok");
         return 0;
     } catch (const std::exception& e) {

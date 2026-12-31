@@ -119,8 +119,10 @@
     "EffectContext::Recorder::begin": "SetDescriptorHeaps",
     "EffectContext::Recorder::dispatch": "Dispatch SetComputeRoot32BitConstants SetComputeRootDescriptorTable SetComputeRootShaderResourceView SetComputeRootSignature SetComputeRootUnorderedAccessView SetPipelineState",
     "EffectContext::Recorder::flush": "ResourceBarrier",
+    "EffectContext::Scene::draw": "DrawInstanced SetGraphicsRoot32BitConstant SetGraphicsRootDescriptorTable SetPipelineState",
     "EffectContext::fill": "CreateUnorderedAccessView GetGPUVirtualAddress",
-    "EffectContext::read": "CreateShaderResourceView*2 GetDesc"
+    "EffectContext::read": "CreateShaderResourceView*2 GetDesc",
+    "EffectContext::show": "CreateShaderResourceView"
   },
   "engine/device/d3d12/field.hpp": {
     "FieldPass::FieldPass": "GetDesc",
@@ -555,6 +557,7 @@
   },
   "engine/device/vulkan/effects.hpp": {
     "EffectContext::Recorder::flush": "vkCmdPipelineBarrier",
+    "EffectContext::Scene::draw": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDraw",
     "EffectContext::sampler": "ref.vkCreateSampler"
   },
   "engine/device/vulkan/field.cpp": {
@@ -946,11 +949,14 @@
     "EffectContext::Image::~Image": "Destroy",
     "EffectContext::Recorder::dispatch": "DispatchWorkgroups SetBindGroup SetPipeline",
     "EffectContext::Recorder::end": "End",
+    "EffectContext::Scene::draw": "Draw SetBindGroup SetPipeline",
+    "EffectContext::backdrop": "CreateBindGroup CreateBindGroupLayout CreatePipelineLayout CreateRenderPipeline",
     "EffectContext::constants": "GetQueue WriteBuffer",
     "EffectContext::fill": "CreateBindGroup",
     "EffectContext::image": "CreateTexture CreateView",
     "EffectContext::kernel": "CreateBindGroupLayout CreateComputePipeline CreatePipelineLayout",
     "EffectContext::make": "CreateBuffer",
+    "EffectContext::picture": "CreateTexture CreateView GetQueue WriteTexture",
     "sampler": "CreateSampler"
   },
   "engine/device/webgpu/field-copies.hpp": {

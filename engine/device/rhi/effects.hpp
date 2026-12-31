@@ -12,7 +12,10 @@
 // and a test can record an effect without a graphics card.
 namespace engine::gpu::rhi {
 
-enum class Format : std::uint8_t { none, rgba16f };
+enum class Format : std::uint8_t { none, rgba16f, rgb9e5 };
+[[nodiscard]] constexpr unsigned texelBytes(Format format) {
+    return format == Format::rgba16f ? 8 : format == Format::rgb9e5 ? 4 : 0;
+}
 enum class Edge : std::uint8_t { clamp, mirror };
 enum class Filter : std::uint8_t { linear, nearest };
 enum class Texel : std::uint8_t { filtered, exact }; // A sampler must not blend exact values, such as depth.
@@ -48,10 +51,19 @@ struct ImageDesc {
     Extent size;
     Format format;
     const char* label;
+    unsigned levels = 1;
 };
 struct BufferDesc {
     std::uint64_t bytes;
     const char* label;
+};
+
+// A triangle on the far plane, in the pass that the scene has open. It draws where nothing wrote depth and reads what the
+// scene has bound there.
+struct BackdropDesc {
+    const char *vertex, *pixel; // Files.
+    const char *vertexEntry, *pixelEntry, *label;
+    bool over = false; // Blends over the colour that is there and leaves its motion. Otherwise it replaces both.
 };
 
 // Tables that are made and freed together. The constants belong to a table and stay until they are written again.
@@ -82,9 +94,12 @@ concept EffectDevice =
              const typename Gpu::Kernel& kernel, const typename Gpu::Image& image, const typename Gpu::Buffer& buffer,
              const typename Gpu::Lent& lent, std::span<const typename Gpu::Source> bound,
              std::span<const Change<Gpu>> changes, std::span<const typename Gpu::Lent* const> loans,
-             std::span<const std::byte> bytes, const char* label) {
+             std::span<const std::byte> bytes, const char* label, const typename Gpu::SceneLayout& layout,
+             typename Gpu::Scene& scene, const typename Gpu::Backdrop& backdrop) {
         { gpu.kernel(KernelDesc{}) } -> std::same_as<typename Gpu::Kernel>;
         { gpu.image(ImageDesc{}) } -> std::same_as<typename Gpu::Image>;
+        // An image that holds these texels for good, its finest level first.
+        { gpu.picture(ImageDesc{}, bytes) } -> std::same_as<typename Gpu::Image>;
         { gpu.buffer(BufferDesc{}) } -> std::same_as<typename Gpu::Buffer>;
         // What a table binds. Two of them are equal only while they name the same living resource.
         { gpu.source(image) } -> std::same_as<typename Gpu::Source>;
@@ -110,6 +125,11 @@ concept EffectDevice =
         recorder.give(loans);
         recorder.dispatch(kernel, tables, 0u, Groups{});
         recorder.end();
+
+        // `layout` is what an adapter knows about the programs of its scene, and `scene` is their open pass. A backdrop
+        // can read one picture beside what they read. Null is none.
+        { gpu.backdrop(layout, BackdropDesc{}, &image) } -> std::same_as<typename Gpu::Backdrop>;
+        scene.draw(backdrop, true); // With a reversed depth.
     };
 
 // Tables whose bindings can change from frame to frame, such as the depth image of a view. Every frame in flight has its
