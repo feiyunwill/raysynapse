@@ -230,10 +230,9 @@ struct Device::Impl : MapScene {
                 pass.DrawIndexedIndirect(culling.argumentBuffer(), run.offset(i));
         });
         pass.End();
-        flight->submitting();
+        fw::Submission submission(*flight);
         send(encoder);
-        const rhi::Ticket accepted{flight->ticket().domain, ++submissionSerial};
-        flight->submitted(accepted);
+        const auto accepted = submission.accepted(++submissionSerial);
         queue.OnSubmittedWorkDone(wgpu::CallbackMode::AllowSpontaneous,
             [flight, accepted](wgpu::QueueWorkDoneStatus status, wgpu::StringView) {
                 if (status != wgpu::QueueWorkDoneStatus::Success || !flight->complete(accepted))

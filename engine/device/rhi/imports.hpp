@@ -113,4 +113,27 @@ class Lease final {
     std::size_t used = 0;
 };
 
+// A native command list can contain imports from several independent
+// owners. Each retains its own domain but all share one completion signal.
+// The caller visits each participating lease once, in the same order.
+template<class Batch>
+void pinImports(Batch& batch) {
+    batch.eachLease([](auto& lease) {
+        if (lease.state() != QueueState::recorded)
+            throw std::logic_error("Submission needs sealed imports");
+    });
+    batch.eachLease([](auto& lease) { lease.submitting(); });
+}
+
+template<class Batch>
+bool signalImports(Batch& batch, std::uint64_t serial) noexcept {
+    bool valid = true;
+    batch.eachLease([&](auto& lease) {
+        valid &= lease.submitted({lease.ticket().domain, serial});
+    });
+    if (!valid)
+        batch.eachLease([](auto& lease) { lease.quarantine(); });
+    return valid;
+}
+
 } // namespace engine::gpu::rhi

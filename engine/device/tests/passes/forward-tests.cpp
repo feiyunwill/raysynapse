@@ -31,6 +31,54 @@ render::FramePacket<> packet(unsigned w = 97, unsigned h = 63) {
     return frame;
 }
 
+void submission() {
+    namespace rhi = gpu::rhi;
+    std::array<fw::Lease, 2> views;
+    constexpr rhi::Domain device{7, 1};
+    const auto record = [](fw::Lease& view, rhi::Domain owner) {
+        view.begin(owner);
+        view.retain(rhi::Import<rhi::Buffer>{{{owner, 0, 1}}, 128});
+        view.seal();
+    };
+    record(views[0], device);
+    reject<std::logic_error>([&] { (void)fw::Submission(views); });
+    require(views[0].state() == rhi::QueueState::recorded, "Invalid tail pinned the first view");
+    record(views[1], {7, 2});
+    reject<std::invalid_argument>([&] { (void)fw::Submission(views); });
+    require(views[1].abandon(), "Foreign device consumed a submission");
+    record(views[1], device);
+    fw::Submission batch(views);
+    require(batch.accepted(5) == rhi::Ticket{device, 5}, "Lost native ticket");
+    for (auto& view : views) {
+        reject<std::logic_error>([&] { fw::retire(view, 4); });
+        fw::retire(view, 5);
+        record(view, device);
+    }
+    std::array<fw::Lease, 2> mixed;
+    record(mixed[1], device);
+    require(fw::Submission(mixed[1]).accepted(5).serial == 5, "Setup signal refused");
+    fw::retire(mixed[1], 5);
+    for (auto& view : mixed)
+        record(view, device);
+    require(!fw::Submission(mixed).accepted(5).serial, "Part of a batch accepted a replay");
+    for (auto& view : mixed) {
+        require(view.state() == rhi::QueueState::uncertain && view.size(), "Batch was only partly pinned");
+        reject<std::logic_error>([&] { fw::retire(view, 5); });
+        view.queueDestroyed(device);
+    }
+    require(!fw::Submission(views).accepted(5).serial, "Replayed queue signal");
+    for (auto& view : views) {
+        require(view.state() == rhi::QueueState::uncertain && view.size() && !view.abandon(),
+                "Uncertain submission released a view");
+        view.queueDestroyed(device);
+        require(view.size() == 0, "Destroyed queue retained a view");
+    }
+    record(views[0], {7, 2});
+    fw::Submission lost(views[0]);
+    require(views[0].rejected(), "Confirmed native refusal retained resources");
+    require(!fw::Submission(std::span<fw::Lease>{}).accepted(6).serial, "HUD created a lease");
+}
+
 void direct() {
     fw::Display display;
     const gpu::Lighting light{.clear = {.1f, .2f, .3f, .4f}};
@@ -418,6 +466,7 @@ void views() {
 } // namespace
 
 int main() try {
+    submission();
     direct();
     graphics(0);
     graphics(20);

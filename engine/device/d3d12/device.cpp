@@ -260,12 +260,12 @@ struct Device::Impl {
             throw;
         }
         try {
+            fw::Submission submission(flight);
             if (maps.pending()) {
                 slot.serial = context.submit(*current->batch->list.Get());
             }
-            flight.submitting();
             slot.serial = context.submit(list);
-            flight.submitted({flight.ticket().domain, slot.serial});
+            submission.accepted(slot.serial);
             if (!originals.empty())
                 maps.submitted(cursor);
         } catch (...) {
@@ -460,11 +460,9 @@ struct Device::Impl {
             transition(list, target, RENDER, PRESENT);
             v.open = false;
             const auto imports = std::span(v.flights[v.cursor]).first(v.recordings);
-            for (auto& flight : imports)
-                flight.submitting();
+            fw::Submission submission(imports);
             v.slots[v.cursor].serial = context.submit(list);
-            for (auto& flight : imports)
-                flight.submitted({flight.ticket().domain, v.slots[v.cursor].serial});
+            submission.accepted(v.slots[v.cursor].serial);
             const auto stats = forward.submitted(hud);
             v.cursor = (v.cursor + 1) % v.slots.size();
             display.present(context, vsync);

@@ -306,6 +306,29 @@ void retirement() {
         lease.retain(rhi::Import<rhi::Buffer>{{{domain, 0, 1}}, 42});
         lease.seal();
     };
+    passes::FrameImports batch;
+    prepare(batch.lens, {3, 5});
+    batch.field.begin({4, 9});
+    try {
+        batch.submitting();
+        throw std::runtime_error("Unsealed field joined final submission");
+    } catch (const std::logic_error&) {}
+    require(batch.lens.state() == recorded && batch.field.abandon() && batch.lens.abandon(),
+            "Invalid field pinned lens imports");
+    prepare(batch.field, {4, 9});
+    batch.submitting();
+    batch.submitted(8);
+    batch.finished(8, true);
+    prepare(batch.lens, {3, 5});
+    prepare(batch.field, {4, 9});
+    batch.submitting();
+    batch.submitted(8);
+    batch.finished(8, true);
+    require(batch.lens.state() == uncertain && batch.field.state() == uncertain &&
+                batch.lens.size() && batch.field.size(),
+            "Partial replay released imports from the same command list");
+    batch.lens.queueDestroyed({3, 5});
+    batch.field.queueDestroyed({4, 9});
     passes::FrameImports slot;
     const auto record = [&](bool lens, bool field) {
         if (lens) prepare(slot.lens, {3, 5});

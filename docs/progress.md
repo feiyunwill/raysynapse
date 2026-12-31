@@ -18,6 +18,10 @@
 
 31 December 2026. Rendering. The [native batch test](../engine/device/tests/passes/particle-tests.cpp) checks the last valid tick, idle pools and camera-only sorting. The [Vulkan submission test](../engine/device/vulkan/diagnostic-tests.cpp) covers exceptions before and after queue acceptance. The [browser test](../tools/particle-batch.test.mjs) refuses a moving collider submission, retries it and checks the first three snapshots. The schedule generator emits the paused and advancing modes with the dispatch table.
 
+## Keep imports together through submission
+
+31 December 2026. Rendering. The [forward](../engine/device/tests/passes/forward-tests.cpp) and [focus](../engine/device/tests/passes/focus-tests.cpp) schedule tests exercise two views, mixed focus and field work, a partially recorded group, a confirmed refusal, and a queue signal accepted by one lease but rejected by its sibling. No import may be released early. Run both CTest targets after changing queue ownership.
+
 ## Keep installed adapter headers usable
 
 31 December 2026. Adoption P0.1–P0.3. The [architecture test](../tools/architecture.test.mjs) follows an installed Vulkan header through a helper into a private pass. It must reject the public include chain and allow the same dependency in an excluded implementation header. Run `node --test tools/architecture.test.mjs` for the fault and recovery controls. The relocated SDK test still checks the actual installed files.

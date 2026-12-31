@@ -23,21 +23,21 @@ struct FrameImports {
         });
     }
 
-    void submitting() {
-        each([](auto& lease) {
-            if (lease.state() != rhi::QueueState::idle) lease.submitting();
+    void eachLease(auto visit) {
+        each([&](auto& lease) {
+            if (lease.state() != rhi::QueueState::idle)
+                visit(lease);
         });
     }
+
+    void submitting() { rhi::pinImports(*this); }
 
     void rejected() noexcept {
         each([](auto& lease) { lease.rejected(); });
     }
 
     void submitted(std::uint64_t serial) noexcept {
-        each([&](auto& lease) {
-            if (lease.state() != rhi::QueueState::idle)
-                lease.submitted({lease.ticket().domain, serial});
-        });
+        rhi::signalImports(*this, serial);
     }
 
     void finished(std::uint64_t serial, bool success) noexcept {

@@ -27,6 +27,37 @@ struct Material {
 };
 using Lease = rhi::Lease<10>; // Mesh, frame, instances, indirect, layout and four programs.
 
+// All views sharing a command list cross the queue boundary together.
+// A display-only list may contain no views. Validate every member before
+// changing the first lease, then pin all imports until the actual signal.
+class Submission {
+    std::span<Lease> views;
+
+  public:
+    explicit Submission(std::span<Lease> batch) : views(batch) {
+        for (auto& view : views)
+            if (view.state() == rhi::QueueState::recorded && view.ticket().domain != views.front().ticket().domain)
+                throw std::invalid_argument("Forward views belong to different queues");
+        rhi::pinImports(*this);
+    }
+    void eachLease(auto visit) {
+        for (auto& view : views)
+            visit(view);
+    }
+    explicit Submission(Lease& view) : Submission(std::span(&view, 1)) {}
+    Submission(const Submission&) = delete;
+    Submission& operator=(const Submission&) = delete;
+
+    rhi::Ticket accepted(std::uint64_t serial) noexcept {
+        if (views.empty())
+            return {};
+        const rhi::Ticket signal{views.front().ticket().domain, serial};
+        const bool valid = rhi::signalImports(*this, serial);
+        views = {};
+        return valid ? signal : rhi::Ticket{};
+    }
+};
+
 // The native slot has already waited for this serial. Uncertain submissions
 // must never be treated as completed or as unsubmitted recordings.
 inline void retire(Lease& lease, std::uint64_t completed) {

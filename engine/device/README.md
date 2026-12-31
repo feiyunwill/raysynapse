@@ -76,6 +76,8 @@ The renderer resolves camera history before drawing the thin foreground, rain, l
 <a id="try-experimental-vulkan"></a>
 The [point lighting](../../docs/indirect-light.md) schedule decides whether a view has complete depth. Each adapter supplies the availability of its depth programs. Vulkan and WebGPU also report the space left for [contact masks](../../docs/contact-shadows.md#when-the-masks-do-not-fit) after other lighting allocations. The same selection drives allocation and sampling.
 
+Forward views on a single native command list share a completion signal. The renderer checks every participating resource lease before submitting the first view. If any lease refuses the signal, the whole group stays pinned until queue teardown. The same rule covers focus and field imports recorded together. A failed presentation cannot cancel work already accepted by the queue.
+
 ## Try Vulkan
 
 Set `ENGINE_VULKAN` before adding the engine in a **separate native build directory** to select Vulkan for `engine::device`. The older `ENGINE_EXPERIMENTAL_VULKAN` option still works. A regular Windows build still defaults to D3D12, and browser builds use WebGPU and reject Vulkan. For an [installed Vulkan SDK](../../examples/installed/README.md#vulkan-on-linux-or-windows), point CMake at that SDK prefix and call `find_package(RaySynapse CONFIG REQUIRED COMPONENTS device)`. Setting `ENGINE_VULKAN=ON` in the consumer is optional and enforces a Vulkan SDK match. The [capture studio](#studio-captures-on-vulkan) supports native Windows and offscreen Linux builds.

@@ -250,9 +250,9 @@ struct Device::Impl {
                 vkCmdDrawIndexedIndirect(cmd, culling->argumentBuffer().buffer, run.offset(i), 1, run.stride);
         });
         vkCmdEndRenderPass(cmd);
-        flight.submitting();
+        fw::Submission submission(flight);
         submit(displayFrame ? target.color.image : VK_NULL_HANDLE, size, [&](bool) {
-            flight.submitted({flight.ticket().domain, context.submittedSerial()});
+            submission.accepted(context.submittedSerial());
             geometry.skin.committed();
             if (!displayFrame)
                 forward.recorded(view);
