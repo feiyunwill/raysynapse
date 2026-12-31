@@ -505,7 +505,7 @@ void VolumePass::prepare(const VolumeWork& work, const detail::Constants& consta
         return;
     if (!work.scene)
         throw std::logic_error("Vulkan volumes need the current scene for transparent draws");
-    const bool shown = effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
+    const bool shown = passes::volume::shown(effects);
     work.plan->frame(p.gas,
                      detail::volumeScene(constants, camera, {extent.width, extent.height}, unsigned(p.samples),
                                          light.ambient + p.distant * effects.environmentScale, fogged, shown,
@@ -581,7 +581,7 @@ void VolumePass::prepare(const VolumeWork& work, const detail::Constants& consta
     work.plan->shrink("Vulkan ran out of memory for the volume cells or smoke layer");
 }
 
-void VolumePass::step(VkCommandBuffer cmd) {
+void VolumePass::step(VkCommandBuffer cmd, detail::VolumePlan& plan, passes::volume::Pending& pending) {
     auto& p = *state;
     const unsigned flight = p.activeFlight;
     // Order shared simulation images and buffers after any prior flight's reads or writes.
@@ -684,6 +684,7 @@ void VolumePass::step(VkCommandBuffer cmd) {
         publish(cmd);
     }
     publish(cmd, stage | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    pending.encoded(plan, p.gas, [&](unsigned slot) -> unsigned& { return p.regions[slot].now; });
 }
 
 void VolumePass::shine(VkCommandBuffer cmd) const {
@@ -790,7 +791,6 @@ void VolumePass::submitted(uint64_t serial) noexcept {
         p.serial = serial ? serial : p.context.submittedSerial();
     for (const auto& job : p.gas.jobs) {
         auto& s = p.regions[job.slot];
-        s.now = s.pending;
         s.fresh = false;
         if (s.copy)
             s.painted = s.painting;

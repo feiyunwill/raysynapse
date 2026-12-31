@@ -60,6 +60,7 @@ test('Vulkan publishes camera resources only on queue acceptance, including pres
       'p.trace->submitted();', 'p.rays->submitted();', 'overlay->submitted();', 'p.hudSerial = serial;',
       'p.outlineSerial = serial;', 'p.mapping->submitted(view, serial);', 'camera.write ^= 1;', 'camera.valid = returned;',
       'p.deformSerial = serial;', 'passes::deform::submitted(p.posing, view != 0, geometry.skin,',
+      'gasWork.submitted();',
     ]) {
       assert.ok(accept.includes(statement), statement);
       assert.equal(render.split(statement).length, 2, `Duplicate publication of ${statement}`);
@@ -74,6 +75,7 @@ test('Vulkan publishes camera resources only on queue acceptance, including pres
   assert.throws(() => check(vk.replace('cameraWork.seal(true);', 'cameraWork.seal(true); p.trace->submitted();')));
   assert.throws(() => check(vk.replace('passes::deform::submitted(p.posing, view != 0,', 'passes::deform::submitted(p.posing, true,')));
   assert.throws(() => check(vk.replace('p.deformSerial = serial;', '')));
+  assert.throws(() => check(vk.replace('gasWork.submitted();', '')));
 });
 
 test('Vulkan capture and benchmark read only the last successful window submission', () => {

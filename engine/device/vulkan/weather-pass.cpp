@@ -281,7 +281,7 @@ void WeatherPass::prepare(unsigned slot, const detail::WeatherWork& weather, con
         effects.openSky, effects.fog,
         {.weather = p.rain ? &weather : nullptr,
          .opened = sky.shares != nullptr, .froxels = p.tile != 0,
-         .meter = effects.measurement == Measurement::illuminance, .layers = effects.finish.debug == Finish::layers,
+         .lit = passes::fog::lit(effects),
          .carried = sky.carried, .ambient = light.ambient,
          .environment = p.mean,
          .lightning = sky.lightning,

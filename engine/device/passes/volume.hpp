@@ -32,6 +32,12 @@ struct Selection {
     static glm::uvec3 groups(const detail::VolumeJob& job) { return (job.cells + 7u) / 8u; }
 };
 
+// The gas moves on in every view. It draws unless the view shows something else than light.
+template <class Effects>
+[[nodiscard]] bool shown(const Effects& effects) {
+    return effects.measurement != decltype(effects.measurement)::illuminance && !effects.finish.inspectsSurface();
+}
+
 struct Batch : Selection {
     Pass pass;
     unsigned turn, target;

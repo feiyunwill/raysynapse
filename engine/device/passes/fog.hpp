@@ -4,6 +4,17 @@
 
 namespace engine::gpu::passes::fog {
 
+// Whether the view shows air at all. A light meter and Finish::layers look at the surfaces alone.
+template <class Effects>
+[[nodiscard]] bool lit(const Effects& effects) {
+    return effects.measurement != decltype(effects.measurement)::illuminance &&
+           effects.finish.debug != decltype(effects.finish)::layers;
+}
+// Whether the volume of the view runs. Weather can bring mist of its own.
+[[nodiscard]] inline bool active(const Fog& medium, bool lit, bool misty = false) {
+    return lit && (medium.enabled() || misty);
+}
+
 // The history belongs to a view. Scratch and allocation lifetimes remain with
 // the recorder. On a cut an existing pair can store a fresh sample, but its
 // old contents must not be reprojected.

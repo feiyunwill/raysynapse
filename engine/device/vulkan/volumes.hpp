@@ -4,6 +4,9 @@
 #include "graphics.hpp"
 #include "../transport.hpp"
 
+namespace engine::gpu::passes::volume {
+class Pending;
+}
 namespace engine::gpu::vk {
 class Pages;
 
@@ -30,7 +33,8 @@ class VolumePass {
     [[nodiscard]] const detail::VolumeFrame& frame() const noexcept;
     [[nodiscard]] uint64_t bytes() const noexcept;
     [[nodiscard]] uint64_t extraBytes() const noexcept;
-    void step(VkCommandBuffer);
+    // `pending` takes the steps and hands them on once the queue accepts this list.
+    void step(VkCommandBuffer, detail::VolumePlan&, passes::volume::Pending& pending);
     void shine(VkCommandBuffer) const;
     void draw(VkCommandBuffer, size_t begin, size_t end);
     void depthChanged() noexcept;

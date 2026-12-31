@@ -3,6 +3,7 @@
 #include "debug-draw.hpp"
 #include "fog-pass.hpp"
 #include "weather-pass.hpp"
+#include "../passes/volume.hpp"
 #include "../passes/weather.hpp"
 #include "open-sky.hpp"
 #include "hud.hpp"
@@ -1799,6 +1800,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         clearSampled(cmd, camera.history[1 - camera.write], 0);
     }
     const bool advance = p.volumes && p.volumes->advancing();
+    passes::volume::Pending gasWork; // An abandoned list drops it.
     const bool indirect = p.diffuse && bounce.offset && !bounce.reuse && bounce.cells;
     if (p.diffuse) {
         if (indirect && !advance)
@@ -1809,7 +1811,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     }
     if (advance) {
         p.timing.pass("Fire and smoke");
-        p.volumes->step(cmd);
+        p.volumes->step(cmd, *volumes.plan, gasWork);
     }
     if (indirect) {
         if (advance)
@@ -2496,8 +2498,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             camera.medium->submitted();
         if (p.volumes) {
             p.volumes->submitted(serial);
-            if (volumes.plan && !p.volumes->frame().jobs.empty())
-                volumes.plan->recorded();
+            gasWork.submitted();
         }
         if (custom)
             extension->submitted();

@@ -2,6 +2,7 @@
 #pragma once
 #include "../cloud-work.hpp"
 #include "../shelter.hpp"
+#include "fog.hpp"
 #include <limits>
 
 namespace engine::gpu::passes::weather {
@@ -122,7 +123,8 @@ inline unsigned checkedDrops(unsigned count, unsigned drops) {
 // and precipitation. The shelter remains borrowed from the scene packet.
 struct Inputs {
     const detail::WeatherWork* weather = nullptr;
-    bool opened = false, froxels = false, meter = false, layers = false;
+    bool opened = false, froxels = false;
+    bool lit = true; // passes::fog::lit of the view.
     glm::vec2 carried{0};
     glm::vec3 ambient{0}, environment{0}, lightning{0};
     float gain = 1, scale = 1, skyScale = 1;
@@ -157,9 +159,8 @@ inline Camera prepare(const render::OpenSky& sky, const Fog& fog, const Inputs& 
         work = in.weather->beside(sky, in.opened ? in.carried : glm::vec2(0));
         checkedDrops(work.drops.count, work.drops.drops);
     }
-    const bool lit = !in.meter && !in.layers;
-    out.clear = in.opened && lit;
-    out.fogged = in.froxels && lit && (fog.enabled() || work.misty);
+    out.clear = in.opened && in.lit;
+    out.fogged = in.froxels && passes::fog::active(fog, in.lit, work.misty);
     out.ambient = in.ambient + in.environment * in.scale;
     work.medium.air.more.w = out.fogged ? fog.distance : 0.f;
     work.medium.ambient += glm::vec4(out.ambient, 0);

@@ -3244,7 +3244,7 @@ struct Pipeline::Impl {
             effects.openSky, effects.fog,
             {.weather = falling.ready() ? &packet.weather : nullptr,
              .opened = opened, .froxels = fog.ready(),
-             .meter = effects.measurement == Measurement::illuminance, .layers = effects.finish.debug == Finish::layers,
+             .lit = passes::fog::lit(effects),
              .carried = opened ? openSky.carried() : glm::vec2(0), .ambient = exposed.ambient,
              .environment = hasEnvironment ? fogSky : glm::vec3(0),
              .lightning = opened ? openSky.lightning() : glm::vec3(0),
@@ -3264,8 +3264,7 @@ struct Pipeline::Impl {
         };
         smoke.jobs.clear();
         if (packet.volumes && !packet.volumes->empty()) {
-            // The gas moves on in any case. It draws unless the view shows something else than light.
-            const bool shown = effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
+            const bool shown = passes::volume::shown(effects);
             const bool throughAir = passes::weather::affectsSmoke(fogged, airs.bits);
             packet.volumes->frame(smoke,
                                   detail::volumeScene(frame, packet.camera, airSize, samples, airPlan.ambient,

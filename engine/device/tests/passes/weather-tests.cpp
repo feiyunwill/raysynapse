@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "../../passes/fog.hpp"
 #include "../../passes/weather.hpp"
+#include "../../pipeline.hpp"
 
 #include <cstdio>
 
@@ -186,14 +187,13 @@ void cameraAir() {
     reject([&] { weather::cloudCopy(table, copy.bytes - 1, table.bytes); });
     reject([&] { weather::cloudCopy(table, copy.bytes, table.bytes - 1); });
     reject([&] { weather::cloudCopy(camera.layout(128, false), copy.bytes, table.bytes); });
-    for (bool meter : {true, false}) {
-        input.meter = meter;
-        input.layers = !meter;
-        const auto inspect = weather::prepare({}, medium, input, around);
-        check(!inspect.clear && !inspect.fogged && inspect.work.misty && !inspect.work.medium.air.more.w,
-              "diagnostic view has no far air or froxels");
-    }
-    input.layers = input.opened = false;
+    input.lit = false;
+    const auto inspect = weather::prepare({}, medium, input, around);
+    check(!inspect.clear && !inspect.fogged && inspect.work.misty && !inspect.work.medium.air.more.w,
+          "diagnostic view has no far air or froxels");
+    input.lit = true, input.froxels = false;
+    check(!weather::prepare({}, medium, input, around).fogged, "mist without a reserved volume");
+    input.froxels = true, input.opened = false;
     const auto closed = weather::prepare({}, medium, input, around);
     check(closed.work.drops.frame.ambient == glm::vec4(.5f, 1, 1.5f, 1), "inactive sky cannot flash");
     scene.drops.count = 63;
@@ -202,6 +202,26 @@ void cameraAir() {
     const auto dry = weather::prepare({}, medium, input, around);
     check(!dry.sharing() && !dry.fogged && !dry.layout(0, false).bits, "weather unavailable");
     reject([&] { (void)dry.layout(8, false); });
+}
+
+void activeFog() {
+    engine::gpu::Effects view;
+    check(fog::lit(view), "ordinary view lost its air");
+    view.measurement = engine::gpu::Measurement::illuminance;
+    check(!fog::lit(view), "light meter measured the air");
+    view.measurement = engine::gpu::Measurement::exposed;
+    check(fog::lit(view), "exposed measurement lost the air of its picture");
+    view.measurement = {};
+    view.finish.debug = engine::gpu::Finish::layers;
+    check(!fog::lit(view), "air covered the triangle count");
+    view.finish.debug = engine::gpu::Finish::shadedNormals;
+    check(fog::lit(view), "inspecting a surface released the fog history");
+
+    const engine::gpu::Fog none, medium{.extinction = .02f, .distance = 80};
+    check(medium.enabled() && !none.enabled(), "fog fixture");
+    check(fog::active(medium, true) && !fog::active(medium, false), "fog of the caller");
+    check(!fog::active(none, true) && fog::active(none, true, true), "clear air ran a volume, or mist did not");
+    check(!fog::active(none, false, true), "mist ran in a view without air");
 }
 
 void smokeAir() {
@@ -302,6 +322,7 @@ int main() {
         abandonedAtmosphere();
         shelter();
         cameraAir();
+        activeFog();
         smokeAir();
         precipitation();
         std::puts("weather schedule: ok");

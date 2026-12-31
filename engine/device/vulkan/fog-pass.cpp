@@ -111,9 +111,7 @@ bool FogPass::Camera::prepare(FogPass& pass, Context& ctx, const render::Perspec
     const auto& fog = effects.fog;
     activeSlot = flight;
     shares = weather ? weather->shares() : nullptr;
-    const bool active = weather ? weather->plan().fogged
-                                : fog.enabled() && effects.measurement != Measurement::illuminance &&
-                                      effects.finish.debug != Finish::layers;
+    const bool active = weather ? weather->plan().fogged : passes::fog::active(fog, passes::fog::lit(effects));
     if (!active) {
         bindBuffer(d, scene, 12, storage, weather ? weather->volume() : empty);
         pending.valid = false;

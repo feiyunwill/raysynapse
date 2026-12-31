@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "../../passes/volume.hpp"
+#include "../../pipeline.hpp"
 #include "../../../render/lights.hpp"
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -9,6 +10,7 @@
 namespace {
 using namespace engine::gpu::passes::volume;
 using namespace engine::gpu::detail;
+using engine::gpu::passes::volume::Batch;
 
 void check(bool valid, const char* message) {
     if (!valid)
@@ -233,6 +235,22 @@ void composition(const VolumeFrame& frame) {
 
 // A late canvas timeout submits simulation, but returns false for the picture.
 // Retry the same list with no setVolumes between the attempts.
+void visible() {
+    engine::gpu::Effects view;
+    check(shown(view), "ordinary view lost its smoke");
+    view.measurement = engine::gpu::Measurement::illuminance;
+    check(!shown(view), "smoke covered a light meter");
+    view.measurement = engine::gpu::Measurement::exposed;
+    check(shown(view), "exposed measurement lost its smoke");
+    view.measurement = {};
+    for (int layer : {engine::gpu::Finish::shadedNormals, engine::gpu::Finish::albedoMip, engine::gpu::Finish::layers}) {
+        view.finish.debug = layer;
+        check(!shown(view), "smoke covered an inspected surface");
+    }
+    view.finish.debug = int(engine::gpu::PictureLayer::light);
+    check(shown(view), "a layer of light lost its smoke");
+}
+
 void retry() {
     VolumePlan plan;
     plan.reserve(1, 1u << 19, false);
@@ -313,6 +331,7 @@ int main() {
         std::array<VolumeStep, 5> constants{};
         const auto frame = scene(constants);
         simulation(frame);
+        visible();
         retry();
         composition(frame);
         refusal(frame, constants);
