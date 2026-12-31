@@ -20,51 +20,83 @@ const bare = (text) => text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/.*/g,
 const has = (text, words) => new RegExp(`(?<![A-Za-z0-9_])(?:${words})(?![A-Za-z0-9_])`).test(text);
 const defines = (text, type, name) => new RegExp(`${type}\\s+${name}\\s*\\(`).test(text);
 
-// Preserve offsets into the original text so only the include path changes.
-// A quoted or angle-bracket path may itself contain double slashes.
-function* includes(text) {
-  const tokens = /\/\*[\s\S]*?\*\/|\/\/.*|#[ \t]*include[ \t]*["<]([^">\n]+)[">]|"(?:\\.|[^"\\\n])*"/g;
-  for (const token of text.matchAll(tokens)) if (token[1]) yield token;
+// Preserve offsets for rewriting. A comment can separate the directive and
+// its operand, and double slashes inside a quoted or angle path are legal.
+function references(text) {
+  const code = text.replace(/"(?:\\.|[^"\\\n])*"|<[^<>\n]+>|\/\*[\s\S]*?\*\/|\/\/.*/g,
+    token => token.startsWith('/') ? token.replace(/[^\n]/g, ' ') : token);
+  const macros = new Map(), paths = new Set();
+  for (const match of code.matchAll(/^[ \t]*#[ \t]*(?:define|undef)[ \t]+(\w+)(.*)$/gm)) {
+    const [, name, value] = match, literal = value.trim().match(/^["<]([^">\n]+)[">]$/);
+    const end = match.index + match[0].trimEnd().length;
+    // Rewrite the definition, never replace a conditional use by a constant.
+    // Leave redefinitions and computed names for the real preprocessor.
+    macros.set(name, literal && !macros.has(name) ? { name: literal[1], start: end - literal[0].length, end } : undefined);
+  }
+  const tokens = /"(?:\\.|[^"\\\n])*"|(?:#[ \t]*(include)\b[ \t]*|\b(import|__include)\b\s*)("[^"\n]+"|<[^>\n]+>|[\w.]+|\S)/g;
+  for (const match of code.matchAll(tokens)) {
+    const [token, include, module, operand] = match;
+    if (!operand) continue;
+    const literal = /^["<]/.test(operand);
+    if (include && !literal) {
+      paths.add(macros.get(operand) ?? { start: match.index });
+      continue;
+    }
+    let name = literal ? operand.slice(1, -1) : operand.replaceAll('.', '/');
+    if (module && !name.endsWith('.slang')) name += '.slang';
+    const end = match.index + token.length;
+    paths.add({ name, module, start: end - operand.length, end });
+  }
+  return [...paths].sort((a, b) => a.start - b.start);
 }
 
-/** A shader with every file that it includes. An include that is not beside it belongs to the engine. */
+/** Follow known local dependencies. Let Slang handle other module lookups and computed names. */
 export function gather(file) {
   const files = new Map(), queue = [resolve(file)];
-  let strange = false;
+  let strange = false, dynamic = false;
   for (const at of queue) {
     if (files.has(at)) continue;
     const text = read(at);
     files.set(at, text);
-    for (const [, name] of includes(text)) {
+    for (const { name, module } of references(text)) {
+      if (!name) { dynamic = true; continue; }
       const near = resolve(dirname(at), name);
       if (existsSync(near)) queue.push(near);
+      else if (module) dynamic = true;
       else strange = true;
     }
   }
-  return { files: [...files.keys()], raw: [...files.values()].join('\n'), strange, contents: files };
+  return { files: [...files.keys()], raw: [...files.values()].join('\n'), strange: strange || dynamic, dynamic, contents: files };
 }
 
 // Separate file boundaries and invalidate entries produced by compiling live
 // paths. The engine sources and compiler recipes are already covered by id.
 function sourceKey(id, { files, contents }) {
   const root = dirname(files[0]);
-  return hash('surface-snapshot-2', id, ...files.flatMap(file => [near(root, file), contents.get(file)]));
+  return hash('surface-snapshot-3', id, ...files.flatMap(file => [near(root, file), contents.get(file)]));
 }
 
 // Every program of this shader must read the same bytes used for its key and
 // capabilities, even if an editor saves and restores a file between checks.
-function snapshot(folder, { files, contents }) {
+function snapshot(folder, { files, contents, dynamic }) {
   mkdirSync(folder);
-  const copies = new Map(files.map((file, i) => [file, join(folder, 'source-' + i + '.slang').replaceAll('\\', '/')]));
+  // Slang resolves computed include names in the importing file's directory.
+  // Only the preprocessor knows their dependencies, so never cache this path.
+  if (dynamic) {
+    writeFileSync(join(folder, 'host-material.slang'), '#include "' + files[0].replaceAll('\\', '/') + '"\n');
+    return message => message;
+  }
+  // Keep the module basename even for two unrelated files with the same name.
+  const copies = new Map(files.map((file, i) => [file, join(folder, String(i), basename(file)).replaceAll('\\', '/')]));
   for (const [file, text] of contents) {
     let output = '', start = 0;
-    for (const match of includes(text)) {
-      const copy = copies.get(resolve(dirname(file), match[1]));
+    for (const ref of references(text)) {
+      const copy = copies.get(resolve(dirname(file), ref.name));
       if (!copy) continue; // Engine include, resolved from the kit as before.
-      const end = match.index + match[0].length;
-      output += text.slice(start, end - match[1].length - 2) + '"' + copy + '"';
-      start = end;
+      output += text.slice(start, ref.start) + '"' + copy + '"';
+      start = ref.end;
     }
+    mkdirSync(dirname(copies.get(file)));
     writeFileSync(copies.get(file), output + text.slice(start));
   }
   writeFileSync(join(folder, 'host-material.slang'), '#include "' + copies.get(files[0]) + '"\n');
@@ -196,12 +228,13 @@ export async function compile(all, { log = () => {}, project = projectAround() }
   try {
     const jobs = [], shaders = all.map(({ name, file }, i) => {
       const source = gather(file), can = abilities(source), folder = join(work, String(i)), key = sourceKey(id, source);
+      if (source.dynamic) log(shown(file) + ' needs Slang to resolve a dependency. Compiling from disk without a cache. Rerun after changing that dependency.');
       if (can.pictures && can.lobes) throw new Trouble(`${shown(file)} reads a picture and keeps lobes.`, 'A shader can do one of the two. Remove the line // raysynapse: lobes, or give the material textures of its own.');
       const programs = mixes.get(mixOf(can)).map(({ file: program, mark, ...recipe }) => ({ name: program.replace('material-own-', `material-${name}-`), lines: mark && [mark], ...recipe }));
       if (can.pictures) programs.push({ name: `material-${name}-pictures.txt`, lines: [String(can.pictures)] });
       const own = programs.filter(({ lines }) => !lines);
       own.forEach((job, n) => {
-        const kept = cache && join(cache, `${hash(key, job.source, job.entry, job.stage, ...job.options).slice(0, 40)}.json`);
+        const kept = cache && !source.dynamic && join(cache, `${hash(key, job.source, job.entry, job.stage, ...job.options).slice(0, 40)}.json`);
         Object.assign(job, { folder, out: join(folder, `${n}.wgsl`), shader: i, kept });
       });
       // The camera program first: it has all that somebody wrote, so a mistake shows before the others start.
@@ -262,7 +295,11 @@ export async function refresh(project, log) {
   try { before = JSON.parse(read(out)); } catch { return null; }
   if (!Array.isArray(before.from) || !Array.isArray(before.shaders)) return null; // Not made by this command.
   const { id } = JSON.parse(read(join(kit, 'about.json'))), from = before.from.map((path) => resolve(project, path)).filter((path) => existsSync(path)), { all } = surfaces(from);
-  if (!all.length || (before.id === id && all.length === before.shaders.length && all.every(({ name, file }) => before.shaders.some((one) => one.name === name && one.key === sourceKey(id, gather(file)))))) return null;
+  const unchanged = ({ name, file }) => {
+    const source = gather(file);
+    return !source.dynamic && before.shaders.some(one => one.name === name && one.key === sourceKey(id, source));
+  };
+  if (!all.length || (before.id === id && all.length === before.shaders.length && all.every(unchanged))) return null;
   const pack = await compile(all, { log, project });
   save(out, pack, project, from);
   return summary(pack, out);

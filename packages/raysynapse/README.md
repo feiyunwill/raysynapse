@@ -34,7 +34,7 @@ npx raysynapse shaders            # Compiles your own surface shaders, such as w
 npx raysynapse init               # Tells the agents of a project about all this, in its AGENTS.md
 ```
 
-The compiler takes a snapshot of each shader and the files it names in local `#include` directives. If your edits change those files during compilation, finish saving and rerun `npx raysynapse shaders`. A failed batch leaves the previous `shaders.json` in place. Retries reuse successful programs with unchanged inputs and rebuild unreadable cache entries.
+The compiler snapshots each shader with its local imports and includes. If your edits change those files during compilation, finish saving and rerun `npx raysynapse shaders`. A failed batch leaves the previous `shaders.json` in place. Retries reuse successful programs with unchanged inputs and rebuild unreadable cache entries. If only Slang can resolve a dependency, the command reports it and compiles that shader from disk without caching.
 
 Agents: read [AGENTS.md](AGENTS.md) first. It is short and has the units, the rules and the way to work.
 

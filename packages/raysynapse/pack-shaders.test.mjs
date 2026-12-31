@@ -1,6 +1,7 @@
 // Shader programs get short private names before they are packed. They must stay the same programs.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
 import { cutProgram, declarations, linesOf, packGroup, packPrograms, parts, rename, sameAfterPacking, sameProgram, shortNames, squeeze, tidy, unpackGroup } from './pack-shaders.mjs';
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -77,11 +78,64 @@ test('a double slash inside a shader include is part of the path', async t => {
   mkdirSync(join(project, 'sub'));
   writeFileSync(local, '#include <..//color.slang>\n');
   for (const prefix of ['', project.replaceAll('\\', '/') + '/']) {
-    writeFileSync(file, '/* #include "skip" */\n#include "' + prefix + 'sub//entry.slang" // ignore\n');
+    writeFileSync(file, '/* #include "skip" */\n#include /* comment */ "' + prefix + 'sub//entry.slang" // ignore\n');
     const result = gather(file);
     assert.deepEqual(result.files, [file, local, header]);
     assert.equal(result.strange, false);
   }
+});
+
+test('capture local modules, their implementations and named include paths once', async t => {
+  const { gather } = await import('./cli/shaders.mjs');
+  const { project, file, header } = await shaderFixture(t);
+  const nested = join(project, 'nested'), palette = join(nested, 'palette.slang'), tone = join(nested, 'tone.slang');
+  mkdirSync(nested);
+  writeFileSync(palette, 'module palette;\n__include tone;');
+  writeFileSync(tone, 'implementing palette;');
+  for (const module of ['nested.palette', '"nested/palette.slang"']) {
+    writeFileSync(file, '// import skipped;\nimport ' + module + ';\n#define EXTRA "color.slang"\n#include EXTRA\n#include EXTRA');
+    const source = gather(file);
+    assert.deepEqual(source.files, [file, palette, header, tone]);
+    assert.equal(source.dynamic, false);
+  }
+  writeFileSync(file, '#define EXTRA "first"\n#undef EXTRA\n#define EXTRA "color.slang"\n#include EXTRA');
+  assert.equal(gather(file).dynamic, true);
+});
+
+test('Slang resolves snapshot imports and named includes, and computed paths never reuse old output', async t => {
+  const compiler = process.env.SLANGC || 'slangc';
+  if (!process.env.SLANGC && spawnSync(compiler, ['-version']).error?.code === 'ENOENT')
+    return t.skip('Set SLANGC to run the real package compiler');
+  const { project, kit, file, header, cache, build, refresh } = await shaderFixture(t);
+  writeFileSync(join(kit, 'toolchain.mjs'), 'export const fetchSlang = () => ' + JSON.stringify(compiler) + ';');
+  writeFileSync(join(kit, 'recipes.txt'), 'discards|material-own-scene-ps.wgsl|test.slang|psScene|fragment|-target wgsl -I <own>\n');
+  writeFileSync(join(kit, 'test.slang'), '#include "host-material.slang"\nfloat4 psScene(): SV_Target { return float4(materialColor(), 1); }\n');
+  writeFileSync(join(project, 'palette.slang'), 'module palette;\n__include tone;\n');
+  const tone = join(project, 'tone.slang');
+  writeFileSync(tone, 'implementing palette;\npublic float tint() { return 0.25; }');
+  writeFileSync(header, 'float extra() { return 0.5; }');
+  const surface = 'void materialSurface() {}\nfloat3 materialColor() { return float3(tint(), extra(), 1); }';
+  const layer = 'import palette;\n#define EXTRA "color.slang"\n';
+  writeFileSync(file, layer + '#include /* via a macro */ EXTRA\n' + surface);
+  const first = await build();
+  assert.deepEqual(await build(), first);
+  writeFileSync(tone, 'implementing palette;\npublic float tint() { return 0.75; }');
+  const next = await build();
+  assert.notEqual(next.text, first.text);
+  writeFileSync(header, 'float extra() { return missingName; }');
+  await assert.rejects(build(), /color\.slang:1:\d+/);
+  assert.equal(readdirSync(cache).length, 2);
+  writeFileSync(header, 'float extra() { return 0.5; }');
+  assert.deepEqual(await build(), next);
+
+  writeFileSync(file, layer + '#define PICK EXTRA\n#include PICK\n' + surface);
+  const current = await build(), pack = join(project, 'public', 'shaders.json');
+  mkdirSync(join(project, 'public'));
+  writeFileSync(pack, JSON.stringify({ ...current, from: ['tint.slang'] }));
+  writeFileSync(header, 'float extra() { return 0.125; }');
+  assert.match(await refresh(), /1 surface shader/);
+  assert.notEqual(JSON.parse(readFileSync(pack)).text, current.text);
+  assert.equal(readdirSync(cache).length, 2);
 });
 
 test('an include edited and restored during compilation cannot poison the original cache key', async t => {

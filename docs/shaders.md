@@ -69,6 +69,10 @@ Keep your shaders in `src/`. The file `stripes.slang` makes the shader `stripes`
 npx raysynapse shaders            # Add --watch while you work on one.
 ```
 
+For example, put `palette.slang` next to your surface shader and write `import palette;` in the shader. The command snapshots local modules, their `__include` files and literal `#include` paths, including a path named by a single local `#define`. Changing any of these inputs invalidates the affected shader.
+
+When only Slang can resolve a dependency, such as a path computed through several macros, the command reports it and compiles that shader directly from disk without caching. Finish saving first and rerun the command after changing such a dependency. `--watch` follows only files the command can identify.
+
 ```ts
 const renderer = await createRenderer({ canvas, shaders: './shaders.json' });
 const banner = renderer.createShape('box', { size: [2, 1, 0.05], material: { shader: 'stripes', parameters: [6, 0, 0, 0] } });
