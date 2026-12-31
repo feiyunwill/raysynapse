@@ -8,9 +8,12 @@
 #include <emscripten.h>
 #include <stdexcept>
 
-#define PROFILE(name, entry) int entry(int, char**);
-#include "profiles.inc"
-#undef PROFILE
+// The build writes this table from its list of image profiles. An empty row ends it.
+struct Profile {
+    const char* name;
+    int (*entry)(int, char**);
+};
+extern const Profile engineWebProfiles[];
 
 namespace {
 // False when the canvas shows no picture, as after a change of its size.
@@ -52,11 +55,9 @@ extern "C" EMSCRIPTEN_KEEPALIVE int engine_web_profile(const char* profile, cons
     std::string last = option;
     char* arguments[] = {program, shaders, output, last.data(), nullptr};
     int (*entry)(int, char**) = nullptr;
-#define PROFILE(name, function)                                                                              \
-    if (!std::strcmp(profile, name))                                                                         \
-        entry = function;
-#include "profiles.inc"
-#undef PROFILE
+    for (auto* row = engineWebProfiles; row->name; ++row)
+        if (!std::strcmp(profile, row->name))
+            entry = row->entry;
     if (!entry) {
         std::fprintf(stderr, "No profile named %s in this page\n", profile);
         return 2;
