@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT
 // Schema-3 probe of the bloom pyramid on D3D12, driven by ../pyramid.mjs.
 // Uploads each field as the output pass's exposed linear image (RGBA16F), runs the
-// production BloomPyramid (engine/device/d3d12/bloom.hpp, shaders/bloom.slang) and the
+// production BloomPyramid (engine/device/passes/bloom.hpp, shaders/bloom.slang) and the
 // display pass's bloomGlow (glow.slang), and reads the normalized blur back as float.
 //   pyramid-probe request.bin response.bin [--debug]
 // request:  u32 'PYR3', width, height, count, then count fields of width*height float4.
 // response: u32 'PYR3', count, levels, name bytes, driver bytes, then name, driver padded
 //           to 4 bytes, then count fields of width*height float4.
-#include <engine/device/d3d12/bloom.hpp>
 #include <engine/device/d3d12/context.hpp>
+#include <engine/device/d3d12/effects.hpp>
 #include <engine/device/d3d12/pipeline.hpp>
+#include <engine/device/passes/bloom.hpp>
 
 #include <DirectXPackedVector.h>
 #include <cstdint>
@@ -52,8 +53,9 @@ int run(int argc, char** argv) {
                                            v & 0xFFFF);
     const auto shaders = std::filesystem::path(argv[0]).parent_path() / "shaders";
 
-    BloomPyramid bloom;
-    bloom.create(context, shaders, 1);
+    EffectContext effects(context, shaders);
+    passes::output::BloomPyramid<EffectContext> bloom;
+    bloom.create(effects, 1);
     // The glow pass: OutputFrame at b0, the level sum at t2, mirrored linear s0, result u0.
     D3D12_ROOT_PARAMETER frame{};
     frame.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
@@ -94,7 +96,8 @@ int run(int argc, char** argv) {
         Mapping map(*constants.Get());
         std::memcpy(map.data(), frameData, sizeof(frameData));
     }
-    bloom.prepare(context, 0, *linear.Get(), width, height, heap.cpu(0));
+    const auto& levelSum = bloom.prepare(effects, 0, {linear}, {width, height});
+    context.gpu->CreateShaderResourceView(levelSum.resource.Get(), nullptr, heap.cpu(0));
     D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
     uav.Format = DXGI_FORMAT_UNKNOWN;
     uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
@@ -124,7 +127,8 @@ int run(int argc, char** argv) {
         from.PlacedFootprint = layout;
         list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
         transition(*list.Get(), *linear.Get(), D3D12_RESOURCE_STATE_COPY_DEST, READABLE);
-        bloom.record(*list.Get(), 0);
+        EffectContext::Recorder recorder(*list.Get(), effects);
+        bloom.record(recorder, 0);
         ID3D12DescriptorHeap* heaps[] = {heap.get()};
         list->SetDescriptorHeaps(1, heaps);
         list->SetComputeRootSignature(root.Get());

@@ -473,6 +473,7 @@ struct Pipeline::Impl final : MapScene {
     bool mapsEnabled = false, bent = false;
     std::vector<uint8_t> moving; // Host shaders with materialVertex, by Quality::shaders index.
     // Quality::outputPass: automatic exposure and the extended-range canvas.
+    std::optional<webgpu::EffectContext> effectContext; // For what is written once for every graphics API.
     webgpu::OutputPass mapping;
     webgpu::FocusPass focus; // Quality::focusBlur.
     webgpu::OutlinePass outlines;
@@ -1264,8 +1265,10 @@ struct Pipeline::Impl final : MapScene {
         if (quality.outputPass) // Before the resolve pipelines, which take its state layout.
             mapping.create(gpu, shader(cfg.shaderDirectory, "output-meter"), shader(cfg.shaderDirectory, "output-adapt"),
                            shader(cfg.shaderDirectory, "output-vs"), shader(cfg.shaderDirectory, quality.openSky ? "open-sky-output-ps" : "output-ps"));
-        if (quality.bloomPyramid)
-            mapping.createBloom(shader(cfg.shaderDirectory, "bloom-down"), shader(cfg.shaderDirectory, "bloom-up"));
+        if (quality.bloomPyramid) {
+            effectContext.emplace(gpu, [this, folder = cfg.shaderDirectory](const char* file) { return shader(folder, file); });
+            mapping.createBloom(*effectContext);
+        }
         if (quality.focusBlur)
             focus.create(gpu, [&](const char* name) { return shader(cfg.shaderDirectory, name); }, webgpu::OutputPass::SLOTS);
         constexpr std::array targets{OUTPUT, HDR};

@@ -6,7 +6,8 @@
 // Quality::outputPass. Root signature, heaps and images are its own.
 
 #include "../hud.hpp"
-#include "bloom.hpp"
+#include "../passes/bloom.hpp"
+#include "effects.hpp"
 #include "../passes/output.hpp"
 #include "pipeline.hpp"
 #include "timing.hpp"
@@ -23,8 +24,8 @@ class OutputPass {
     static constexpr UINT RING = 64;    // Readback entries of 32 bytes.
     static constexpr UINT STRIDE = 256; // Bytes of state per view slot, as output.slang lays them out.
 
-    // pyramid: also create the bloom pyramid (Quality::bloomPyramid). program: what writes the display.
-    void create(Context& context, const std::filesystem::path& directory, bool pyramid = false, const char* program = "output-ps.dxil") {
+    // shared: also create the bloom pyramid (Quality::bloomPyramid) with it. program: what writes the display.
+    void create(Context& context, const std::filesystem::path& directory, EffectContext* shared = nullptr, const char* program = "output-ps.dxil") {
         const D3D12_DESCRIPTOR_RANGE image{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
         const D3D12_DESCRIPTOR_RANGE glow{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 2, 0, 0};
         D3D12_ROOT_PARAMETER constants{};
@@ -89,8 +90,9 @@ class OutputPass {
         device = context.gpu.Get();
         for (UINT i = 0; i < SLOTS; ++i)
             noGlow(i);
-        if (pyramid)
-            bloom.create(context, directory, SLOTS);
+        effects = shared;
+        if (effects)
+            bloom.create(*effects, SLOTS);
         rtvs.create(*context.gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, SLOTS);
         images.resize(SLOTS);
         ring.resize(RING);
@@ -111,8 +113,8 @@ class OutputPass {
             if (desc.Width == width && desc.Height == height)
                 return rtvs.cpu(slot);
             context.drain();
-            if (bloom.ready()) { // The pyramid's descriptors read the image being replaced.
-                bloom.release(slot);
+            if (bloom.ready()) { // The pyramid reads the image being replaced.
+                bloom.release(*effects, slot);
                 noGlow(slot);
             }
         }
@@ -143,7 +145,7 @@ class OutputPass {
         tileLists.at(slot).Reset();
 #endif
         if (bloom.ready()) {
-            bloom.release(slot);
+            bloom.release(*effects, slot);
             noGlow(slot);
         }
     }
@@ -221,8 +223,8 @@ class OutputPass {
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         transition(list, linear, D3D12_RESOURCE_STATE_RENDER_TARGET, shaderRead);
         if (frame.view.w > 0) {
-            const TimedPass pass(list, "Bloom pyramid");
-            bloom.record(list, slot);
+            EffectContext::Recorder recorder(list, *effects);
+            bloom.record(recorder, slot);
         }
         ID3D12DescriptorHeap* heaps[] = {heap.get()};
         list.SetDescriptorHeaps(1, heaps);
@@ -288,7 +290,11 @@ class OutputPass {
         if (!bloom.ready())
             throw std::logic_error("The bloom pyramid was not created");
         const auto desc = images.at(slot)->GetDesc();
-        bloom.prepare(context, slot, *images[slot].Get(), UINT(desc.Width), desc.Height, heap.cpu(SLOTS + slot));
+        const auto& sum = bloom.prepare(*effects, slot, {images[slot]}, {UINT(desc.Width), desc.Height});
+        if (glows[slot].Get() == sum.resource.Get())
+            return;
+        glows[slot] = sum.resource;
+        context.gpu->CreateShaderResourceView(sum.resource.Get(), nullptr, heap.cpu(SLOTS + slot));
     }
 
     // Wait until the reading of one frame of a view is on the CPU, if it was submitted and is
@@ -371,12 +377,15 @@ class OutputPass {
     Resource bins, states, readback;
     Descriptors heap, rtvs;
     std::vector<Resource> images;
-    BloomPyramid bloom;
+    EffectContext* effects = nullptr;
+    passes::output::BloomPyramid<EffectContext> bloom;
+    std::array<Resource, SLOTS> glows; // What each view's descriptor of the bloom sum names.
     std::vector<Entry> ring;
     UINT next = 0;
 
     ID3D12Device* device = nullptr;
     void noGlow(UINT slot) {
+        glows[slot].Reset();
         D3D12_SHADER_RESOURCE_VIEW_DESC none{};
         none.Format = HDR_FORMAT;
         none.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;

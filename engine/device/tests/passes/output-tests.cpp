@@ -3,7 +3,13 @@
 #include "../../passes/output.hpp"
 #include "../../passes/submission.hpp"
 #include "../../transport.hpp"
+#include <algorithm>
+#include <array>
+#include <cstring>
 #include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
 
 namespace {
 using namespace engine::gpu;
@@ -22,6 +28,127 @@ void rejects(Test test) {
         return;
     }
     throw std::runtime_error("Invalid output plan accepted");
+}
+
+// Records what an effect asks of a graphics card.
+struct Recorded {
+    struct Kernel {
+        std::string file;
+        unsigned constantBytes = 0;
+    };
+    struct Image {
+        int id = 0;
+        rhi::Extent size;
+        std::shared_ptr<int> alive; // Counts the images that exist.
+    };
+    struct Source {
+        int id = 0;
+        bool operator==(const Source&) const = default;
+    };
+    struct Tables {
+        struct Table {
+            std::string kernel;
+            std::array<float, 8> constants{};
+            std::vector<int> reads, writes;
+        };
+        std::vector<Table> tables;
+    };
+    struct Recorder {
+        struct Work {
+            std::string kernel;
+            std::vector<int> reads, writes;
+            rhi::Groups groups;
+        };
+        std::vector<Work> work;
+        std::string label;
+        bool open = false;
+        void begin(const char* name) { label = name, open = true; }
+        void dispatch(const Kernel& kernel, const Tables& tables, unsigned index, std::span<const Image* const> writes,
+                      rhi::Groups groups) {
+            const auto& table = tables.tables.at(index);
+            require(open && table.kernel == kernel.file, "A dispatch used a table of another kernel");
+            require(writes.size() == table.writes.size() && writes[0]->id == table.writes[0],
+                    "A dispatch declares another image than its table writes");
+            work.push_back({kernel.file, table.reads, table.writes, groups});
+        }
+        void end() { open = false; }
+    };
+    Kernel kernel(const rhi::KernelDesc& desc) { return {desc.file, desc.constantBytes}; }
+    Image image(rhi::Extent size, rhi::Format, const char*) { return {++made, size, images}; }
+    Source source(const Image& image) const { return {image.id}; }
+    Tables tables(const rhi::TableBudget& budget) { return {std::vector<Tables::Table>(budget.tables)}; }
+    void fill(Tables& tables, unsigned index, const Kernel& kernel, std::span<const std::byte> constants,
+              std::span<const Source> reads, std::span<const Image* const> writes) {
+        auto& table = tables.tables.at(index);
+        table = {.kernel = kernel.file};
+        require(constants.size() == kernel.constantBytes && constants.size() == sizeof(table.constants), "Wrong constants");
+        std::memcpy(table.constants.data(), constants.data(), constants.size());
+        for (const auto& read : reads)
+            table.reads.push_back(read.id);
+        for (const auto* written : writes)
+            table.writes.push_back(written->id);
+        ++fills;
+    }
+    void idle() { ++waits; }
+
+    std::shared_ptr<int> images = std::make_shared<int>();
+    int made = 0, fills = 0, waits = 0;
+    [[nodiscard]] long alive() const { return images.use_count() - 1; }
+};
+static_assert(rhi::EffectDevice<Recorded>);
+
+void bloomEffect() {
+    Recorded gpu;
+    po::BloomPyramid<Recorded> bloom;
+    require(!bloom.ready(), "Bloom exists before it was asked for");
+    bloom.create(gpu, 2);
+    require(bloom.ready() && !gpu.made && !gpu.waits, "Views without bloom must cost nothing");
+
+    const Recorded::Source picture{-1}, history{-2};
+    const auto& sum = bloom.prepare(gpu, 1, picture, {1280, 720});
+    const auto levels = detail::bloomLevels(1280, 720);
+    const int count = int(2 * levels - 1);
+    require(gpu.alive() == count && gpu.fills == count && !gpu.waits, "Unexpected work for the first frame");
+    require(sum.size == rhi::Extent{640, 360}, "The sum is not half the size of the view");
+    require(&bloom.prepare(gpu, 1, picture, {1280, 720}) == &sum && gpu.fills == count, "A steady view made something");
+
+    // Each step reads complete images that an earlier step or the scene wrote.
+    Recorded::Recorder first;
+    bloom.record(first, 1);
+    require(int(first.work.size()) == count && !first.open && first.label == "Bloom pyramid", "The pyramid is not complete");
+    std::vector<int> written{picture.id};
+    for (const auto& step : first.work) {
+        for (const int read : step.reads)
+            require(std::ranges::find(written, read) != written.end(), "A step reads an image before it is written");
+        require(step.writes.size() == 1 && std::ranges::find(written, step.writes[0]) == written.end(), "An image was written twice");
+        written.push_back(step.writes[0]);
+    }
+    require(first.work.back().writes[0] == sum.id && first.work.front().kernel == "bloom-down" &&
+                first.work.back().kernel == "bloom-up", "The last step does not write the sum");
+
+    // A view can read its histories in turn. Only the first step changes, and nothing waits.
+    (void)bloom.prepare(gpu, 1, history, {1280, 720});
+    require(gpu.fills == count + 1 && !gpu.waits && gpu.alive() == count, "Another picture rebuilt the pyramid");
+    Recorded::Recorder second;
+    bloom.record(second, 1);
+    require(second.work[0].reads[0] == history.id && second.work[1].reads == first.work[1].reads, "The view reads the wrong picture");
+    (void)bloom.prepare(gpu, 1, picture, {1280, 720});
+    require(gpu.fills == count + 1, "A known picture was bound again");
+    // More pictures than a view reads in turn replace the oldest, and submitted work may still read its table.
+    (void)bloom.prepare(gpu, 1, {-3}, {1280, 720});
+    (void)bloom.prepare(gpu, 1, {-4}, {1280, 720});
+    require(gpu.fills == count + 3 && gpu.waits == 1, "A table was replaced while it could be read");
+
+    // Another view, another size, and views that go away.
+    (void)bloom.prepare(gpu, 0, picture, {64, 64});
+    const auto both = gpu.alive();
+    (void)bloom.prepare(gpu, 1, picture, {641, 359});
+    require(gpu.waits == 2 && gpu.alive() < both + count, "A new size kept the old images");
+    bloom.release(gpu, 1);
+    bloom.release(gpu, 0);
+    require(!gpu.alive() && gpu.waits == 4, "A released view kept images");
+    bloom.release(gpu, 0);
+    require(gpu.waits == 4, "An empty view waited");
 }
 
 void displayState() {
@@ -324,7 +451,8 @@ void submittedViews() {
 
 int main() try {
     submittedViews();
-    displayState();
+    bloomEffect();
+        displayState();
     bloomSchedule();
     mapping();
     extensions();

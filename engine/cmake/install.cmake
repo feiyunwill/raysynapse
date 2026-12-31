@@ -29,7 +29,7 @@ endforeach()
 install(DIRECTORY ${_rs_dirs} DESTINATION "${_rs_headers}"
         FILES_MATCHING PATTERN "*.hpp" PATTERN "*.inl" PATTERN "*.def" REGEX "sound/(web|third-party)$|(input|save)/web$|navigation/recast$" EXCLUDE
         REGEX "device/(rhi|graph|passes|tests)(/|$)" EXCLUDE
-        REGEX "device/(d3d12|webgpu|vulkan)/focus[.]hpp$" EXCLUDE
+        REGEX "device/(d3d12|webgpu|vulkan)/(focus|effects)[.]hpp$" EXCLUDE
         REGEX "device/(d3d12|vulkan)/(cull|clusters)[.]hpp$" EXCLUDE
         REGEX "device/(d3d12|webgpu)/(skinning|scatter)[.]hpp$" EXCLUDE
         REGEX "device/webgpu/(skin-storage|depth-shaders)[.]hpp$" EXCLUDE
@@ -37,7 +37,7 @@ install(DIRECTORY ${_rs_dirs} DESTINATION "${_rs_headers}"
         REGEX "device/d3d12/(field|ray-shadows)[.]hpp$" EXCLUDE
         REGEX "device/webgpu/submission-check[.]hpp$" EXCLUDE
         REGEX "device/(d3d12|webgpu)/ambient-occlusion[.]hpp$" EXCLUDE
-        REGEX "device/(d3d12|webgpu)/(open-sky|volumes|weather|fog|contact-shadows|output|bloom|sky)[.]hpp$" EXCLUDE
+        REGEX "device/(d3d12|webgpu)/(open-sky|volumes|weather|fog|contact-shadows|output|sky)[.]hpp$" EXCLUDE
         REGEX "device/vulkan/(test-scene|test-sky|hdr-tests|cluster-panel|reflection-scene|occlusion|outline)[.]hpp$" EXCLUDE
         REGEX "input/(backend|table|hid|hid-windows).hpp$|physics/internal.hpp$|save/(pack|storage).hpp$|navigation/(air|map|notes|overview|sort|test-scenes|tile|walkers).hpp$|text/test-font.hpp$" EXCLUDE)
 if(TARGET engine-sound) # The library contains two readers of sound files.

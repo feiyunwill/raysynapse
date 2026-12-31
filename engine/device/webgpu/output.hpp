@@ -6,7 +6,8 @@
 // view's exposure on the GPU and maps it to the canvas or target. Readings come
 // back through mapAsync and never block the page.
 
-#include "bloom.hpp"
+#include "../passes/bloom.hpp"
+#include "effects.hpp"
 #include "scene-pass.hpp"
 #include "../hud.hpp"
 #include "../passes/output.hpp"
@@ -91,11 +92,12 @@ class OutputPass {
                                             .format = HDR};
         noGlowImage = gpu.CreateTexture(&black); // Kept, so that closing the pipeline destroys it and not the browser at some time.
         noGlow = noGlowImage.CreateView();
-        edges = BloomPyramid::mirrored(gpu);
+        edges = linearSampler(gpu, gpu::rhi::Edge::mirror);
     }
     // Quality::bloomPyramid: the pyramid's two programs from engine_stage_bloom.
-    void createBloom(const wgpu::ShaderModule& downModule, const wgpu::ShaderModule& upModule) {
-        bloom.create(gpu, downModule, upModule, SLOTS);
+    void createBloom(EffectContext& shared) {
+        effects = &shared;
+        bloom.create(shared, SLOTS);
     }
     [[nodiscard]] bool ready() const { return bool(meter); }
     [[nodiscard]] const wgpu::BindGroupLayout& viewStateLayout() const { return stateLayout; }
@@ -138,7 +140,7 @@ class OutputPass {
         if (levels && !bloom.ready())
             throw std::logic_error("The bloom pyramid was not created");
         auto& view = views.at(slot);
-        const auto& glow = levels ? bloom.prepare(queue, slot, image, width, height) : noGlow;
+        const auto& glow = levels ? bloom.prepare(*effects, slot, {image}, {width, height}).view : noGlow;
         if (view.glow.Get() != glow.Get() || view.width != width || view.height != height) {
             view.glow = glow;
             view.width = width;
@@ -147,7 +149,7 @@ class OutputPass {
         }
         auto known = std::ranges::find(view.sources, image.Get(), [](const auto& s) { return s.view.Get(); });
         if (known == view.sources.end()) {
-            if (view.sources.size() == BloomPyramid::SOURCES)
+            if (view.sources.size() == Bloom::pictures)
                 view.sources.erase(view.sources.begin());
             Source next{.view = image};
             for (unsigned turn = 0; turn < TURNS; ++turn) {
@@ -166,7 +168,7 @@ class OutputPass {
             view.texture.Destroy();
         view = {};
         if (bloom.ready())
-            bloom.release(slot);
+            bloom.release(*effects, slot);
     }
     // After the resolve pass. Writes the view's constants, meters and adapts when
     // automatic, then maps the linear image into output.
@@ -206,8 +208,10 @@ class OutputPass {
         }
         if (hdrOutput && !hdr)
             throw std::logic_error("Enable the HDR output before drawing it");
-        if (frame.view.w > 0)
-            bloom.encode(encoder, slot);
+        if (frame.view.w > 0) {
+            EffectContext::Recorder recorder(encoder);
+            bloom.record(recorder, slot);
+        }
         auto color = attachment(output);
         const wgpu::RenderPassDescriptor desc{.label = "Output", .colorAttachmentCount = 1,
                                               .colorAttachments = &color};
@@ -298,7 +302,9 @@ class OutputPass {
     std::array<wgpu::Buffer, TURNS> constants;
     wgpu::Buffer bins, states;
     std::vector<View> views;
-    BloomPyramid bloom;
+    using Bloom = gpu::passes::output::BloomPyramid<EffectContext>;
+    EffectContext* effects = nullptr;
+    Bloom bloom;
     wgpu::Texture noGlowImage;
     wgpu::TextureView noGlow;
     wgpu::Sampler edges;

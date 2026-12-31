@@ -368,6 +368,7 @@ struct TransportPasses::State {
             geometry.updateBindings(ctx, monitors, dirty, views);
         }
     } feeds;
+    std::optional<EffectContext> effectContext; // For what is written once for every graphics API.
     std::unique_ptr<OutputPass> mapping;
     std::unique_ptr<HudPass> hud, mappedHud, overlayHud;
 
@@ -611,8 +612,11 @@ struct TransportPasses::State {
                 std::make_unique<ReflectionPass>(ctx, config, quality, clamp, emptyReflection.view,
                                                  sceneBindings, sceneSets, sceneSlots, scenePass, depthType,
                                                  depthUsage);
+        if (quality.bloomPyramid)
+            effectContext.emplace(ctx, directory);
         if (quality.outputPass)
-            mapping = std::make_unique<OutputPass>(ctx, config, quality, resolveBindings, reconstructs());
+            mapping = std::make_unique<OutputPass>(ctx, config, quality, resolveBindings, reconstructs(),
+                                                   effectContext ? &*effectContext : nullptr);
     }
 
     void programs(const Quality& quality, const Geometry& geometry) {

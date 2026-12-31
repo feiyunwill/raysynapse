@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "effects.hpp"
 #include "graphics.hpp"
 #include "../passes/focus.hpp"
 #include "../transport.hpp"
@@ -24,7 +25,8 @@ struct HdrOutput {
 // Its exposure and history scale persist across changes to those effects.
 class OutputPass {
   public:
-    OutputPass(Context&, const Config&, const Quality&, VkDescriptorSetLayout resolveBindings, bool temporal);
+    OutputPass(Context&, const Config&, const Quality&, VkDescriptorSetLayout resolveBindings, bool temporal,
+               EffectContext* shared); // For the bloom pyramid of Quality::bloomPyramid, or null.
     ~OutputPass();
     float begin(unsigned slot, float hostGain, bool cut, const Effects&);
     std::optional<ExposureReading> reading(unsigned slot);

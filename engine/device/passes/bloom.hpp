@@ -2,9 +2,12 @@
 #pragma once
 
 #include "../output.hpp"
-#include "../rhi/types.hpp"
+#include "../rhi/effects.hpp"
+#include <algorithm>
 #include <array>
+#include <optional>
 #include <span>
+#include <vector>
 
 namespace engine::gpu::passes::output {
 
@@ -51,6 +54,103 @@ class Bloom {
   private:
     std::array<Step, capacity> work{};
     unsigned size = 0;
+};
+
+inline constexpr std::array<rhi::Slot, 5> bloomSlots{{
+    {0, rhi::BindingAccess::uniform},
+    {1, rhi::BindingAccess::sample, 0}, // The picture to reduce, or the coarser sum.
+    {2, rhi::BindingAccess::sample, 1}, // The finer level that a sum adds to.
+    {3, rhi::BindingAccess::store, 0, rhi::Format::rgba16f},
+    {4, rhi::BindingAccess::sampler},
+}};
+
+// The pyramid of Finish::bloomFilter for every view of a pipeline. It exists only with Quality::bloomPyramid. It
+// reads the linear picture of a view and leaves the sum of all levels at half its size for the display pass. It is
+// linear, so it conserves light. See shaders/bloom.slang and docs/finish.md#bloom-pyramid.
+template<rhi::EffectDevice Gpu>
+class BloomPyramid {
+  public:
+    using Image = typename Gpu::Image;
+    using Source = typename Gpu::Source;
+    static constexpr unsigned pictures = 3; // A view reads its own picture or one of two histories.
+
+    void create(Gpu& gpu, unsigned slots) {
+        constexpr auto bytes = unsigned(sizeof(std::array<float, 8>));
+        down = gpu.kernel({"bloom-down", "bloomDown", "Bloom downsample", bloomSlots, bytes, rhi::Edge::mirror});
+        up = gpu.kernel({"bloom-up", "bloomUp", "Bloom upsample", bloomSlots, bytes, rhi::Edge::mirror});
+        views.resize(slots);
+    }
+    [[nodiscard]] bool ready() const { return !views.empty(); }
+
+    // Makes the images of a view on first use and again when its size changes, which waits for the graphics card
+    // where the API needs it. Returns the sum of every level.
+    const Image& prepare(Gpu& gpu, unsigned slot, const Source& picture, rhi::Extent size) {
+        auto& view = views.at(slot);
+        if (!view.plan.matches(size.width, size.height)) {
+            View next{.plan = Bloom(size)};
+            const auto steps = next.plan.steps();
+            next.images.reserve(steps.size());
+            next.tables = gpu.tables({pictures + unsigned(steps.size()) - 1, 2, 1, sizeof(steps[0].constants())});
+            for (const auto& step : steps) {
+                next.images.push_back(gpu.image(step.to, rhi::Format::rgba16f, step.up() ? "Bloom sum" : "Bloom level"));
+                if (step.index)
+                    fill(gpu, next, step, table(step), gpu.source(next.images[step.source]),
+                         gpu.source(next.images[step.detail]));
+            }
+            release(gpu, slot);
+            view = std::move(next);
+        }
+        // Only the first step reads the picture. Keep a table for each one that a view reads in turn.
+        const auto known = std::ranges::find(view.read, std::optional(picture));
+        view.current = unsigned(known - view.read.begin());
+        if (known == view.read.end()) {
+            view.current = view.oldest;
+            if (view.read[view.current])
+                gpu.idle();
+            view.read[view.current].reset();
+            fill(gpu, view, view.plan.steps().front(), view.current, picture, picture);
+            view.read[view.current] = picture;
+            view.oldest = (view.oldest + 1) % pictures;
+        }
+        return view.images.back();
+    }
+    void release(Gpu& gpu, unsigned slot) {
+        auto& view = views.at(slot);
+        if (!view.images.empty())
+            gpu.idle();
+        view = {};
+    }
+
+    // The picture has to be readable by compute programs. Every level is readable afterwards.
+    void record(typename Gpu::Recorder& recorder, unsigned slot) const {
+        const auto& view = views.at(slot);
+        recorder.begin("Bloom pyramid");
+        for (const auto& step : view.plan.steps()) {
+            const std::array target{&view.images[step.index]};
+            const auto groups = step.groups();
+            recorder.dispatch(step.up() ? up : down, view.tables, step.index ? table(step) : view.current, target,
+                              {groups.width, groups.height});
+        }
+        recorder.end();
+    }
+
+  private:
+    struct View {
+        Bloom plan;
+        std::vector<Image> images;
+        typename Gpu::Tables tables;
+        std::array<std::optional<Source>, pictures> read;
+        unsigned current = 0, oldest = 0;
+    };
+    [[nodiscard]] static unsigned table(const Bloom::Step& step) { return pictures + step.index - 1; }
+    void fill(Gpu& gpu, View& view, const Bloom::Step& step, unsigned index, const Source& source, const Source& detail) {
+        const auto constants = step.constants();
+        const std::array reads{source, detail};
+        const std::array writes{&std::as_const(view.images)[step.index]};
+        gpu.fill(view.tables, index, step.up() ? up : down, std::as_bytes(std::span(constants)), reads, writes);
+    }
+    typename Gpu::Kernel down, up;
+    std::vector<View> views;
 };
 
 } // namespace engine::gpu::passes::output

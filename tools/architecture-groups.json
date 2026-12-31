@@ -191,15 +191,25 @@
     ]
   },
   {
-    "name": "Bloom, scattering and outlines",
+    "name": "Effects that are written once",
+    "native": "Descriptor heaps, sets and bind groups, image states and the recording of a dispatch.",
+    "owner": ["engine/device/rhi/effects.hpp", "engine/device/passes/bloom.hpp"],
+    "tests": ["engine/device/tests/passes/output-tests.cpp", "engine/device/vulkan/output-tests.cpp"],
+    "review": "Another operation in the shared interface, or an effect that needs one API to behave differently.",
+    "files": [
+      "d3d12/effects.hpp", "webgpu/effects.hpp"
+    ]
+  },
+  {
+    "name": "Scattering and outlines",
     "native": "Viewports, scissors and image states of the small full-screen passes are native.",
-    "owner": ["engine/device/passes/bloom.hpp", "engine/device/passes/output.hpp", "engine/device/outline.hpp"],
+    "owner": ["engine/device/passes/output.hpp", "engine/device/outline.hpp"],
     "tests": ["engine/device/tests/passes/output-tests.cpp", "engine/device/vulkan/scatter-tests.cpp", "engine/device/vulkan/outline-tests.cpp", "engine/device/vulkan/lobe-tests.cpp"],
     "review": "Another level, copy or full-screen pass.",
     "files": [
-      "d3d12/bloom.hpp", "d3d12/scatter.hpp", "d3d12/outline.hpp",
+      "d3d12/scatter.hpp", "d3d12/outline.hpp",
       "vulkan/scatter.cpp", "vulkan/outline.cpp", "vulkan/outline.hpp",
-      "webgpu/bloom.hpp", "webgpu/scatter.hpp", "webgpu/outline.hpp"
+      "webgpu/scatter.hpp", "webgpu/outline.hpp"
     ]
   },
   {

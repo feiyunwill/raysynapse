@@ -34,63 +34,6 @@ void orderCompute(VkCommandBuffer cmd, bool finished) {
                          0, nullptr, 0, nullptr);
 }
 
-// The first half reduces the linear picture. The second half adds each coarse
-// level back to the corresponding finer one, ending at half the view size.
-struct Bloom {
-    struct Step {
-        Image result;
-        rhi::Extent groups{};
-        VkDescriptorSet set{};
-        VkPipeline pipeline{};
-    };
-    std::vector<Step> steps;
-    Buffer constants;
-    Pool pool;
-
-    Bloom(Context& ctx, VkDescriptorSetLayout schema, VkSampler edges, VkPipeline down, VkPipeline up,
-          const Image& source) {
-        const auto d = ctx.device;
-        using Pyramid = passes::output::Bloom;
-        const Pyramid plan({source.extent.width, source.extent.height});
-        const auto passes = unsigned(plan.steps().size());
-        const auto stride =
-            (std::max)(VkDeviceSize(32), ctx.properties.limits.minUniformBufferOffsetAlignment);
-        constants = Buffer(ctx, passes * stride, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-        pool = descriptorPool(d, passes,
-                              {{uniform, passes},
-                               {texture, passes * 2},
-                               {filter, passes},
-                               {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, passes}});
-        steps.reserve(passes);
-        const auto input = [&](unsigned index) -> const Image& {
-            return index == Pyramid::picture ? source : steps[index].result;
-        };
-        for (const auto& work : plan.steps()) {
-            const auto offset = work.index * stride;
-            const auto size = work.constants();
-            constants.write(size.data(), sizeof(size), size_t(offset));
-            auto& step = steps.emplace_back();
-            step.result = Image(ctx, {work.to.width, work.to.height}, hdr,
-                                VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-            step.groups = work.groups();
-            step.pipeline = work.up() ? up : down;
-            step.set = allocate(d, pool, schema);
-            bindBuffer(d, step.set, 0, uniform, constants, offset, sizeof(size));
-            bindTexture(d, step.set, 1, input(work.source).view);
-            bindTexture(d, step.set, 2, input(work.detail).view);
-            bindStorageImage(d, step.set, 3, step.result.view);
-            bindSampler(d, step.set, 4, edges);
-        }
-    }
-
-    void encode(VkCommandBuffer cmd, VkPipelineLayout layout) const {
-        for (const auto& step : steps) {
-            storageTransition(cmd, step.result.image, true);
-            dispatch(cmd, layout, step.pipeline, step.set, step.groups.width, step.groups.height);
-            storageTransition(cmd, step.result.image, false);
-        }
-    }
-};
 } // namespace
 
 HdrOutput::HdrOutput(Context& ctx, VkExtent2D size) {
@@ -111,9 +54,11 @@ struct OutputPass::State {
     std::array<uint64_t, slots> pendingSerial{};
     bool cut = false, automatic = false, pyramid = false, blurred = false;
     Pass window, target, linear;
-    SetLayout viewBindings, computeBindings, showBindings, bloomBindings;
-    Layout linearLayout, computeLayout, showLayout, bloomLayout;
-    Program meter, adapt, resolve, show, extended, down, up;
+    SetLayout viewBindings, computeBindings, showBindings;
+    Layout linearLayout, computeLayout, showLayout;
+    Program meter, adapt, resolve, show, extended;
+    EffectContext* effects;
+    passes::output::BloomPyramid<EffectContext> bloom;
     const char* displayShader;
     Sampler edges;
     std::unique_ptr<Focus> focus;
@@ -134,7 +79,7 @@ struct OutputPass::State {
         std::array<Framebuffer, 2> histories;
         Framebuffer output, foreground;
         Buffer uniforms, bins, gain;
-        std::unique_ptr<Bloom> glow;
+        VkImageView glow{}; // The bloom sum that the display set reads.
         std::unique_ptr<Focus::Camera> blur;
         Pool pool;
         VkDescriptorSet previous{}, histogram{}, display{};
@@ -174,8 +119,8 @@ struct OutputPass::State {
     std::array<std::unique_ptr<Camera>, slots> views;
 
     State(Context& ctx, const Config& config, const Quality& quality, VkDescriptorSetLayout inputs,
-          bool temporal)
-        : context(ctx) {
+          bool temporal, EffectContext* shared)
+        : context(ctx), effects(shared) {
         const auto d = ctx.device;
         const auto load = [&](std::string name) {
             return shader(d, config.shaderDirectory / (name + ".spv"));
@@ -219,16 +164,8 @@ struct OutputPass::State {
                          .dual = true});
         displayShader = quality.openSky ? "open-sky-output-ps.spv" : "output-ps.spv";
         show = program(config.shaderDirectory, window);
-        if (quality.bloomPyramid) {
-            bloomBindings = descriptorLayout(d, {{0, uniform, compute},
-                                                 {1, texture, compute},
-                                                 {2, texture, compute},
-                                                 {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, compute},
-                                                 {4, filter, compute}});
-            bloomLayout = pipelineLayout(d, {bloomBindings});
-            down = computePipeline(ctx, bloomLayout, load("bloom-down"));
-            up = computePipeline(ctx, bloomLayout, load("bloom-up"));
-        }
+        if (effects)
+            bloom.create(*effects, slots);
         if (quality.focusBlur)
             focus = std::make_unique<Focus>(ctx, config.shaderDirectory);
     }
@@ -248,8 +185,8 @@ struct OutputPass::State {
 };
 
 OutputPass::OutputPass(Context& ctx, const Config& config, const Quality& quality,
-                       VkDescriptorSetLayout inputs, bool temporal)
-    : state(std::make_unique<State>(ctx, config, quality, inputs, temporal)) {}
+                       VkDescriptorSetLayout inputs, bool temporal, EffectContext* shared)
+    : state(std::make_unique<State>(ctx, config, quality, inputs, temporal, shared)) {}
 
 OutputPass::~OutputPass() = default;
 
@@ -282,6 +219,8 @@ void OutputPass::forget(unsigned slot) {
     p.pendingSerial.at(slot) = 0;
     p.track.forget(slot);
     p.views.at(slot).reset();
+    if (p.bloom.ready())
+        p.bloom.release(*p.effects, slot);
 }
 
 VkRenderPass OutputPass::hudPass() const {
@@ -313,12 +252,12 @@ bool OutputPass::prepare(unsigned slot, const Effects& effects, detail::Constant
                                                  lens.defocus, lens.maxBlurPixels),
                               p.context.device, write, feedback);
     }
-    if (p.pyramid && !camera->glow) {
-        if (!p.down)
+    if (p.pyramid) {
+        if (!p.bloom.ready())
             throw std::invalid_argument("Bloom pyramid requires Quality::bloomPyramid");
-        camera->glow =
-            std::make_unique<Bloom>(p.context, p.bloomBindings, p.edges, p.down, p.up, camera->scene);
-        bindTexture(p.context.device, camera->display, 5, camera->glow->steps.back().result.view);
+        const auto& sum = p.bloom.prepare(*p.effects, slot, {camera->scene.view}, {color.extent.width, color.extent.height});
+        if (std::exchange(camera->glow, sum.view) != sum.view)
+            bindTexture(p.context.device, camera->display, 5, sum.view);
     }
     const auto finish = finishing.frame(frame, p.exposure.pre, p.exposure.scale, p.cut, 0,
                                          {color.extent.width, color.extent.height}, high ? high->headroom : 1.f,
@@ -381,8 +320,10 @@ void OutputPass::map(VkCommandBuffer cmd, unsigned slot, const HdrOutput* high) 
         dispatch(cmd, p.computeLayout, p.adapt, camera.histogram, 1, 1);
         orderCompute(cmd, true);
     }
-    if (p.pyramid)
-        camera.glow->encode(cmd, p.bloomLayout);
+    if (p.pyramid) {
+        EffectContext::Recorder recorder(cmd);
+        p.bloom.record(recorder, slot);
+    }
     beginPass(cmd,
               high   ? high->pass
               : slot ? p.target

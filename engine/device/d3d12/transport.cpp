@@ -1214,6 +1214,7 @@ struct Pipeline::Impl {
     std::filesystem::path shaderDirectory;
     std::string airName; // Before the name of a program that knows the air of an open sky or weather. Empty without either.
     // Quality::outputPass: automatic exposure and HDR for the window.
+    std::optional<d3d12::EffectContext> effectContext; // For what is written once for every graphics API.
     d3d12::OutputPass mapping;
     std::array<std::array<passes::FrameImports, d3d12::FRAME_COUNT>, d3d12::OutputPass::SLOTS> imports;
     d3d12::FocusPass focus; // Quality::focusBlur.
@@ -1574,8 +1575,10 @@ struct Pipeline::Impl {
         if (primary.states.historyState)
             noDetail = historyPair(16);
         resize(config.width, config.height);
+        if (quality.bloomPyramid)
+            effectContext.emplace(context, config.shaderDirectory);
         if (quality.outputPass)
-            mapping.create(context, config.shaderDirectory, quality.bloomPyramid, quality.openSky ? "open-sky-output-ps.dxil" : "output-ps.dxil");
+            mapping.create(context, config.shaderDirectory, effectContext ? &*effectContext : nullptr, quality.openSky ? "open-sky-output-ps.dxil" : "output-ps.dxil");
         if (quality.focusBlur)
             focus.create(context, config.shaderDirectory, d3d12::OutputPass::SLOTS);
         if (quality.outlineSamples)

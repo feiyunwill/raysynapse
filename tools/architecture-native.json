@@ -17,13 +17,6 @@
   "engine/device/d3d12/bend.hpp": {
     "BendPass::create": "CopyBufferRegion CreateComputePipelineState"
   },
-  "engine/device/d3d12/bloom.hpp": {
-    "BloomPyramid::dispatch": "Dispatch SetComputeRoot32BitConstants SetComputeRootDescriptorTable*2 SetPipelineState",
-    "BloomPyramid::prepare": "CreateShaderResourceView",
-    "BloomPyramid::record": "SetComputeRootSignature SetDescriptorHeaps",
-    "BloomPyramid::srv": "CreateShaderResourceView",
-    "BloomPyramid::uav": "CreateUnorderedAccessView"
-  },
   "engine/device/d3d12/cache-proof.cpp": {
     "compute": "CreateRootSignature D3D12SerializeRootSignature GetBufferPointer GetBufferSize"
   },
@@ -122,6 +115,11 @@
   "engine/device/d3d12/display.hpp": {
     "Display::acquire": "GetCurrentBackBufferIndex"
   },
+  "engine/device/d3d12/effects.hpp": {
+    "EffectContext::Recorder::begin": "SetDescriptorHeaps",
+    "EffectContext::Recorder::dispatch": "Dispatch SetComputeRoot32BitConstants SetComputeRootDescriptorTable*2 SetComputeRootSignature SetPipelineState",
+    "EffectContext::fill": "CreateShaderResourceView CreateUnorderedAccessView"
+  },
   "engine/device/d3d12/field.hpp": {
     "FieldPass::FieldPass": "GetDesc",
     "FieldPass::bind": "GetGPUVirtualAddress*2 SetGraphicsRootShaderResourceView*2",
@@ -209,9 +207,9 @@
   "engine/device/d3d12/output.hpp": {
     "OutputPass::create": "CheckFeatureSupport",
     "OutputPass::imageBytes": "GetDesc*2 GetResourceAllocationInfo*2",
-    "OutputPass::noGlow": "CreateShaderResourceView",
+    "OutputPass::noGlow": "CreateShaderResourceView Reset",
     "OutputPass::prepare": "CreateRenderTargetView CreateShaderResourceView GetDesc",
-    "OutputPass::prepareBloom": "GetDesc",
+    "OutputPass::prepareBloom": "CreateShaderResourceView GetDesc",
     "OutputPass::record": "CopyBufferRegion Dispatch*2 DrawInstanced GetGPUVirtualAddress*4 IASetPrimitiveTopology OMSetRenderTargets SetComputeRoot32BitConstants SetComputeRootDescriptorTable SetComputeRootSignature SetComputeRootUnorderedAccessView*2 SetDescriptorHeaps SetGraphicsRoot32BitConstants SetGraphicsRootDescriptorTable*2 SetGraphicsRootShaderResourceView*2 SetGraphicsRootSignature SetPipelineState*4",
     "OutputPass::release": "Reset*2",
     "OutputPass::revisit": "Dispatch*3 GetGPUVirtualAddress SetComputeRootConstantBufferView SetComputeRootDescriptorTable*2 SetComputeRootSignature SetComputeRootUnorderedAccessView SetPipelineState*3",
@@ -897,15 +895,6 @@
   "engine/device/webgpu/bend.hpp": {
     "BendPass::create": "CreateBindGroup CreateBuffer CreateComputePipeline GetBindGroupLayout GetLimits WriteBuffer"
   },
-  "engine/device/webgpu/bloom.hpp": {
-    "BloomPyramid::create": "CreateBindGroupLayout CreateComputePipeline*2 CreatePipelineLayout",
-    "BloomPyramid::encode": "DispatchWorkgroups End SetBindGroup SetPipeline",
-    "BloomPyramid::image": "CreateTexture CreateView",
-    "BloomPyramid::mirrored": "CreateSampler",
-    "BloomPyramid::pass": "CreateBindGroup WriteBuffer",
-    "BloomPyramid::prepare": "CreateBuffer",
-    "BloomPyramid::release": "Destroy*2"
-  },
   "engine/device/webgpu/brief.hpp": {
     "engine_gpu_brief": "GPUPipelineError ref.popErrorScope*2"
   },
@@ -952,6 +941,17 @@
     "Device::Impl::present": "CreateCommandEncoder CreateView",
     "Device::Impl::render": "CreateView",
     "Device::Impl::setTargets": "BeginRenderPass CreateCommandEncoder CreateTexture CreateView*2 End GetLimits"
+  },
+  "engine/device/webgpu/effects.hpp": {
+    "EffectContext::Image::~Image": "Destroy",
+    "EffectContext::Recorder::dispatch": "DispatchWorkgroups SetBindGroup SetPipeline",
+    "EffectContext::Recorder::end": "End",
+    "EffectContext::Tables::~Tables": "Destroy",
+    "EffectContext::fill": "CreateBindGroup GetQueue WriteBuffer",
+    "EffectContext::image": "CreateTexture CreateView",
+    "EffectContext::kernel": "CreateBindGroupLayout CreateComputePipeline CreatePipelineLayout",
+    "EffectContext::tables": "CreateBuffer",
+    "linearSampler": "CreateSampler"
   },
   "engine/device/webgpu/field-copies.hpp": {
     "FieldCopies::Slot::encode": "ClearBuffer CopyBufferToBuffer GetQueue WriteBuffer",
