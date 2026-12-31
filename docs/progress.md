@@ -14,13 +14,13 @@
 
 **What changed for a game.** Vulkan reports the sizes that temporal reconstruction draws, names a refusal in `support`, says why a camera stays at native size and counts the stock pictures and history in `gpuBytes`. In the browser the restored history follows the view profile, and Off and on asks again for a program that failed to download. On all three a driver that refuses the history is asked again after 300 views or after an edit. A refusal by the budgets costs no allocation.
 
-**Run it.** The [policy test](../engine/device/tests/passes/upscale-policy-tests.cpp) needs no graphics card: run `engine-upscale-policy-tests` with CTest. A simulated device says yes, no or later. For each rule on which the backends disagreed the test also runs the replaced rule and requires that it fails. The hardware runs for this change are still open.
+**Run it.** The [policy test](../engine/device/tests/passes/upscale-policy-tests.cpp) needs no graphics card: run `engine-upscale-policy-tests` with CTest. A simulated device says yes, no or later. For each rule on which the backends disagreed the test also runs the replaced rule and requires that it fails. On an RTX 4090 every image profile of Direct3D 12 and Vulkan still drew each of its 2,239 earlier pictures to the byte. The runs with refused memory, other window sizes and settings switched during play are still open.
 
 ## Ask a full graphics card once for each pause
 
 31 December 2026. Rendering. Direct3D 12 let views rest for 300 frames after a refused allocation. Vulkan waited for the queue and asked again in every view that wanted clusters, cutout masks or samples of traced shadows. A browser asked for clusters again only after an edit, and for occlusion culling only when objects left. All of them now follow [one rule](../engine/device/passes/visibility.hpp): rest for 300 views, then one asks, and an edit ends the rest. The browser's answer comes later, so only the time of the next question is shared.
 
-The [visibility schedule test](../engine/device/tests/passes/visibility-tests.cpp) plays 900 views on a full card for a driver that answers at once and for a browser that answers two views later. The [memory test](../engine/device/vulkan/memory-tests.cpp) replaces the driver's answer in its own process. Build `engine-vulkan-memory` for each native API and run it with its shader folder and an output folder. `node examples/kit-check/check.mjs --refused` counts the frames in which a page asks. The hardware runs for this change are still open.
+The [visibility schedule test](../engine/device/tests/passes/visibility-tests.cpp) plays 900 views on a full card for a driver that answers at once and for a browser that answers two views later. The [memory test](../engine/device/vulkan/memory-tests.cpp) replaces the driver's answer in its own process. Build `engine-vulkan-memory` for each native API and run it with its shader folder and an output folder. `node examples/kit-check/check.mjs --refused` counts the frames in which a page asks. The image profiles of both native APIs drew the same bytes as before on an RTX 4090. The runs with refused memory are still open.
 
 ## Declare the order of the steps of a view
 
@@ -84,7 +84,7 @@ The test passed on both APIs on the RTX 4090. The debug layer had asked for a cl
 
 ## Match the Vulkan camera to the other backends
 
-31 December 2026. Rendering. Some Vulkan camera paths drew or failed differently from Direct3D 12 and WebGPU. Rebuild the comparison program of a profile for each native API, then run `node tests/vulkan-run.mjs out/vk/device out/check-camera --d3d12 out/dx/engine/device --only <profile>`. The hardware runs for this change are still open.
+31 December 2026. Rendering. Some Vulkan camera paths drew or failed differently from Direct3D 12 and WebGPU. Rebuild the comparison program of a profile for each native API, then run `node tests/vulkan-run.mjs out/vk/device out/check-camera --d3d12 out/dx/engine/device --only <profile>`. On an RTX 4090 all profiles of the two APIs agree within 2 of 255.
 
 **Skin in the camera depth.** With the skin blur on, Vulkan left those surfaces out of the early camera depth. Contact and ray-traced shadows, light points and ambient occlusion then read whatever lay behind them. The depth pass now holds them. In the `scatter` profile the [test](../engine/device/vulkan/scatter-tests.cpp) puts a card without a shadow in the map in front of a scattering sheet. Only the contact shadow can darken the sheet. A [source test](../tools/scene-order.test.mjs) keeps skin in the depth pass.
 
