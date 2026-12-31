@@ -1932,6 +1932,15 @@ function rayShadows(load, software) {
   }
 }
 
+// No object casts, so rays have nothing to hit and the maps are empty. The card still darkens the sheet beside it.
+function emptyRayShadows(load) {
+  const off = load('ray-shadow-empty-off'), contact = load('ray-shadow-empty-contact');
+  compare(contact, load('ray-shadow-empty-traced'), 0);
+  let darker = 0;
+  for (let i = 1; i < off.data.length; i += 4) if (off.data[i] - contact.data[i] > 4) ++darker;
+  if (darker < 70) throw new Error(`${contact.path} only ${darker} pixels got a contact shadow`);
+}
+
 function mixedRayShadows(load, software, mapped) {
   const get = name => load(`ray-shadow-4-${mapped ? 'mapped' : 'mixed'}-${name}`);
   const plain = load('ray-shadow-4-mixed-plain'), off = get('off'), maps = get('maps');
@@ -2267,6 +2276,7 @@ function check(folder) {
     upscaleRays(load, existsSync(join(folder, 'upscale-rays-forward-fallback.png')));
   if (existsSync(join(folder, 'ray-shadow-1-off.png')))
     rayShadows(load, existsSync(join(folder, 'ray-shadow-1-unsupported.png')));
+  if (existsSync(join(folder, 'ray-shadow-empty-off.png'))) emptyRayShadows(load);
   if (existsSync(join(folder, 'ray-shadow-1-cut-off.png')))
     cutoutRayShadows(load, existsSync(join(folder, 'ray-shadow-1-cut-unsupported.png')));
   if (existsSync(join(folder, 'ray-shadow-4-mixed-plain.png'))) {

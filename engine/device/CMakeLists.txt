@@ -1058,6 +1058,7 @@ if(BUILD_TESTING AND (WIN32 OR ENGINE_VULKAN OR (EMSCRIPTEN AND ENGINE_WEB_PROFI
     _engine_compare_pipeline(ray-shadows ray-shadow)
     engine_stage_ray_shadows(engine-vulkan-ray-shadows)
     engine_stage_ambient_occlusion(engine-vulkan-ray-shadows)
+    engine_stage_contact_shadows(engine-vulkan-ray-shadows)
     engine_stage_material(engine-vulkan-ray-shadows NAME ray_surface SOURCE vulkan/ray-surface.slang OCCLUSION)
     engine_stage_diffuse_grid(engine-vulkan-ray-shadows)
     engine_stage_baked_light(engine-vulkan-ray-shadows)

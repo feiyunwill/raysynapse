@@ -37,7 +37,7 @@
 // Models drawn from clusters, the same way: --clusters. See clusters.mjs.
 // A walk that leaves out hidden objects, the same way: --culling. See culling.mjs.
 // A browser without the memory for either, one buffer after the other. See refused.mjs.
-//   node check.mjs --refused <player folder> <folder of the player of bodies.html> <new directory> [clusters|culling|bodies]
+//   node check.mjs --refused <player folder> <folder of the player of bodies.html> <new directory> [clusters|culling|bodies|rests]
 // Small changes during play against a new pipeline, the same way: --edits. See edits.mjs.
 //   node check.mjs --edits --cost <player folder>   times them in the browser. On Windows run kit-check --edits-cost
 // Probe light among detailed models, the same way: --dense-light. See dense-light.mjs.

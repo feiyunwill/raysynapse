@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The same receiver is lit by maps, optional ray shadows and their fallback.
 #include "test-scene.hpp"
+#include "../passes/rays.hpp"
 #include <cstdio>
 #include <string>
 #include <utility>
@@ -277,6 +278,53 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
     draw("again", true);
     technique("again", "again");
 }
+
+struct NoCaster : render::ScenePolicy {
+    void configure(unsigned, const render::Material&, render::DrawStyle& style) const {
+        style.castsShadow = false;
+    }
+};
+
+// Rays have nothing to hit. The view has to say so and to keep its maps and contact shadows.
+void empty(const gpu::Config& config, const fs::path& output) {
+    auto scene = gpu::test::receiverAndBlocker();
+    auto& block = scene.nodes[1].local;
+    block = glm::mat4(1);
+    block[0][0] = .26f;
+    block[1][1] = .42f;
+    block[3] = {.12f, .12f, .2f, 1};
+    scene.updateWorld();
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .photometric = true,
+                            .shadowPages = 1,
+                            .pageSize = 256,
+                            .virtualGeometry = 0,
+                            .occlusionCulling = false,
+                            .contactShadows = true,
+                            .rayShadows = true,
+                            .sunCache = false});
+    pipeline.setShadowPages(render::shadows::Options::sun(1, 5));
+    const auto view = gpu::test::camera(config);
+    const gpu::Lighting light{.ambient = glm::vec3(.08f), .direction = {1, .15f, .65f}, .radiance = glm::vec3(4)};
+    gpu::Effects effects{.indirect = 0, .reflections = 0};
+    const auto draw = [&](const char* name, bool contact, bool trace) {
+        effects.contactShadows = {.enabled = contact, .thickness = .015f, .lamps = 0};
+        effects.rayShadows = {.enabled = trace, .lamps = 0, .rays = 8};
+        for (unsigned i = 0; i < 3; ++i)
+            pipeline.draw(view, light, effects, NoCaster{});
+        const auto state = pipeline.rayShadows();
+        std::printf("empty %s drawn %d contact %d %s\n", name, int(state.drawn), int(pipeline.contactShadows()),
+                    std::string(state.reason).c_str());
+        pipeline.capture(output / ("ray-shadow-empty-" + std::string(name) + ".png"));
+        const bool named = config.softwareAdapter ? !state.reason.empty() : state.reason == gpu::passes::rays::noCaster;
+        if (state.drawn || pipeline.contactShadows() != contact || (trace ? !named : !state.reason.empty()))
+            throw std::runtime_error(std::string("Unexpected state without a caster for ") + name);
+    };
+    draw("off", false, false);
+    draw("contact", true, false);
+    draw("traced", true, true);
+}
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -288,6 +336,7 @@ int main(int argc, char** argv) try {
     }
     check(config, argv[2], 4, Profile::mixed);
     check(config, argv[2], 4, Profile::mapped);
+    empty(config, argv[2]);
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Ray shadow test failed. %s\n", error.what());

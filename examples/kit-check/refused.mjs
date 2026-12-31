@@ -151,10 +151,11 @@ async function rests(open, browser, kind, failures) {
 export async function check(serve, players, out, only) {
   mkdirSync(out);
   const failures = [];
-  for (const [kind, cases] of Object.entries(CASES).filter(([kind]) => !only || kind === only)) {
+  for (const [kind, cases] of Object.entries(CASES).filter(([kind]) => !only || only === 'rests' || kind === only)) {
     const { browser, open, close } = await serve(players[kind === 'bodies' ? 1 : 0]);
     try {
       await rests(open, browser, kind, failures);
+      if (only === 'rests') continue;
       for (const [names, simple, further, every] of cases) {
         let page, shots, settled, reference, levels, frames = 0; // Frames without clusters or without culling so far.
         const visit = async () => { // After an error the page is of no more use.

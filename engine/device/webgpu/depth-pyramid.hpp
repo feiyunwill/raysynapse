@@ -8,6 +8,7 @@
 #include "../depth-pyramid.hpp"
 #include "../hud.hpp"
 #include "timing.hpp"
+#include <algorithm>
 #include <array>
 #include <utility>
 #include <vector>
@@ -118,6 +119,7 @@ class DepthPyramid {
     }
     // Whether a view has one, maybe of an older size. Without that nothing can test against it.
     [[nodiscard]] bool has(unsigned slot) const { return bool(eyes.at(slot).texels); }
+    [[nodiscard]] bool any() const { return std::ranges::any_of(eyes, [](const auto& eye) { return bool(eye.texels); }); }
     // Once for each frame of a view that has one, before anything reads it. `vp` is the camera of this frame. Where reserve()
     // had no yes, `room` is false. Nothing is hidden then, and cover() must not run.
     gpu::pyramid::Seen begin(const wgpu::Queue& queue, unsigned slot, glm::uvec2 pixels, bool reversed, const glm::mat4& vp, bool cut, bool room) {

@@ -204,8 +204,8 @@ struct Pipeline::Impl final : MapScene {
         const auto view = detail::temporalViewport(scale, window.x, window.y);
         picks.open(gpu), farthest.open(gpu);
         retryClusters();
-        (void)picks.reserve(*clusterStore, all.detail, all.objects, {view.width, view.height});
-        (void)farthest.reserve(0, {view.width, view.height});
+        const auto depth = farthest.reserve(0, {view.width, view.height});
+        (void)picks.reserve(*clusterStore, all.detail, all.objects, {view.width, view.height}, depth);
     }
     // Start the programs when a view first draws from clusters. The browser compiles them in the
     // background, and detail levels draw until it is done. Returns why they cannot draw yet, or null.
@@ -4272,11 +4272,13 @@ const char* Pipeline::geometryWaits(unsigned slot, glm::uvec2 pixels, std::uint6
     if (my.pickWait.again(my.picks.isShort() || std::ranges::contains(my.flat, true)))
         my.askClusters();
     // Asks for the memory while the programs compile. A view that had a depth pyramid can do without one of its new size.
-    auto fit = my.picks.reserve(*my.clusterStore, detail, objects, pixels);
     const auto depth = my.farthest.reserve(slot, pixels);
     my.flat[slot] = depth == clusters::Fit::no;
-    if (!my.farthest.has(slot))
-        fit = std::max(fit, depth);
+    auto fit = my.farthest.has(slot) ? clusters::Fit::yes : depth;
+    if (fit == clusters::Fit::no && !my.farthest.any())
+        my.picks.giveBack();
+    else
+        fit = std::max(fit, my.picks.reserve(*my.clusterStore, detail, objects, pixels, fit));
     geometryStale |= my.picks.widened();
     const char* const refused = my.picks.isShort()          ? webgpu::shortOfClusters(my.picks.refused())
                                 : depth == clusters::Fit::no ? webgpu::shortOfClusters(webgpu::Refused::depth)

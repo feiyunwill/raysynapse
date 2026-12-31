@@ -88,8 +88,9 @@ class ClusterPass {
 
     // Once a frame, before it chooses what draws from clusters: whether a view can. The first buffers are asked for together,
     // and a no to one of them gives the others back. Later a longer one takes the place of the old one when the browser has
-    // it. `detail` and `seeds` are the triangles and the objects in the view.
-    [[nodiscard]] Fit reserve(const gpu::clusters::Store& store, std::uint64_t detail, std::size_t seeds, glm::uvec2 pixels) {
+    // it. `detail` and `seeds` are the triangles and the objects in the view. `depth` says whether its depth pyramid is
+    // there. The first buffers wait for one, so that they can still go back when the browser refuses it.
+    [[nodiscard]] Fit reserve(const gpu::clusters::Store& store, std::uint64_t detail, std::size_t seeds, glm::uvec2 pixels, Fit depth) {
         namespace clusters = gpu::clusters;
         using wgpu::BufferUsage;
         if (begun) {
@@ -119,13 +120,10 @@ class ClusterPass {
         if (fit == Fit::no) { // Nothing uses the others.
             denied = true;
             refusal = read == Fit::no ? Refused::readback : Refused::lists;
-            wanted = 0;
-            results.release();
-            for (auto* const buffer : all())
-                buffer->release(gpu);
+            giveBack();
         }
-        if (fit != Fit::yes)
-            return fit;
+        if (std::max(fit, depth) != Fit::yes)
+            return std::max(fit, depth);
         for (auto* const buffer : all())
             buffer->take(gpu);
         room = first;
@@ -133,6 +131,15 @@ class ClusterPass {
         wanted = 0;
         begun = fed = true;
         return fit;
+    }
+    // No view has a depth pyramid, so none can draw from clusters. What a frame uses stays.
+    void giveBack() {
+        if (begun)
+            return;
+        wanted = 0;
+        results.release();
+        for (auto* const buffer : all())
+            buffer->release(gpu);
     }
     // Whether models came or went since the last call.
     [[nodiscard]] bool changed(const gpu::clusters::Store& store) { return std::exchange(changes, store.changes()) != store.changes(); }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-// A graphics card without free memory. The driver's answer is replaced here, so the card itself needs no load. Every
-// optional feature has to ask once, rest, and ask again after the pause or a scene edit, while the game keeps drawing.
+// A graphics card without free memory. The driver's answer is replaced here, so the card itself needs no load. Ordinary
+// memory, which holds what a frame uploads and reads back, stays there. Every optional feature has to ask once, rest,
+// and ask again after the pause or a scene edit, while the game keeps drawing.
 #include "cluster-panel.hpp"
 #include "../clusters.hpp"
 #include "../passes/rays.hpp"
@@ -23,16 +24,26 @@ namespace {
 enum class Full { no, plain, all };
 std::atomic<Full> full = Full::no;
 std::atomic<unsigned> refusals = 0;
+std::string step; // Names the place when the renderer throws.
 } // namespace
 
 #ifdef ENGINE_VULKAN_MEMORY
 // The renderer is a static library, so its calls arrive here before the loader.
+static VkPhysicalDeviceMemoryProperties kinds{};
+extern "C" VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceMemoryProperties(VkPhysicalDevice physical,
+                                                                          VkPhysicalDeviceMemoryProperties* found) {
+    static const auto loader = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
+        reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkGetPhysicalDeviceMemoryProperties")));
+    loader(physical, found);
+    kinds = *found;
+}
 extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkAllocateMemory(VkDevice device, const VkMemoryAllocateInfo* info,
                                                            const VkAllocationCallbacks* callbacks, VkDeviceMemory* memory) {
     bool traced = false;
     for (auto* next = static_cast<const VkBaseInStructure*>(info->pNext); next; next = next->pNext)
         traced |= next->sType == VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
-    if (full == Full::all || (full == Full::plain && !traced))
+    const bool graphics = kinds.memoryTypes[info->memoryTypeIndex].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    if (graphics && (full == Full::all || (full == Full::plain && !traced)))
         return ++refusals, VK_ERROR_OUT_OF_DEVICE_MEMORY;
     static const auto driver = reinterpret_cast<PFN_vkAllocateMemory>(vkGetDeviceProcAddr(device, "vkAllocateMemory"));
     return driver(device, info, callbacks, memory);
@@ -58,7 +69,7 @@ Create driver = nullptr;
 HRESULT STDMETHODCALLTYPE create(ID3D12Device* device, const D3D12_HEAP_PROPERTIES* heap, D3D12_HEAP_FLAGS flags,
                                  const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear,
                                  REFIID type, void** result) {
-    if (full != Full::no)
+    if (full != Full::no && heap->Type == D3D12_HEAP_TYPE_DEFAULT)
         return ++refusals, E_OUTOFMEMORY;
     return driver(device, heap, flags, desc, state, clear, type, result);
 }
@@ -88,6 +99,7 @@ void starve(const char* name, Full level, std::string_view reason, const Draw& d
     std::string wrong; // The first other reason. How often it asks comes first.
     const auto view = [&](bool may) {
         const unsigned before = refusals;
+        step = std::string(name) + ", view " + std::to_string(views);
         const std::string why = draw();
         ++views;
         if (refusals != before) {
@@ -106,11 +118,13 @@ void starve(const char* name, Full level, std::string_view reason, const Draw& d
         require(view(i % pause == 0) == (i % pause == 0), std::string(name) + " did not ask after the pause");
     for (unsigned i = 0; i < 10; ++i)
         view(false);
+    step = std::string(name) + ", an edit";
     edit();
     require(view(true), std::string(name) + " did not ask after an edit");
     view(false);
     require(wrong.empty(), std::string(name) + " says \"" + wrong + "\" on a full card");
     full = Full::no;
+    step = std::string(name) + ", the return";
     edit();
     std::string why;
     for (unsigned i = 0; i < 16; ++i)
@@ -125,8 +139,6 @@ void clusters(const gpu::Config& config) {
     scene.nodes.resize(1);
     scene.draws.resize(1);
     scene.materials = {{.name = "panel", .base = glm::vec4(1), .unlit = true}};
-    scene.clusters.meshes = {gpu::test::clusterPanel()};
-    scene.clusters.draws = {0};
     scene.updateWorld();
     gpu::Pipeline pipeline(scene, config,
                            {.shadowResolution = 128,
@@ -144,6 +156,9 @@ void clusters(const gpu::Config& config) {
     };
     for (unsigned i = 0; i < 4; ++i)
         (void)draw(0);
+    // The model arrives during play, so that its clusters are all that is short.
+    scene.clusters.meshes = {gpu::test::clusterPanel()};
+    scene.clusters.draws = {0};
     starve("Clusters", Full::all, gpu::clusters::SHORT, [&] { return draw(1); }, [&] {
         const render::SceneEdit::Range panel{0, 1};
         pipeline.edit({.draws = {&panel, 1}});
@@ -196,12 +211,24 @@ void rays(const gpu::Config& config, const char* name, bool cutout, Full level) 
 int main(int argc, char** argv) try {
     const auto config = gpu::test::captureConfig(argc, argv);
     intercept();
-    clusters(config);
-    rays(config, "Trees of traced shadows", false, Full::all);
+    unsigned failed = 0;
+    const auto check = [&](const auto& run) { // Each feature has a verdict of its own.
+        try {
+            run();
+        } catch (const std::exception& error) {
+            std::printf("FAILED %s. Last step: %s\n", error.what(), step.c_str());
+            ++failed;
+        }
+        full = Full::no;
+    };
+    check([&] { clusters(config); });
+    check([&] { rays(config, "Trees of traced shadows", false, Full::all); });
 #ifdef ENGINE_VULKAN_MEMORY
-    rays(config, "Samples of traced shadows", false, Full::plain);
-    rays(config, "Cutout masks of traced shadows", true, Full::plain);
+    check([&] { rays(config, "Samples of traced shadows", false, Full::plain); });
+    check([&] { rays(config, "Cutout masks of traced shadows", true, Full::plain); });
 #endif
+    if (failed)
+        return 1;
     std::puts("A full card is asked once for each pause");
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Memory test failed. %s\n", error.what());

@@ -30,7 +30,27 @@ The [policy test](../engine/device/tests/passes/upscale-policy-tests.cpp) runs b
 
 31 December 2026. Rendering. Direct3D 12 let views rest for 300 frames after a refused allocation. Vulkan waited for the queue and asked again in every view that wanted clusters, cutout masks or samples of traced shadows. A browser asked for clusters again only after an edit, and for occlusion culling only when objects left. All of them now follow [one rule](../engine/device/passes/visibility.hpp): rest for 300 views, then one asks, and an edit ends the rest. The browser's answer comes later, so only the time of the next question is shared.
 
-The [visibility schedule test](../engine/device/tests/passes/visibility-tests.cpp) plays 900 views on a full card for a driver that answers at once and for a browser that answers two views later. The [memory test](../engine/device/vulkan/memory-tests.cpp) replaces the driver's answer in its own process. Build `engine-vulkan-memory` for each native API and run it with its shader folder and an output folder. `node examples/kit-check/check.mjs --refused` counts the frames in which a page asks. The image profiles of both native APIs drew the same bytes as before on an RTX 4090. The runs with refused memory are still open.
+The [visibility schedule test](../engine/device/tests/passes/visibility-tests.cpp) plays 900 views on a full card for a driver that answers at once and for a browser that answers two views later. The [memory test](../engine/device/vulkan/memory-tests.cpp) replaces the driver's answer in its own process. Build `engine-vulkan-memory` for each native API and run it with its shader folder and an output folder. It refuses graphics memory alone. Its first version also refused ordinary memory, which holds what a frame uploads and which the renderer cannot do without, so it failed on both APIs whatever the rule was. `node examples/kit-check/check.mjs --refused` counts the frames in which a page asks. The image profiles of both native APIs drew the same bytes as before on an RTX 4090.
+
+On an RTX 4090 each feature drew 613 views on a full card and asked in four of them: the first, after 300, after 600, and after an edit. With memory back it drew again after the next edit. The library from before this change was linked to the same test as a control. On Vulkan it fails for the fault that was repaired. On Direct3D 12 it never asked in every view, and it fails only because the pause of its trees was one view longer. That control says nothing about the fault of Vulkan.
+
+| | Feature | With the shared rule | Library from before |
+|---|---|---|---|
+| Vulkan | Clusters | 4 of 613 views | Asked again in the next view |
+| Vulkan | Trees of traced shadows | 4 of 613 views | Rested one view longer |
+| Vulkan | Samples of traced shadows | 4 of 613 views | Asked again in the next view |
+| Vulkan | Cutout masks | 4 of 613 views | Asked again in the next view |
+| Direct3D 12 | Clusters | 4 of 613 views | The same |
+| Direct3D 12 | Trees of traced shadows | 4 of 613 views | Rested one view longer |
+| Browser | Clusters | Asked in frames 0, 302 and 604 of 680 | Not measured |
+| Browser | Culling | Asked in frames 0, 304 and 607 of 675 | Not measured |
+| Browser | Clusters of animated models | Asked in frames 0, 302 and 604 of 664 | Not measured |
+
+When models joined in frame 10, the page asked in that frame.
+
+**Buffers without a use.** When a browser refused only the depth bounds of a view, the simpler versions drew and 30.9 MB of cluster buffers stayed. These 30.9 MB are older than the shared rules: the page from before this change kept the same bytes, and the order of the requests behind it is from 29 December 2026. The page now asks for the depth bounds first and gives the other buffers back while no view has any. A view that still draws from clusters keeps them. With one still scene the check passes, and no bytes are left in the six cases that failed before. The other scenes with refused cluster buffers did not run on the repaired page yet.
+
+**Left open.** Five cases of `--refused` with `culling` fail before this change as after it, for refused buffers of 7,440, 47,712, 5,964, 5,964 and 29,820 bytes. In each the walk ends while culling waits for the browser: 6 frames without culling, 21 requests and no block of the picture that strays. They are [parked](roadmap.md#parked-issues).
 
 ## Declare the order of the steps of a view
 
@@ -54,7 +74,7 @@ The [order test](../engine/device/tests/passes/frame-order-tests.cpp) reads the 
 - **Smoke and fog.** Vulkan takes the light around them from the same function as the weather.
 - **Why rays do not draw.** [One list](../engine/device/passes/rays.hpp) holds the reasons and their order. Direct3D 12 had traced an empty scene and said that rays drew. That also turned contact shadows off. It now says that no object casts, and the maps and contact shadows draw, as on Vulkan.
 
-The CPU tests for [histories and memory](../engine/device/tests/passes/temporal-tests.cpp), [the capture](../engine/device/tests/passes/transparency-tests.cpp), [the copy](../engine/device/tests/passes/mixed-tests.cpp), [the light](../engine/device/tests/passes/weather-tests.cpp) and [the reasons](../engine/device/tests/passes/rays-tests.cpp) each refuse the rule when one condition is taken out. The `behind` and `scatter` profiles gained a picture of the counted surfaces.
+The CPU tests for [histories and memory](../engine/device/tests/passes/temporal-tests.cpp), [the capture](../engine/device/tests/passes/transparency-tests.cpp), [the copy](../engine/device/tests/passes/mixed-tests.cpp), [the light](../engine/device/tests/passes/weather-tests.cpp) and [the reasons](../engine/device/tests/passes/rays-tests.cpp) each refuse the rule when one condition is taken out. The `behind` and `scatter` profiles gained a picture of the counted surfaces, and `ray-shadows` a scene in which nothing casts. That scene draws its maps and contact shadows on both native APIs, to the byte the same with traced shadows on and off. The Direct3D 12 library from before fails it: it reports traced shadows as drawn and leaves the contact shadows out.
 
 ## Name the shadow technique that was drawn
 
