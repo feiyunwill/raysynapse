@@ -3745,7 +3745,6 @@ struct Pipeline::Impl {
         const bool inspect = effects.finish.debug == Finish::layers;
         const auto opaqueDraws = thin.partition(packet.opaque, inspect, scene);
         const std::span<const render::Draw> triangleDraws = packet.ranges.empty() ? scene.draws : packet.ranges;
-        bool depthDrawn = false; // Its depth is there already, from the clusters or the reflection pass.
         // Give the graphics root its tables again after a compute pass with a heap of its own.
         const auto restore = [&](bool reflections) {
             list.SetDescriptorHeaps(1, heaps);
@@ -3793,7 +3792,7 @@ struct Pipeline::Impl {
                 const TimedPass pass(list, "Depth");
                 depthFirst(opaqueDraws, true);
             }
-            depthDrawn = true;
+            cameraWork.stored(cameraInputs(), mx::Producer::visibility);
         });
         view(clusters::Lists::CAMERA);
         if (reflecting) {
@@ -3858,28 +3857,30 @@ struct Pipeline::Impl {
             }
             TimedPass surfaces(list, "Reflection surfaces");
             list.SetGraphicsRootConstantBufferView(FRAME, address + 256);
-            start(HDR, 0, glm::vec4(0), depthDrawn);
+            start(HDR, 0, glm::vec4(0), cameraWork.hasDepth());
             if (packet.captureFront()) {
                 // Surfaces that cannot reflect write their depth alone. The others run a program. Where their
                 // triangles are large, their depth goes first too, so that only the pixels in front run it.
                 receivers.ahead.assign(scene.draws.size(), 0);
                 depthFirst(packet.opaque, true, false, &receivers.ahead);
                 receivers.split(packet.opaque, packet.receivers);
-                if (!depthDrawn)
+                if (!cameraWork.hasDepth())
                     depthFirst(receivers.depth, true);
                 capture(receivers.whole);
                 const bool twice = detail::depthPays(receivers.behind, triangleDraws, packet.temporal.width,
                                                      packet.temporal.height, detail::SURFACE_PAYS);
-                if (twice && !depthDrawn)
+                if (twice && !cameraWork.hasDepth())
                     depthFirst(receivers.behind, true);
-                capture(receivers.behind, false, twice || depthDrawn);
+                capture(receivers.behind, false, twice || cameraWork.hasDepth());
                 capture(packet.panes);
-                // The camera pass starts with the same depth, unless a blended surface or a thin one adds to
-                // it. Light points stand for surfaces that have a depth program alone.
-                depthDrawn = states.paged && !inspect && !effects.jointFiltering &&
-                             (!points || receivers.whole.empty()) && materialPass.covers(packet.opaque, opaqueDraws, packet.panes);
             }
             finish(HDR);
+            if (packet.captureFront()) {
+                const bool complete = states.paged && !inspect && !effects.jointFiltering &&
+                                      (!points || receivers.whole.empty()) &&
+                                      materialPass.covers(packet.opaque, opaqueDraws, packet.panes);
+                cameraWork.stored(cameraInputs(), complete ? mx::Producer::reflection : mx::Producer::partial);
+            }
             surfaces.end();
             TimedPass follow(list, "Trace reflections");
             auto& output = offscreen ? offscreen->reflection : windowReflection.result;
@@ -3911,28 +3912,33 @@ struct Pipeline::Impl {
             bindPictures(active);
         }
         reflectReady = reflecting;
-        start(HDR, 0, glm::vec4(0), depthDrawn);
+        start(HDR, 0, glm::vec4(0), cameraWork.hasDepth());
         // Lamps, the built-in point light and bodies that shade a frame take registers from every pixel.
         const bool sunOnly = packet.shadeOffset == 0 && !detail::localPages(packet.shadowWords);
         const auto* const stock = !states.paged ? nullptr : sunOnly && states.bare ? &*states.bare : &*states.paged;
         const auto& solid = inspect ? states.layers.value() : stock ? stock->opaque : states.opaque;
         const bool early = stock || std::ranges::any_of(states.hosts, [](const auto& host) { return host.cutDepth.has_value(); });
-        const bool whole = depthDrawn || mixed.prepass || recovery.active() ||
+        const bool whole = cameraWork.hasDepth() || mixed.prepass || recovery.active() ||
                            (early && !inspect && !effects.jointFiltering &&
                             detail::depthPays(opaqueDraws, triangleDraws, packet.temporal.width, packet.temporal.height));
         const bool cutFirst = stock && cutsFirst && !inspect;
         const std::optional<TransportStates::Sides> holes =
             cutFirst ? std::optional(stock->shaded) : std::nullopt;
         const auto& cutouts = inspect ? states.maskedLayers : cutFirst ? holes : states.masked;
-        if (early && !inspect && !depthDrawn) {
+        const auto drawDepth = [&] {
             const TimedPass pass(list, "Depth");
             depthFirst(opaqueDraws, whole);
-        }
+        };
+        if (cameraWork.needsDepth()) {
+            drawDepth();
+            cameraWork.stored(cameraInputs(), mx::Producer::fill);
+        } else if (early && !inspect && !cameraWork.hasDepth())
+            drawDepth(); // Optional early rejection for the opaque pass alone.
 #ifdef ENGINE_STUDIO_BENCHMARK
         if (contact || traced.any())
             timer.mark(list, StudioTimestamps::SHADE_START);
 #endif
-        cameraWork.shade(depthDrawn || (early && !inspect && whole), contactBinding(), [&](const auto& work) {
+        cameraWork.shade(contactBinding(), [&](const auto& work) {
             const TimedPass pass(list, "Contact shadows");
             contacts.record(context, list, mixed.view.slot, flightIndex, mixed.view.samples, depth, *localData.Get(), work);
         });
@@ -3942,7 +3948,9 @@ struct Pipeline::Impl {
         }
         if (tracing) {
             const TimedPass pass(list, "Shadow rays");
-            rayShadows.record(context, list, outputSlot, flightIndex, depth, *localData.Get(), geometry, active, *rayBatch, rayPlan);
+            cameraWork.sample(cameraInputs(), mx::Reader::rays, [&] {
+                rayShadows.record(context, list, outputSlot, flightIndex, depth, *localData.Get(), geometry, active, *rayBatch, rayPlan);
+            });
         }
 #ifdef ENGINE_STUDIO_BENCHMARK
         if (contact || traced.any())
@@ -3959,8 +3967,10 @@ struct Pipeline::Impl {
                 frame.reserved[0].w == 0 && !reflecting)
                 constants.view.temporal.z = 1;
 #endif
-            lightPoints.record(context, list, outputSlot, flightIndex, samples, depth, *localData.Get(), constants,
-                               pointWork.draws());
+            cameraWork.sample(cameraInputs(), mx::Reader::points, [&] {
+                lightPoints.record(context, list, outputSlot, flightIndex, samples, depth, *localData.Get(), constants,
+                                   pointWork.draws());
+            });
         }
         const auto drawOcclusion = [&] {
             auto lens = occlusion.pending().lens(frame, reverse, packet.lampMoved, pointsBegin,
@@ -3983,14 +3993,14 @@ struct Pipeline::Impl {
             list.SetDescriptorHeaps(1, heaps);
         };
         if (mixed.ambient == mx::Occlusion::current) {
-            drawOcclusion();
+            cameraWork.sample(cameraInputs(), mx::Reader::ambient, drawOcclusion);
             // Keep the new field out of earlier passes, including the depth prepass.
             if (states.occlusionField) {
                 cameraField = occlusion.field(outputSlot);
                 list.SetGraphicsRootShaderResourceView(states.occlusionField, cameraField);
             }
         }
-        const auto opaqueDepth = cameraWork.opaque(cameraInputs(), contactBinding(), depthDrawn, true);
+        const auto opaqueDepth = cameraWork.opaque(cameraInputs(), contactBinding(), true);
         if (opaqueDepth.sampled)
             restore(reflecting);
         pointsDrawn = atPoints.probes;

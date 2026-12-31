@@ -71,6 +71,62 @@ void views() {
     refuse([&] { (void)mx::Camera(view, images, nullptr, 0); });
     view.points = true;
     const mx::Camera fresh(view, images, nullptr, 0);
+    mx::Sequence sequence;
+    mx::Recording noProducer(sequence, fresh, {});
+    auto wrong = images;
+    ++wrong.depth;
+    unsigned reads = 0;
+    const auto read = [&] { ++reads; };
+    refuse([&] { (void)noProducer.opaque(images, {}, false); });
+    refuse([&] { noProducer.sample(images, mx::Reader::points, read); });
+    refuse([&] { noProducer.stored(wrong, mx::Producer::visibility); });
+    noProducer.geometry(images, false, [] {}); // Receiver discovery does not store depth.
+    refuse([&] { noProducer.sample(images, mx::Reader::points, read); });
+    noProducer.stored(images, mx::Producer::visibility);
+    noProducer.stored(images, mx::Producer::partial);
+    require(noProducer.needsDepth(), "Thin surfaces cannot donate reflection depth");
+    refuse([&] { noProducer.sample(images, mx::Reader::points, read); });
+    noProducer.stored(images, mx::Producer::fill);
+    refuse([&] { noProducer.stored(images, mx::Producer::fill); });
+    refuse([&] { noProducer.sample(wrong, mx::Reader::points, read); });
+    refuse([&] { noProducer.sample(images, mx::Reader::ambient, read); });
+    refuse([&] { noProducer.sample(images, mx::Reader::rays, read); });
+    noProducer.sample(images, mx::Reader::points, read);
+    refuse([&] { noProducer.sample(images, mx::Reader::points, read); });
+    refuse([&] { (void)noProducer.opaque(images, {}, false); });
+    noProducer.sample(images, mx::Reader::ambient, read);
+    (void)noProducer.opaque(images, {}, false);
+    mx::Recording reused(sequence, fresh, {});
+    reused.stored(images, mx::Producer::reflection);
+    require(!reused.needsDepth(), "Repeated a stored reflection pass");
+    reused.sample(images, mx::Reader::points, read);
+    reused.sample(images, mx::Reader::ambient, read);
+    require(reads == 4 && reused.opaque(images, {}, false).load == graph::Load::load,
+            "Repeated a reader or lost fresh camera depth");
+    auto rays = view;
+    rays.points = rays.current = rays.occlusion = false;
+    rays.traced = true;
+    const mx::Camera traced(rays, images, nullptr, 0);
+    mx::Recording abandoned(sequence, traced, {});
+    refuse([&] { abandoned.sample(images, mx::Reader::rays, read); });
+    abandoned.stored(images, mx::Producer::fill);
+    refuse([&] {
+        abandoned.sample(images, mx::Reader::rays, [] { throw std::logic_error("Failed depth read"); });
+    });
+    refuse([&] { abandoned.seal(false); });
+    refuse([&] { (void)abandoned.opaque(images, {}, false); });
+    mx::Recording superseded(sequence, traced, {});
+    superseded.stored(images, mx::Producer::visibility);
+    refuse([&] {
+        superseded.sample(images, mx::Reader::rays, [&] {
+            mx::Recording replacement(sequence, traced, {});
+            replacement.seal(false);
+        });
+    });
+    mx::Recording recovered(sequence, traced, {});
+    recovered.stored(images, mx::Producer::fill);
+    recovered.sample(images, mx::Reader::rays, read);
+    (void)recovered.opaque(images, {}, false);
     require(fresh.ambient == mx::Occlusion::current && fresh.drawDepth(false) && !fresh.drawDepth(true) &&
                 fresh.opaque(false, false).load == graph::Load::load,
             "Fresh occlusion requires exactly one complete prepass");
@@ -111,7 +167,10 @@ void views() {
     refuse([&] { full.checkSnapshot(view.slot, scaled.color, 7, 0); });
     mx::Sequence queue;
     mx::Recording path(queue, full, {});
-    (void)path.opaque(scaled, {}, true, false);
+    path.stored(scaled, mx::Producer::fill);
+    path.sample(scaled, mx::Reader::points, read);
+    path.sample(scaled, mx::Reader::ambient, read);
+    (void)path.opaque(scaled, {}, false);
     path.split();
     auto rebound = scaled;
     rebound.reconstructed = 8;
@@ -219,7 +278,8 @@ void handoff() {
         damage(bad);
         refuse([&] {
             mx::Recording attempt(queue, camera, bad);
-            attempt.shade(true, bad, write);
+            attempt.stored(images, mx::Producer::fill);
+            attempt.shade(bad, write);
         });
     };
     invalid([](auto& b) { b.lights = 1; });
@@ -252,38 +312,42 @@ void handoff() {
     large(safe);
     refuse([] { (void)mx::coverageStart(UINT64_MAX); });
     mx::Recording first(queue, camera, binding);
-    refuse([&] { (void)first.opaque(images, binding, true, true); });
-    refuse([&] { first.shade(false, binding, write); });
+    refuse([&] { (void)first.opaque(images, binding, true); });
+    refuse([&] { first.shade(binding, write); });
+    first.stored(images, mx::Producer::fill);
     auto other = binding;
     ++other.sampled;
-    refuse([&] { first.shade(true, other, write); });
+    refuse([&] { first.shade(other, write); });
     require(!calls, "Invalid import reached a contact writer");
     refuse([&] {
-        first.shade(true, binding, [&](const auto&) {
+        first.shade(binding, [&](const auto&) {
             if (!calls)
                 throw std::logic_error("Interrupted contact dispatch");
         });
     });
-    refuse([&] { (void)first.opaque(images, binding, true, true); });
+    refuse([&] { (void)first.opaque(images, binding, true); });
     refuse([&] { first.seal(false); });
     mx::Recording retry(queue, camera, binding);
-    retry.shade(true, binding, write);
-    refuse([&] { retry.shade(true, binding, write); });
+    retry.stored(images, mx::Producer::fill);
+    retry.shade(binding, write);
+    refuse([&] { retry.shade(binding, write); });
     refuse([&] { (void)retry.output(images, 6); });
     other = binding;
     ++other.lights;
-    refuse([&] { (void)retry.opaque(images, other, false, false); });
-    const auto depth = retry.opaque(images, binding, false, true, true);
+    refuse([&] { (void)retry.opaque(images, other, false); });
+    const auto depth = retry.opaque(images, binding, true, true);
     require(depth.load == graph::Load::load && depth.store == graph::Store::store &&
                 depth.solid == graph::Access::depthRead, "Lost loaded depth at the contact handoff");
     retry.seal(false);
     refuse([&] { (void)retry.output(images, 6); });
     mx::Recording stale(queue, camera, binding);
-    stale.shade(true, binding, write);
+    stale.stored(images, mx::Producer::fill);
+    stale.shade(binding, write);
     mx::Recording next(queue, camera, binding);
-    refuse([&] { (void)stale.opaque(images, binding, true, false); });
-    next.shade(true, binding, write);
-    (void)next.opaque(images, binding, true, false);
+    refuse([&] { (void)stale.opaque(images, binding, false); });
+    next.stored(images, mx::Producer::fill);
+    next.shade(binding, write);
+    (void)next.opaque(images, binding, false);
     next.split();
     refuse([&] { next.seal(true); });
     auto swapped = images;
@@ -294,8 +358,9 @@ void handoff() {
     refuse([&] { next.seal(true); });
     const mx::Camera off(view, images, nullptr, 0);
     mx::Recording plain(queue, off, {});
-    require(!plain.shade(false, {}, write) && calls == 3, "Disabled contacts touched coverage");
-    require(plain.opaque(images, {}, false, false).load == graph::Load::clear, "Unexpected contact load");
+    refuse([&] { plain.stored(images, mx::Producer::fill); });
+    require(!plain.shade({}, write) && calls == 3, "Disabled contacts touched coverage");
+    require(plain.opaque(images, {}, false).load == graph::Load::clear, "Unexpected contact load");
     (void)plain.output(images, 6);
     plain.seal(true);
 }

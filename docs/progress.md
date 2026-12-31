@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Validate the depth producer before lighting
+
+31 December 2026. Rendering P3.1, P3.4 and P4.1. A camera with light points could request loaded depth without recording the pass that supplies it. The [camera recorder](../engine/device/passes/mixed.hpp) now checks the attachment identities at the store and at each early read. It refuses to draw opaque materials until the requested readers have finished. Run `ctest -R engine-mixed-schedule-tests` for fresh, reused and stale depth. On hardware compare the `hidden` and `light-points` profiles at 1× and 4× and verify the on and off controls after a new surface becomes visible.
+
 ## Run comparison tools in isolation
 
 31 December 2026. Rendering P2.2, P3.1 and P3.4. The material, outline and volume tests create camera targets. Each executable stages its own HUD shaders. To check for a missing program, run one profile with only its declared files. A shared shader folder can conceal a missing dependency. The hidden-object test stages ambient occlusion for its depth and point-light comparison. Missing shaders fail the test and name the target to rebuild. The [particle test](../tools/particle-batch/main.cpp) requests Direct3D validation through the same device options as the renderer. Build it with the [native checks](engineering/how-it-works.md) and run `ctest --test-dir out/particle-batch -V`.

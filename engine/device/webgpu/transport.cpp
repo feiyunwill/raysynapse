@@ -3421,7 +3421,6 @@ struct Pipeline::Impl final : MapScene {
             cmds.End();
         };
         const bool rounds = recovery.active();
-        bool depthDrawn = rounds; // Its depth is there already, from the clusters or the reflection pass.
         if (picking)
             picks.pick(encoder, outputSlot, clusters::PICTURE, clusterWalk);
         recovery.record(packet.hidden.looks(), [&] {
@@ -3437,6 +3436,7 @@ struct Pipeline::Impl final : MapScene {
             view(clusters::Current::Rounds::second);
             if (missing)
                 depthPass(false, true);
+            cameraWork.stored(cameraInputs(), mx::Producer::visibility);
         });
         view(clusters::Current::Rounds::both);
         if (reflections) {
@@ -3515,8 +3515,9 @@ struct Pipeline::Impl final : MapScene {
                 pass("Reflection surfaces", sun.surface, images.hdr.view, images.motion.view, images.depth.view,
                      [&](auto& cmds) { front(cmds, 0, rounds); }, {0, 0, 0, 0}, same, rounds);
                 // Light points stand for surfaces that have a depth program alone.
-                depthDrawn = same && (!points || receivers.whole.empty());
-                depthFirst |= depthDrawn;
+                const bool complete = same && (!points || receivers.whole.empty());
+                cameraWork.stored(cameraInputs(), complete ? mx::Producer::reflection : mx::Producer::partial);
+                depthFirst |= cameraWork.hasDepth();
             }
             if (reflectionCut)
                 reflection.frame = 0;
@@ -3595,19 +3596,21 @@ struct Pipeline::Impl final : MapScene {
         lastDiffuseTail = std::max(pointWork.bytes, snapshotBytes);
         // Occlusion and contact shadows need the depth of every surface, also of one that cannot shade after
         // it yet.
-        if (mixed.drawDepth(depthDrawn)) {
+        if (cameraWork.needsDepth()) {
             depthPass(true, atPoints.occlusion || mixed.contacts.count);
-            depthDrawn = true;
+            cameraWork.stored(cameraInputs(), mx::Producer::fill);
         }
-        cameraWork.shade(depthDrawn, contactBinding(), [&](const auto& work) {
+        cameraWork.shade(contactBinding(), [&](const auto& work) {
             contacts.encode(queue, encoder, mixed.view.slot, mixed.view.samples, images.depth.view, localData, work);
         });
         if (points)
-            lightPoints.encode(queue, encoder, outputSlot, camera.samples, images.depth.view, localData,
-                               detail::pointFrame(uniforms.vp, glm::vec3(uniforms.eyeTime), packet.temporal.width,
-                                                  packet.temporal.height, reverse, atPoints.probes ? packet.diffuseBegin() / 4 : 0,
-                                                  unsigned(pointsBegin / 4), occlude, packet.shadeOffset),
-                               pointWork.draws());
+            cameraWork.sample(cameraInputs(), mx::Reader::points, [&] {
+                lightPoints.encode(queue, encoder, outputSlot, camera.samples, images.depth.view, localData,
+                                   detail::pointFrame(uniforms.vp, glm::vec3(uniforms.eyeTime), packet.temporal.width,
+                                                      packet.temporal.height, reverse, atPoints.probes ? packet.diffuseBegin() / 4 : 0,
+                                                      unsigned(pointsBegin / 4), occlude, packet.shadeOffset),
+                                   pointWork.draws());
+            });
         const auto drawOcclusion = [&] {
             const auto lens = occlusion.pending().lens(uniforms, reverse, packet.lampMoved, pointsBegin,
                                                         occlusion.pending().traced() && localData ? localData.GetSize() : 0);
@@ -3615,11 +3618,11 @@ struct Pipeline::Impl final : MapScene {
                              lens, localData, cloudsOnBounce);
         };
         if (mixed.ambient == mx::Occlusion::current)
-            drawOcclusion();
+            cameraWork.sample(cameraInputs(), mx::Reader::ambient, drawOcclusion);
         const bool smoky = smoke.any();
         const bool cloudy = opened && pictured && openSky->marched();
         const bool split = needColour || blurs || smoky || cloudy || (fsr && !packet.transparent.empty());
-        const auto opaqueDepth = cameraWork.opaque(cameraInputs(), contactBinding(), depthDrawn, split);
+        const auto opaqueDepth = cameraWork.opaque(cameraInputs(), contactBinding(), split);
         pass(split ? "Opaque" : "Opaque and transparent", shading, images.hdr.view, images.motion.view,
              images.depth.view,
              [&](auto& cmds) {

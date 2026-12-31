@@ -213,7 +213,8 @@ void materialPasses() {
                 !pass.covers(clear, {}, {}) && !pass.covers(clear, clear, clear),
             "Reflection depth must match the view without readers, thin pieces or panes");
 
-    (void)first.opaque(live.images, {}, true, true);
+    first.stored(live.images, mx::Producer::visibility);
+    (void)first.opaque(live.images, {}, true);
     reject<std::runtime_error>("Pipeline refused", [&] {
         pass.opaque(live, ids, late, true, true, [](auto, auto) { throw std::runtime_error("Pipeline refused"); });
     });
@@ -225,7 +226,7 @@ void materialPasses() {
     mr::Surfaces retry(second, live.mesh, data.scene, 4, data.route, data.seeing);
     late.begin();
     draws.clear();
-    (void)second.opaque(live.images, {}, false, true);
+    (void)second.opaque(live.images, {}, true);
     // A tile renderer can write depth in the same pass as the color.
     retry.depth(live, ids, masked, nullptr, allow, choose, depth);
     reject("Missing, overlapping or stale material streams", [&] { retry.opaque(bad, ids, late, true, true, shade); });
@@ -241,7 +242,7 @@ void materialPasses() {
 
     mx::Recording packed(queue, view, {});
     mr::Surfaces native(packed, live.mesh, data.scene, 0, data.route, data.seeing);
-    (void)packed.opaque(live.images, {}, false, true);
+    (void)packed.opaque(live.images, {}, true);
     unsigned calls = 0;
     native.opaque(live, clear, late, true, true, [&](auto run, auto) {
         require(std::ranges::equal(run, clear), "Native dispatcher lost its material group");

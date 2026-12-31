@@ -2087,21 +2087,22 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                 drawDepth(true);
             }
             plan->enter(hidden::BOTH);
+            if (reuseEarlyDepth && (early || reuseOpaqueDepth))
+                cameraWork.stored(cameraInputs(), mx::Producer::visibility);
         }
     });
     if (early) {
-        bool depthStored = reuseEarlyDepth;
-        if (mixed.drawDepth(depthStored)) {
+        if (cameraWork.needsDepth()) {
             p.timing.pass("Depth");
             drawDepth(false);
-            depthStored = true;
+            cameraWork.stored(cameraInputs(), mx::Producer::fill);
         }
         if (pointBytes) {
             p.timing.pass("Light points");
-            p.points->encode(cmd);
+            cameraWork.sample(cameraInputs(), mx::Reader::points, [&] { p.points->encode(cmd); });
             if (mixed.ambient == mx::Occlusion::current) {
                 p.timing.pass("Ambient occlusion");
-                camera.field.encode(*p.occlusion, cmd, viewport);
+                cameraWork.sample(cameraInputs(), mx::Reader::ambient, [&] { camera.field.encode(*p.occlusion, cmd, viewport); });
             }
         }
 #ifdef ENGINE_STUDIO_BENCHMARK
@@ -2110,9 +2111,9 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
 #endif
         if (rayBytes) {
             p.timing.pass("Ray shadows");
-            p.rays->encode(cmd);
+            cameraWork.sample(cameraInputs(), mx::Reader::rays, [&] { p.rays->encode(cmd); });
         }
-        cameraWork.shade(depthStored, contactBinding(), [&](const auto& work) {
+        cameraWork.shade(contactBinding(), [&](const auto& work) {
             p.timing.pass("Contact shadows");
             p.contacts->encode(cmd, camera.scene.depth, *lights, work);
         });
@@ -2122,7 +2123,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
 #endif
     }
     const bool matchingCoverage = p.context.setDepthWrite && p.holes && !test && !picks && !inspect && !effects.jointFiltering;
-    const auto opaqueDepth = cameraWork.opaque(cameraInputs(), contactBinding(), reuseOpaqueDepth,
+    const auto opaqueDepth = cameraWork.opaque(cameraInputs(), contactBinding(),
                                                copy || smoke || blur || cloudy, matchingCoverage);
     if (opaqueDepth.load == graph::Load::load)
         restoreDepth(cmd, camera.scene.depth);

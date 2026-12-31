@@ -286,6 +286,11 @@ class Sequence {
     std::uint64_t latest = 0;
 };
 
+// Only the camera depth attachment can feed the early lighting dispatches.
+// A reflection capture can replace a visibility result with partial coverage.
+enum class Producer { none, visibility, reflection, partial, fill };
+enum class Reader { points, rays, ambient };
+
 class Recording {
   public:
     Recording(Sequence& queue, const Camera& plan, Binding resources)
@@ -328,33 +333,82 @@ class Recording {
             throw std::invalid_argument("Geometry uses stale camera attachments");
         phase = Phase::interrupted;
         emit();
+        check(Phase::interrupted);
         solids = color;
         phase = expected;
+    }
+
+    // Report the store at the end of the actual native writer. A partial
+    // reflection invalidates the previous result, even on the same image.
+    void stored(Inputs current, Producer source) {
+        check(Phase::initial);
+        if (current != camera.images || source == Producer::none)
+            throw std::invalid_argument("Depth store does not belong to this camera");
+        const bool replace = source == Producer::reflection || source == Producer::partial;
+        if (points || rays || ambient ||
+            (source == Producer::fill ? !needsDepth() :
+             producer != Producer::none && !(producer == Producer::visibility && replace)))
+            throw std::logic_error("Unexpected or repeated camera depth store");
+        producer = source;
+    }
+
+    [[nodiscard]] bool hasDepth() const {
+        return producer != Producer::none && producer != Producer::partial;
+    }
+    [[nodiscard]] bool needsDepth() const { return camera.drawDepth(hasDepth()); }
+
+    // Contacts can run before or after independent readers. Current
+    // occlusion always consumes the point field produced in this view.
+    template<class Encode>
+    void sample(Inputs current, Reader reader, Encode&& encode) {
+        const auto prior = phase == Phase::covered ? Phase::covered : Phase::initial;
+        check(prior);
+        if (current != camera.images || !hasDepth())
+            throw std::invalid_argument("Lighting requires this camera's stored depth");
+        const bool allowed = reader == Reader::points ? camera.view.points && !points :
+                             reader == Reader::rays ? camera.view.traced && !rays :
+                             camera.ambient == Occlusion::current && points && !ambient;
+        if (!allowed)
+            throw std::logic_error("Unexpected or repeated early lighting pass");
+        phase = Phase::interrupted;
+        encode();
+        check(Phase::interrupted);
+        if (reader == Reader::points)
+            points = true;
+        else if (reader == Reader::rays)
+            rays = true;
+        else
+            ambient = true;
+        phase = prior;
     }
 
     // Stored depth -> sampled depth. The clear produces the entire range,
     // including the case with no marches. An interrupted writer is unusable.
     template<class Encode>
-    bool shade(bool stored, Binding current, Encode encode) {
+    bool shade(Binding current, Encode encode) {
         check(Phase::initial);
         if (!camera.contacts.count)
             return false;
-        if (!stored || current != bound)
+        if (!hasDepth() || current != bound)
             throw std::invalid_argument("Contact dispatch lacks the selected depth or light buffer");
         phase = Phase::interrupted;
         encode(camera.contacts);
+        check(Phase::interrupted);
         phase = Phase::covered;
         return true;
     }
 
     // Storage writes -> fragment reads, sampled depth -> loaded attachment.
     // Without contacts no coverage is reserved, written or required.
-    [[nodiscard]] Depth opaque(Inputs images, Binding current, bool ready, bool keep, bool matching = false) {
+    [[nodiscard]] Depth opaque(Inputs images, Binding current, bool keep, bool matching = false) {
         check(camera.contacts.count ? Phase::covered : Phase::initial);
+        if (needsDepth() || points != camera.view.points || rays != camera.view.traced ||
+            ambient != (camera.ambient == Occlusion::current))
+            throw std::logic_error("Incomplete camera lighting before opaque drawing");
         if (images != camera.images || (camera.contacts.count && current != bound))
             throw std::invalid_argument("Opaque camera consumes stale attachments or coverage");
         phase = Phase::scene;
-        return camera.opaque(ready, keep, matching);
+        return camera.opaque(hasDepth(), keep, matching);
     }
 
     // A provider can submit scene work separately and resume on a new list.
@@ -389,7 +443,8 @@ class Recording {
     const Binding bound;
     std::uint64_t version;
     Phase phase = Phase::initial;
-    bool solids = false;
+    Producer producer = Producer::none;
+    bool solids = false, points = false, rays = false, ambient = false;
 
     void check(Phase expected) const {
         if (version != owner.latest || phase != expected)
