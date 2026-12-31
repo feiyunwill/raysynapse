@@ -420,6 +420,20 @@ function scattering(load) {
     if (at(moved, 181) - at(blur, 181) < 20 || at(blur, 102) - at(moved, 102) < 20)
       throw new Error(`${moved.path} missing motion of the softened shadow`);
   }
+  // The card stands 20 cm in front of the sheet and has no shadow in the map.
+  // The low sun moves its contact shadow left of the card at x=179.
+  const off = load('scatter-contact-off'), on = load('scatter-contact-on');
+  compare(off, load('scatter-contact-reset'), 0);
+  let darker = 0;
+  for (let y = 90; y < 145; ++y)
+    for (let x = 152; x < 178; ++x) {
+      const i = 4 * (y * on.width + x) + 1;
+      if (off.data[i] - on.data[i] > 4) ++darker;
+    }
+  if (darker < 70) throw new Error(`${on.path} only ${darker} scattering pixels got a contact shadow`);
+  const control = 4 * (120 * on.width + 90) + 1;
+  if (off.data[control] < 100 || Math.abs(off.data[control] - on.data[control]) > 2)
+    throw new Error(`${on.path} altered the distant sheet`);
 }
 
 function behind(load) {

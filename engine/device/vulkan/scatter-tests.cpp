@@ -70,6 +70,52 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
     effects.disableLobes = true;
     draw("off", Mode::none);
 }
+
+struct CameraOnly : render::ScenePolicy {
+    void configure(unsigned, const render::Material&, render::DrawStyle& style) const {
+        style.castsShadow = false;
+    }
+};
+
+// A card close in front of a scattering sheet. It is left out of the shadow
+// map, so only the search in the camera depth can darken the sheet beside it.
+// The search needs the depth of the sheet, which shades after the other surfaces.
+void contact(const gpu::Config& config, const fs::path& output) {
+    auto scene = gpu::test::receiverAndBlocker();
+    scene.materials[0].lobes = {.scatter = 1, .scatterDistance = {.02f, .01f, .005f}};
+    auto& block = scene.nodes[1].local;
+    block = glm::mat4(1);
+    block[0][0] = .26f;
+    block[1][1] = .42f;
+    block[3] = {.12f, .12f, .2f, 1};
+    scene.updateWorld();
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .photometric = true,
+                            .shadowPages = 1,
+                            .pageSize = 256,
+                            .virtualGeometry = 0,
+                            .occlusionCulling = false,
+                            .lobes = true,
+                            .scatterBlur = true,
+                            .contactShadows = true,
+                            .sunCache = false});
+    pipeline.setSunCascades(1, 5);
+    const auto view = gpu::test::camera(config);
+    const gpu::Lighting light{.ambient = glm::vec3(.08f), .direction = {1, .15f, .65f}, .radiance = glm::vec3(4)};
+    gpu::Effects effects{.indirect = 0, .reflections = 0};
+    const auto draw = [&](bool enabled, const char* name) {
+        effects.contactShadows = {.enabled = enabled, .thickness = .015f, .lamps = 0};
+        for (unsigned i = 0; i < 3; ++i)
+            pipeline.draw(view, light, effects, CameraOnly{});
+        if (pipeline.scatterMode() != Mode::blur || pipeline.contactShadows() != enabled)
+            throw std::runtime_error("Unexpected scatter mode or contact shadow path");
+        pipeline.capture(output / ("scatter-contact-" + std::string(name) + ".png"));
+    };
+    draw(false, "off");
+    draw(true, "on");
+    draw(false, "reset");
+}
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -77,6 +123,7 @@ int main(int argc, char** argv) try {
     check(config, argv[2], 1, false);
     check(config, argv[2], 4, false);
     check(config, argv[2], 1, true);
+    contact(config, argv[2]);
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Scattering test failed. %s\n", error.what());

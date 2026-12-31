@@ -7,6 +7,11 @@
 31 December 2026. Rendering. Direct3D 12, Vulkan and WebGPU now share two more rules. When a display query fails, the picture keeps its present format and the renderer asks again later. Vulkan used to fall back to SDR and rebuild its swapchain. Both native APIs ask the monitor nearest to the window. The [output schedule test](../engine/device/tests/passes/output-tests.cpp) covers a failed query while HDR is on, a real loss of HDR and a surface that cannot present it.
 
 The 768 MiB of a render target group are divided in the order of the targets, so an earlier one never loses its history to a later one. Direct3D 12 used to refuse the first when all of them did not fit. It now follows the same order when a target draws for the first time and the card has less room. The [temporal schedule test](../engine/device/tests/passes/temporal-tests.cpp) gives three equal targets room for two and a half, stops one byte short, rounds allocations up and tries a mirror that does not fit. The caller's quality flags are also copied in one place, and unused helpers are gone. Run both tests with CTest. They need no graphics card. The display change and the new order are not yet checked on hardware.
+## Match the Vulkan camera to the other backends
+
+31 December 2026. Rendering. Some Vulkan camera paths drew or failed differently from Direct3D 12 and WebGPU. Rebuild the comparison program of a profile for each native API, then run `node tests/vulkan-run.mjs out/vk/device out/check-camera --d3d12 out/dx/engine/device --only <profile>`. The hardware runs for this change are still open.
+
+**Skin in the camera depth.** With the skin blur on, Vulkan left those surfaces out of the early camera depth. Contact and ray-traced shadows, light points and ambient occlusion then read whatever lay behind them. The depth pass now holds them. In the `scatter` profile the [test](../engine/device/vulkan/scatter-tests.cpp) puts a card without a shadow in the map in front of a scattering sheet. Only the contact shadow can darken the sheet. A [source test](../tools/scene-order.test.mjs) keeps skin in the depth pass.
 
 ## Prove that a replaced path is gone
 

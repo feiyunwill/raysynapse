@@ -2045,8 +2045,11 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             emit(ids, &p.depth.value(), holes);
         };
         DrawBindings depthBound;
-        materialPass.depth(meshBinding(), opaque, cutOut, nullptr, [](auto) { return true; }, select,
-                           [&](auto ids, const auto& pair) { draw(ids, p.sceneLayout, pair, nullptr, {}, &depthBound); });
+        // Skin shades in a pass of its own, but its surface belongs to this
+        // depth. Shadow masks, light points and occlusion all read it.
+        for (const std::span<const unsigned> surfaces : {opaque, std::span<const unsigned>(p.late.skin)})
+            materialPass.depth(meshBinding(), surfaces, cutOut, nullptr, [](auto) { return true; }, select,
+                               [&](auto ids, const auto& pair) { draw(ids, p.sceneLayout, pair, nullptr, {}, &depthBound); });
         vkCmdEndRenderPass(cmd);
     };
     const bool early = mixed.prepass;
