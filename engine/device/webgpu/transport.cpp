@@ -2958,20 +2958,12 @@ struct Pipeline::Impl final : MapScene {
                 uniforms, viewWidth, viewHeight, !thin.radialCoverage && !effects.continuousLighting);
             queue.WriteBuffer(images.frames[1 - images.write], 0, &foreground, sizeof(foreground));
         }
-        const auto airPlan = passes::weather::prepare(
-            effects.openSky, effects.fog,
-            {.weather = falling ? &packet.weather : nullptr,
-             .opened = opened, .froxels = fog.ready(),
-             .lit = passes::fog::lit(effects),
-             .carried = opened ? openSky->carried() : glm::vec2(0), .ambient = exposed.ambient,
-             .environment = hasEnvironment ? fogSky : glm::vec3(0),
-             .lightning = opened ? openSky->lightning() : glm::vec3(0),
-             .gain = uniforms.reserved[1].x, .scale = effects.environmentScale, .skyScale = uniforms.reserved[0].w},
-            skyAround);
-        const bool misty = airPlan.work.misty, wetted = airPlan.work.ground;
-        const bool fogged = airPlan.fogged;
         const glm::uvec2 viewSize{packet.temporal.width, packet.temporal.height};
-        const auto airs = airPlan.layout(fogged ? fog.froxelBytes(viewSize) : 0, opened && openSky->cloudy());
+        const auto airView = passes::view::air(packet, effects, uniforms,
+            opened ? passes::view::Sky{true, openSky->carried(), openSky->lightning(), openSky->cloudy()} : passes::view::Sky{},
+            exposed.ambient, hasEnvironment ? fogSky : glm::vec3(0), skyAround, bool(falling), fog);
+        const auto& [airPlan, airs] = airView;
+        const bool misty = airPlan.work.misty, wetted = airPlan.work.ground, fogged = airPlan.fogged;
         const bool pictured = passes::sky::pictured({.opened = opened, .panorama = sky.ready(), .atmosphere = atmosphereSky.ready(), .fsr = fsr},
                                                     packet.camera, effects);
         const auto opaqueDraws = thin.partition(packet.opaque, inspect, scene);
@@ -3087,19 +3079,8 @@ struct Pipeline::Impl final : MapScene {
             }
         }
         // The images of the clouds cannot do without memory. The smoke can, so it asks after them.
-        smoke.jobs.clear();
-        if (packet.volumes && !packet.volumes->empty()) {
-            const bool shown = passes::volume::shown(effects);
-            const bool throughAir = passes::weather::affectsSmoke(fogged, airs.bits);
-            packet.volumes->frame(smoke,
-                                  detail::volumeScene(uniforms, packet.camera, viewSize, camera.samples, airPlan.ambient,
-                                                      throughAir, shown, packet.volumes->reduced()),
-                                  packet.lamps);
-            if (!volumes.reserve(queue, smoke, *packet.volumes, packet.lamps.size())) {
-                smoke.jobs.clear();
-                packet.volumes->shrink("The browser has no graphics memory left for more cells");
-            }
-        }
+        passes::view::smoke(smoke, packet, effects, uniforms, airView, camera.samples, "The browser has no graphics memory left for more cells",
+                            [&] { return volumes.reserve(queue, smoke, *packet.volumes, packet.lamps.size()); });
         webgpu::VolumePass::Inputs gas;
         if (!smoke.jobs.empty()) {
             gas = {.frame = frame, .lights = localData, .pageTable = pageTable, .sunMap = sun.normals.view, .pageCompare = pageCompare};

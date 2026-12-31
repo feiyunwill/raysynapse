@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "../../transport.hpp"
 #include "../../passes/view-plan.hpp"
+#include <glm/ext/matrix_clip_space.hpp>
+#include <glm/ext/matrix_transform.hpp>
 #include <iostream>
 
 namespace {
@@ -122,11 +124,62 @@ void lights() {
     const passes::lighting::Bounce probes(64, 1, false);
     require(bare.bytes(f.packet, false, probes) == std::max(bare.shade, first + probes.scratch()), "Probes lost their space");
 }
+
+struct Froxels {
+    bool made = true;
+    [[nodiscard]] bool ready() const { return made; }
+    [[nodiscard]] std::uint64_t froxelBytes(glm::uvec2 size) const { return 8ull * size.x * size.y; }
+};
+
+// Fog, rain and smoke of a view read the same sky.
+void air() {
+    Fixture f;
+    detail::Constants frame{};
+    frame.vp = glm::perspective(.7f, 16.f / 9, .1f, 100.f) * glm::lookAt(glm::vec3(0, 1, 3), glm::vec3(0, .8f, 0), glm::vec3(0, 1, 0));
+    frame.eyeTime = {0, 1, 3, 0};
+    frame.reserved[1].x = 1;
+    f.packet.camera.eye = {0, 1, 3};
+    f.packet.camera.forward = {0, 0, -1};
+    const std::array<glm::vec3, 4> around{};
+    const glm::vec3 ambient(.25f), environment(.5f);
+    const auto plan = [&](const view::Sky& sky, const Froxels& froxels = {}) {
+        return view::air(f.packet, f.effects, frame, sky, ambient, environment, around, false, froxels);
+    };
+    const auto still = plan({});
+    require(!still.camera.fogged && !still.camera.clear && !still.table.bits, "A closed sky without fog has air");
+    require(still.camera.ambient == ambient + environment * f.effects.environmentScale, "Smoke and fog lost the light around them");
+    require(plan({.opened = true}).camera.clear && !plan({.opened = true}).table.at[unsigned(detail::AirPart::clouds)], "An open sky without clouds");
+    require(plan({.opened = true, .cloudy = true}).table.at[unsigned(detail::AirPart::clouds)], "The shadow of the clouds has no place");
+    f.effects.fog.extinction = .02f;
+    const auto fogged = plan({});
+    require(fogged.camera.fogged && fogged.table.bytes > 8ull * 640 * 360, "Fog has no froxels");
+    require(!plan({}, {false}).camera.fogged, "Fog without its programs");
+
+    detail::VolumeFrame out;
+    out.jobs.resize(1); // Of the view before.
+    unsigned asked = 0;
+    const auto draw = [&](bool room) {
+        view::smoke(out, f.packet, f.effects, frame, fogged, 1, "No room", [&] { return ++asked, room; });
+        return out.jobs.size();
+    };
+    require(!draw(true) && !asked, "A pipeline without smoke kept that of the last view");
+    detail::VolumePlan volumes;
+    volumes.reserve(1, 1u << 19, false);
+    f.packet.volumes = &volumes;
+    require(!draw(true) && !asked, "An empty plan asks for memory");
+    std::array<Volume, 1> list{};
+    volumes.set(list, 1. / 60, 0);
+    require(draw(true) == 1 && asked == 1 && out.jobs[0].visible && !volumes.reduced(), "Smoke does not draw");
+    const auto cells = out.jobs[0].cells;
+    require(!draw(false) && asked == 2 && volumes.reduced(), "A refusal draws smoke or forgets to shrink");
+    require(draw(true) == 1 && out.jobs[0].renew && glm::all(glm::lessThan(out.jobs[0].cells, cells)), "Smoke does not come back in fewer cells");
+}
 } // namespace
 
 int main() try {
     surfaces();
     lights();
+    air();
     std::cout << "View plan: passed\n";
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

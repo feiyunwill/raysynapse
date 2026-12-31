@@ -3,6 +3,8 @@
 #include "lighting.hpp"
 #include "mixed.hpp"
 #include "occlusion.hpp"
+#include "volume.hpp"
+#include "weather.hpp"
 
 namespace engine::gpu {
 enum class ScatterMode;
@@ -76,6 +78,47 @@ template<class Packet, class Effects, class Constants, class Holds>
                                        : detail::ContactLights{};
     return {occlude, points, occlusion::choose(points, occlude, has.occlusion, packet.mirror.index != UINT32_MAX),
             touching, room.first, shade};
+}
+
+// What the open sky gives to the air of a view once it has planned the frame. A closed one gives nothing.
+struct Sky {
+    bool opened = false;
+    glm::vec2 carried{0}; // See CloudWork::carried.
+    glm::vec3 lightning{0};
+    bool cloudy = false;
+};
+struct Air {
+    weather::Camera camera;
+    detail::AirTable table; // Where the parts of the air lie in the buffer that surfaces read.
+};
+// `ambient` is that of the exposed view. `environment` is the mean of the picture that lights it, or black.
+template<class Packet, class Effects, class Constants, class Froxels>
+[[nodiscard]] Air air(const Packet& packet, const Effects& effects, const Constants& frame, const Sky& sky, glm::vec3 ambient,
+                      glm::vec3 environment, const std::array<glm::vec3, 4>& around, bool falls, const Froxels& froxels) {
+    const auto camera = weather::prepare(
+        effects.openSky, effects.fog,
+        {.weather = falls ? &packet.weather : nullptr, .opened = sky.opened, .froxels = froxels.ready(),
+         .lit = passes::fog::lit(effects), .carried = sky.carried, .ambient = ambient, .environment = environment,
+         .lightning = sky.lightning, .gain = frame.reserved[1].x, .scale = effects.environmentScale,
+         .skyScale = frame.reserved[0].w}, around);
+    return {camera, camera.layout(camera.fogged ? froxels.froxelBytes({packet.temporal.width, packet.temporal.height}) : 0,
+                                  sky.cloudy)};
+}
+// Moves the smoke on to this view. `reserve` makes room for its cells, so call this after what cannot do without memory.
+// When it refuses, the view draws without smoke and a later one tries fewer cells.
+template<class Packet, class Effects, class Constants, class Reserve>
+void smoke(detail::VolumeFrame& out, const Packet& packet, const Effects& effects, const Constants& frame, const Air& air,
+           unsigned samples, const char* refused, Reserve&& reserve) {
+    out.jobs.clear();
+    if (!packet.volumes || packet.volumes->empty())
+        return;
+    packet.volumes->frame(out, volumeScene(frame, packet.camera, {packet.temporal.width, packet.temporal.height}, samples,
+                                           air.camera.ambient, weather::affectsSmoke(air.camera.fogged, air.table.bits),
+                                           volume::shown(effects), packet.volumes->reduced()), packet.lamps);
+    if (!reserve()) {
+        out.jobs.clear();
+        packet.volumes->shrink(refused);
+    }
 }
 
 } // namespace passes::view
