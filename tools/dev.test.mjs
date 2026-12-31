@@ -278,7 +278,7 @@ test("fire on the web serves the coal player with the preset query", () => {
   assert.equal(p.mode, "web");
   assert.deepEqual(p.steps[0].command.slice(1), ["coal-web", "BUILD=out"]);
   assert.equal(p.run.url, "http://127.0.0.1:8081/?hearth&scatter&refraction&water&shore");
-  assert.deepEqual(p.run.command, ["C:\\node\\node.exe", "C:\\rs\\website\\serve.mjs", "8081", "C:\\rs\\out\\coal-web\\player"]);
+  assert.deepEqual(p.run.command, ["C:\\node\\node.exe", "C:\\rs\\tools\\serve.mjs", "8081", "C:\\rs\\out\\coal-web\\player"]);
 });
 
 test("--port alone selects the web player and extras become query options", () => {
@@ -323,7 +323,7 @@ test("Night Shift web uses the site server with the port first", () => {
   const host = fakeHost({tools: [...WEB, "emcmake.bat"], files: [STATION]});
   const p = plan(host, "night-shift", "--web");
   assert.deepEqual(p.steps[0].command.slice(1), ["game-web", "BUILD=out"]);
-  assert.deepEqual(p.run.command.slice(1), ["C:\\rs\\website\\serve.mjs", "8080", "C:\\rs\\out\\game-web\\player"]);
+  assert.deepEqual(p.run.command.slice(1), ["C:\\rs\\tools\\serve.mjs", "8080", "C:\\rs\\out\\game-web\\player"]);
 });
 
 test("particles is web only and the default even on Windows", () => {
@@ -345,7 +345,7 @@ test("other platforms default to the web player and reject --native", () => {
   const p = plan(host, "fire");
   assert.equal(p.mode, "web");
   assert.match(p.notes[0], /Native players need Windows/);
-  assert.deepEqual(p.run.command.slice(1), ["/rs/website/serve.mjs", "8080", "/rs/out/coal-web/player"]);
+  assert.deepEqual(p.run.command.slice(1), ["/rs/tools/serve.mjs", "8080", "/rs/out/coal-web/player"]);
   throwsDev(() => plan(host, "fire", "--native"), /Windows only/);
 });
 
@@ -377,7 +377,7 @@ test("commands display relative paths and quote spaces per platform", () => {
   assert.equal(formatCommand(["C:\\tools\\make.exe", "coal", "BUILD=out"], host), "make coal BUILD=out");
   assert.equal(formatCommand(["C:\\rs\\out\\a b\\p.exe", "x y"], host), "\"out\\a b\\p.exe\" \"x y\"");
   const posix = fakeHost({platform: "linux"});
-  assert.equal(formatCommand(["/usr/bin/node", "/rs/website/serve.mjs", "it's"], posix), "node website/serve.mjs 'it'\\''s'");
+  assert.equal(formatCommand(["/usr/bin/node", "/rs/tools/serve.mjs", "it's"], posix), "node tools/serve.mjs 'it'\\''s'");
 });
 
 test("exit descriptions keep Windows crash codes readable", () => {
@@ -633,7 +633,7 @@ test("launchers delegate to tools/dev.mjs with portable line endings", () => {
 
 test("server scripts and example paths named by dev exist", () => {
   const guides = Object.values(TARGETS).map(t => t.guide);
-  for (const file of [...guides, "website/serve.mjs", "examples/model-viewer/serve.mjs", "examples/relay/serve.mjs", "examples/relay/build.mjs", "examples/night-line/build.mjs", "examples/night-line/night-line.stage"])
+  for (const file of [...guides, "tools/serve.mjs", "examples/model-viewer/serve.mjs", "examples/relay/serve.mjs", "examples/relay/build.mjs", "examples/night-line/build.mjs", "examples/night-line/night-line.stage"])
     assert.ok(readFileSync(path.join(repo, file)).length > 0, file);
   assert.equal(buildUrl(8080, []), "http://127.0.0.1:8080/");
 });

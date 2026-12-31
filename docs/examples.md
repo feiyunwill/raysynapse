@@ -57,9 +57,9 @@ On a touch screen, steer with one thumb and tap **Space** with the other. The [q
 
 Catch an eclipse in [Heliopause](https://raysynapse.com/?world=heliopause), skim the flooded cathedral in [The Drowned Choir](https://raysynapse.com/?world=choir) or watch a whale breach in [Blue Meridian](https://raysynapse.com/?world=meridian).
 
-[![Heliopause, a machine gate towering over red dunes at sunset](../website/media/heliopause-small.webp)](https://raysynapse.com/?world=heliopause)
-[![The Drowned Choir, daylight falling into a flooded cathedral](../website/media/choir-small.webp)](https://raysynapse.com/?world=choir)
-[![Blue Meridian, an aurora and a ringed planet above an icy fjord](../website/media/meridian-small.webp)](https://raysynapse.com/?world=meridian)
+[![Heliopause, a machine gate towering over red dunes at sunset](media/heliopause-small.webp)](https://raysynapse.com/?world=heliopause)
+[![The Drowned Choir, daylight falling into a flooded cathedral](media/choir-small.webp)](https://raysynapse.com/?world=choir)
+[![Blue Meridian, an aurora and a ringed planet above an icy fjord](media/meridian-small.webp)](https://raysynapse.com/?world=meridian)
 
 These [three flights](../examples/worlds/README.md) are ordinary RaySynapse scenes with models from Blender. They add their own surface shaders, for water, dust and stained glass for example. Choose **Enter world**, press **Space** to freeze time, then press **backtick** to fly around the scene.
 
@@ -67,7 +67,7 @@ These [three flights](../examples/worlds/README.md) are ordinary RaySynapse scen
 
 Open [Rangefinder](https://raysynapse.com/viewer/) or [Pocket Cosmos](https://raysynapse.com/viewer/?orrery) in desktop Chromium with WebGPU. Both use the standard mesh pipeline. Drag to orbit, scroll to zoom and press **Space** to sweep the light.
 
-[![Rangefinder, a black camera with a ridged lens in the WebGPU viewer](../website/media/viewer.webp)](https://raysynapse.com/viewer/)
+[![Rangefinder, a black camera with a ridged lens in the WebGPU viewer](media/viewer.webp)](https://raysynapse.com/viewer/)
 [![Pocket Cosmos, a blue enamel planet with brass rings, dial and moons](../examples/model-viewer/cosmos.png)](https://raysynapse.com/viewer/?orrery)
 
 Drop a self-contained `.glb` up to 32 MiB into the viewer to inspect your own model in its rest pose. The file stays on your machine.
@@ -93,7 +93,7 @@ Use a checkout of `main`. On Windows, `./dev.cmd game -- --pipeline` launches Di
 
 ## Race the tide
 
-[![A tug tows two rescued buoys past the lighthouse on the reef](../website/media/tidal-relay.webp)](https://raysynapse.com/tidal-relay/)
+[![A tug tows two rescued buoys past the lighthouse on the reef](media/tidal-relay.webp)](https://raysynapse.com/tidal-relay/)
 
 [Play Tidal Relay](https://raysynapse.com/tidal-relay/) or run `./dev orbit`. Steer with the arrow keys, tow buoys home and press **Space** to dash through a wave. Each new buoy makes the line worth more and harder to defend.
 

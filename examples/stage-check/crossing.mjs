@@ -125,7 +125,7 @@ async function browserRuns(player, folder) {
     });
     probe.once('error', fail);
   });
-  const server = spawn(process.execPath, [resolve(import.meta.dirname, '../../website/serve.mjs'), String(port), resolve(player)]);
+  const server = spawn(process.execPath, [resolve(import.meta.dirname, '../../tools/serve.mjs'), String(port), resolve(player)]);
   let browser;
   try {
     const url = await new Promise((ok, fail) => {

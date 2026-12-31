@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The shape of a feature guide. AGENTS.md, "Guides have one shape": what you get, how to turn it
 // on, what it costs, where it stops and what to do when it fails.
-//   node tools/guides.mjs sun-shadows meshes     check guides by their id in website/docs.mjs
+//   node tools/guides.mjs sun-shadows meshes     check guides by their id in docs/map.mjs
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -33,7 +33,7 @@ export function shape(md) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { pages } = await import('../website/docs.mjs');
+  const { pages } = await import('../docs/map.mjs');
   let failed = false;
   const choose = readFileSync('docs/choose.md', 'utf8').replaceAll('\r\n', '\n');
   for (const id of process.argv.slice(2)) {

@@ -558,7 +558,7 @@ async function run(project, options, context) {
     if (options.json) emitJson({ ok: true, command: 'run', event: 'ready', target: 'web', url, port, player: resolve(player), pid: process.pid, stop: STOP_HINT(process.pid), problems: [] }, true);
     else console.log(`\nOpen ${url} in desktop Chrome or Edge. Press Ctrl+C to stop.`);
     process.once('SIGINT', () => {});
-    return wait(spawn(process.execPath, [join(context.root, 'website/serve.mjs'), String(port), player], { stdio: options.json ? ['ignore', 'ignore', 'inherit'] : 'inherit' }));
+    return wait(spawn(process.execPath, [join(context.root, 'tools/serve.mjs'), String(port), player], { stdio: options.json ? ['ignore', 'ignore', 'inherit'] : 'inherit' }));
   }
   const port = options.web ? await openPort(options.port) : 0;
   return develop({

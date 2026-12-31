@@ -81,7 +81,7 @@ cmake -S examples/light-selection -B out/light-selection -G Ninja -DCMAKE_BUILD_
 cmake --build out/light-selection
 ctest --test-dir out/light-selection --output-on-failure --no-tests=error
 
-node --test "examples/model-viewer/*.test.mjs" website/release.test.mjs
+node --test "examples/model-viewer/*.test.mjs" packaging/release.test.mjs
 ```
 
 Expect `Opaque draws: 1` from `first-frame`. Run `make help` to list all targets in [`Makefile`](../Makefile).

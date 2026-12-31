@@ -1,13 +1,21 @@
-// Copies the compiled games, flights and viewers into the site. build.mjs runs this unless it is asked for the pages alone.
+// SPDX-License-Identifier: MIT
+// Puts the built browser games, worlds and viewers into out/games as they are hosted under one address, one folder each.
+// raysynapse.com shows them from there. Each folder holds only what a player loads and the licences of what is built into it.
+//   make games                     builds them all first
+//   node packaging/games.mjs       collects what is built already
 import {createHash} from "node:crypto";
 import {copyFileSync, mkdirSync, existsSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {execFileSync} from "node:child_process";
-import {guests, repo, version, worlds, site} from "./layout.mjs";
 import {defaultBasisCacheDir} from "../engine/assets/basis.mjs";
 import {copyUpscalingShaders, writeNotices} from "../examples/starter/package.mjs";
 import viewer from "./viewer.json" with {type: "json"};
 
-const output = "out/site";
+const {version, repository, homepage: site} = JSON.parse(readFileSync("package.json", "utf8"));
+const repo = repository.replace(/^github:/, "https://github.com/");
+const worlds = ["choir", "heliopause", "meridian", "flats"];
+const output = "out/games";
+rmSync(output, {recursive:true, force:true});
+mkdirSync(output+"/viewer", {recursive:true});
 // Only ship player files. Never copy a build tree, a review or a local cache.
 // Preserve the verified release under /viewer/. Studio follows the current source.
 for (const [name,route,modules] of [["viewer","studio",["camera.mjs","glb-camera.mjs","import-report.mjs","model-report.mjs","pack-glb.mjs",
@@ -85,8 +93,8 @@ for (const file of ["index.html","editor.mjs","preset.mjs","gpu.mjs","graph.mjs"
     writeFileSync(dest,readFileSync(src,"utf8").replaceAll('href="https://raysynapse.com/','href="../'));
   } else copyFileSync(src,dest);
 }
-for (const [id] of [...worlds,...guests]) mkdirSync(output+"/worlds/"+id, {recursive:true});
-for (const file of ["player.mjs","unpack.mjs","pace.mjs","support.js",...[...worlds,...guests].flatMap(([id])=>["world.js","world.wasm","world.data"].map(name=>id+"/"+name))]) {
+for (const id of worlds) mkdirSync(output+"/worlds/"+id, {recursive:true});
+for (const file of ["player.mjs","unpack.mjs","pace.mjs","support.js",...worlds.flatMap(id=>["world.js","world.wasm","world.data"].map(name=>id+"/"+name))]) {
   copyFileSync("out/worlds-web/player/"+file,output+"/worlds/"+file);
 }
 for(const file of ["player.mjs","index.html"]) {
@@ -113,3 +121,7 @@ if (!existsSync(archive)) writeFileSync(archive,data);
 // Windows ships a tar that reads ZIP files. Name it, because a POSIX shell such as the one make uses puts another tar first.
 if (process.platform === "win32") execFileSync((process.env.SystemRoot ?? "C:\\Windows")+"\\System32\\tar.exe",["-xf",archive,"-C",output+"/viewer"]);
 else execFileSync("unzip",["-qo",archive,"-d",output+"/viewer"]);
+// Which commit the games are from. A site shows the guides of the same commit beside them.
+const built = process.env.GITHUB_SHA ?? execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
+writeFileSync(output+"/games.json",JSON.stringify({version,commit:built})+"\n");
+console.log("Collected the games of "+built.slice(0,8)+" in "+output);

@@ -31,7 +31,7 @@ async function capture(player, out) {
       probe.close(() => done(port));
     });
   });
-  const server = spawn(process.execPath, [resolve(import.meta.dirname, '../../website/serve.mjs'), String(port), player]);
+  const server = spawn(process.execPath, [resolve(import.meta.dirname, '../../tools/serve.mjs'), String(port), player]);
   const browser = await chromium.launch({
     channel: 'chromium',
     headless: !process.env.STAGE_CHECK_HEADED,

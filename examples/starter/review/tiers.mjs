@@ -108,7 +108,7 @@ const port = await new Promise((done) => {
     socket.close(() => done(port));
   });
 });
-const server = spawn(process.execPath, [resolve(import.meta.dirname, '../../../website/serve.mjs'), String(port), player]);
+const server = spawn(process.execPath, [resolve(import.meta.dirname, '../../../tools/serve.mjs'), String(port), player]);
 let browser;
 try {
   browser = await chromium.launch({ channel: 'chromium', args: ['--enable-unsafe-webgpu', '--force-high-performance-gpu',

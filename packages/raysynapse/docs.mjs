@@ -3,7 +3,7 @@
 // come from the files of the site and from the types, so they always belong to the version that somebody installed.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix, resolve } from 'node:path';
-import { pages as map } from '../../website/docs.mjs';
+import { pages as map } from '../../docs/map.mjs';
 import { digest, pages } from './digest.mjs';
 
 const root = resolve(import.meta.dirname, '../..'), site = 'https://raysynapse.com/docs/';

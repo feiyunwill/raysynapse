@@ -30,14 +30,14 @@ const maxLines = 135;
 const maxLead = 34;         // title, badges, navigation and the hero image
 const featureRows = ['Light', 'Image', 'Materials', 'Characters', 'World', 'Game kit'];
 const images = [
-  'website/media/choir.webp',
+  'docs/media/choir.webp',
   'examples/meridian/windows.png',
   'examples/meridian/web.png',
-  'website/media/heliopause.webp',
-  'website/media/meridian.webp',
-  'website/media/last-coal.webp',
+  'docs/media/heliopause.webp',
+  'docs/media/meridian.webp',
+  'docs/media/last-coal.webp',
   'examples/game/salute.png',
-  'website/media/tidal-relay.webp',
+  'docs/media/tidal-relay.webp',
   'examples/model-viewer/cosmos.png',
 ];
 const remote = /^(https?:|mailto:)/;

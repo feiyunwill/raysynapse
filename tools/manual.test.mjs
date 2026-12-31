@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { posix as path } from 'node:path';
 import { Marked } from 'marked';
-import { pages } from '../website/docs.mjs';
+import { pages } from '../docs/map.mjs';
 import { featureMatrix, update } from './features.mjs';
 import { activation, shape, tables } from './guides.mjs';
 import { rules, pipeline } from './raster-options.mjs';
@@ -58,7 +58,6 @@ test('preserve the site addresses of moved pages', () => {
   for (const [file,id] of Object.entries(moved))
     assert.deepEqual(routes.get('docs/engineering/'+file+'.md'),['Engineering record',id]);
   assert.equal(new Set(pages.map(p=>p[1])).size,pages.length);
-  assert(read('website/static/docs.mjs').includes("location.replace('tour/' + location.hash)"));
 });
 const guides = 'ambient-occlusion animation-graph cameras controls culling display draw-tools drawing exposure finish fog forward frame-stats fx-events fx-runtime fx game-optics gameplay hdr-display indirect-light levels lighting-motion loading local-probes lod many-lights meridian meshes night-shift optics particle-batch paths pipeline-cache playback primitives reach reflections shaders skin-ranges skinning stage-recovery stage streaming sun-shadows surfaces terrain text trails weather'.split(' ');
 function checkGuide(s) {

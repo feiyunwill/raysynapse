@@ -6750,7 +6750,7 @@ The check fails on the old shader. The six balls and the single card of the olde
 
 **Outcome.** A public scene shows skin, hair, eyes, cloth, car paint, glass and brushed metal together. A driver and a car stand on a table that turns once in 18 seconds in a low sun. It has no shader of its own. [Open it](https://raysynapse.com/?world=flats).
 
-![A driver in dungarees beside a red car on a salt flat at dusk](../website/media/flats.webp)
+![A driver in dungarees beside a red car on a salt flat at dusk](media/flats.webp)
 
 **Content.** The driver comes from the CC0 data of MakeHuman and is nobody real. The hair is about 2,000 cards made by a script. The car is Car Concept, CC BY 4.0, without its logos. The sky is a CC0 photograph. The download is 25.8 million bytes, under the limit of 25 MiB for a flight. No frame of the 540 shows an isolated white dot.
 

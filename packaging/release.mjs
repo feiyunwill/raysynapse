@@ -1,6 +1,6 @@
 // Assemble every file a release attaches, from one tested commit. See docs/releases.md.
 //   node packaging/release.mjs version <version>     Write the next version everywhere the current release is named.
-//   node packaging/release.mjs web <viewer build>   Only the web ZIP, to record its SHA-256 in website/viewer.json.
+//   node packaging/release.mjs web <viewer build>   Only the web ZIP, to record its SHA-256 in packaging/viewer.json.
 //   node packaging/release.mjs <viewer build>       All assets and SHA256SUMS.txt in out/release, from a clean checkout.
 // <viewer build> is the folder the WebGPU model viewer was built in. It holds player/ and CMakeCache.txt.
 // The TypeScript package comes from the npm/ folder beside it, which make npm fills with the same BUILD.
@@ -175,7 +175,7 @@ function setVersion(next) {
   writeFileSync(join(root, "CHANGELOG.md"), text("CHANGELOG.md").replace(heading[0], () =>
     `## [Unreleased](${heading[1]}/compare/v${next}...HEAD)\n\n## [${next}](${heading[1]}/releases/tag/v${next}) · ${new Date().toLocaleDateString("sv")}`));
   execFileSync(process.execPath, [join(root, "tools/tool-revision.mjs"), "--write"], {cwd: root, stdio: "ignore"});
-  console.log(`${old} -> ${next} (${channel(next)})\n${[...changed, "CHANGELOG.md"].sort().join("\n")}\nReview the diff. website/viewer.json still holds the old SHA-256 until step 2.`);
+  console.log(`${old} -> ${next} (${channel(next)})\n${[...changed, "CHANGELOG.md"].sort().join("\n")}\nReview the diff. packaging/viewer.json still holds the old SHA-256 until step 2.`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) {
@@ -212,9 +212,9 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
     const beside = join(dirname(build), "npm");
     execFileSync(process.execPath, [join(root, "packages/raysynapse/build.mjs"), "--native", join(beside, "native"), "--out", beside], {cwd: root, stdio: ["ignore", "ignore", "inherit"]});
     writeFileSync(join(out, name.npm), readFileSync(join(beside, name.npm)));
-    const viewer = JSON.parse(read("website/viewer.json")), archive = web(build, version, read);
+    const viewer = JSON.parse(read("packaging/viewer.json")), archive = web(build, version, read);
     if (viewer.version !== version || viewer.sha256 !== sha256(archive))
-      throw new Error("website/viewer.json does not record this web archive. Its SHA-256 is " + sha256(archive) + ".");
+      throw new Error("packaging/viewer.json does not record this web archive. Its SHA-256 is " + sha256(archive) + ".");
     writeFileSync(join(out, name.web), archive);
     writeFileSync(join(out, name.source), source(commit));
     for (const script of ["archive.mjs", "examples.mjs"])

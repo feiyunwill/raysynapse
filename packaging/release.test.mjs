@@ -2,20 +2,20 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
 import {existsSync, readFileSync} from "node:fs";
-import {resolve, dirname} from "node:path";
-import {repo, version, release, site} from "./layout.mjs";
+import {dirname, relative, resolve} from "node:path";
 import metadata from "../package.json" with {type:"json"};
 import viewer from "./viewer.json" with {type:"json"};
-import {home, installs} from "./home.mjs";
-import {channel, label, names, npmTag} from "../packaging/names.mjs";
-import {restamp} from "../packaging/release.mjs";
+import {installs} from "../docs/installs.mjs";
+import {channel, label, names, npmTag} from "./names.mjs";
+import {restamp} from "./release.mjs";
+
+const {version, homepage: site} = metadata, repo = metadata.repository.replace(/^github:/, "https://github.com/"), release = repo + "/releases/tag/v" + version;
 
 const read = file => readFileSync(file, "utf8").replaceAll("\r\n","\n");
 test("package, clone instructions and hosted pages point to the public project", () => {
   assert.equal(repo, "https://github.com/georgevibing/raysynapse");
   assert.equal(site, "https://raysynapse.com/");
   assert.equal(metadata.bugs, repo+"/issues");
-  assert.ok(home().includes(`content="${site}media/share.jpg"`));
   for (const file of ["docs/examples.md","docs/tour.md"]) {
     assert.ok(read(file).includes(`git clone ${repo}.git\ncd ${metadata.name}\n`),file);
   }
@@ -43,7 +43,6 @@ test("the version, release badge, downloads and viewer agree", () => {
   if (process.env.GITHUB_REF_TYPE === "tag") assert.equal(process.env.GITHUB_REF_NAME,"v"+version);
   assert.equal(viewer.version,version);
   assert.match(viewer.sha256,/^[a-f0-9]{64}$/);
-  assert.ok(home().includes(release) && home().includes("v"+version));
   for (const file of ["docs/examples.md","docs/build.md","docs/tour.md","docs/releases.md"]) {
     assert.ok(read(file).includes(release),file+" should link the active release");
   }
@@ -126,7 +125,7 @@ test("the commands on the landing page are those of the guides and name this rel
   }
   // Neither C++ command works from the central registries, so each brings the recipe of this release along.
   for (const name of ["vcpkg", "Conan"]) assert.equal(ways.get(name).lines[0], `git clone --depth 1 -b v${sdk} ${repo}`);
-  assert.ok(read(".github/workflows/sdk.yml").includes("website/home.mjs"), "The downloads workflow runs them");
+  assert.ok(read(".github/workflows/sdk.yml").includes("docs/installs.mjs"), "The downloads workflow runs them");
 });
 
 test("the install guide pins a commit whose registry installs this version", t => {
@@ -156,7 +155,7 @@ test("the examples page planet is the exact compiled C++ example", () => {
 });
 
 test("front door and contribution links point to real files", () => {
-  for (const file of ["README.md","docs/examples.md","docs/tour.md","website/guides/start.md","CONTRIBUTING.md","CODE_OF_CONDUCT.md","SECURITY.md",
+  for (const file of ["README.md","docs/examples.md","docs/tour.md","docs/start.md","CONTRIBUTING.md","CODE_OF_CONDUCT.md","SECURITY.md",
                       "docs/build.md","docs/releases.md","docs/many-lights.md"]) {
     const markdown = read(file);
     const links = markdown.matchAll(/\]\(([^)]+)\)/g);
@@ -170,11 +169,10 @@ test("front door and contribution links point to real files", () => {
 });
 
 test("home pages show the stock game, three commands and four routes", () => {
-  for (const file of ["README.md","website/guides/start.md"]) {
+  for (const file of ["README.md","docs/start.md"]) {
     const source=read(file);
     assert.ok(source.includes("./dev new ../my-game\ncd ../my-game\n./dev\n"));
     for (const page of ["examples/meridian/windows.png","examples/meridian/web.png","examples/starter/README.md","docs/fit.md","docs/features.md","docs/agents.md"])
-      assert(source.includes(page),file+" missing "+page);
+      assert(source.includes("("+relative(dirname(file),page).replaceAll("\\","/")) || source.includes('"'+page),file+" missing "+page);
   }
-  assert(home().includes('media/meridian-webgpu.webp'));
 });

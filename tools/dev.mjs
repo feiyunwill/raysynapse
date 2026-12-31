@@ -194,7 +194,7 @@ export const TARGETS = Object.freeze({
 });
 
 const COMMANDS = ["start", "new", "list", "doctor", "help"];
-const SERVERS = {viewer: "examples/model-viewer/serve.mjs", relay: "examples/relay/serve.mjs", site: "website/serve.mjs"};
+const SERVERS = {viewer: "examples/model-viewer/serve.mjs", relay: "examples/relay/serve.mjs", site: "tools/serve.mjs"};
 
 const TOOLS = {
   make: {label: "GNU Make", names: ["make", "mingw32-make", "gmake"], hint: "Install GNU Make 4 or newer and put make on PATH."},

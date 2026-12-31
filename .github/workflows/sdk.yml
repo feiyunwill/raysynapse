@@ -87,7 +87,7 @@ jobs:
           for way in vcpkg Conan; do
             mkdir -p "$RUNNER_TEMP/landing/$way"
             node --input-type=module -e "
-              import {installs} from './website/home.mjs';
+              import {installs} from './docs/installs.mjs';
               console.log(installs.flatMap(row => row[2]).find(row => row[0] === '$way')[2].join('\n'));
             " > "$RUNNER_TEMP/landing/$way.sh"
             cat "$RUNNER_TEMP/landing/$way.sh"

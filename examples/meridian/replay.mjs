@@ -21,7 +21,7 @@ async function start() {
       s.close(() => resolve(p));
     });
   });
-  server = spawn(process.execPath,[join(import.meta.dirname,'../../website/serve.mjs'),String(port),player]);
+  server = spawn(process.execPath,[join(import.meta.dirname,'../../tools/serve.mjs'),String(port),player]);
   url = 'http://127.0.0.1:' + port;
   browser = await chromium.launch({ channel:'chromium', args:['--enable-unsafe-webgpu','--force-high-performance-gpu',
     '--disable-frame-rate-limit','--disable-gpu-vsync',...(process.platform==='win32'?['--use-angle=d3d11']:[])] });

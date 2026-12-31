@@ -29,7 +29,7 @@ const night = JSON.parse(readFileSync(join(scene, 'scene.json'), 'utf8')).lamps?
 
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || 'playwright');
 const port = 20000 + Math.floor(Math.random() * 20000);
-const server = spawn(process.execPath, [resolve(import.meta.dirname, '../../../website/serve.mjs'), String(port), player]);
+const server = spawn(process.execPath, [resolve(import.meta.dirname, '../../../tools/serve.mjs'), String(port), player]);
 const browser = await chromium.launch({ channel: 'chromium', args: ['--enable-unsafe-webgpu', '--force-high-performance-gpu',
   ...(process.platform === 'win32' ? ['--use-angle=d3d11'] : []),
   // At 60 frames a second a fast card has little to do. It lowers its clock and every pass takes longer.

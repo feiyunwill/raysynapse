@@ -55,7 +55,7 @@ With Emscripten activated, build for WebGPU and open [Signal Crossing on localho
 ```sh
 emcmake cmake -S examples/stage-check -B out/web -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTAGE_CHECK_GAME=ON
 cmake --build out/web
-node website/serve.mjs 8080 out/web/player
+node tools/serve.mjs 8080 out/web/player
 ```
 
 Add `--cpu` or `&cpu` to pose the mesh on the CPU. Both options still require hardware raster rendering. To change the course, start in [crossing.hpp](crossing.hpp).

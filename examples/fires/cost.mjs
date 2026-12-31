@@ -72,7 +72,7 @@ if (web) {
       probe.close(() => done(port));
     });
   });
-  server = spawn(process.execPath, [resolve(import.meta.dirname, '../../website/serve.mjs'), String(port), player]);
+  server = spawn(process.execPath, [resolve(import.meta.dirname, '../../tools/serve.mjs'), String(port), player]);
   browser = await chromium.launch({
     channel: 'chromium',
     headless: true,

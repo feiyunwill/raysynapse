@@ -52,7 +52,7 @@ These unedited Direct3D 12 captures from 23 December 2026 are project images und
 
 The models, water and most surface patterns of [Tidal Relay](examples/orbit/) are original work under the MIT license, made by the scripts in [examples/orbit/author](examples/orbit/author/). The limestone, deck and coral maps start from three pictures generated for this project with Codex image generation on 22 December 2026. The lettering uses Fredoka SemiBold, Copyright 2016 The Fredoka Project Authors, under the [SIL Open Font License 1.1](examples/orbit/fonts/OFL.txt), reduced to one weight and the letters the game needs. Prompts, addresses and SHA-256 values are in [sources.json](examples/orbit/sources.json).
 
-The [site thumbnail](website/media/tidal-relay.webp) was encoded as WebP from a 23 December 2026 Direct3D 12 capture. Run `./dev orbit -- --smoke 560 --size 1280x720 --capture out/reef.png` with the default seed. The PNG SHA-256 is `b15ee46efe526a89f875a6d08425b890b5b527b430cb16a45eac3a9386c0f2c4`. The WebP SHA-256 is `71a556ea420e07f6330a33969933bb031d50f27f1aa7486f92021a733d76ce56`.
+The [site thumbnail](docs/media/tidal-relay.webp) was encoded as WebP from a 23 December 2026 Direct3D 12 capture. Run `./dev orbit -- --smoke 560 --size 1280x720 --capture out/reef.png` with the default seed. The PNG SHA-256 is `b15ee46efe526a89f875a6d08425b890b5b527b430cb16a45eac3a9386c0f2c4`. The WebP SHA-256 is `71a556ea420e07f6330a33969933bb031d50f27f1aa7486f92021a733d76ce56`.
 
 ### Rain and snow
 

@@ -22,7 +22,7 @@ const port = await new Promise((done) => {
     probe.close(() => done(port));
   });
 });
-const server = spawn(process.execPath, [resolve(import.meta.dirname, '../../../website/serve.mjs'), String(port), resolve(player)]);
+const server = spawn(process.execPath, [resolve(import.meta.dirname, '../../../tools/serve.mjs'), String(port), resolve(player)]);
 const address = `http://127.0.0.1:${port}/`;
 // A browser without a window may get no graphics card. REACH_HEADED=1 opens windows instead.
 const headless = !process.env.REACH_HEADED;
