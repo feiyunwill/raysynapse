@@ -2,6 +2,12 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Decide the HDR state and the history budget once
+
+31 December 2026. Rendering. Direct3D 12, Vulkan and WebGPU now share two more rules. When a display query fails, the picture keeps its present format and the renderer asks again later. Vulkan used to fall back to SDR and rebuild its swapchain. Both native APIs ask the monitor nearest to the window. The [output schedule test](../engine/device/tests/passes/output-tests.cpp) covers a failed query while HDR is on, a real loss of HDR and a surface that cannot present it.
+
+The 768 MiB of a render target group are divided in the order of the targets, so an earlier one never loses its history to a later one. Direct3D 12 used to refuse the first when all of them did not fit. It now follows the same order when a target draws for the first time and the card has less room. The [temporal schedule test](../engine/device/tests/passes/temporal-tests.cpp) gives three equal targets room for two and a half, stops one byte short, rounds allocations up and tries a mirror that does not fit. The caller's quality flags are also copied in one place, and unused helpers are gone. Run both tests with CTest. They need no graphics card. The display change and the new order are not yet checked on hardware.
+
 ## Prove that a replaced path is gone
 
 31 December 2026. Rendering. The [evidence check](engineering/qualification-check.md) no longer accepts a transition on its own word. The deletion proof names the removed text and its file, and the checker reads both from Git before and after the removal and on the candidate. It refuses the original base as a mixed revision and needs a handoff in each direction across a removed site. Run `node --test tools/qualification.test.mjs`. The [fixtures](../tools/qualification.test.mjs) cover an unrelated cleanup commit, restored text, text that was never there, a missing direction, an unknown site and an unreadable Git object. The tests need no hardware and no project history. No transition result is recorded here.
