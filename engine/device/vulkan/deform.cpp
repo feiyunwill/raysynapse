@@ -141,11 +141,10 @@ void Deform::reserve(Context& ctx, size_t count) {
 }
 
 void Deform::prepare(Context& ctx, const detail::SkinUpload& skin, const render::BendProfile& bend,
-                     const render::SkinNeed& need, const Effects& effects, bool reset, bool share, bool target,
+                     const render::SkinNeed& need, const Effects& effects, bool reset, bool owner, bool target,
                      const Buffer& stream) {
     dispatches.clear();
     copies.clear();
-    planned = false;
     if (actors && (!fits(skin) || (inScene && directTarget != stream.buffer)))
         throw std::invalid_argument("Call Pipeline::edit after changing the Vulkan skinning setup");
     if (!vertices)
@@ -159,11 +158,10 @@ void Deform::prepare(Context& ctx, const detail::SkinUpload& skin, const render:
         return;
     }
     auto job = actors->profile(effects.packedMotion, effects.firstPackedDraw);
-    if (share)
+    if (!owner)
         return;
     const passes::deform::Pose work(*actors, history, job, need, reset, target, retained, holds, destination, stream.size);
     const auto& plan = work.plan;
-    planned = true;
     if (!plan.dispatch)
         return;
     work.check(passes::deform::Rows::stored, {rest.size, influences.size, palette.size,
@@ -243,7 +241,7 @@ void Deform::encode(VkCommandBuffer cmd, const Buffer& target) const {
 }
 
 void Deform::committed() {
-    if (planned) {
+    if (actors) {
         history.committed();
         holds |= !dispatches.empty();
     }

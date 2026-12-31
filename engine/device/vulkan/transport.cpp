@@ -87,7 +87,6 @@ struct Pipeline::Impl {
     std::vector<uint8_t> modes;
     Hud hud;
     std::uint64_t lastPicture = 0;
-    bool beside = false;
     vk::DeviceWatch<vk::Context> watch{context};
     DeviceLimits limits;
     Output request;
@@ -422,7 +421,6 @@ void Pipeline::presentTargets(const Hud& hud, glm::vec4 clear) try {
     impl_->context.wait();
     impl_->followDisplay();
     impl_->passes->present(hud, clear, *impl_->geometry);
-    impl_->beside = false;
     impl_->lastPicture = impl_->passes->displaySerial();
 } catch (const DeviceLost& e) {
     impl_->watch.stop(e);
@@ -473,6 +471,7 @@ passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& li
         impl_->extension->preflight(packet.field);
     auto& g = *impl_->geometry;
     const bool directView = packet.target == UINT32_MAX;
+    const auto pose = impl_->passes->beginPose(packet.windowFrame, !directView, packet.view.reset, impl_->geometry->skin);
     impl_->followDisplay(directView);
     if (packet.hidden.active()) {
         // Decide from the actual raster extent. A smaller temporal view can
@@ -491,14 +490,13 @@ passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& li
         packet.upscalePrepared &&
         (packet.upscale.active == UpscaleActive::fsr31 ||
          (packet.upscale.active == UpscaleActive::single && packet.upscale.render != packet.upscale.output));
-    const passes::deform::View pose(bool(batch), !directView, packet.view.reset, impl_->beside);
     const bool hasExtension =
         impl_->extension && (!packet.field.inputs.empty() || packet.field.copy.tag || effects.resolve.enabled);
     const auto flightPlan = impl_->passes->beginFlight(
         g, {.view = slot,
             .directView = directView,
-            .shareDeform = pose.share,
-            .computeBend = impl_->quality.computeBend,
+            .ownsDeform = impl_->quality.computeBend ||
+                          (impl_->quality.skinning && pose.owns(impl_->quality.skinning->vertices())),
             .hasHud = directView && !impl_->hud.empty(),
             .hasTrace = impl_->trace != nullptr,
             .hasPicks = picks != nullptr,
@@ -539,7 +537,7 @@ passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& li
         g.flush();
     if (g.deformation)
         g.deformation->prepare(impl_->context, g.skin, packet.bend, packet.pose, effects,
-                               pose.reset, pose.share, !directView, g.vertices);
+                               pose.reset, flightPlan.ownsDeform, !directView, g.vertices);
     if (impl_->trace)
         impl_->trace->prepare(g, packet.instances, packet.masks);
     if (impl_->pages)
@@ -561,10 +559,6 @@ passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& li
         packet.camera, packet.captureFront(), packet.panes, &packet.hidden, packet.mirror, packet.mirrorDraws,
         vk::VolumeWork{packet.volumes, packet.lamps, &impl_->scene}, impl_->extension.get(),
         packet.field, packet.weather, picks, enlarged ? &scale : nullptr, &packet.temporal, flightPlan);
-    g.skin.committed();
-    if (g.deformation)
-        g.deformation->committed();
-    impl_->beside = impl_->beside || directView;
     if (directView)
         impl_->lastPicture = impl_->passes->displaySerial();
     auto rays = impl_->passes->rayShadows();

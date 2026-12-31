@@ -352,7 +352,14 @@ void frames() {
     check(bool(batch), "a rejected HUD keeps the recorded views");
     batch.add(0);
     batch.add(1);
+    const auto open = batch.frame();
     check(batch.end() == 3u && !batch, "the targets of this frame go on, the others start again");
+    check(batch.frame() != open, "the next view belongs to another window frame");
+    batch.add(0);
+    const auto refused = batch.frame();
+    batch.refused();
+    check(batch && batch.drawn(0) && batch.frame() != refused, "a refused window keeps its targets but not their pose");
+    check(batch.end() == 1u, "the retry closes the same targets");
 
     // The menu is closed for a frame and shows its last picture again.
     batch.require(1u << 0 | 1u << 1);

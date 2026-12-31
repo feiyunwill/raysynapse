@@ -18,7 +18,7 @@ class Deform {
     VkDescriptorSet set{};
     size_t vertices{}, joints{}, destination{}, stride{}, kept{};
     uint64_t seen{};
-    bool planned{}, retained{}, holds{}, inScene{};
+    bool retained{}, holds{}, inScene{};
     VkBuffer directTarget{};
     std::vector<unsigned> dispatches;
     std::vector<VkBufferCopy> copies;
@@ -31,7 +31,7 @@ class Deform {
     Deform(Context&, const Config&, const Quality&, const render::Scene&, const detail::SkinUpload&,
            const Buffer* sceneOutput = nullptr);
     void prepare(Context&, const detail::SkinUpload&, const render::BendProfile&, const render::SkinNeed&,
-                 const Effects&, bool reset, bool share, bool target, const Buffer& stream);
+                 const Effects&, bool reset, bool owner, bool target, const Buffer& stream);
     void encode(VkCommandBuffer, const Buffer& target) const;
     [[nodiscard]] bool active() const { return !dispatches.empty(); }
     [[nodiscard]] bool direct() const noexcept { return inScene; }

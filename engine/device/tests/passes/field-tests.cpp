@@ -60,9 +60,11 @@ void ordinary(Policy mode) {
                 bypass.compiled().objects.size() == bypass.buffers,
             "Inactive frame preserves state");
     owner.submitted(bypass);
-    auto abandoned = record({values, 1});
+    auto abandoned = record({values, 1, false, {}, {122, 7, 2}});
     auto pause = record({values, 0, false, {}, {123, 251, 6}});
-    owner.submitted(abandoned);
+    fp::Snapshot slot;
+    slot.accepted(owner.submitted(abandoned), 7);
+    require(!slot.ticket.tag && !slot.serial, "A superseded copy reserves nothing");
     require(owner.read() == 1 && pause.steps.empty() && pause.result == 1 && pause.copy.tag == 123 &&
                 pause.copyBeforeResolve != retain && pause.compiled().order.size() == 3,
             "Paused copy must use last submitted source");
@@ -92,12 +94,18 @@ void ordinary(Policy mode) {
     reject("Incomplete returned range", [&] {
         pause.compiled().requireReturn({pause.buffers + 1, 1}, rhi::ByteRange{0, 6 * 16 + trailer + 1}, copied);
     });
-    owner.submitted(pause);
+    slot.accepted(owner.submitted(pause), 10);
+    require(slot.ticket.tag == 123 && slot.ticket.first == 251 && slot.serial == 10, "Copy lost its queue serial");
+    slot.accepted({124, 0, 1}, 11);
+    require(slot.ticket.tag == 123 && slot.serial == 10, "A live copy cannot be replaced");
+    slot.consume();
+    slot.accepted(owner.submitted(pause), 12);
+    require(!slot.ticket.tag && slot.serial == 10, "A repeated notification resurrected a copy");
     auto reset = record({values, 0, true, {}, {124, 0, 1}});
     require(reset.clearStates && reset.steps.empty() && reset.start == unsigned(retain) &&
                 reset.result == reset.start && reset.buffers == 2,
             "Preserve each backend's original reset-without-dispatch source");
-    owner.submitted(reset);
+    require(owner.submitted(reset).tag == 124 && !owner.submitted(reset).tag, "Accept one copy once");
     auto limit = record({values, FieldFrame::maxSteps});
     require(limit.steps.size() == 64 && limit.result == reset.start, "64 alternating updates");
 }

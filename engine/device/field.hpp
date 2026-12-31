@@ -58,8 +58,22 @@ struct alignas(16) FieldDispatch {
 static_assert(sizeof(FieldDispatch) == 208);
 std::vector<FieldDispatch> fieldSchedule(FieldProgram program, const FieldFrame& frame);
 
-// Slots and their completion evidence belong to the native implementation.
-// Admission is read-only. Publish a ticket only when the queue accepts the work.
+// One readback reservation. The adapter owns the staging memory and the evidence
+// that a copy finished. It publishes only after the queue accepts the work.
+struct FieldTicket {
+    FieldCopy ticket{};
+
+    // An empty request, or a second one for a live slot, changes nothing.
+    [[nodiscard]] bool publish(FieldCopy request) noexcept {
+        if (ticket.tag || !request.tag)
+            return false;
+        ticket = request;
+        return true;
+    }
+    void consume() noexcept { ticket = {}; }
+};
+
+// Admission is read-only, so a refused frame reserves nothing.
 template <class Slot>
 Slot* fieldCopySlot(std::array<Slot, FieldCopy::slots>& slots, std::uint64_t tag) {
     if (!tag)

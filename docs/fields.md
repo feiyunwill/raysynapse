@@ -95,7 +95,7 @@ To send a result to the game, set `frame.copy = {tag, first, count}` on the subm
 
 On WebGPU a camera or surface wait can submit lighting work before the picture is ready. Retry the same simulation tick and tag. Field updates and copies run only on the attempt that reaches the resolve. WebGPU can report a rejected submission asynchronously even without a snapshot. If the pipeline reports an unconfirmed update or a missed copy, recreate the pipeline and restore the field from a known state before continuing. A successful map alone cannot prove that the GPU wrote the requested records. Treat all pending tags as unavailable after a submission failure, including earlier snapshots. Keep the last successfully consumed state separately.
 
-For an untagged field that needs an exact tick count, use the [example's draw call](../examples/fields/main.cpp) with `FrameStats::Totals`. It advances only when `views` is one. The shorter `drawField` call does not return this information. A tagged request that misses the surface reports an exception without consuming the tag.
+For an untagged field that needs an exact tick count, use the [example's draw call](../examples/fields/main.cpp) with `FrameStats::Totals`. It advances only when `views` is one. The shorter `drawField` call does not return this information. A tagged request that misses the surface reports an exception without consuming the tag. If only the presentation fails, the queue already has the copy: poll the tag as usual and do not repeat the step.
 
 ## Cost
 

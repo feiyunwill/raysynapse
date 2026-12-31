@@ -59,15 +59,21 @@ test('Vulkan publishes camera resources only on queue acceptance, including pres
       'flightImports.submitted(serial);', 'camera.lastSerial = serial;', 'upscale->submitted();',
       'p.trace->submitted();', 'p.rays->submitted();', 'overlay->submitted();', 'p.hudSerial = serial;',
       'p.outlineSerial = serial;', 'p.mapping->submitted(view, serial);', 'camera.write ^= 1;', 'camera.valid = returned;',
+      'p.deformSerial = serial;', 'passes::deform::submitted(p.posing, view != 0, geometry.skin,',
     ]) {
       assert.ok(accept.includes(statement), statement);
       assert.equal(render.split(statement).length, 2, `Duplicate publication of ${statement}`);
     }
+    // Publishing the pose clears its dispatches, so stamp the queue serial that guards them first.
+    assert.ok(accept.indexOf('p.deformSerial = serial;') < accept.indexOf('passes::deform::submitted('),
+      'Stamp the pose before publishing it');
   }
   check(vk);
   assert.throws(() => check(vk.replace('upscale->submitted();', '')));
   assert.throws(() => check(vk.replace('camera.valid = returned;', 'camera.valid = true;')));
   assert.throws(() => check(vk.replace('cameraWork.seal(true);', 'cameraWork.seal(true); p.trace->submitted();')));
+  assert.throws(() => check(vk.replace('passes::deform::submitted(p.posing, view != 0,', 'passes::deform::submitted(p.posing, true,')));
+  assert.throws(() => check(vk.replace('p.deformSerial = serial;', '')));
 });
 
 test('Vulkan capture and benchmark read only the last successful window submission', () => {
@@ -123,8 +129,11 @@ test('WebGPU commits the field and the reserved snapshot exactly once after full
     'field.schedule.submitted', 'snapshot->submitted']);
   assert.ok(/snapshot->encode\(\s*gpu,\s*encoder,\s*field\.states\[fieldPlan\.result\],\s*fieldPlan\.copy\s*\)/.test(record),
     'Copy the state selected by the field plan');
-  assert.ok(/snapshot->submitted\(\s*fieldPlan\.copy\s*\)/.test(record),
-    'Publish the same planned snapshot');
+  // Only the schedule can say which copy the queue accepted. The plan itself may be superseded.
+  const admits = text => /const auto admitted = field\.schedule\.submitted\(fieldPlan\);\s*if \(snapshot && admitted\.tag\)\s*snapshot->submitted\(admitted\);/.test(text);
+  assert.ok(admits(record), 'Publish the copy that the schedule admitted');
+  assert.ok(!admits(record.replace('snapshot->submitted(admitted)', 'snapshot->submitted(fieldPlan.copy)')));
+  assert.ok(!admits(record.replace('snapshot && admitted.tag', 'snapshot')));
 });
 
 test('WebGPU rejects late media failures before mutating another view', () => {
@@ -146,4 +155,29 @@ test('WebGPU validates prior submission and selects the requested slot before ne
     'Confirm the previous submission before admitting the same public tag');
   assert.ok(/field\.schedule\.prepare\([^;]+field\.copies\.index\(snapshot\)/.test(preparation),
     'Bind the actual free copy slot to the field plan');
+});
+
+test('Every adapter publishes a pose through the shared frame right after queue acceptance', () => {
+  const read = file => readFileSync(new URL(`../engine/device/${file}`, import.meta.url), 'utf8').replace(/\/\/[^\n]*/g, '');
+  const adapters = {
+    d3d12:[['d3d12/transport.cpp'], /slot\.serial = context\.submit\(list\);[\s\S]{0,160}passes::deform::submitted\(posing, offscreen != nullptr, skin, poseOwner\);/],
+    webgpu:[['webgpu/transport.cpp'], /ScenePass::submit\(encoder\);\s*submittedScene\(\);\s*passes::deform::submitted\(posing, target != nullptr, skin, poseOwner\);/],
+    vulkan:[['vulkan/transport.cpp', 'vulkan/transport-passes.cpp'], /passes::deform::submitted\(p\.posing, view != 0, geometry\.skin,/],
+  };
+  const check = (text, accepted) => {
+    assert.match(text, accepted);
+    for (const once of ['deform::submitted(', 'posing.begin(', 'posing.presented();'])
+      assert.equal(text.split(once).length, 2, once);
+    assert.doesNotMatch(text, /\bskins?\.committed\(|deformation->committed\(/);
+  };
+  for (const [files, accepted] of Object.values(adapters)) {
+    const text = files.map(read).join('\n');
+    check(text, accepted);
+    // A second commit is a defect in any file of the adapter.
+    for (const late of ['g.skin.committed();', 'skins.committed();', 'g.deformation->committed();'])
+      assert.throws(() => check(text + late, accepted));
+  }
+  const vulkan = read('vulkan/transport.cpp');
+  assert.equal(vulkan.split('->beginPose(').length, 2);
+  assert.ok(vulkan.indexOf('->beginPose(') < vulkan.indexOf('->beginFlight('));
 });

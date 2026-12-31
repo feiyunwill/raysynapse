@@ -464,11 +464,13 @@ void Compute::prepare(const Schedule& schedule, const Plan& plan, Bindings curre
     }
 }
 
-void Schedule::submitted(const Plan& plan) noexcept {
+FieldCopy Schedule::submitted(const Plan& plan) noexcept {
     if (!pending || !plan.recording || serial != plan.serial || !session.accepts(plan.owner))
-        return;
+        return {};
+    const auto copy = pending->copy;
     source = plan.recording->result;
     initialized = true;
     pending.reset();
+    return copy;
 }
 } // namespace engine::gpu::passes::field

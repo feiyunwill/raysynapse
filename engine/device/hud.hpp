@@ -365,13 +365,20 @@ class Batch {
     // The targets that were drawn, one bit each. The others start their history again.
     uint32_t end() noexcept {
         waiting = 0;
+        ++turn;
         return std::exchange(used, 0u);
     }
+    // A window view failed. The batch stays open for a retry, but a later view cannot tell
+    // that from the next tick of the game, so it must not borrow the pose of this one.
+    void refused() noexcept { ++turn; }
+    // Identifies the open window frame, also after a held window or an empty one.
+    [[nodiscard]] uint64_t frame() const noexcept { return turn; }
 
   private:
     size_t count = 0;
     uint32_t used = 0, pictures = 0; // Drawn in this batch, and at any time.
     uint32_t waiting = 0;            // Asked for in this batch and not drawn yet.
+    uint64_t turn = 0;
 };
 
 // textures: hudMode per scene texture. targets: nonzero once rendered.

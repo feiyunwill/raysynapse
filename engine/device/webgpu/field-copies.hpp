@@ -16,10 +16,9 @@ class FieldCopies {
     enum class Result { pending, ready, failed };
 
   public:
-    struct Slot {
+    struct Slot : gpu::detail::FieldTicket {
         wgpu::Buffer staging;
         std::shared_ptr<std::atomic<Result>> status;
-        gpu::FieldCopy ticket{};
         bool confirmed = false;
 
         // Keep the concrete device so renderer-owned buffers are tracked.
@@ -56,7 +55,8 @@ class FieldCopies {
         // A map can complete after the player or its pipeline is destroyed.
         // Only this independent status word survives in the callback.
         void submitted(gpu::FieldCopy request) {
-            ticket = request;
+            if (!publish(request))
+                throw std::invalid_argument("Publish an accepted field copy once, with its tag");
             confirmed = false;
             status->store(Result::pending);
             staging.MapAsync(wgpu::MapMode::Read, 0, request.count * sizeof(glm::vec4) + trailer,
@@ -91,7 +91,7 @@ class FieldCopies {
         const auto result = slot.status->load();
         if (result == Result::pending)
             return false;
-        slot.ticket = {};
+        slot.consume();
         if (result == Result::failed) {
             slot.staging = nullptr;
             throw std::runtime_error("WebGPU field mapping failed");
@@ -112,7 +112,7 @@ class FieldCopies {
         uint32_t marker = 1;
         if (slot.staging.ReadMappedRange(bytes, &marker, sizeof(marker)) != wgpu::Status::Success || marker) {
             uncertain = true;
-            slot.ticket = {};
+            slot.consume();
             slot.staging.Unmap();
             slot.staging = nullptr;
             throw std::runtime_error("WebGPU field copy did not complete. Recreate the pipeline and restore the field");

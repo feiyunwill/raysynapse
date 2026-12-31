@@ -322,6 +322,7 @@ void Pipeline::preparePacket(const ViewRequest& view, const ViewPlan& plan, Envi
         throw std::invalid_argument("Custom resolve needs opaque or cutout geometry");
     output.field = view.field;
     output.target = view.target;
+    output.windowFrame = batch.frame();
     output.clipPlanes = {input.camera.nearClip, input.camera.farClip};
     output.camera = input.camera;
     prepareGeometry(output, effects, plan.reflecting);

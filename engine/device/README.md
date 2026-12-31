@@ -74,9 +74,11 @@ Use the common [display settings](output.hpp) and pipeline API for finishing and
 The renderer resolves camera history before drawing the thin foreground, rain, layered focus and display mapping, in that order. Outlines and debug shapes follow. The window can then draw the HUD and a [host panel](../../docs/own-panels.md). Use the pixel size, format and white scale from `LastPass::Frame` for this draw only. If the callback throws, the renderer abandons the unfinished picture. Correct or disable the callback before retrying.
 
 <a id="try-experimental-vulkan"></a>
-The [point lighting](../../docs/indirect-light.md) schedule decides whether a view has complete depth. Each adapter supplies the availability of its depth programs. Vulkan and WebGPU also report the space left for [contact masks](../../docs/contact-shadows.md#when-the-masks-do-not-fit) after other lighting allocations. The same selection drives allocation and sampling.
+The [point lighting](../../docs/indirect-light.md) schedule decides whether a view has complete depth. Each adapter supplies the availability of its depth programs. Vulkan and WebGPU also report the space left for [contact masks](../../docs/contact-shadows.md#limits) after other lighting allocations. The same selection drives allocation and sampling.
 
 Forward views on a single native command list share a completion signal. The renderer checks every participating resource lease before submitting the first view. If any lease refuses the signal, the whole group stays pinned until queue teardown. The same rule covers focus and field imports recorded together. A failed presentation cannot cancel work already accepted by the queue.
+
+A full picture submission advances the [skinned vertex revision](../../docs/skin-ranges.md) and its owning palette history. A second view borrowing that pose cannot publish it again. The window ends the sharing, also when its picture is refused or held, so the next target poses again. A HUD that is rejected before drawing keeps the frame and its pose open. A provider prefix alone leaves the pose pending. After a presentation error, restore the surface and start the next view with a cut.
 
 ## Try Vulkan
 

@@ -49,6 +49,17 @@ struct Plan : Controls {
     std::uint64_t serial{};
 };
 
+// A native queue serial proves that this copy finished. The browser watches
+// its map result and a completion marker instead.
+struct Snapshot : detail::FieldTicket {
+    std::uint64_t serial{};
+
+    void accepted(FieldCopy request, std::uint64_t signal) noexcept {
+        if (publish(request))
+            serial = signal;
+    }
+};
+
 // One schedule per permanent native set. A new recording supersedes any
 // unsubmitted plan. Acceptance advances the source, independently of polling.
 class Schedule {
@@ -56,7 +67,9 @@ class Schedule {
     [[nodiscard]] Plan prepare(FieldProgram, const FieldFrame&, Policy, Bindings,
                                std::optional<unsigned> copySlot = std::nullopt);
     void check(const Plan&, Bindings) const;
-    void submitted(const Plan&) noexcept;
+    // Returns the readback that the queue accepted. A superseded or repeated
+    // notification returns none and leaves the simulation where it was.
+    FieldCopy submitted(const Plan&) noexcept;
     [[nodiscard]] unsigned read() const noexcept { return source; }
 
   private:

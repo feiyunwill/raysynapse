@@ -93,10 +93,8 @@ struct HostResolve::Simulation {
         std::array<std::byte, 256 - sizeof(detail::FieldDispatch)> padding{};
     };
     static_assert(sizeof(Step) == 256);
-    struct Snapshot {
+    struct Snapshot : fp::Snapshot {
         Buffer staging;
-        FieldCopy ticket{};
-        uint64_t serial{};
     };
     const FieldProgram definition;
     Buffer inputs, parameters;
@@ -223,13 +221,11 @@ struct HostResolve::Simulation {
     }
 
     void submitted(uint64_t serial) noexcept {
-        schedule.submitted(plan);
+        const auto copy = schedule.submitted(plan);
         lastUse = serial;
-        if (planned) {
-            planned->ticket = plan.copy;
-            planned->serial = serial;
-            planned = nullptr;
-        }
+        if (planned)
+            planned->accepted(copy, serial);
+        planned = nullptr;
     }
 };
 
@@ -350,7 +346,7 @@ bool HostResolve::poll(uint64_t tag, std::span<glm::vec4> destination) {
     if (!context.finished(item.serial))
         return false;
     item.staging.read(destination.data(), destination.size_bytes());
-    item.ticket = {};
+    item.consume();
     return true;
 }
 } // namespace engine::gpu::vk

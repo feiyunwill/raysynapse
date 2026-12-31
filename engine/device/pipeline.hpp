@@ -1105,8 +1105,13 @@ class Pipeline final {
         if (holdWindow(shownTargets))
             return;
         batch.require(shownTargets); // Before anything is recorded.
-        (void)run(renderer, direct, UINT32_MAX, width, height, input, lighting, effects,
-                  std::forward<Policy>(policy), bend, stats, field);
+        try {
+            (void)run(renderer, direct, UINT32_MAX, width, height, input, lighting, effects,
+                      std::forward<Policy>(policy), bend, stats, field);
+        } catch (...) {
+            batch.refused();
+            throw;
+        }
         endBatch();
     }
 
@@ -1203,6 +1208,7 @@ class Pipeline final {
         bool resetDetail = false;
         float memory = 1; // The largest share of colour history. See detail::turningMemory.
         unsigned target = UINT32_MAX;
+        uint64_t windowFrame = 0; // Views of one window frame share a skinned pose.
         glm::vec2 clipPlanes{};
         bool hostCut = false;   // Automatic exposure. See detail::hostCut.
         bool effectCut = false; // AO, fog and reflections also restart with shared colour history.

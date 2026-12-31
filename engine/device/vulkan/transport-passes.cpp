@@ -30,6 +30,7 @@
 #include "../passes/visibility.hpp"
 #include "../fog.hpp"
 #include "../passes/stream.hpp"
+#include "../passes/deform.hpp"
 #include "../passes/material.hpp"
 #include "../passes/reflection.hpp"
 #include "../passes/temporal.hpp"
@@ -180,6 +181,7 @@ struct TransportPasses::State {
     VkDescriptorSet skySet{};
     unsigned nextFlight = 0;
     uint64_t deformSerial = 0;
+    passes::deform::Frame posing;
     uint64_t hudSerial = 0;
     uint64_t skySerial = 0;
     uint64_t weatherSerial = 0;
@@ -1366,6 +1368,11 @@ uint64_t TransportPasses::volumeBytes() const noexcept {
     return state->volumes ? state->volumes->bytes() : 0;
 }
 
+passes::deform::View TransportPasses::beginPose(std::uint64_t windowFrame, bool target, bool cut,
+                                                 const detail::SkinUpload& skin) noexcept {
+    return state->posing.begin(windowFrame, target, cut, skin);
+}
+
 TransportPasses::FlightPlan TransportPasses::beginFlight(const Geometry& geometry,
                                                          const FlightRequest& req) {
     auto& p = *state;
@@ -1387,12 +1394,12 @@ TransportPasses::FlightPlan TransportPasses::beginFlight(const Geometry& geometr
                         p.pendingStage[0] =
                             Buffer(p.context, geometry.pendingBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
                     }
-                    return {.flight = 0, .stagePending = true, .waitedAll = true};
+                    return {.flight = 0, .stagePending = true, .waitedAll = true, .ownsDeform = req.ownsDeform};
                 } catch (const OutOfMemory&) {
                 }
             }
         }
-        return {.flight = 0, .stagePending = false, .waitedAll = true};
+        return {.flight = 0, .stagePending = false, .waitedAll = true, .ownsDeform = req.ownsDeform};
     };
     const bool needsFullWait = studioBench || !geometry.skin.ranges().empty() || req.hasTrace ||
                                (p.rays && req.rayShadowsEnabled) || req.hasPicks || req.hasFeed ||
@@ -1427,7 +1434,7 @@ TransportPasses::FlightPlan TransportPasses::beginFlight(const Geometry& geometr
 
     p.context.waitSlot(flight);
     p.context.wait(camera.lastSerial);
-    if (geometry.deformation && (!req.shareDeform || req.computeBend))
+    if (geometry.deformation && req.ownsDeform)
         p.context.wait(p.deformSerial);
     if (req.hasHud)
         p.context.wait(p.hudSerial);
@@ -1479,7 +1486,7 @@ TransportPasses::FlightPlan TransportPasses::beginFlight(const Geometry& geometr
         }
         return drainedPlan();
     }
-    return {.flight = flight, .stagePending = stagePending, .waitedAll = false};
+    return {.flight = flight, .stagePending = stagePending, .waitedAll = false, .ownsDeform = req.ownsDeform};
 }
 
 void TransportPasses::render(const render::FramePacket<1>& packet, const detail::Constants& constants,
@@ -2535,6 +2542,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             camera.reflection->submitted();
         if (geometry.deformation && geometry.deformation->active())
             p.deformSerial = serial;
+        passes::deform::submitted(p.posing, view != 0, geometry.skin,
+                                  flightPlan.ownsDeform ? geometry.deformation.get() : nullptr);
         p.nextFlight = (flight + 1) % State::flights;
         // An accepted list owns the write side. A failed presentation
         // still needs a cut because the caller never committed this view.
@@ -2587,6 +2596,7 @@ void TransportPasses::present(const Hud& hud, glm::vec4 clear, const Geometry& g
     p.timing.submitChecked(display().image, window.color.extent,
         [&](std::uint64_t serial, bool) {
             window.lastSerial = serial;
+            p.posing.presented();
             if (overlay) {
                 overlay->submitted();
                 p.hudSerial = serial;

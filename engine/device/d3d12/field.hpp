@@ -13,10 +13,8 @@ namespace fp = passes::field;
 // replacement of the render targets changes the last submitted state.
 class FieldPass {
     // A snapshot survives frame-slot reuse, reset and resize until it is consumed.
-    struct Snapshot {
+    struct Snapshot : fp::Snapshot {
         Resource buffer;
-        FieldCopy ticket{};
-        UINT64 serial = 0;
     };
     static constexpr size_t graphStride = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
     static_assert(sizeof(detail::FieldDispatch) <= graphStride &&
@@ -192,11 +190,9 @@ class FieldPass {
                               copy.count * sizeof(glm::vec4));
     }
     void submitted(const Plan& plan, UINT64 serial) noexcept {
-        if (auto* slot = plan.destination) {
-            slot->ticket = plan.work.copy;
-            slot->serial = serial;
-        }
-        schedule.submitted(plan.work);
+        const auto copy = schedule.submitted(plan.work);
+        if (plan.destination)
+            plan.destination->accepted(copy, serial);
     }
     bool poll(Context& context, uint64_t tag, std::span<glm::vec4> destination) {
         auto& slot = detail::fieldCopyForPoll(snapshots, tag, destination.size());
@@ -206,7 +202,7 @@ class FieldPass {
         check(context.gpu->GetDeviceRemovedReason(), "Graphics device lost during field readback");
         const Mapping mapped(*slot.buffer.Get(), {0, destination.size_bytes()});
         std::memcpy(destination.data(), mapped.data(), destination.size_bytes());
-        slot.ticket = {};
+        slot.consume();
         return true;
     }
 

@@ -187,6 +187,60 @@ void images() {
     require(retry.replaced(1) && retry.replaced(4) && !retry.replaced(0), "Retry after rejected replacement");
 }
 
+void poseFrames() {
+    namespace df = gpu::passes::deform;
+    struct Tail {
+        unsigned commits = 0;
+        std::uint64_t scene = 1, resident = 0;
+        struct Revision {
+            std::uint64_t value;
+        };
+        [[nodiscard]] Revision recorded() const noexcept { return {scene}; }
+        void committed(Revision copy) {
+            ++commits;
+            resident = copy.value;
+        }
+    } tail;
+    struct Palette {
+        unsigned commits = 0;
+        void committed() { ++commits; }
+    } palette;
+    constexpr bool target = true, window = false, cut = true, turn = false;
+    df::Frame frame;
+    const auto begin = [&](std::uint64_t turnId, bool offscreen, bool reset) {
+        return frame.begin(turnId, offscreen, reset, tail);
+    };
+    const auto accept = [&](df::View view, bool offscreen, unsigned count = 4) {
+        df::submitted(frame, offscreen, tail, view.owns(count) ? &palette : nullptr);
+        return view;
+    };
+    require(!accept(begin(1, target, turn), target).share && accept(begin(1, target, turn), target).share &&
+                accept(begin(1, window, turn), window).share && tail.commits == 3 && palette.commits == 1,
+            "The first view poses and only the owner publishes it");
+    require(!accept(begin(2, target, cut), target).reset && !accept(begin(2, window, cut), window).share,
+            "A cut beside the window keeps its motion, and a window cut poses again");
+    accept(begin(3, window, turn), window, 0);
+    require(tail.commits == 6 && palette.commits == 3, "Rows without actors have no palette to publish");
+    // A refused target leaves an earlier pose of the frame. A refused window ends the frame.
+    accept(begin(4, target, turn), target);
+    require(begin(4, target, turn).share, "A refused target hides the pose of its sibling");
+    require(accept(begin(4, target, turn), target).share, "Retry with the pose that the queue holds");
+    require(begin(4, window, turn).share && !begin(4, target, turn).share,
+            "The view after a lost window must pose again");
+    // The window waited for another target, so nothing told the adapter that this frame is over.
+    accept(begin(5, target, turn), target);
+    require(!begin(6, target, turn).share, "A held window left a stale pose for the next frame");
+    accept(begin(7, target, turn), target);
+    frame.presented();
+    require(begin(7, target, cut).reset, "Targets without a window view restart on their own cut");
+    const auto late = begin(8, window, turn);
+    ++tail.scene; // A pass of the host publishes vertices after this view copied its rows.
+    accept(late, window);
+    require(tail.resident + 1 == tail.scene, "Rows published during a view were marked as uploaded");
+    accept(begin(9, window, turn), window);
+    require(tail.resident == tail.scene, "The next view must upload those rows");
+}
+
 void poses() {
     namespace df = gpu::passes::deform;
     require(df::View(true, false, false, false).share && !df::View(true, false, true, false).share &&
@@ -353,6 +407,7 @@ void frames() {
         return st::Frame(source, instances, 3, 40 * stride, sizeof(instances));
     };
     require(prepare(skin).skin.bytes == 2 * stride, "Discard first recording");
+    const auto recorded = other.recorded();
     publish(4);
     const auto retry = prepare(skin);
     require(retry.skin.size() == 2 && retry.skin.bytes == 4 * stride && retry.skin.items[0].offset == 4 * stride &&
@@ -362,6 +417,10 @@ void frames() {
     skin.committed();
     require(prepare(skin).skin.empty() && prepare(other).skin.bytes == 4 * stride,
             "Only the accepted owner advances");
+    other.committed(recorded);
+    const auto remaining = prepare(other);
+    require(remaining.skin.size() == 1 && remaining.skin.bytes == 2 * stride &&
+                remaining.skin.items[0].offset == 4 * stride, "Present consumes only the recorded revision");
     ++scene.deform.revision;
     require(prepare(skin).skin.bytes == 36 * stride, "Missing history uploads the whole tail");
     scene.vertices.push_back({});
@@ -373,6 +432,7 @@ int main() try {
     ranges();
     growth();
     images();
+    poseFrames();
     poses();
     replacements();
     frames();

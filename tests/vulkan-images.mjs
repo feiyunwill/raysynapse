@@ -1812,6 +1812,11 @@ function deformation(load) {
   checkPixel(moved, 230, 137, orange, 'moved right edge');
   for (const name of ['bend-moved', 'skin-moved']) compare(moved, get(name), 0);
   for (const name of ['bend-reset', 'skin-rest', 'skin-reset']) compare(rest, get(name), 0);
+  const feed = get('feed-moved');
+  checkPixel(feed, 134, 137, clear, 'vacated left edge in the feed');
+  checkPixel(feed, 230, 137, orange, 'moved right edge in the feed');
+  checkPixel(get('feed-rest'), 230, 137, clear, 'outside resting right edge in the feed');
+  compare(feed, get('feed-after-loss'), 0);
   for (const profile of ['four', 'pairs', 'shared', 'copy', 'repeated']) {
     compare(rest, get(profile + '-rest'), 0);
     compare(moved, get(profile + '-moved'), 0);

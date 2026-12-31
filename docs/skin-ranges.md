@@ -1,6 +1,6 @@
 # Incremental skinned vertex uploads
 
-When many CPU-skinned actors share a scene and only some change in a frame, the device copies only the vertices that changed instead of the whole deformation tail. D3D12 raster and WebGPU both do this.
+When many CPU-skinned actors share a scene and only some change in a frame, the device copies only the vertices that changed instead of the whole deformation tail. D3D12 raster, Vulkan and WebGPU can all copy these ranges.
 
 ## Use it
 
@@ -68,7 +68,7 @@ Each device remembers the revision it last committed. When the revision changes,
 - **a recorded range ends beyond `scene.vertices`**, or
 - **the changed ranges cover at least three quarters of the tail.**
 
-Each device tracks its own revision. A lagging device, or one whose submission failed, retries everything since its last commit.
+Each device tracks its own revision. A lagging device, or one whose submission failed, retries everything since its last commit. A picture that the queue accepted counts as committed, even when presenting it fails. A change made while a view is being recorded goes into the next one.
 
 - **Not with GPU ownership.** Do not publish ranges to a pipeline that owns the tail through GPU skinning or bends.
 - **Fixed layout.** The vertex count, draw count and tail start change only through a [scene edit](../engine/device/README.md#edit-a-scene-under-its-pipeline). Changing them any other way needs a new device.

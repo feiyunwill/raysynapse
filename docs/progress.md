@@ -22,6 +22,16 @@
 
 31 December 2026. Rendering. The [forward](../engine/device/tests/passes/forward-tests.cpp) and [focus](../engine/device/tests/passes/focus-tests.cpp) schedule tests exercise two views, mixed focus and field work, a partially recorded group, a confirmed refusal, and a queue signal accepted by one lease but rejected by its sibling. No import may be released early. Run both CTest targets after changing queue ownership.
 
+## Keep an accepted pose through presentation failure
+
+31 December 2026. Rendering. The [stream test](../engine/device/tests/passes/stream-tests.cpp) separates a borrowed pose, the owning view, a window cut and changes made while a display list is open. An isolated Vulkan test on an RTX 4090 injected a surface error after a real successful present. Previously the accepted animation and 256 CPU upload bytes stayed pending. The corrected path advanced both and retained the queue wait. All 36 motion image pairs matched. This checks submission state under an injected failure.
+
+One shared [window frame](../engine/device/passes/deform.hpp) now decides which views borrow a pose on all three APIs. Before, each adapter kept its own flag. A window lost before submission left Vulkan targets with the previous pose for one frame. A window held for another target did the same on D3D12 and WebGPU. Vertices that a host pass publishes while a view records now stay queued for the next view. In a browser a held window also kept counting its views, so a scene edit was refused and the 65th view failed. The [deformation test](../engine/device/vulkan/deformation-tests.cpp) refuses a window between two poses and compares the next target with an undisturbed control. On an RTX 4090 the old rule failed this comparison on Vulkan. The corrected code matched it on both native APIs, and all 27 image pairs were identical. Run it with `node tests/vulkan-run.mjs out/vk/device out/check-pose --d3d12 out/dx/engine/device --only deformation`. The pose after a held window has schedule tests only. The browser code compiles. Its view count and a scene edit after a held window still need a check on a device.
+
+## Reserve a field copy once
+
+31 December 2026. Rendering P2.3 and P3.4. The [field schedule test](../engine/device/tests/passes/field-tests.cpp) supersedes a planned copy, repeats a notification and tries to replace a live slot. Only the copy that the queue accepted may take a slot, with the serial or map that proves it finished. D3D12, Vulkan and WebGPU now share this rule. A standalone browser copy that is published twice, or without a tag, reports an error before it maps the buffer again.
+
 ## Keep installed adapter headers usable
 
 31 December 2026. Adoption P0.1–P0.3. The [architecture test](../tools/architecture.test.mjs) follows an installed Vulkan header through a helper into a private pass. It must reject the public include chain and allow the same dependency in an excluded implementation header. Run `node --test tools/architecture.test.mjs` for the fault and recovery controls. The relocated SDK test still checks the actual installed files.

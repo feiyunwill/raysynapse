@@ -8,6 +8,10 @@
 #include "../debug-draw.hpp"
 #include <functional>
 
+namespace engine::gpu::passes::deform {
+struct View;
+}
+
 namespace engine::gpu::vk {
 class Pages;
 class HostResolve;
@@ -66,12 +70,12 @@ class TransportPasses {
         unsigned flight = 0;
         bool stagePending = false;
         bool waitedAll = false;
+        bool ownsDeform = false;
     };
     struct FlightRequest {
         unsigned view = 0;
         bool directView = false;
-        bool shareDeform = false;
-        bool computeBend = false;
+        bool ownsDeform = false;
         bool hasHud = false;
         bool hasTrace = false;
         bool hasPicks = false;
@@ -86,6 +90,8 @@ class TransportPasses {
         bool openSkyEnabled = false;
         bool rayShadowsEnabled = false;
     };
+    [[nodiscard]] passes::deform::View beginPose(std::uint64_t windowFrame, bool target, bool cut,
+                                                         const detail::SkinUpload&) noexcept;
     [[nodiscard]] FlightPlan beginFlight(const Geometry&, const FlightRequest&);
     void render(const render::FramePacket<1>& packet, const detail::Constants& constants,
                 const Lighting& light, const Effects& effects, Geometry& geometry,
@@ -101,7 +107,7 @@ class TransportPasses {
                 const FieldFrame& field = {}, const detail::WeatherWork& weather = {},
                 ClusterPass* picks = nullptr, const UpscaleFrame* scale = nullptr,
                 const TemporalState* temporalView = nullptr,
-                FlightPlan flight = FlightPlan{0u, false, false});
+                FlightPlan flight = FlightPlan{0u, false, false, false});
     void present(const Hud&, glm::vec4 clear, const Geometry&);
     [[nodiscard]] const Image& display() const;
     [[nodiscard]] std::uint64_t displaySerial() const noexcept;

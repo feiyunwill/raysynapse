@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <stdexcept>
 
 namespace engine::gpu {
@@ -91,6 +92,7 @@ struct Device::Impl {
         std::vector<Feed> feeds;
         d3d12::Descriptors rtv, dsv, monitor;
         std::array<std::array<fw::Lease, 4 * maxTargets>, d3d12::FRAME_COUNT> flights;
+        std::optional<detail::SkinUpload::Revision> stagedSkin;
         unsigned recordings = 0;
         bool open = false;
         size_t cursor = 0;
@@ -311,10 +313,9 @@ struct Device::Impl {
         v.recordings = 0;
         v.rings[v.cursor].reset();
         v.open = true;
-        // Commit the revision copied here, not the one current at present(). This list must
-        // be submitted before any other rendering. A failed submission requires a new device.
+        // All views in this list read the first recorded tail.
         if (slot.updateVertices(*slot.list.Get(), geometry, changes))
-            skin.committed();
+            v.stagedSkin = skin.recorded();
         return *slot.list.Get();
     }
 
@@ -463,6 +464,10 @@ struct Device::Impl {
             fw::Submission submission(imports);
             v.slots[v.cursor].serial = context.submit(list);
             submission.accepted(v.slots[v.cursor].serial);
+            if (v.stagedSkin) {
+                skin.committed(*v.stagedSkin);
+                v.stagedSkin.reset();
+            }
             const auto stats = forward.submitted(hud);
             v.cursor = (v.cursor + 1) % v.slots.size();
             display.present(context, vsync);

@@ -142,6 +142,68 @@ void weights(const gpu::Config& config, const fs::path& output, const std::strin
     draw("hold");
 }
 
+// Views of one window frame share a pose. A window that is lost before the
+// queue accepts it ends the frame, so the next target must pose again.
+void sharedPose(const gpu::Config& config, const fs::path& output, bool lose) {
+    struct Refused {};
+    struct Panel final : gpu::LastPass {
+        bool refuse = false;
+        void draw(const Frame&) override {
+            if (refuse)
+                throw Refused{};
+        }
+    } panel;
+    auto scene = cards();
+    scene.deform.firstVertex = 4;
+    scene.deform.firstDraw = 1;
+    std::array<render::SkinWeights, 4> weights{};
+    for (unsigned i = 0; i < weights.size(); ++i) {
+        weights[i].joints[0] = i < 2 ? 1 : 0; // The first two are the lower edge.
+        weights[i].weights[0] = 1;
+    }
+    const render::SkinActor actor{std::span(scene.vertices).subspan(4), weights, 2, 4};
+    render::Skinning setup(scene, std::span(&actor, 1), render::Skinning::Rest::scene);
+    scene.poser = &setup;
+    gpu::Pipeline pipeline(scene, config, {.shadowResolution = 128, .photometric = true, .skinning = &setup});
+    const gpu::RenderTarget feed{config.width, config.height};
+    pipeline.setTargets({&feed, 1});
+    gpu::Hud hud;
+    hud.target(0, {0, 0, config.width, config.height});
+    pipeline.setHud(hud);
+    const auto view = gpu::test::camera(config);
+    const gpu::Lighting light{.clear = {0, 0, 0, 1}};
+    gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
+    effects.lastPass = &panel;
+    const auto move = [&](float lower) {
+        std::array pose{glm::mat4(1), glm::mat4(1)};
+        pose[1][3].x = lower;
+        if (!setup.setPalette(0, pose))
+            throw std::runtime_error("Could not move the shared pose");
+        pipeline.renderTo(0, view, light, effects);
+    };
+    const auto show = [&](const char* name) {
+        gpu::FrameStats::Totals stats{};
+        pipeline.draw(view, light, effects, render::ScenePolicy{}, nullptr, &stats);
+        if (stats.views != 1)
+            throw std::runtime_error("The window did not show its target");
+        pipeline.capture(output / (std::string("deform-feed-") + name + ".png"));
+    };
+    if (lose) {
+        move(0);
+        show("rest");
+        move(.25f);
+        panel.refuse = true;
+        try {
+            pipeline.draw(view, light, effects);
+            throw std::runtime_error("Accepted a refused window");
+        } catch (const Refused&) {
+        }
+        panel.refuse = false;
+    }
+    move(.5f);
+    show(lose ? "after-loss" : "moved");
+}
+
 void check(const gpu::Config& config, const fs::path& output) {
     const auto view = gpu::test::camera(config);
     const gpu::Lighting light{.clear = {0, 0, 0, 1}};
@@ -210,6 +272,8 @@ void check(const gpu::Config& config, const fs::path& output) {
     weights(config, output, "shared", 64, true);
     weights(config, output, "copy", 32, false);
     weights(config, output, "repeated", 32, true, true);
+    sharedPose(config, output, false);
+    sharedPose(config, output, true);
 }
 } // namespace
 

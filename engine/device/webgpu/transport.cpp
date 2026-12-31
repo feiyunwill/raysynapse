@@ -469,7 +469,7 @@ struct Pipeline::Impl final : MapScene {
     std::vector<render::Format> formats;
     std::vector<MaterialMaps> bound;
     DisplayTargets display;
-    bool beside = false; // The last window frame was a draw, so render targets stand beside a window.
+    passes::deform::Frame posing;
     bool mapsEnabled = false, bent = false;
     std::vector<uint8_t> moving; // Host shaders with materialVertex, by Quality::shaders index.
     // Quality::outputPass: automatic exposure and the extended-range canvas.
@@ -1451,8 +1451,6 @@ struct Pipeline::Impl final : MapScene {
         checkMaps();
         if (mapsEnabled || bent)
             throw std::logic_error("Scene edits need Quality::computeBend = false and Quality::materialMaps = false");
-        if (display.recorded > 0)
-            throw std::logic_error("Draw or present the window before editing the scene");
         (void)detail::SkinUpload{scene};
         skins.follows(scene);
         const auto maps = render::boundMaterials(scene);
@@ -2620,8 +2618,6 @@ struct Pipeline::Impl final : MapScene {
         detail::validateTargets(list, materials.size(), supported.maxTextureDimension2D);
         for (const auto& target : list) fog.validateExtent(target.width, target.height);
         const auto budgets = shareBudget(list, lazyRaster ? 1 : camera.samples);
-        if (display.recorded > 0)
-            throw std::logic_error("Draw or present the window before changing render targets");
         if (!list.empty() && bent)
             throw std::logic_error("Display targets require Quality::computeBend = false");
         if (lazyRaster) {
@@ -2765,7 +2761,7 @@ struct Pipeline::Impl final : MapScene {
         // A rejected HUD leaves the recorded views ready for another present.
         detail::checkHud(hud.quads(), modes, display.rendered, formats, sourceFormats());
         checkDisplay();
-        beside = false;
+        posing.presented();
         const auto output = acquire();
         if (!output) {
             display.recorded = 0;
@@ -2807,6 +2803,9 @@ struct Pipeline::Impl final : MapScene {
                                                      packet.upscalePrepared, packet.upscale);
         if (packet.view.screen.x != float(expected.width) || packet.view.screen.y != float(expected.height))
             throw std::invalid_argument("Prepare the view at its render target size");
+        // A held window ends its frame without telling the adapter.
+        if (std::exchange(display.frame, packet.windowFrame) != packet.windowFrame)
+            display.recorded = 0;
         if (display.recorded >= 4 * maxTargets)
             throw std::logic_error("Present before recording more views");
         return &target;
@@ -2835,6 +2834,7 @@ struct Pipeline::Impl final : MapScene {
         const auto resolvePlan = po::resolve(field.program.enabled(), effects.resolve.enabled);
         const bool useCustom = resolvePlan == po::Resolve::custom;
         auto* const target = select(packet);
+        const auto poseView = posing.begin(packet.windowFrame, target != nullptr, packet.view.reset, skin);
         passes::pages::Batch pageWork;
         if (pageTable)
             pageWork = {packet.shadowWords, packet.changes, pageSide, pageLayers.size(), bool(pageStill.texture)};
@@ -2898,7 +2898,7 @@ struct Pipeline::Impl final : MapScene {
         checkMaps();
         // Reject CPU tail revisions and unsupported packing before acquiring.
         const auto skinning = skins.profile(effects.packedMotion, effects.firstPackedDraw);
-        const passes::deform::View poseView(display.recorded != 0, target != nullptr, packet.view.reset, beside);
+        auto* const poseOwner = poseView.owns(skinning.count) ? &skins : nullptr;
         if (skinning.count || packet.bend.count)
             (void)skin.bindPose();
         // Which program draws a surface, with and without its lobes.
@@ -3215,8 +3215,8 @@ struct Pipeline::Impl final : MapScene {
         }
         const auto snapshotBytes = solveDiffuse(encoder, bounceWork, !packet.diffuseOffset || packet.diffuseReuse);
         if (skinning.count) {
-            if (poseView.owns(skinning.count))
-                (void)skins.encode(queue, encoder, vertices, skin.offset(), skinning, poseView.reset, target != nullptr, packet.pose);
+            if (poseOwner)
+                (void)poseOwner->encode(queue, encoder, vertices, skin.offset(), skinning, poseView.reset, target != nullptr, packet.pose);
         } else if (packet.bend.count)
             bends.encode(queue, encoder, vertices, 0, skin.offset(), packet.bend);
         if (pageTable)
@@ -4000,6 +4000,7 @@ struct Pipeline::Impl final : MapScene {
             if (imports) imports->submitting();
             ScenePass::submit(encoder);
             submittedScene();
+            passes::deform::submitted(posing, target != nullptr, skin, poseOwner);
             // Unseen prefixes do not advance the camera's motion or field history.
             if (shadeAtPoints)
                 occlusion.release(outputSlot);
@@ -4029,10 +4030,11 @@ struct Pipeline::Impl final : MapScene {
             upscale->sample = currentSample;
         }
         timed.sent();
-        if (field.program.enabled())
-            field.schedule.submitted(fieldPlan);
-        if (snapshot)
-            snapshot->submitted(fieldPlan.copy);
+        if (field.program.enabled()) {
+            const auto admitted = field.schedule.submitted(fieldPlan);
+            if (snapshot && admitted.tag)
+                snapshot->submitted(admitted);
+        }
         if (linear)
             mapping.submitted();
         if (picking)
@@ -4046,9 +4048,6 @@ struct Pipeline::Impl final : MapScene {
         if (layer.parts && !layer.missing)
             layersMade.insert(wanted);
         layer = {};
-        skin.committed();
-        if (poseView.owns(skinning.count))
-            skins.committed();
         lastHistoryBytes = fsr ? upPart->status().bytes : images.temporal.bytes;
         lastSupersampled = images.temporal.supersampled;
         images.write = 1 - images.write;
@@ -4057,7 +4056,6 @@ struct Pipeline::Impl final : MapScene {
             ++display.recorded;
         } else {
             display.recorded = 0;
-            beside = true;
         }
         return true;
     }

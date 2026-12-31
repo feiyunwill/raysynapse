@@ -863,7 +863,14 @@ class SkinUpload {
     std::span<const render::Vertex> bindPose() const;
     unsigned firstDraw() const { return draw; }
     size_t offset() const { return size_t(first) * sizeof(render::Vertex); }
-    void committed() { revision = scene.deform.revision; }
+    // A list may span several views. Only publish the revision copied
+    // when recording began, even if the scene changed before submission.
+    struct Revision {
+        uint64_t value;
+    };
+    [[nodiscard]] Revision recorded() const { return {scene.deform.revision}; }
+    void committed(Revision copy) { revision = copy.value; }
+    void committed() { committed(recorded()); }
     // Accept a scene that grew or moved the start of its tail. Unsent revisions stay queued.
     // Vertices the tail now covers must already be on the device.
     void rebind();

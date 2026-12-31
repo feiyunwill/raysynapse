@@ -1220,8 +1220,7 @@ struct Pipeline::Impl {
     std::unique_ptr<d3d12::TargetSet> views;
     std::vector<render::MaterialMaps> bound; // Scene textures per material. Empty with live maps.
     bool bent = false;
-    bool posed = false;  // GPU skinning ran for a render target of this window frame.
-    bool beside = false; // The last window frame was a draw, so render targets stand beside a window.
+    passes::deform::Frame posing;
     std::filesystem::path shaderDirectory;
     std::string airName; // Before the name of a program that knows the air of an open sky or weather. Empty without either.
     // Quality::outputPass: automatic exposure and HDR for the window.
@@ -2722,7 +2721,7 @@ struct Pipeline::Impl {
         targetSum = {};
 #endif
         v.cursor = (v.cursor + 1) % v.slots.size();
-        posed = beside = false;
+        posing.presented();
         display.present(context, vsync);
         context.diagnostics();
         rendered = true;
@@ -2839,8 +2838,6 @@ struct Pipeline::Impl {
         picks.lost(frame.view, frame.flight);
         if (frame.view)
             views->failed = false; // Nothing of it was sent.
-        else
-            posed = false; // As after any frame of the window.
     }
 
     bool record(const Packet& packet, const Lighting& lights, const Effects& effects, FrameStats::Totals* stats,
@@ -2853,6 +2850,7 @@ struct Pipeline::Impl {
             (void)geometry.collect(context);
         const auto plan = field ? field->prepare(context, packet.field) : FieldPass::Plan{};
         auto* const offscreen = selectTarget(packet);
+        const auto poseView = posing.begin(packet.windowFrame, offscreen != nullptr, packet.view.reset, skin);
         passes::pages::Batch pageWork;
         if (shadowDepth) {
             const auto pool = shadowDepth->GetDesc();
@@ -3003,7 +3001,7 @@ struct Pipeline::Impl {
         }
         // Reject CPU tail revisions and unsupported packing before recording.
         const auto skinning = skins.profile(effects.packedMotion, effects.firstPackedDraw);
-        const passes::deform::View poseView(posed, offscreen != nullptr, packet.view.reset, beside);
+        auto* const poseOwner = poseView.owns(skinning.count) ? &skins : nullptr;
         if (skinning.count || packet.bend.count)
             (void)skin.bindPose();
         const std::span<const render::Instance> rows = packet.instances;
@@ -3344,7 +3342,7 @@ struct Pipeline::Impl {
             const TimedPass pass(list, skinning.count ? "Skinning" : "Bend");
             // A skipped still pose keeps the resident tail and the current BLAS.
             if (skinning.count) {
-                deformed = poseView.owns(skinning.count) && skins.encode(context, list, slot.posing, *geometry.vertices.Get(),
+                deformed = poseOwner && poseOwner->encode(context, list, slot.posing, *geometry.vertices.Get(),
                     skin.offset(), skinning, poseView.reset, offscreen != nullptr, packet.pose);
             } else
                 bends.encode(list, *geometry.vertices.Get(), skin.offset(), packet.bend, false);
@@ -4564,6 +4562,7 @@ struct Pipeline::Impl {
             slot.serial = context.submit(list);
             flightImports.submitted(slot.serial);
             submittedScene();
+            passes::deform::submitted(posing, offscreen != nullptr, skin, poseOwner);
             // A vendor prefix alone does not advance this camera or its motion.
             if (shadeAtPoints)
                 occlusion.release(outputSlot);
@@ -4608,11 +4607,6 @@ struct Pipeline::Impl {
         }
         if (preparedTrace)
             trace.submitted(reflect.history(outputSlot));
-        skin.committed();
-        if (poseView.owns(skinning.count))
-            skins.committed();
-        posed = offscreen != nullptr;
-        beside = beside || !offscreen;
         if (!delivery.presents()) {
 #ifdef ENGINE_STUDIO_BENCHMARK
             measureTarget(slot.serial, false);
