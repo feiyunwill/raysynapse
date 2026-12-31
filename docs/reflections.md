@@ -42,8 +42,6 @@ auto name = engine::gpu::reflectionName(active.technique);
 
 The pipeline copies the rectangles during construction. Each centre and pair of positive half extents is in metres. The front normal defaults to +Y and the first axis to +X. Supply perpendicular unit vectors in `normal` and `tangent` for a wall. The other axis is their cross product. Both the rectangle and the view must allow the material's roughness.
 
-The camera can reuse reflection depth when it covers all the opaque receivers that need it. Otherwise it fills the missing depth before lighting. A rejected view cannot publish new reflection history. With FSR active, a reconstruction reset also restarts reflection history, even if the camera did not move.
-
 ### Settings
 
 Set the last five fields on `fx.screenReflections`.

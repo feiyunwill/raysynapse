@@ -261,6 +261,8 @@ The light of the channel on a surface depends on the place, so it is the one par
 
 **Stars.** Their number grows three times with each magnitude, as in the real sky. The brightest 12,000, or 30,000 at the highest quality, are drawn one by one as small spots that keep their sum of light while they move over the pixels. Fainter ones down to the tenth magnitude have no vertices: the picture of the sky finds the one or two that can touch a pixel in a grid around the earth, so their cost does not depend on their number. The low tier leaves them out. The milky way is drawn once, over several frames, when the first night begins. A list of 43 soft spots places its known star clouds, dark clouds and red nebulae, noise gives them their edges, and dust reddens what shines through it. Water and mirrors read a small cube of the sky, so it carries the milky way and the 64 brightest stars as wide spots.
 
+**When clouds load.** The renderer asks for cloud resources when the sky needs them, including while the previous cover fades out. Readiness is checked before advancing the sky. Each view retains its own history. Releasing a secondary view leaves the main camera's history intact.
+
 ## Distance fog and a flashlight
 
 Guide: [Distance fog and a flashlight](../forward.md).
@@ -1651,6 +1653,8 @@ The [six kernels](../gpu-particles.md) use the stable split principle from [Blel
 
 [WebGPU's sample](https://github.com/webgpu/webgpu-samples/blob/main/sample/particles/main.ts) shares storage with a vertex stream. [Babylon.js](https://github.com/BabylonJS/Babylon.js/blob/master/packages/dev/core/src/Particles/computeShaderParticleSystem.pure.ts) alternates two particle buffers. Independent slots let this integrator update in place. Only key and index pairs alternate. Each dispatch sees a distinct aligned uniform offset for its tick or digit. The [WebGPU indirect draw](https://gpuweb.github.io/gpuweb/#dom-gpurendercommandsmixin-drawindirect) uses first instance zero. A one-step sorted view uses 26 dispatches and no CPU readback. Centre sorting can still misorder intersecting translucent geometry.
 
+**Sorting and retry.** A zero-step call sorts existing particles for a new camera. At tick zero with no loaded records it does no GPU work. A refused submission leaves the clock and pending collider motion available for retry. Once the queue accepts a simulation step, the batch consumes that motion exactly once.
+
 ## Emitters
 
 Guide: [Simulate particles in C++](../fx-runtime.md).
@@ -2629,6 +2633,8 @@ At grid 2 and eight source panels the RTX 4090 camera took 0.754 ms at 1672 × 9
 
 [Technical notes](measurements.md#indirect-light-80)
 
+**When a surface cannot store depth.** A surface that cannot write matching depth keeps occlusion on the per-pixel path even when it leaves the picture. The window and the set of render targets remember that decision separately. A WebGPU depth program that is still compiling only postpones the point path. Check again after it completes.
+
 ## Temporal detail
 
 [Stable detail in motion](../lighting-motion.md) · [Test log](../progress.md#measure-temporal-detail) · [Initial plan](temporal-plan.md) · [Reference and budgets](temporal-quality.md)
@@ -2901,3 +2907,5 @@ The [current test log](../progress.md#reflect-a-lamp-beyond-the-screen) records 
 - **Orthographic view.** The fixed camera sat 0.6 m high, pointed 3.4° down and covered 5 m vertically. Below the eye plane the floor fell behind the camera. The reference expected a mirror on those rows, so 108 of 168 rows were missing and colour at 50% and 75% of post height was 100% low. The test remains unmet. On the 59 rows where the floor appeared, edges matched within 0.00 px. A steeper parallel view matched within 0.15% in colour. A perspective camera at the same eye passed all checks.
 - **Tip.** The grazing margin can discard hits within a pixel and a half of a silhouette. The last 4 of 117 rows of a 1.6 m post's reflection fell short or jagged by up to 8 px. The rest were within 1 px.
 - **Roughness.** On a floor at 0.4 roughness the post's reflection widened from 18 px at contact to 28 px farther away (10–90% edge in a single frame). The largest rise after a fall was 7.5% of the peak, below 10%. A faint diagonal pattern and edge speckles remained after settling. Across 30 frames the 99th percentile of per-pixel deviation was 1.36 SDR codes on D3D12 and 1.32 on WebGPU, below 1.5. Before sampling the full disc the deviation was 0.67.
+
+**Reused depth and history.** The camera can reuse reflection depth when it covers all the opaque receivers that need it. Otherwise it fills the missing depth before lighting. A rejected view cannot publish new reflection history. With FSR active, a reconstruction reset also restarts reflection history, even if the camera did not move.

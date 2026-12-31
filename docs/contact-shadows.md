@@ -47,10 +47,6 @@ Up to four lamps get them, those that light the view most. A lamp fades out befo
 | `lamps` | 4 | How many lamps get them at most. 0 leaves them to the sun |
 | `thickness` | 0.005 | How thick a surface counts, as a share of its distance to the camera. More catches thin things and can add a dark rim beside close objects. At most 0.1 |
 
-## When the masks do not fit
-
-A camera shares storage with other lighting work. Vulkan and WebGPU reserve the sun mask before the lamp mask, even when only lamps request contact shadows. If the second mask cannot fit, lamps keep their ordinary shadow maps. If neither fits, the sun also keeps its map. The next view checks the available space again. Check `pipeline.contactShadows()` and `pipeline.contactLamps()` after the draw. Try a smaller render size to free space for both masks. D3D12 uses its own allocation limits.
-
 ## Cost
 
 About 0.1 ms at 1920 × 1080 on an RTX 4090 for the sun, and 0.1 to 0.15 ms for one lamp that lights the whole view. Four such lamps take about 0.3 ms, and lamps far away less. It does not grow with the scene or with the number of casters. The shade takes 4 bytes for each pixel, and 4 more while lamps have a shadow map. A view that has no depth pass yet draws one first, so a scene that is heavy in triangles pays more. [Measured for the sun](progress.md#contact-shadows-from-the-sun) and [for lamps](progress.md#contact-shadows-from-lamps).
@@ -63,7 +59,7 @@ About 0.1 ms at 1920 × 1080 on an RTX 4090 for the sun, and 0.1 to 0.15 ms for 
 - **The first 25 cm around a lamp cast nothing,** so its own shade or bracket does not darken the room. The shadow map still draws them.
 - **Hair and the far side of thin leaves** use the shadow map alone.
 - **Glass** gets none. What stands behind it does.
-- **The shadow map draws alone** in layer inspection, with `jointFiltering` and on Direct3D 12 without shadow pages. In a browser also where the picture needs a larger buffer than the device allows. If there is room for the sun but not for lamps, only the sun has them. `pipeline.contactShadows()` and `contactLamps()` say what drew, and the picture stays complete.
+- **The shadow map draws alone** in layer inspection, with `jointFiltering` and on Direct3D 12 without shadow pages. In a browser also where the picture needs a larger buffer than the device allows. If there is room for the sun but not for lamps, only the sun has them. Vulkan and WebGPU reserve room for the sun first, even when only lamps ask, and check again for each view. A smaller render size frees room for both. `pipeline.contactShadows()` and `contactLamps()` say what drew, and the picture stays complete.
 - **Raster pipelines only.** Ray-traced pipelines trace the sun. Where [ray-traced shadows](ray-traced-shadows.md) draw, they take the place of these.
 
 ## When it fails
