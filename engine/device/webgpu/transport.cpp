@@ -4054,16 +4054,10 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
       renderer(scene), width(config.width),
       height(config.height), bendSize(quality.computeBend ? impl_->skin.bindPose().size() : 0),
       photometric(quality.photometric) {
-    outputPass = quality.outputPass;
-    outlineSamples = quality.outlineSamples;
-    patchesReserved = quality.indirectSurfaces;
-    screenReflections = quality.screenReflections;
-    bloomPyramid = quality.bloomPyramid;
-    focusReserved = quality.focusBlur;
+    adopt(quality);
     if (quality.diffuseGrid)
         quality.diffuseDraws = impl_->diffuseDraws;
     initShadows(scene, quality);
-    geometryAsked = quality.virtualGeometry != 0;
     geometryReason = impl_->clusterReason;
     if (impl_->clusterStore) {
         clusterStore = &*impl_->clusterStore;
@@ -4071,8 +4065,6 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
     cullingAsked = impl_->hiding.ready();
     if (!cullingAsked)
         cullingReason = impl_->cullingReason;
-    if (quality.diffuseGrid && quality.environment)
-        distantLight = detail::environmentLobes(*quality.environment);
     solidWidths = impl_->thin.solidFallback;
     radialWidths = impl_->thin.radialCoverage;
     stripWidths = std::ranges::find(impl_->thin.enabled, 1) != impl_->thin.enabled.end();

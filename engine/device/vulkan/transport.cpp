@@ -229,19 +229,12 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
       renderer(scene), width(config.width), height(config.height),
       bendSize(quality.computeBend ? impl_->geometry->skin.bindPose().size() : 0),
       photometric(quality.photometric) {
-    outputPass = quality.outputPass;
-    bloomPyramid = quality.bloomPyramid;
-    focusReserved = quality.focusBlur;
-    outlineSamples = quality.outlineSamples;
-    patchesReserved = quality.indirectSurfaces;
-    screenReflections = quality.screenReflections;
+    adopt(quality);
     if (quality.diffuseGrid) {
         const auto scratch = std::max(detail::pointLayout(width, height).bytes(),
                                       detail::probeSnapshotBytes(fieldCount * fieldLevels));
         if (diffuseEnd(quality.diffuseDraws) + scratch > std::min(limits().buffer, limits().storage))
             quality.diffuseDraws = std::min(quality.diffuseDraws, Quality{}.diffuseDraws);
-        if (quality.environment)
-            distantLight = detail::environmentLobes(*quality.environment);
     }
     solidWidths = impl_->thin.draws.solidFallback;
     radialWidths = impl_->thin.draws.radialCoverage;
@@ -254,7 +247,6 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
         renderer.output().masks.resize(scene.draws.size());
     // Profile replacements outlive the caller's span.
     impl_->quality.reflectionPlanes = planes;
-    geometryAsked = quality.virtualGeometry != 0;
     geometryReason = impl_->clusterFallback;
     if (impl_->picks)
         clusterStore = &impl_->picks->store;

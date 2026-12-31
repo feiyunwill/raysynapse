@@ -1543,6 +1543,7 @@ class Pipeline final {
     void configureViews(const ViewProfile& profile);
     void selectPagePool(unsigned side, unsigned budgetMiB);
     bool resizePages(unsigned count, unsigned side, bool optional);
+    void adopt(const Quality&); // Before initShadows, on every device.
     void initShadows(const render::Scene&, const Quality&);
     clusters::Store* clusterStore = nullptr; // Of the device. Null where Quality::virtualGeometry cannot draw.
     bool geometryAsked = false;              // Quality::virtualGeometry.

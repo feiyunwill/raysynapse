@@ -208,6 +208,19 @@ void Pipeline::prepareMirror(Packet& packet, const ScreenReflections& settings) 
     }
 }
 
+// What a caller asked for. Each device then adds what it prepared, and its own reasons for a refusal.
+void Pipeline::adopt(const Quality& quality) {
+    outputPass = quality.outputPass;
+    bloomPyramid = quality.bloomPyramid;
+    focusReserved = quality.focusBlur;
+    outlineSamples = quality.outlineSamples;
+    patchesReserved = quality.indirectSurfaces;
+    screenReflections = quality.screenReflections;
+    geometryAsked = quality.virtualGeometry != 0;
+    if (quality.diffuseGrid && quality.environment)
+        distantLight = detail::environmentLobes(*quality.environment);
+}
+
 void Pipeline::initShadows(const render::Scene& scene, const Quality& quality) {
     fieldProgram = quality.field;
     if (quality.reflectionTechnique == ReflectionTechnique::automatic && !quality.reflectionPlanes.empty()) {

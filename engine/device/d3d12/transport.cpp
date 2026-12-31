@@ -4601,19 +4601,13 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
       impl_(std::make_unique<Impl>(scene, config, quality)), renderer(scene), width(config.width),
       height(config.height), bendSize(quality.computeBend ? impl_->skin.bindPose().size() : 0),
       photometric(quality.photometric) {
-    outputPass = quality.outputPass;
-    outlineSamples = quality.outlineSamples;
-    patchesReserved = quality.indirectSurfaces;
-    screenReflections = quality.screenReflections;
-    bloomPyramid = quality.bloomPyramid;
-    focusReserved = quality.focusBlur;
+    adopt(quality);
     initShadows(scene, quality);
     simpleLobes = config.softwareAdapter && quality.lobes && pageCount != 0;
     if (simpleLobes)
         render::writeLog(render::LogLevel::warning, "gpu",
                          "The software adapter cannot draw material lobes together with shadow pages. Skin, glass, cloth, hair and lacquer draw as plain surfaces. "
                          "See Pipeline::plainLobes.");
-    geometryAsked = quality.virtualGeometry != 0;
     geometryReason = impl_->clusterReason;
     cullingAsked = impl_->hiding.ready();
     if (!cullingAsked)
@@ -4621,8 +4615,6 @@ Pipeline::Pipeline(render::Scene& scene, const Config& config, Quality quality)
     if (impl_->clusterStore) {
         clusterStore = &*impl_->clusterStore;
     }
-    if (quality.diffuseGrid && quality.environment)
-        distantLight = detail::environmentLobes(*quality.environment);
     solidWidths = impl_->thin.solidFallback;
     radialWidths = impl_->thin.radialCoverage;
     stripWidths = std::ranges::find(impl_->thin.enabled, 1) != impl_->thin.enabled.end();
