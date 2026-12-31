@@ -14,8 +14,11 @@ class Visibility {
   public:
     Visibility(Context&, const Config&, VkSampleCountFlagBits);
     ~Visibility();
-    void prepare(hidden::Plan&, unsigned view, const glm::mat4& vp, VkExtent2D, bool reverse, const Image&,
-                 unsigned flight = 0);
+    // Without memory for the lists the plan is empty, so that every object draws.
+    [[nodiscard]] bool prepare(hidden::Plan&, unsigned view, const glm::mat4& vp, VkExtent2D, bool reverse,
+                               const Image&, unsigned flight = 0);
+    [[nodiscard]] const char* waits() noexcept;
+    void edited() noexcept;
     void draw(VkCommandBuffer, hidden::Plan&, VkBuffer numbers, unsigned id, unsigned first, unsigned count,
               unsigned copies, DrawBindings* bound = nullptr);
     void encode(VkCommandBuffer);

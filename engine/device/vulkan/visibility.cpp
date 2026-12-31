@@ -45,6 +45,7 @@ struct Visibility::State {
     passes::visibility::Depth depth;
     passes::visibility::Writer writer;
     std::optional<passes::visibility::Occlusion> work;
+    passes::visibility::MemoryWait memory;
     Buffer levels;
     Buffer farthest, prefixes, objects, args;
     Pool pool;
@@ -167,7 +168,7 @@ Visibility::Visibility(Context& ctx, const Config& cfg, VkSampleCountFlagBits sa
     : state(std::make_unique<State>(ctx, cfg, samples)) {}
 Visibility::~Visibility() = default;
 
-void Visibility::prepare(hidden::Plan& plan, unsigned view, const glm::mat4& vp, VkExtent2D viewport,
+bool Visibility::prepare(hidden::Plan& plan, unsigned view, const glm::mat4& vp, VkExtent2D viewport,
                          bool reverse, const Image& depth, unsigned flight) {
     auto& p = *state;
     p.collect();
@@ -181,16 +182,20 @@ void Visibility::prepare(hidden::Plan& plan, unsigned view, const glm::mat4& vp,
     s.size = pyramid::Pyramid({viewport.width, viewport.height});
     const glm::vec4 screen{float(viewport.width), float(viewport.height), reverse ? 1.f : 0.f, 0};
     const pyramid::Constants extent{screen, s.size.mips};
-    p.grow(p.farthest, 4ull * s.size.texels, input, true, false);
     static_assert(sizeof(VkDrawIndexedIndirectCommand) == hidden::Storage::stride);
     const hidden::Storage need(s.tested, s.words);
-    p.grow(s.boxes, need.boxes, input);
-    p.grow(s.bits, need.bits, input);
-    p.grow(p.prefixes, need.prefixes, input, true);
-    p.grow(s.expected, need.objects, vertex);
-    p.grow(s.commands, need.commands, input);
-    p.grow(p.objects, need.objects, input | vertex, true);
-    p.grow(p.args, need.arguments, input | indirect, true);
+    const bool fits = p.memory.reserve<OutOfMemory>(plan, [&] {
+        p.grow(p.farthest, 4ull * s.size.texels, input, true, false);
+        p.grow(s.boxes, need.boxes, input);
+        p.grow(s.bits, need.bits, input);
+        p.grow(p.prefixes, need.prefixes, input, true);
+        p.grow(s.expected, need.objects, vertex);
+        p.grow(s.commands, need.commands, input);
+        p.grow(p.objects, need.objects, input | vertex, true);
+        p.grow(p.args, need.arguments, input | indirect, true);
+    });
+    if (!fits)
+        return false;
     auto& work = p.work.emplace();
     const auto data = work.prepare(p.writer, p.bindings(), plan, p.eyes.at(view).seen, p.guess,
                                    vp, screen, s.size.mips);
@@ -211,6 +216,13 @@ void Visibility::prepare(hidden::Plan& plan, unsigned view, const glm::mat4& vp,
     bindBuffer(d, s.drawSet, 5, storage, s.commands);
     bindBuffer(d, s.drawSet, 6, storage, p.objects);
     bindBuffer(d, s.drawSet, 7, storage, p.args);
+    return true;
+}
+const char* Visibility::waits() noexcept {
+    return state->memory.next();
+}
+void Visibility::edited() noexcept {
+    state->memory.retry();
 }
 
 void Visibility::draw(VkCommandBuffer cmd, hidden::Plan& plan, VkBuffer numbers, unsigned id, unsigned first,

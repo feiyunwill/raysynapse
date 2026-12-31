@@ -1274,6 +1274,8 @@ void TransportPasses::edit(Geometry& geometry, const SceneEditSummary& summary,
     commit(wait);
     if (p.rays)
         p.rays->edited();
+    if (p.visibility)
+        p.visibility->edited();
     if (summary.instancesGrew) {
         p.extraInstances = {};
         const VkDescriptorBufferInfo instances{geometry.instances.buffer, 0, geometry.instances.size};
@@ -1768,8 +1770,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
 
     const auto& ranges = packet.ranges.empty() ? geometry.draws : packet.ranges;
     auto* test = plan && plan->active() ? p.visibility.get() : nullptr;
-    if (test)
-        test->prepare(*plan, view, frame.vp, viewport, p.reversed, camera.scene.depth, flight);
+    if (test && !test->prepare(*plan, view, frame.vp, viewport, p.reversed, camera.scene.depth, flight))
+        test = nullptr;
     const bool custom =
         extension && extension->prepare(frame, light.ambient, effects.resolve, field, camera.scene.a.view,
                                         camera.scene.b.view, camera.history[1 - camera.write].view, flightImports.field);

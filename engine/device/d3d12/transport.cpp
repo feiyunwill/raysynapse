@@ -1123,7 +1123,8 @@ struct Pipeline::Impl {
     std::string cullingReason;
     // Neither asks for memory again in the frames after it found none, unless the scene changes.
     static constexpr unsigned PAUSE = 300;
-    unsigned pickPause = 0, hidePause = 0;
+    unsigned pickPause = 0;
+    passes::visibility::MemoryWait hideWait;
     std::vector<unsigned> own, stand;
     ScatterMode lastScatter = ScatterMode::none;
     uint64_t lastDiffuseTail = 0;
@@ -1885,7 +1886,8 @@ struct Pipeline::Impl {
     SceneStorage edit(const render::SceneEdit& change) {
         using namespace d3d12;
         requireUsable();
-        pickPause = hidePause = 0;
+        pickPause = 0;
+        hideWait.retry();
         picks.edited();
         if (rays || sets || bent)
             throw std::logic_error("Scene edits need Tracing::raster, Quality::computeBend = false and "
@@ -3166,9 +3168,8 @@ struct Pipeline::Impl {
             pickPause = 0;
         }
         if (culling && !(farthest.reserve(context, outputSlot, pixels) && hiding.reserve(context, outputSlot, flightIndex, packet.hidden))) {
-            packet.hidden.begin(scene.draws.size()); // Every object draws.
+            hideWait.refuse(packet.hidden); // Every object draws.
             culling = false;
-            hidePause = PAUSE;
         }
         if (picking || culling)
             seen = farthest.begin(outputSlot, reverse, frame.vp, packet.view.reset);
@@ -5144,7 +5145,7 @@ const clusters::Room& Pipeline::geometryRoom() const { return impl_->picks.lists
 unsigned Pipeline::geometryHolds(std::size_t objects, unsigned share) { return impl_->picks.holds(impl_->context, objects, Impl::PAUSE, share); }
 std::uint64_t Pipeline::geometryBytes() const { return impl_->picks.bytes() + impl_->farthest.bytes(); }
 const char* Pipeline::cullingWaits(unsigned) {
-    return impl_->hidePause && --impl_->hidePause ? "The graphics card has too little free memory for occlusion culling" : nullptr;
+    return impl_->hideWait.next();
 }
 std::span<const unsigned> Pipeline::cullingCounts(unsigned slot) const { return impl_->hiding.last(slot); }
 std::uint64_t Pipeline::cullingBytes() const { return impl_->hiding.bytes() + impl_->farthest.bytes(); }

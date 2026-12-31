@@ -630,7 +630,8 @@ std::span<const clusters::Counts> Pipeline::geometryFinished(unsigned) const {
     return impl_->picks->finished();
 }
 const char* Pipeline::cullingWaits(unsigned) {
-    return impl_->passes->visibility() ? nullptr : impl_->cullingFallback.c_str();
+    auto* visibility = impl_->passes->visibility();
+    return visibility ? visibility->waits() : impl_->cullingFallback.c_str();
 }
 std::span<const unsigned> Pipeline::cullingCounts(unsigned slot) const {
     return impl_->watch.run([&]() -> std::span<const unsigned> {

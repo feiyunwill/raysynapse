@@ -94,6 +94,36 @@ struct Recovery {
     }
 };
 
+// The lists of the object test are optional. Without memory for them a view
+// draws every object, and later views rest before they ask again.
+class MemoryWait {
+    unsigned left = 0;
+
+  public:
+    static constexpr unsigned pause = 300;
+    void refuse(hidden::Plan& plan) {
+        plan.begin(0);
+        left = pause;
+    }
+    // A scene edit can free memory or need less of it.
+    void retry() noexcept { left = 0; }
+    // Once for each view, before it chooses its objects. Null when it may test.
+    [[nodiscard]] const char* next() noexcept {
+        return left && --left ? "The graphics card has too little free memory for occlusion culling" : nullptr;
+    }
+    // For an API that throws `Refused` for memory. Any other error leaves the frame.
+    template<class Refused, class Allocate>
+    [[nodiscard]] bool reserve(hidden::Plan& plan, Allocate&& allocate) {
+        try {
+            allocate();
+            return true;
+        } catch (const Refused&) {
+            refuse(plan);
+            return false;
+        }
+    }
+};
+
 // Generated command count is known only after the material runs are recorded.
 // The same buffers and disjoint upload slices must survive through close().
 struct Binding {

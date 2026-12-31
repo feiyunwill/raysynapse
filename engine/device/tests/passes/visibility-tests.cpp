@@ -65,6 +65,38 @@ void levels() {
     require(!issued, "Invalid final mip must not issue an earlier dispatch");
 }
 
+// A refused allocation costs a view its object test and never the frame.
+void memory() {
+    struct Refused : std::runtime_error {
+        using std::runtime_error::runtime_error;
+    };
+    hidden::Plan plan;
+    vis::MemoryWait wait;
+    const auto fill = [&] {
+        plan.begin(3);
+        for (unsigned id = 0; id < 3; ++id)
+            plan.add(id, {}, hidden::LEAST);
+    };
+    fill();
+    require(!wait.next() && wait.reserve<Refused>(plan, [] {}) && plan.active() && !wait.next(),
+            "Lists that fit must keep the object test");
+    require(!wait.reserve<Refused>(plan, [] { throw Refused("lists"); }) && !plan.active() && !plan.looks(),
+            "A refusal left objects to test");
+    plan.enter(hidden::BOTH);
+    require(plan.ask(0, 3, 0, 36).way == hidden::Plan::Way::direct, "A refusal must draw every object");
+    for (unsigned view = 1; view < vis::MemoryWait::pause; ++view)
+        require(wait.next() != nullptr, "The next request came too early");
+    require(!wait.next() && !wait.next(), "The object test must ask for memory again");
+    wait.refuse(plan);
+    wait.retry();
+    require(!wait.next(), "A scene edit must ask again at once");
+    fill();
+    reject<std::logic_error>("lists in use", [&] {
+        (void)wait.reserve<Refused>(plan, [] { throw std::logic_error("lists in use"); });
+    });
+    require(plan.active() && !wait.next(), "Another error must not count as missing memory");
+}
+
 void rounds() {
     auto trace = [](vis::Recovery plan, bool missing) {
         std::string order;
@@ -334,6 +366,7 @@ void refusals() {
 
 int main() try {
     levels();
+    memory();
     rounds();
     clusterWalk();
     commands();

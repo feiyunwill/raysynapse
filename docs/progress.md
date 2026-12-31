@@ -19,6 +19,8 @@ The 768 MiB of a render target group are divided in the order of the targets, so
 
 **Outlines of host shaders.** Vulkan outlined the plain mesh. It now marks the shape with the vertex and surface functions of the host shader. In the `outline` profile the [test](../engine/device/vulkan/outline-tests.cpp) moves one card with a shader and cuts a hole into another. The outline must follow both.
 
+**Memory for occlusion culling.** A refused allocation ended the Vulkan frame with an exception. The view now draws every object, says why, and asks again after 300 frames or a scene edit. Direct3D 12 follows the [same rule](../engine/device/passes/visibility.hpp). The [visibility schedule test](../engine/device/tests/passes/visibility-tests.cpp) refuses the lists and counts the wait. The [diagnostic test](../engine/device/vulkan/diagnostic-tests.cpp) checks that a lost device and other errors still leave the frame. Neither test fills a real graphics card.
+
 ## Prove that a replaced path is gone
 
 31 December 2026. Rendering. The [evidence check](engineering/qualification-check.md) no longer accepts a transition on its own word. The deletion proof names the removed text and its file, and the checker reads both from Git before and after the removal and on the candidate. It refuses the original base as a mixed revision and needs a handoff in each direction across a removed site. Run `node --test tools/qualification.test.mjs`. The [fixtures](../tools/qualification.test.mjs) cover an unrelated cleanup commit, restored text, text that was never there, a missing direction, an unknown site and an unreadable Git object. The tests need no hardware and no project history. No transition result is recorded here.
