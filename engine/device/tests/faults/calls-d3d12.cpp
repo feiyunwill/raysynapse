@@ -184,7 +184,8 @@ void CALLBACK hear(D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY severity, D3D1
     if (severity > D3D12_MESSAGE_SEVERITY_WARNING) return;
     const std::lock_guard lock(mutex);
     const bool inside = (id >= D3D12_MESSAGE_ID_GPU_BASED_VALIDATION_DESCRIPTOR_HEAP_INDEX_OUT_OF_BOUNDS && id <= D3D12_MESSAGE_ID_GPU_BASED_VALIDATION_INCOMPATIBLE_RESOURCE_STATE)
-        || id == D3D12_MESSAGE_ID_GPU_BASED_VALIDATION_INVALID_RESOURCE || id == D3D12_MESSAGE_ID_GPU_BASED_VALIDATION_RESOURCE_ACCESS_OUT_OF_BOUNDS;
+        || id == D3D12_MESSAGE_ID_GPU_BASED_VALIDATION_INVALID_RESOURCE || id == D3D12_MESSAGE_ID_GPU_BASED_VALIDATION_RESOURCE_ACCESS_OUT_OF_BOUNDS
+        || id == D3D12_MESSAGE_ID_GPU_BASED_VALIDATION_INCOMPATIBLE_TEXTURE_LAYOUT; // Newer runtimes report a wrong state of a texture with this one.
     if (!said.all++ || (inside && !said.inside)) said.first = "D3D12 [" + std::to_string(id) + "] " + text;
     said.inside += inside;
 }

@@ -500,8 +500,6 @@ void fieldMapFailure(const Lab& lab) {
         require(read(game, 2) == wanted[1], "The copy before the fault changed");
         simulate(game, 2, 3);
     } else {
-        calls::Event unused{};
-        (void)unused;
         const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         lab.refuse(Call::map);
         for (bool arrived = false; error.empty() && !arrived;) {
@@ -931,29 +929,33 @@ void surfaceReacquire(const Lab& lab) {
 }
 #else
 // ---- Direct3D 12 alone.
-// The control leaves out one transition, which the validation has to find where a program reads the picture.
+// The control goes on in the same game, because patched programs take long to create. It leaves out one transition,
+// which the validation has to find where a program reads the picture.
 void shaderValidation(const Lab& lab) {
-    auto checked = lab;
-    checked.config.debug = checked.config.debugShaders = true;
-    auto game = std::make_unique<Game>(checked);
-    (void)calls::messages();
-    game->draw(0, 3);
-    if (!lab.faulty) calls::refuse(Call::transition);
-    Picture picture;
-    const auto error = failure([&] {
-        game->draw(3, frames);
-        picture = game->picture();
-    });
-    game.reset();
-    const auto found = calls::messages();
-    if (!lab.faulty) {
-        require(!calls::refused() || !found.inside, std::to_string(found.inside) + " messages from inside the programs, first " + found.first.substr(0, 160));
+    static std::unique_ptr<Game> game;
+    static Lab checked;
+    if (lab.faulty) {
+        const auto& wanted = clean(lab); // From before the validation starts.
+        checked = lab;
+        checked.config.debug = checked.config.debugShaders = true;
+        game = std::make_unique<Game>(checked);
+        (void)calls::messages();
+        game->draw(0, frames);
+        same(game->picture(), wanted, "The validated picture");
+        const auto found = calls::messages();
+        require(!found.all, std::to_string(found.all) + " messages of the validation, first " + found.first);
+        say("0 messages of the debug layer with validation inside the programs in %u frames", frames);
         return;
     }
-    require(error.empty(), error);
-    require(!found.all, std::to_string(found.all) + " messages of the validation, first " + found.first);
-    same(picture, clean(lab), "The validated picture");
-    say("0 messages of the debug layer with validation inside the programs in %u frames", frames);
+    calls::refuse(Call::transition);
+    (void)failure([&] {
+        game->draw(frames);
+        (void)game->picture();
+    });
+    (void)failure([] { game.reset(); });
+    const auto left = calls::refused();
+    const auto found = calls::messages();
+    require(!left || !found.inside, std::to_string(found.inside) + " messages from inside the programs, first " + found.first.substr(0, 160));
 }
 
 struct Buffers {

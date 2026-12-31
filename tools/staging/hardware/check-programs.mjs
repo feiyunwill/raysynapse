@@ -193,6 +193,11 @@ export function checkRecipe(staged, recipe) {
   const extra = staged.filter(name => !recipe.has(name));
   assert.deepEqual(extra, [], 'Staged without a recipe: ' + extra.join(', '));
 }
+// Few programs that are quick to create. A player stages what its host asks for, so it can lack the first group.
+export function groupOf(list, extension) {
+  const groups = [['focus-half', 'hud-ps', 'hud-vs'], ['resolve-ps', 'resolve-vs']].map(group => group.map(name => name + '.' + extension));
+  return groups.find(group => group.every(name => list.includes(name))) ?? assert.fail('No small group of programs in the folder');
+}
 const refusal = (result, text) => {
   assert.notEqual(result.status, 0, 'Accepted ' + text);
   const line = result.errors.split(/\r?\n/).find(line => line.startsWith(text));
@@ -219,7 +224,7 @@ async function check({ api, program, staged, recipe, out }) {
     for (const [name, row] of rows) console.log(`Created ${name} ${digest(read(name))} ${row.stage} ${row.bindings.length} bindings on ${api}`);
     console.log(`Created all ${rows.size} programs on ${api}. ${recipes.size} programs have a recipe.`);
     // The same small family again, once whole and then with one mistake at a time.
-    const small = ['focus-half', 'hud-ps', 'hud-vs'].map(name => name + '.' + extension), target = small[0];
+    const small = groupOf(list, extension), target = small[0];
     const broken = join(root, 'broken');
     const restore = () => { mkdirSync(broken, { recursive: true }); for (const name of small) copyFileSync(join(folder, name), join(broken, name)); };
     restore();
@@ -287,6 +292,8 @@ struct B_0 { @builtin(position) p:vec4<f32>, @location(0) a:vec2<f32>, @interpol
   const recipe = readRecipe('build device\\shaders\\a.spv | b', 'spv');
   checkRecipe(['a.spv'], recipe);
   assert.throws(() => checkRecipe(['a.spv', 'b.spv'], recipe), /b\.spv/);
+  assert.equal(groupOf(['a.spv', 'hud-ps.spv', 'resolve-ps.spv', 'resolve-vs.spv'], 'spv')[0], 'resolve-ps.spv');
+  assert.throws(() => groupOf(['a.spv'], 'spv'), /No small group/);
   assert.throws(() => refusal({ status: 0, errors: '' }, 'Missing'), /Accepted/);
   assert.throws(() => refusal({ status: 1, errors: 'Missing program b' }, 'Missing program a'), /Expected/);
   console.log('Passed synthetic hardware program, layout, recipe and refusal checks.');
