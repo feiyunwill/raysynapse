@@ -212,8 +212,9 @@ async function diagnostic(wide=false,only=null,faults=!wide) {
       const programs=await page.evaluate(async(mode)=>{const m=window.runtime;
         const before={shaderModules:window.proof.shaders.length,pipelines:window.proof.pipelines.length};
         if(!m._diagnosticBegin(mode))throw Error(m.UTF8ToString(m._diagnosticError()));
-        let quiet=0,known=window.proof.compilations;
-        for(let warm=0;warm<300;++warm){
+        // A browser with an empty cache compiles for several seconds, however many frames that is.
+        let quiet=0,known=window.proof.compilations;const began=performance.now();
+        for(let warm=0;performance.now()-began<20000;++warm){
           if(!m._diagnosticFrame(0,1920,1080,warm===0?1:0))throw Error(m.UTF8ToString(m._diagnosticError()));
           await window.device.queue.onSubmittedWorkDone();await new Promise(done=>setTimeout(done,4));
           const state=JSON.parse(m.UTF8ToString(m._diagnosticReport())).state;
@@ -229,7 +230,7 @@ async function diagnostic(wide=false,only=null,faults=!wide) {
           }
           if(!state.preparing && mode>0 && state.active!=='fsr31' && state.reason!=='none' && state.reason!=='notPrepared')throw Error('FSR refused: '+JSON.stringify(state));
         }
-        throw Error('Programs did not finish 30 quiet preparation frames within 300 polls');
+        throw Error('Programs did not finish 30 quiet preparation frames within 20 seconds');
       },mode);
       if(wide)checks.initialOn(programs.kinds);
       say(`PROGRAMS ${name} ${JSON.stringify(programs)}`);
