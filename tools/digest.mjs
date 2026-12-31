@@ -316,6 +316,7 @@ function summarizeComment(lines) {
 }
 
 // Preprocess raw header source: drop ENGINE_STUDIO_BENCHMARK blocks and mark #ifndef __EMSCRIPTEN__ lines.
+// ENGINE_WEB_PROFILES is a test build, so what it adds to a browser is no part of the API there.
 function preprocessHeader(raw) {
   const lines = raw.replace(/\r\n/g, '\n').split('\n');
   const out = [];
@@ -325,7 +326,7 @@ function preprocessHeader(raw) {
     if (/^#\s*if/.test(trimmed)) {
       const parentSkip = stack.some((s) => s.skip);
       const isBench = /ENGINE_STUDIO_BENCHMARK/.test(trimmed);
-      const isWinOnly = /^#\s*ifndef\s+__EMSCRIPTEN__\b/.test(trimmed);
+      const isWinOnly = /^#\s*(?:ifndef\s+__EMSCRIPTEN__\b|if\s+!defined\(__EMSCRIPTEN__\)\s*\|\|\s*defined\(ENGINE_WEB_PROFILES\))/.test(trimmed);
       stack.push({ skip: parentSkip || isBench, winOnly: isWinOnly });
       out.push({ text: '', winOnly: false });
       continue;

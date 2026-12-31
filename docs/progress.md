@@ -438,6 +438,16 @@ node tests/vulkan-run.mjs out/vk/device out/vk-proof/pages --d3d12 out/dx/device
 
 For the milestone run build all targets listed by `node tests/vulkan-run.mjs --help` in both trees with the prefix `engine-vulkan-`. Also build `engine-vulkan-window` in the Vulkan tree on Windows. Run `node tests/vulkan-run.mjs out/vk/device out/vk-proof/all --d3d12 out/dx/device --window`. The output folder holds logs, images and a results file. The default run stops on the first failure and preserves its files. Use `--keep-going` to finish independent profiles and record each failure in `results.json`. Setup and shared shader failures still stop the run. Any failure exits nonzero. Compare decoded RGBA and require a visible response to the feature switch, a clean reset and an exact repeated frame.
 
+**Draw the same profiles in a browser.** Configure a WebGPU tree with `ENGINE_WEB_PROFILES`, which compiles the unchanged profile sources into one page. It needs `ENGINE_WEB_EXCEPTIONS=-fwasm-exceptions`, since a profile waits for its pictures inside `main`.
+
+```sh
+emcmake cmake -S engine -B out/web -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DENGINE_BUILD_DEVICE=ON -DENGINE_MATERIAL_MAPS=ON -DENGINE_WEB_PROFILES=ON -DENGINE_WEB_EXCEPTIONS=-fwasm-exceptions
+cmake --build out/web --target engine-web-profiles -j 2
+node tests/vulkan-run.mjs out/vk/device out/vk-proof/web --webgpu out/web/device/profiles --only compare
+```
+
+Set `PLAYWRIGHT_PATH` when Playwright is installed elsewhere. The browser pictures are compared with those of Vulkan under the same rules, and with `--d3d12` the two native backends are compared as well. To draw one profile alone use `node tests/webgpu-profile.mjs out/web/device/profiles compare <new folder>`. An error of the page or of WebGPU, an adapter without hardware or a missing picture fails the run.
+
 To rerun the analysis on existing captures use `node tests/vulkan-images.mjs out/vk-proof/all/vulkan/pages out/vk-proof/all/d3d12/pages`. Inspect the compiled shader requirements with `node tests/vulkan-shaders.mjs out/vk/device/shaders`. For a separate host use the [offscreen build](../examples/vulkan/README.md#desktop).
 
 **Combined check.** Windows, GeForce RTX 4090, driver 616.92. With `ENGINE_MATERIAL_MAPS` enabled, `node tests/vulkan-run.mjs out/vk/device out/vk-proof/checkpoint-1 --d3d12 out/dx/engine/device --window` checked 90 staged SPIR-V modules, 103 pairs across eight image groups and both window paths. The maximum difference over all four channels was 1/255. The local D3D12 control used an external CMake parent with the engine in its `engine` subdirectory. This is a fixed-frame comparison on one adapter. Hardware WebGPU and timing still need independent runs.
