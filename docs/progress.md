@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Name a damaged Direct3D 12 program
+
+31 December 2026. Rendering. A shader file that was cut on the way to the player stopped Direct3D 12 with an error code and no name. Vulkan names the file and a browser shows the line. The [reader](../engine/device/d3d12/pipeline.cpp) now checks the mark and the length that a DXIL file states about itself, and names the file that does not match. All 1,123 programs of a full Windows build pass. It does not find a changed byte inside a file of the right length. The device still refuses that one with a code. The [failure test](../engine/device/d3d12/failure-tests.cpp) reads a cut file, a file without a length and a file of another kind.
+
 ## Watch a browser submission with one error scope
 
 31 December 2026. Rendering. Since 30 December the WebGPU renderer watches each submission for a rejection that the browser reports later. It opened three error scopes for that, one for each kind of error. In a scene of about 0.2 ms a frame, a paired comparison on a busy computer found 12% more processor time with the scopes than without them (95% interval 10 to 15%), about 0.02 ms for each submission. In a frame of several milliseconds the share is small.

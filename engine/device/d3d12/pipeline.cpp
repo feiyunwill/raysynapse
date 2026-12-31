@@ -4,6 +4,7 @@
 #include "cache.hpp"
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <optional>
 #include <stdexcept>
@@ -306,8 +307,14 @@ Shader::Shader(const std::filesystem::path& path) {
         throw std::runtime_error("Missing or invalid DXIL file: " + path.filename().string());
     content.resize(static_cast<size_t>(length));
     file.seekg(0);
-    if (!file.read(content.data(), length))
-        throw std::runtime_error("Truncated DXIL file");
+    // A DXIL container starts with a mark and states its own length. The device refuses a damaged one with a code alone.
+    constexpr size_t LENGTH_AT = 24;
+    std::uint32_t stated = 0;
+    const bool read = bool(file.read(content.data(), length));
+    if (read && content.size() >= LENGTH_AT + sizeof(stated))
+        std::memcpy(&stated, content.data() + LENGTH_AT, sizeof(stated));
+    if (!std::string_view(content.data(), 4).starts_with("DXBC") || stated != content.size())
+        throw std::runtime_error("Damaged DXIL file: " + path.filename().string() + ". Stage the matching .dxil files.");
 }
 
 D3D12_ROOT_PARAMETER descriptor(D3D12_ROOT_PARAMETER_TYPE type, UINT slot) {

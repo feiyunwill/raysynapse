@@ -53,20 +53,29 @@ void frame(Context& context, PassTimer& timer, ID3D12CommandAllocator& allocator
 // Every staged program goes through this reader. A folder that lacks one is refused by name before any work of the device.
 void missingPrograms() {
     const auto file = std::filesystem::temp_directory_path() / "engine-absent-ps.dxil";
-    const auto refused = [&] {
+    const auto refused = [&](std::string_view why = "Missing or invalid") {
         try {
             const Shader program(file);
             return program.code().BytecodeLength == 0;
         } catch (const std::runtime_error& error) {
-            return std::string_view(error.what()) == "Missing or invalid DXIL file: engine-absent-ps.dxil";
+            return std::string_view(error.what()).starts_with(std::string(why) + " DXIL file: engine-absent-ps.dxil");
         }
     };
+    const auto write = [&](std::string bytes) { std::ofstream(file, std::ios::binary) << bytes; };
+    std::string whole = "DXBC" + std::string(28, '\0'); // A mark, a digest, a version, a length and no parts.
+    whole[24] = char(whole.size());
     std::filesystem::remove(file);
     require(refused(), "a program that was not staged is refused by name");
-    std::ofstream(file, std::ios::binary) << "";
+    write("");
     require(refused(), "an empty program is refused by name");
-    std::ofstream(file, std::ios::binary) << "DXBC";
-    require(!refused(), "the folder works once it is repaired");
+    write(whole.substr(0, 31));
+    require(refused("Damaged"), "a program that was cut is refused by name");
+    write("DXBC");
+    require(refused("Damaged"), "a program without a length is refused by name");
+    write("text" + whole.substr(4));
+    require(refused("Damaged"), "another kind of file is refused by name");
+    write(whole);
+    require(!refused() && !refused("Damaged"), "the folder works once it is repaired");
     std::filesystem::remove(file);
     require(refused(), "nothing is kept from an earlier read");
 }

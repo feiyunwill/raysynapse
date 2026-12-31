@@ -30,15 +30,13 @@ function differences(a, b) {
   return { count, left, right };
 }
 // `results` has a picture or the reason of a refusal for each step. Returns what to print.
-// Direct3D 12 refuses a damaged program with a code alone.
-export function grade(results, api) {
+export function grade(results) {
   assert.deepEqual(Object.keys(results), steps, 'Missing steps');
   const text = [];
   for (const name of refused) {
     assert(results[name].refused, `The ${name} program was not refused`);
-    const named = results[name].refused.includes(program);
-    assert(named || (api === 'd3d12' && name === 'damaged' && /HRESULT 0x/.test(results[name].refused)), `The refusal does not name ${program}: ${results[name].refused}`);
-    text.push(`Refused the ${name} program ${named ? 'by name' : 'without its name'}: ${results[name].refused.replace(/\s+/g, ' ').slice(0, 200)}`);
+    assert(results[name].refused.includes(program), `The refusal does not name ${program}: ${results[name].refused}`);
+    text.push(`Refused the ${name} program by name: ${results[name].refused.replace(/\s+/g, ' ').slice(0, 200)}`);
   }
   for (const [name, { rgba, refused: why }] of Object.entries(results))
     if (!refused.includes(name)) {
@@ -140,10 +138,9 @@ function example() {
   return Object.fromEntries(steps.map(name => [name, refused.includes(name) ? { refused: `Missing ${program}.wgsl` } : { rgba: pictures[name] ?? stock }]));
 }
 function selfTest() {
-  assert.equal(grade(example(), 'webgpu').length, 15);
+  assert.equal(grade(example()).length, 15);
   const code = { ...example(), damaged: { refused: 'Create pipeline failed (HRESULT 0x80070057)' } };
-  assert.equal(grade(code, 'd3d12').length, 15);
-  assert.throws(() => grade(code, 'vulkan'), /does not name/);
+  assert.throws(() => grade(code), /does not name/);
   const wrong = [
     [r => { r.missing = r.stock; }, /missing program was not refused/],
     [r => { r.damaged = { refused: 'Out of memory' }; }, /does not name/],
@@ -157,7 +154,7 @@ function selfTest() {
   for (const [change, reason] of wrong) {
     const results = example();
     change(results);
-    assert.throws(() => grade(results, 'd3d12'), reason);
+    assert.throws(() => grade(results), reason);
   }
   console.log('Passed synthetic program pictures and refusals');
 }
@@ -172,11 +169,11 @@ else {
   const { adapter, results } = await run(from, join(out, 'checked'), false);
   assert(adapter, 'The adapter has no name');
   console.log(`Adapter ${adapter}`);
-  for (const line of grade(results, api)) console.log(line);
+  for (const line of grade(results)) console.log(line);
   for (const [name, { rgba }] of Object.entries(results)) if (rgba) console.log(`Picture ${name} ${createHash('sha256').update(rgba).digest('hex')}`);
   const left = await run(from, join(out, 'control'), true);
   let found = '';
-  try { grade(left.results, api); } catch (error) { found = error.message; }
+  try { grade(left.results); } catch (error) { found = error.message; }
   assert.match(found, /^The missing program was not refused/, 'The run without a changed file failed for another reason, or passed');
   console.log(`Control rejected: ${found}`);
   console.log(`Passed program overrides, refusals and exchanges on ${api}`);
