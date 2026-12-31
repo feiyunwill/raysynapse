@@ -2972,19 +2972,6 @@ struct Pipeline::Impl final : MapScene {
         const bool fogged = airPlan.fogged;
         const glm::uvec2 viewSize{packet.temporal.width, packet.temporal.height};
         const auto airs = airPlan.layout(fogged ? fog.froxelBytes(viewSize) : 0, opened && openSky->cloudy());
-        smoke.jobs.clear();
-        if (packet.volumes && !packet.volumes->empty()) {
-            const bool shown = passes::volume::shown(effects);
-            const bool throughAir = passes::weather::affectsSmoke(fogged, airs.bits);
-            packet.volumes->frame(smoke,
-                                  detail::volumeScene(uniforms, packet.camera, viewSize, camera.samples, airPlan.ambient,
-                                                      throughAir, shown, packet.volumes->reduced()),
-                                  packet.lamps);
-            if (!volumes.reserve(queue, smoke, *packet.volumes, packet.lamps.size())) {
-                smoke.jobs.clear();
-                packet.volumes->shrink("The browser has no graphics memory left for more cells");
-            }
-        }
         const bool pictured = passes::sky::pictured({.opened = opened, .panorama = sky.ready(), .atmosphere = atmosphereSky.ready(), .fsr = fsr},
                                                     packet.camera, effects);
         const auto opaqueDraws = thin.partition(packet.opaque, inspect, scene);
@@ -3097,6 +3084,20 @@ struct Pipeline::Impl final : MapScene {
             if (const auto& now = shade ? shade : noClouds; cloudsOnBounce.Get() != now.Get()) {
                 cloudsOnBounce = now;
                 bindDiffuse();
+            }
+        }
+        // The images of the clouds cannot do without memory. The smoke can, so it asks after them.
+        smoke.jobs.clear();
+        if (packet.volumes && !packet.volumes->empty()) {
+            const bool shown = passes::volume::shown(effects);
+            const bool throughAir = passes::weather::affectsSmoke(fogged, airs.bits);
+            packet.volumes->frame(smoke,
+                                  detail::volumeScene(uniforms, packet.camera, viewSize, camera.samples, airPlan.ambient,
+                                                      throughAir, shown, packet.volumes->reduced()),
+                                  packet.lamps);
+            if (!volumes.reserve(queue, smoke, *packet.volumes, packet.lamps.size())) {
+                smoke.jobs.clear();
+                packet.volumes->shrink("The browser has no graphics memory left for more cells");
             }
         }
         webgpu::VolumePass::Inputs gas;

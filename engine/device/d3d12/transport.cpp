@@ -3078,19 +3078,6 @@ struct Pipeline::Impl {
         const bool misty = airPlan.work.misty, wetted = airPlan.work.ground;
         const bool fogged = airPlan.fogged;
         const auto airs = airPlan.layout(fogged ? fog.froxelBytes(pixels) : 0, opened && openSky.cloudy());
-        smoke.jobs.clear();
-        if (packet.volumes && !packet.volumes->empty()) {
-            const bool shown = passes::volume::shown(effects);
-            const bool throughAir = passes::weather::affectsSmoke(fogged, airs.bits);
-            packet.volumes->frame(smoke,
-                                  detail::volumeScene(frame, packet.camera, pixels, samples, airPlan.ambient,
-                                                      throughAir, shown, packet.volumes->reduced()),
-                                  packet.lamps);
-            if (!volumes.reserve(context, smoke, packet.lamps.size())) {
-                smoke.jobs.clear();
-                packet.volumes->shrink("The graphics card has no memory left for more cells");
-            }
-        }
         const bool pictured = passes::sky::pictured({.opened = opened, .panorama = sky.ready(), .atmosphere = atmosphereSky.ready(), .fsr = fsr},
                                                     packet.camera, effects);
         const auto opaqueDraws = thin.partition(packet.opaque, inspect, scene);
@@ -3201,6 +3188,20 @@ struct Pipeline::Impl {
             gasWork.submitted();
             fogWork.submitted();
         };
+        // The images of the clouds cannot do without memory. The smoke can, so it asks after them.
+        smoke.jobs.clear();
+        if (packet.volumes && !packet.volumes->empty()) {
+            const bool shown = passes::volume::shown(effects);
+            const bool throughAir = passes::weather::affectsSmoke(fogged, airs.bits);
+            packet.volumes->frame(smoke,
+                                  detail::volumeScene(frame, packet.camera, pixels, samples, airPlan.ambient,
+                                                      throughAir, shown, packet.volumes->reduced()),
+                                  packet.lamps);
+            if (!volumes.reserve(context, smoke, packet.lamps.size())) {
+                smoke.jobs.clear();
+                packet.volumes->shrink("The graphics card has no memory left for more cells");
+            }
+        }
         if (!smoke.jobs.empty()) {
             gas.frame = slot.upload->GetGPUVirtualAddress();
             gas.lights = localData.Get();
