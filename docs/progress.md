@@ -12,7 +12,7 @@ The image profiles now also compare fire, haze and sparks in a render target at 
 
 31 December 2026. Rendering. The steps, sizes and choices of an effect were shared, but each backend created and recorded the effect with its own copy of the code. [Bloom](../engine/device/passes/bloom.hpp) and [light points](../engine/device/passes/light-points.hpp) are now one source each for Direct3D 12, Vulkan and WebGPU, over a small [interface](../engine/device/rhi/effects.hpp) that every backend implements. Six copies are gone. No setting, state or picture changes.
 
-On an RTX 4090 every picture that existed before is unchanged on Direct3D 12 and Vulkan in the image profiles that use these parts. The browser stays within 1/255 of Vulkan in the profiles of these two effects.
+On an RTX 4090 every picture that existed before is unchanged on Direct3D 12 and Vulkan in the image profiles that use these parts. The browser stays within 1/255 of Vulkan in the profiles of these two effects, except in the three pictures with an interface over an HDR canvas. They differ by 44/255, as they did before, because a browser blends the interface in display codes.
 
 - **Bindings of a view.** Direct3D 12 and Vulkan described the depth image of a view again in every frame. All three now do it when the image changes.
 - **Reused handles on Vulkan.** Vulkan can give the handle of a freed image to the next one. Each image and buffer has a number of its own now, so a table never keeps the old one.
