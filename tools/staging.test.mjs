@@ -129,6 +129,10 @@ test('The build copies very many programs in commands that Windows can run', { s
         .flatMap(f => readFileSync(join(f.parentPath, f.name), 'utf8').split(/\r?\n| && /)).filter(line => line.includes('copy_if_different') && line.includes('very-many'));
       const copied = new Set(lines.flatMap(line => [...line.matchAll(/of-a-game-(\d+)\.dxil/g)].map(([, n]) => n)));
       assert.equal(copied.size, 700, `browser ${browser}: every program is copied`);
+      // Multi-config generators can emit the same commands once per configuration.
+      const count = n => lines.filter(line => line.includes(`of-a-game-${n}.dxil`)).length;
+      assert.equal(count(1), count(3), 'overlapping groups copy the same source only once');
+      assert.equal(count(2), 3 * count(3), 'preserve A, override B, then restore A');
       const longest = Math.max(...lines.map(line => line.length));
       assert(longest < 8192, `browser ${browser}: a batch command of ${longest} characters`);
     } finally {
