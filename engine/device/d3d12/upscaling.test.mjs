@@ -137,11 +137,17 @@ test('native recording creates no resources, buffers, descriptors or programs', 
   assert.match(encode, /recording\.encode\(set->schedule, bindings\.scene, c, begin, invoke, finish\)/);
   assert.match(encode, /change\(i, D3D12_RESOURCE_STATE_COMMON\)/);
   assert.doesNotMatch(encode, /previous\s*(?:\^=|\+\+|=)|recording\.submitted\(/);
-  assert.match(body(graph, 'void Fsr31::submitted('), /!serial\s*\|\|\s*!impl->recording\.submitted\(ticket\.value\)/);
+  assert.match(encode, /set->uploads\.begin\(recording, flight, context\.latest\(\),/);
+  const submitted = body(graph, 'void Fsr31::submitted(');
+  assert.match(submitted, /!impl->set->uploads\.submitted\(impl->recording, ticket\.value, serial, impl->context\.latest\(\)\)/);
   const discarded = body(graph, 'void Fsr31::discarded(');
   assert.match(discarded, /!impl->recording\.discard\(ticket\.value\)/);
   assert.doesNotMatch(discarded, /recording\.submitted\(/);
   const recorder = clean(read('passes/reconstruction.hpp'));
+  const uploads = body(recorder, 'class Uploads');
+  assert.match(uploads, /readers\[flight\] && !finished\(readers\[flight\]\)/);
+  assert.match(uploads, /serial <= before \|\| serial > latest \|\| !recording\.submitted\(ticket\)/);
+  assert.match(uploads, /readers\[active\] = serial/);
   const dispatch = body(recorder, 'std::uint64_t encode(');
   assert.match(dispatch, /begin\(frame\);\s*for \(const auto &step : schedule\.steps\(\)\)\s*invoke\(step, history\.previous\);\s*finish\(\);/);
   assert.doesNotMatch(dispatch, /history\.submitted\(/);
