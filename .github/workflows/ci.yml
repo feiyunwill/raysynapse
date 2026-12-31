@@ -186,6 +186,7 @@ jobs:
 
       # A change that adds a native command also registers it, so the check above accepts it. Show it to the reviewer.
       - name: List new native operations
+        shell: bash
         run: |
           node tools/architecture.mjs --native out/accepted/tools/architecture-native.json | tee "$RUNNER_TEMP/native.txt"
           grep -q "^New" "$RUNNER_TEMP/native.txt" && echo '::warning title=Native operations::Review the new entries of tools/architecture-native.json' || true
