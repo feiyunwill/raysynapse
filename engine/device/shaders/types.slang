@@ -2,6 +2,19 @@
 #include "vulkan-half.slang"
 #endif
 
+// The nearest value that a 16-bit float holds, for one half of a finer number that two such texels store together.
+// The other half is value - halfPart(value). Expects at most 65504 on either side of 0.
+float3 halfPart(float3 value) {
+#ifdef ENGINE_EXPERIMENTAL_VULKAN
+    // A driver may take unpacking after packing for the value itself, and then the other half is 0. Round to the
+    // spacing of 16-bit floats instead.
+    float3 spacing=max(asfloat(asuint(abs(value))&0x7f800000u),1./16384.)/1024.;
+    return round(value/spacing)*spacing;
+#else
+    return f16tof32(f32tof16(value));
+#endif
+}
+
 // The C++ side stores column vectors. Explicit columns keep storage buffer layouts
 // identical across DXIL, WGSL and SPIR-V, including inverse transpose and previous transforms.
 struct Transform {

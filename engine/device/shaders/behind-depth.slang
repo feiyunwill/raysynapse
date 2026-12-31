@@ -36,6 +36,6 @@ float4 psBehind(float4 position : SV_Position) : SV_Target0 {
     float far=empty ? 65504. : clamp(AWAY(last),0.,65504.);
     // The samples of one surface lie evenly around the middle of the pixel. Those of two do not mix.
     if(!empty && far-AWAY(first)<.02*far) far=AWAY(value);
-    float whole=f16tof32(f32tof16(far));
+    float whole=halfPart(far).x;
     return float4(whole,far-whole,0.,1.);
 }

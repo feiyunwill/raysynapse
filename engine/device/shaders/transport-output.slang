@@ -163,16 +163,7 @@ void writeCoverage(__ref Result o,float4 coveredTint,bool widened,float2 acrossX
 #ifdef REFLECT
 [ForceInline]
 void traceSurface(__ref Result surface,float3 position,__constref Surface s,__constref Instance a) {
-#ifdef ENGINE_EXPERIMENTAL_VULKAN
-    // Explicit binary16 spacing keeps the high part exactly representable in
-    // the attachment. A fused PackHalf2x16/UnpackHalf2x16 round trip can lose
-    // the low part when the driver simplifies position - coarse to zero.
-    float3 bounded=clamp(position,-65000.,65000.);
-    float3 stepSize=max(asfloat(asuint(abs(bounded))&0x7f800000u),1./16384.)/1024.;
-    float3 coarse=round(bounded/stepSize)*stepSize;
-#else
-    float3 coarse=f16tof32(f32tof16(clamp(position,-65000.,65000.)));
-#endif
+    float3 coarse=halfPart(clamp(position,-65000.,65000.));
     float2 packed=encodeSurface(mirrorNormal(s),mirrorRough(s),transmitting(s));
     // DrawStyle::reflects is off: an empty pixel traces nothing.
     if(!reflects(a)) packed=0.;

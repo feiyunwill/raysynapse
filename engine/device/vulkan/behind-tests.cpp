@@ -62,6 +62,10 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples) 
     draw("blue", 1);
     scene.materials[1].base = {0, 1, 0, 1};
     draw("restored", 1);
+    // A 16-bit float holds every second millimetre at 3 m. The two halves of a distance together tell these apart.
+    scene.nodes[0].local[3].z = -.0007f;
+    scene.nodes[1].local[3].z = -.0012f;
+    draw("fine", 4);
 }
 } // namespace
 

@@ -2,6 +2,12 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Keep the fine half of a distance on Vulkan
+
+31 December 2026. Rendering. A host shader that asks [what lies behind its surface](shaders.md#look-behind-the-surface) got a coarser distance on Vulkan than on the other two backends. The [distance pass](../engine/device/shaders/behind-depth.slang) stores a distance as two 16-bit halves. The Vulkan driver took unpacking after packing for the number itself, so the second half was always 0 and a distance at 3 m was off by up to a millimetre. Reflections had met the same behaviour and round by themselves there. Both now use [one function](../engine/device/shaders/types.slang), `halfPart`. Direct3D 12 runs the same instructions as before.
+
+The `behind` profile gained a picture of two walls that lie 0.7 and 1.2 mm further away. With the programs from before Vulkan draws them black. All 20 pictures are now identical on both native APIs, on an RTX 4090.
+
 ## Run the example checks on native Vulkan
 
 31 December 2026. Rendering. [kit-check](../examples/kit-check/README.md) and [fields](../examples/fields/README.md) build with `-DENGINE_VULKAN=ON` and use the same graders as Direct3D 12. `fields` names the API that drew, and its check can run chosen programs only. On an NVIDIA GeForce RTX 4090 with the Khronos validation layer all six `fields` programs pass without a message, and so do `--options`, `--vectors`, `--focus`, `--temporal`, `--exposure`, `--views` and `--indirect` of kit-check.

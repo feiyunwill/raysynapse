@@ -511,6 +511,9 @@ function behind(load) {
       checkPixel(image, 96, 128, red, 'look within the left half');
     }
     checkPixel(get('blue'), 160, 128, blue, 'live colour copy');
+    const fine = get('fine');
+    checkPixel(fine, 160, 128, [0, sdr(400 * .0007), 0, 255], 'wall .7 mm further away');
+    checkPixel(fine, 224, 128, [0, sdr(400 * .0012), 0, 255], 'wall 1.2 mm further away');
     const layers = get('layers');
     checkPixel(layers, 48, 128, [42, 50, 82, 255], 'wall beside the window');
     checkPixel(layers, 160, 128, [54, 80, 144, 255], 'window in front of the wall');
