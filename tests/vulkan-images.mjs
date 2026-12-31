@@ -512,7 +512,7 @@ function behind(load) {
     }
     checkPixel(get('blue'), 160, 128, blue, 'live colour copy');
     const layers = get('layers');
-    checkPixel(layers, 20, 128, [42, 50, 82, 255], 'wall beside the window');
+    checkPixel(layers, 48, 128, [42, 50, 82, 255], 'wall beside the window');
     checkPixel(layers, 160, 128, [54, 80, 144, 255], 'window in front of the wall');
     const distance = get('distance'), moved = get('moved');
     // Moving the window 64 pixels to the right uncovers the original wall.
