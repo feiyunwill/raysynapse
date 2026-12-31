@@ -13,7 +13,9 @@
 #include <string>
 #include <utility>
 #include <vector>
-#ifndef ENGINE_VULKAN
+#ifdef __EMSCRIPTEN__
+#include <webgpu/webgpu_cpp.h>
+#elif !defined(ENGINE_VULKAN)
 #include "../d3d12/context.hpp"
 #include <fstream>
 #include <iterator>
@@ -340,8 +342,23 @@ void lastPass(const Output& out) {
         struct Refused {};
         unsigned calls = 0;
         bool refuse = false;
-#ifndef ENGINE_VULKAN
-        // The renderer has bound its picture but gives no view of it to clear, so a triangle fills the mark.
+        // Vulkan clears a part of the picture that the renderer has bound. The other two fill the mark with a triangle.
+#ifdef __EMSCRIPTEN__
+        wgpu::RenderPipeline program;
+        void prepare(const Frame& f) {
+            const wgpu::Device device(f.device);
+            wgpu::ShaderSourceWGSL code;
+            code.code = "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {"
+                        " return vec4f(f32(i & 1u) * 4. - 1., f32(i >> 1u) * 4. - 1., 0., 1.); }"
+                        "@fragment fn fs() -> @location(0) vec4f { return vec4f(0., 1., 1., 1.); }";
+            const wgpu::ShaderModuleDescriptor text{.nextInChain = &code};
+            const auto module = device.CreateShaderModule(&text);
+            const wgpu::ColorTargetState target{.format = wgpu::TextureFormat(f.format)};
+            const wgpu::FragmentState fragment{.module = module, .entryPoint = "fs", .targetCount = 1, .targets = &target};
+            const wgpu::RenderPipelineDescriptor desc{.vertex = {.module = module, .entryPoint = "vs"}, .fragment = &fragment};
+            program = device.CreateRenderPipeline(&desc);
+        }
+#elif !defined(ENGINE_VULKAN)
         fs::path shaders;
         gpu::d3d12::ComPtr<ID3D12RootSignature> root;
         gpu::d3d12::ComPtr<ID3D12PipelineState> program;
@@ -382,6 +399,14 @@ void lastPass(const Output& out) {
             mark.clearValue.color = {{0, 1, 1, 1}};
             const VkClearRect area{{{8, 8}, {40, 24}}, 0, 1};
             vkCmdClearAttachments(f.commands, 1, &mark, 1, &area);
+#elif defined(__EMSCRIPTEN__)
+            if (!program)
+                prepare(f);
+            const wgpu::RenderPassEncoder pass(f.pass);
+            pass.SetViewport(0, 0, float(f.width), float(f.height), 0, 1);
+            pass.SetScissorRect(8, 8, 40, 24);
+            pass.SetPipeline(program);
+            pass.Draw(3);
 #else
             if (!program)
                 prepare(f);
@@ -401,7 +426,7 @@ void lastPass(const Output& out) {
     auto scene = stage();
     gpu::Pipeline pipeline(scene, out.config, quality());
     show(scene, {wall, cutout, strip, host, glass});
-#ifndef ENGINE_VULKAN
+#if !defined(ENGINE_VULKAN) && !defined(__EMSCRIPTEN__)
     mark.shaders = out.config.shaderDirectory;
 #endif
     auto effects = plain;

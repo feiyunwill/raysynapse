@@ -1189,7 +1189,7 @@ if(BUILD_TESTING AND (WIN32 OR ENGINE_VULKAN OR (EMSCRIPTEN AND ENGINE_WEB_PROFI
     engine_stage_contact_shadows(engine-vulkan-order)
     engine_stage_photometric_cutouts(engine-vulkan-order)
     engine_stage_material(engine-vulkan-order NAME order_view SOURCE vulkan/order-test.slang LOBES)
-    if(NOT ENGINE_VULKAN)
+    if(NOT ENGINE_VULKAN AND NOT EMSCRIPTEN)
         set(mark "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/order-mark.slang")
         engine_shader(markVS "${dir}" order-mark-vs "${mark}" vsMark vertex)
         engine_shader(markPS "${dir}" order-mark-ps "${mark}" psMark fragment)
