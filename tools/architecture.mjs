@@ -303,7 +303,7 @@ function sourceEdges(files, report, observe, passOwners, inventory, installed) {
           report('ARC-05', start, 'remove the native dependency on ' + to + (helpers.has(to) ? ' (' + helpers.get(to) + ')' : ''));
           continue;
         }
-        if (exposed && to.startsWith(device) && !installed(to)) {
+        if (exposed && to.startsWith('engine/') && !installed(to)) {
           report('ARC-01', start, 'installed header depends on excluded SDK file ' + to);
           continue;
         }
@@ -349,6 +349,8 @@ function buildEdges(files, report) {
       }
     }
   }
+  if (files.has('engine/cmake/install.cmake') && !exclusions)
+    report('ARC-01', 'engine/cmake/install.cmake', 'identify the SDK header installation and exclusions');
   // The SDK installs the directory tree with these literal exclusions. A
   // backend may use a private pass in its source, never through an export.
   return path => exclusions && /\.(?:hpp|inl|def)$/.test(path) && !exclusions.some(re => re.test(path));

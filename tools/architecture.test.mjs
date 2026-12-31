@@ -42,8 +42,13 @@ test('ARC-01: installed adapter headers keep their complete include chain', () =
   assert.ok(errors.some(line => /helper\.hpp: .*passes\/lighting\.hpp/.test(line)), errors.join('\n'));
   assert.ok(errors.some(line => /light-points\.hpp: .*passes\/lighting\.hpp/.test(line)), errors.join('\n'));
   assert.ok(!errors.some(line => /occlusion\.hpp:|light-points\.cpp:/.test(line)));
+  sources.push(['engine/input/backend.hpp', '#pragma once']);
+  sources[2][1] = '#include "../../input/backend.hpp"';
+  assert.ok(inspect().some(line => /light-points\.hpp: .*input\/backend\.hpp/.test(line)));
   sources[2][1] = '#pragma once';
   assert.deepEqual(inspect(), []);
+  sources[0][1] = 'install(DIRECTORY renamed DESTINATION include)';
+  assert.ok(inspect().some(line => line.includes('identify the SDK header installation')));
 });
 
 test('ARC-01: protect CPU preparation, hardware primitives, graph and installed headers', () => {
