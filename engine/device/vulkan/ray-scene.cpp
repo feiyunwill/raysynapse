@@ -2,9 +2,7 @@
 #include "ray-scene.hpp"
 #include "ray-device.hpp"
 #include "../passes/rays.hpp"
-#include "../../render/lobes.hpp"
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 #include <map>
 #include <tuple>
@@ -359,21 +357,18 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
             continue;
         const auto& material = scene.materials.at(draw.material);
         const auto& instance = instances[id];
-        if (geometry.lobes && !effects.disableLobes && material.shader < 0 &&
-            render::lobes::shadowStrength(material.lobes.transmission, instance.surface.y) == 0)
-            continue;
-        const bool cut = material.cutoff > 0 && instance.surface.w > 0;
-        if (material.shader < 0 && cut && instance.surface.w > instance.base.a)
-            continue;
-        // Only a static, opaque host shader can share the original triangles.
-        // Fine geometry in streamed cluster pages remains in the shadow maps.
-        const bool host =
-            material.shader >= 0 && (instance.surface.w > 0 || size_t(material.shader) >= solidHosts.size() ||
-                                     !solidHosts[size_t(material.shader)]);
         const auto mesh = choices.empty() ? clusters::NONE : choices[id].mesh;
-        const bool streaming = mesh != clusters::NONE && !scene.clusters.meshes.at(mesh)->away.empty();
+        const auto chosen = passes::rays::caster(
+            material, instance,
+            {.lobes = geometry.lobes && !effects.disableLobes,
+             .solid = material.shader >= 0 && size_t(material.shader) < solidHosts.size() &&
+                      solidHosts[size_t(material.shader)],
+             .streamed = mesh != clusters::NONE && !scene.clusters.meshes.at(mesh)->away.empty()});
+        if (chosen.holder == passes::rays::Holder::none)
+            continue;
+        const bool cut = chosen.cut;
         const auto faces = draw.indexCount / 3;
-        if (host || streaming || !faces || draw.indexCount % 3 || id > 0xffffffu ||
+        if (chosen.holder == passes::rays::Holder::maps || !faces || draw.indexCount % 3 || id > 0xffffffu ||
             faces > ctx.rays.limits.maxPrimitiveCount ||
             p.visible.size() >= ctx.rays.limits.maxInstanceCount) {
             result.mapped = true;
@@ -382,14 +377,9 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
         if (draw.firstIndex > scene.indices.size() ||
             draw.indexCount > scene.indices.size() - draw.firstIndex)
             throw std::invalid_argument("Invalid Vulkan ray-query index range");
-        const float determinant = glm::determinant(glm::mat3(instance.world));
         if (cut && !cutoutObstacle.empty()) {
             result.mapped = true;
             result.reason = cutoutObstacle;
-            continue;
-        }
-        if (!std::isfinite(determinant) || determinant == 0.f) {
-            result.mapped = true;
             continue;
         }
         const bool animated = id >= scene.deform.firstDraw;
@@ -419,7 +409,7 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
         // A shared mesh may be opaque in one instance and masked in another.
         object.flags = cut ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR
                            : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
-        if (determinant < 0)
+        if (chosen.mirrored)
             object.flags |= VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR;
         if (cut) {
             p.cuts.resize(p.visible.size());
@@ -504,8 +494,7 @@ void RayScene::prepareHits(std::span<const render::Instance> instances, std::spa
     for (size_t i = 0; i < p.visible.size(); ++i) {
         auto& object = p.visible[i];
         const auto& world = instances[i].world;
-        const float determinant = glm::determinant(glm::mat3(world));
-        const bool placed = masks[i] && std::isfinite(determinant) && determinant != 0;
+        const bool placed = masks[i] && passes::rays::traceable(glm::determinant(glm::mat3(world)));
         object = {};
         passes::rays::transform(object.transform.matrix, placed ? world : glm::mat4(1));
         object.instanceCustomIndex = uint32_t(i) & 0x00ffffffu;

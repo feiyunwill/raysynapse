@@ -3016,16 +3016,12 @@ struct Pipeline::Impl {
             casting = rayShadows.scene.look(context, scene, geometry, packet.instances, packet.casters, packet.rayLevels,
                                             frame.temporal.z >= 0 ? unsigned(frame.temporal.z) : UINT32_MAX,
                                             [&](unsigned id, const render::Material& material, const render::Instance& inst) {
-                                                using Caster = d3d12::RayScene::Caster;
-                                                if (colour && !effects.disableLobes && material.shader < 0 &&
-                                                    render::lobes::shadowStrength(material.lobes.transmission, inst.surface.y) == 0)
-                                                    return Caster::none; // As lobeShadowCut in mesh.slang.
-                                                // Only the shader itself knows where it moves a corner or cuts a hole.
-                                                if (packet.motion.moves(material.shader) ||
-                                                    (material.shader >= 0 && (inst.surface.w > 0 || !states.hosts[size_t(material.shader)].cutDepth)))
-                                                    return Caster::maps;
                                                 const auto mesh = packet.store && !packet.choices.empty() ? packet.choices[id].mesh : render::clusters::NONE;
-                                                return mesh != render::clusters::NONE && !scene.clusters.meshes[mesh]->away.empty() ? Caster::maps : Caster::rays;
+                                                return passes::rays::caster(material, inst,
+                                                    {.lobes = colour && !effects.disableLobes,
+                                                     .solid = material.shader >= 0 && !packet.motion.moves(material.shader) &&
+                                                              states.hosts[size_t(material.shader)].cutDepth,
+                                                     .streamed = mesh != render::clusters::NONE && !scene.clusters.meshes[mesh]->away.empty()});
                                             },
                                             [&] { return localHeadroom(); });
         std::optional<passes::rays::Shadows> rayBatch;

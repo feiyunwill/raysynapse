@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "../../passes/rays.hpp"
 #include "../../transport.hpp"
+#include <cmath>
+#include <glm/ext/matrix_transform.hpp>
 #include <iostream>
 #include <string_view>
 
@@ -188,6 +190,53 @@ void shadows() {
                 !rays::layout(257, 129, 1, 4 * pixels + 4, 12 * pixels) &&
                 !rays::layout(257, 129, 1, UINT64_MAX - 3, UINT64_MAX), "Unaddressable work or light tail");
 }
+
+void casters() {
+    using rays::Holder;
+    engine::render::Material material;
+    engine::render::Instance placed;
+    placed.world = glm::mat4(1), placed.base = glm::vec4(1), placed.surface = {};
+    const auto is = [&](Holder holder, bool cut, bool mirrored, rays::CasterFacts facts = {}) {
+        const auto c = rays::caster(material, placed, facts);
+        return c.holder == holder && c.cut == cut && c.mirrored == mirrored;
+    };
+    require(is(Holder::rays, false, false), "A solid stock caster left the rays");
+    // A draw without volume has no inverse. Its shadow stays in the maps on every API.
+    placed.world[1] = {};
+    require(is(Holder::maps, false, false), "Rays took a flat transform");
+    for (float bad : {INFINITY, NAN}) {
+        placed.world = glm::mat4(1), placed.world[0][0] = bad;
+        require(is(Holder::maps, false, false), "Rays took a transform that is not finite");
+    }
+    placed.world = glm::scale(glm::mat4(1), glm::vec3(-1, 1, 1));
+    require(is(Holder::rays, false, true), "A mirrored caster kept the order of its corners");
+    placed.world = glm::mat4(1);
+    require(is(Holder::rays, false, false), "A repaired transform stayed in the maps");
+
+    material.cutoff = placed.surface.w = .5f;
+    require(is(Holder::rays, true, false), "A cutout lost its alpha test");
+    placed.base.a = .5f;
+    require(is(Holder::rays, true, false), "A cutout that can still pass was dropped");
+    placed.base.a = .25f;
+    require(is(Holder::none, false, false) && is(Holder::none, false, false, {.streamed = true}), "A cutout that nobody sees casts");
+    placed.world[1] = {};
+    require(is(Holder::none, false, false), "A flat cutout that nobody sees woke the maps");
+    placed.world = glm::mat4(1), placed.base.a = 1;
+    material.cutoff = placed.surface.w = 0;
+
+    material.lobes.transmission = 1;
+    require(is(Holder::none, false, false, {.lobes = true}) && is(Holder::rays, false, false), "Clear glass casts");
+    placed.surface.y = 1;
+    require(is(Holder::rays, false, false, {.lobes = true}), "Metal lost its shadow to transmission");
+    placed.surface.y = 0;
+    material.shader = 0; // A host shader shades its own glass.
+    require(is(Holder::rays, false, false, {.lobes = true, .solid = true}), "A solid host shader left the rays");
+    require(is(Holder::maps, false, false), "Rays drew a host shader that moves or cuts its surface");
+    material.cutoff = placed.surface.w = .5f, placed.base.a = .25f;
+    require(is(Holder::maps, false, false, {.solid = true}), "Rays judged the holes of a host shader");
+    material = {}, placed.base.a = 1, placed.surface.w = 0;
+    require(is(Holder::maps, false, false, {.streamed = true}), "Rays took a mesh that is still coming in");
+}
 } // namespace
 
 int main() try {
@@ -195,6 +244,7 @@ int main() try {
     hierarchy();
     builds();
     shadows();
+    casters();
     std::cout << "Ray route, hierarchy, fallback and native shadow dispatch checks passed\n";
 } catch (const std::exception& e) {
     std::cerr << "Ray route test failed: " << e.what() << '\n';

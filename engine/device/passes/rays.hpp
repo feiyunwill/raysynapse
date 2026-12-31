@@ -3,9 +3,11 @@
 
 #include "../ray-shadows.hpp"
 #include "../rhi/types.hpp"
+#include "../../render/lobes.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstring>
 #include <optional>
 #include <string_view>
@@ -138,6 +140,39 @@ inline bool transform(float (&target)[3][4], const glm::mat4& world, bool dirty 
             target[row][column] = value;
         }
     return dirty;
+}
+
+// A transform that flattens a draw has no inverse. A ray cannot enter the space of its triangles.
+[[nodiscard]] inline bool traceable(float determinant) { return std::isfinite(determinant) && determinant != 0; }
+
+// Who throws the ray shadow of a visible caster. Light goes through a draw that nobody holds. The shadow maps keep
+// one that has another shape on screen than in Scene::indices, or that no ray can enter.
+enum class Holder : std::uint8_t { none, maps, rays };
+struct Caster {
+    Holder holder = Holder::none;
+    bool cut = false;      // Every hit needs the alpha test of its material.
+    bool mirrored = false; // Its transform turns the order of the corners around.
+};
+struct CasterFacts {
+    bool lobes = false;    // The view draws Quality::lobes.
+    bool solid = false;    // The host program of the draw neither cuts holes nor moves vertices.
+    bool streamed = false; // The finest clusters of its mesh come in during play.
+};
+[[nodiscard]] inline Caster caster(const render::Material& material, const render::Instance& instance, CasterFacts facts) {
+    const bool host = material.shader >= 0;
+    // As lobeShadowCut in mesh.slang.
+    if (!host && facts.lobes && render::lobes::shadowStrength(material.lobes.transmission, instance.surface.y) == 0)
+        return {};
+    const bool cut = material.cutoff > 0 && instance.surface.w > 0;
+    if (!host && cut && instance.surface.w > instance.base.a) // No texel can pass the test.
+        return {};
+    // Only the shader itself knows where it moves a corner or cuts a hole.
+    if ((host && (instance.surface.w > 0 || !facts.solid)) || facts.streamed)
+        return {.holder = Holder::maps};
+    const float determinant = glm::determinant(glm::mat3(instance.world));
+    if (!traceable(determinant))
+        return {.holder = Holder::maps};
+    return {.holder = Holder::rays, .cut = cut, .mirrored = determinant < 0};
 }
 
 // Compare fully populated native instance records, including masks and

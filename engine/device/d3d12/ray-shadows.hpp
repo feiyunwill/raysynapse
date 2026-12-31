@@ -398,7 +398,6 @@ class RayScene {
         bool mapped = false; // Some casters are in the shadow maps alone, so those count as well.
         bool full = false;   // The trees would take more than half of the memory that is free, or found none.
     };
-    enum class Caster { rays, maps, none };
     // After every edit, with the size of the scene before it.
     void edited(const render::SceneEdit& change, std::size_t vertices, std::size_t indices, const render::Scene& scene) {
         remap = true, rest = 0;
@@ -444,8 +443,8 @@ class RayScene {
         return all;
     }
 
-    // What throws shadows in this view, and the memory for it. Before the frame opens its list. `kind` says who holds a draw: the
-    // maps where it has another shape on screen than in Scene::indices, and nobody where light goes through it.
+    // What throws shadows in this view, and the memory for it. Before the frame opens its list. `kind` gives the
+    // passes::rays::Caster of a draw, which says who holds its shadow.
     // `levels` is Pipeline's choice for the animated draws, see detail::rayDraw. `memory` tells how many bytes are free. It is
     // asked only while trees are missing.
     Look look(Context& context, const render::Scene& scene, const Geometry& geometry, std::span<const render::Instance> instances,
@@ -468,13 +467,12 @@ class RayScene {
                 continue;
             const auto& material = scene.materials[scene.draws[id].material];
             const auto& inst = instances[id];
-            if (const auto k = kind(id, material, inst); k != Caster::rays) {
-                result.mapped |= k == Caster::maps;
+            const passes::rays::Caster chosen = kind(id, material, inst);
+            if (chosen.holder != passes::rays::Holder::rays) {
+                result.mapped |= chosen.holder == passes::rays::Holder::maps;
                 continue;
             }
-            const bool cut = material.cutoff > 0 && inst.surface.w > 0;
-            if (cut && inst.surface.w > inst.base.a)
-                continue;
+            const bool cut = chosen.cut;
             auto& mesh = meshes[meshOf[id]];
             if (!mesh.wanted) {
                 mesh.wanted = true;
@@ -496,7 +494,7 @@ class RayScene {
             // Rays tell the two sides of a triangle apart only where they start inside a body. ray-shadows.slang, blocked.
             // They go by the order of the corners before the object is placed, and a mirrored copy has it the other way round.
             o.Flags = (cut ? D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE : D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE) |
-                      (glm::determinant(glm::mat3(inst.world)) < 0 ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE : 0);
+                      (chosen.mirrored ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE : 0);
         }
         // A packed triangle takes about 64 bytes. A new one takes 160 more until the card has packed it. Both
         // sides shrink as trees arrive, the left one faster, so a scene that fits at first fits to the end.
