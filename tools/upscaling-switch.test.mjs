@@ -47,6 +47,13 @@ function assertNoBlockingUpscaling(files) {
   const single = body(files['scene-pass.cpp'], 'Prepared ScenePass::single(');
   assert.match(single, /if \(!optional\) result\.state->now = \[make\]/,
     'upscaling cameras must never fall back to synchronous compilation');
+  // Tools that compare frames bit by bit are the one exception. See Config::repeatable.
+  const versionReady = body(files['scene-pass.cpp'], 'bool ScenePass::versionReady(');
+  assert.match(versionReady, /if \(!repeatable \|\| !upscaleCamera\)\s*return false;[\s\S]*\bcompileNow\(chosen\);/,
+    'only Config::repeatable may compile an upscaling camera on the spot');
+  assert.equal(files['scene-pass.cpp'].match(/\bcompileNow\(/g).length, 2, 'compileNow has one caller');
+  const calls = files['transport.cpp'].match(/\bversionReady\([^)]*\)/g) ?? [];
+  assert.ok(calls.length && calls.every(call => call === 'versionReady(p, repeatable)'), 'versionReady takes the option of the pipeline');
 }
 
 test('no blocking create call remains for browser upscaling (with negative controls)', () => {
@@ -56,6 +63,7 @@ test('no blocking create call remains for browser upscaling (with negative contr
     'upscale-load.cpp': clean(read('engine/device/webgpu/upscale-load.cpp')),
     'upscale-async.hpp': clean(read('engine/device/webgpu/upscale-async.hpp')),
     'scene-pass.cpp': clean(read('engine/device/webgpu/scene-pass.cpp')),
+    'transport.cpp': clean(read('engine/device/webgpu/transport.cpp')),
   };
   assertNoBlockingUpscaling(files);
 
@@ -78,6 +86,18 @@ test('no blocking create call remains for browser upscaling (with negative contr
       'recipe.bothSides, recipe.lines, false)',
       'recipe.bothSides, recipe.lines, true)'),
   }), /must not be counted/);
+  assert.throws(() => assertNoBlockingUpscaling({
+    ...files,
+    'scene-pass.cpp': files['scene-pass.cpp'].replace('if (!repeatable || !upscaleCamera)', 'if (!upscaleCamera)'),
+  }), /only Config::repeatable/);
+  assert.throws(() => assertNoBlockingUpscaling({
+    ...files,
+    'scene-pass.cpp': files['scene-pass.cpp'] + '\nvoid bad() { compileNow(program); }',
+  }), /one caller/);
+  assert.throws(() => assertNoBlockingUpscaling({
+    ...files,
+    'transport.cpp': files['transport.cpp'].replace('versionReady(p, repeatable)', 'versionReady(p, true)'),
+  }), /option of the pipeline/);
 });
 
 test('shared async queue limits concurrency to two and yields to first-picture shaders', () => {

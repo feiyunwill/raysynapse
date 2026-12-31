@@ -69,12 +69,6 @@ class Prepared {
             }
     }
     operator const wgpu::RenderPipeline&() const { return get(state); }
-    // Compiles it at this moment, with what draws collected clusters if a scene has any.
-    void make() const {
-        (void)get(state);
-        if (collects && !collects->sleeps())
-            (void)get(collects);
-    }
     // Quality::virtualGeometry: the one that draws what the graphics card collected.
     const wgpu::RenderPipeline& collecting() const {
         if (!collects)
@@ -501,6 +495,7 @@ class ScenePass {
     void trackUpscale(const std::shared_ptr<Prepared::State>& state) const;
     const Prepared* startCamera(const std::shared_ptr<Prepared::State>& state, bool urgent) const;
     const Prepared& cameraProgram(const Prepared& program) const;
+    void compileNow(const Prepared& program) const;
     Prepared single(const Program& program, bool blend, bool bothSides, bool lines, bool counted, const Prepared* after, bool begin) const;
     std::shared_ptr<unsigned> pending = std::make_shared<unsigned>(0);
     std::vector<Prepared>* rasterPrograms = nullptr; // Constructor scope only; no borrowed caller data.
