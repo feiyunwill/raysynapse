@@ -886,7 +886,7 @@ if(BUILD_TESTING)
     target_link_libraries(engine-device-tests PRIVATE engine::device)
     if(EMSCRIPTEN)
         set_property(TARGET engine-device-tests PROPERTY CXX_SCAN_FOR_MODULES OFF)
-        target_link_options(engine-device-tests PRIVATE -sENVIRONMENT=node)
+        target_link_options(engine-device-tests PRIVATE -sENVIRONMENT=node -sSTACK_SIZE=1048576)
         # Run Emdawn callbacks with a controlled queue, including dropped submissions.
         find_program(ENGINE_NODE node REQUIRED NO_CMAKE_FIND_ROOT_PATH)
         add_executable(engine-webgpu-marker-probe tests/webgpu-marker-probe.cpp)

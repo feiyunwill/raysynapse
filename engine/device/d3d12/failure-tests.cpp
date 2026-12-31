@@ -20,6 +20,8 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -46,6 +48,27 @@ void frame(Context& context, PassTimer& timer, ID3D12CommandAllocator& allocator
     timed.sent(serial);
     if (wait)
         context.wait(serial);
+}
+
+// Every staged program goes through this reader. A folder that lacks one is refused by name before any work of the device.
+void missingPrograms() {
+    const auto file = std::filesystem::temp_directory_path() / "engine-absent-ps.dxil";
+    const auto refused = [&] {
+        try {
+            const Shader program(file);
+            return program.code().BytecodeLength == 0;
+        } catch (const std::runtime_error& error) {
+            return std::string_view(error.what()) == "Missing or invalid DXIL file: engine-absent-ps.dxil";
+        }
+    };
+    std::filesystem::remove(file);
+    require(refused(), "a program that was not staged is refused by name");
+    std::ofstream(file, std::ios::binary) << "";
+    require(refused(), "an empty program is refused by name");
+    std::ofstream(file, std::ios::binary) << "DXBC";
+    require(!refused(), "the folder works once it is repaired");
+    std::filesystem::remove(file);
+    require(refused(), "nothing is kept from an earlier read");
 }
 
 void lose() {
@@ -1290,6 +1313,7 @@ void ownCulling() {
 
 int main() {
     try {
+        missingPrograms();
         lose();
         ownCulling();
         memory();

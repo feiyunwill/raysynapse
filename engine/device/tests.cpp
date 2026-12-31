@@ -7,6 +7,9 @@
 #include "scatter.hpp"
 #include "../materials/sky.hpp"
 #include "../render/atmosphere.hpp"
+#ifdef __EMSCRIPTEN__
+#include "webgpu/scene-pass.hpp"
+#endif
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -3748,7 +3751,35 @@ void cutaways() {
     require(gpu::detail::mirrorConstants(frame, {}).cutaways[0].place.w == 0, "A mirror shows the whole roof");
 }
 
+#ifdef __EMSCRIPTEN__
+// Every staged program of the browser goes through this reader. The native ones are in their diagnostic tests.
+void missingPrograms() {
+    const auto folder = std::filesystem::temp_directory_path() / "engine-missing-program-tests";
+    std::filesystem::create_directories(folder);
+    struct Reader : engine::webgpu::ScenePass {
+        using ScenePass::names;
+    };
+    const auto refused = [&] {
+        try {
+            (void)Reader::names(folder, "absent-ps", "main");
+        } catch (const std::runtime_error& error) {
+            return std::string_view(error.what()).starts_with("Missing shader") &&
+                   std::string_view(error.what()).ends_with("absent-ps.wgsl");
+        }
+        return false;
+    };
+    require(refused(), "A program that was not staged is refused by name");
+    std::ofstream(folder / "absent-ps.wgsl") << "fn main() {}";
+    require(!refused(), "The folder works once it is repaired");
+    std::filesystem::remove_all(folder);
+    require(refused(), "Nothing is kept from an earlier read");
+}
+#endif
+
 int main() try {
+#ifdef __EMSCRIPTEN__
+    missingPrograms();
+#endif
     lightLayers();
     outlines();
     debugShapes();

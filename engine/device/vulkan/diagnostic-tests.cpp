@@ -24,6 +24,8 @@
 #include <bit>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
@@ -36,6 +38,27 @@ using gpu::vk::Diagnostics;
 void require(bool ok, const char* text) {
     if (!ok)
         throw std::runtime_error(text);
+}
+
+// Every staged program goes through this reader. A folder that lacks one is refused by name before any call of the device.
+void missingPrograms() {
+    const auto file = std::filesystem::temp_directory_path() / "engine-absent-ps.spv";
+    const auto refused = [&](std::string_view reason) {
+        try {
+            (void)gpu::vk::shader(VK_NULL_HANDLE, file);
+        } catch (const std::runtime_error& error) {
+            const std::string_view text = error.what();
+            return text.starts_with(reason) && text.contains("engine-absent-ps.spv");
+        }
+        return false;
+    };
+    std::filesystem::remove(file);
+    require(refused("Missing or invalid Vulkan shader"), "A program that was not staged was not refused by name");
+    std::ofstream(file, std::ios::binary) << "";
+    require(refused("Missing or invalid Vulkan shader"), "An empty program was not refused by name");
+    std::ofstream(file, std::ios::binary) << "Not SPIR-V, 24 bytes ...";
+    require(refused("Could not read SPIR-V"), "A program of another format was not refused by name");
+    std::filesystem::remove(file);
 }
 
 void submissionOwnership() {
@@ -700,6 +723,7 @@ void drawBindings() {
 } // namespace
 
 int main() try {
+    missingPrograms();
     submissionOwnership();
     surfaceTransforms();
     geometryMemory();
