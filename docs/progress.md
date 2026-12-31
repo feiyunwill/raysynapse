@@ -8,6 +8,16 @@
 
 The [visibility schedule test](../engine/device/tests/passes/visibility-tests.cpp) plays 900 views on a full card for a driver that answers at once and for a browser that answers two views later. The [memory test](../engine/device/vulkan/memory-tests.cpp) replaces the driver's answer in its own process. Build `engine-vulkan-memory` for each native API and run it with its shader folder and an output folder. `node examples/kit-check/check.mjs --refused` counts the frames in which a page asks. The hardware runs for this change are still open.
 
+## Declare the order of the steps of a view
+
+31 December 2026. Rendering. Each API records the steps of a view in a sequence of its own, and nothing said which differences are safe. The [step order](../engine/device/passes/frame-order.hpp) now names the steps from the sky to the solid surfaces, what must come before what, and why. No step moved. Three sequences differ on purpose:
+
+- **Direct3D 12 poses bodies before the bounce light.** Its hardware probes trace the posed vertices. The other two trace a tree that the processor builds.
+- **Vulkan captures the reflecting surfaces before it looks for hidden objects.** The capture clears the camera depth there. The other two start the capture from the first depth.
+- **Contact shadows, traced shadows and light points have no order among themselves.** Each writes its own part of one buffer. A comment in the Vulkan adapter had called for contact shadows after the points. That holds for their place in the buffer alone.
+
+The [order test](../engine/device/tests/passes/frame-order-tests.cpp) reads the three adapters. A report has to stand before its call, and the reports have to keep the rules. It then moves every step behind each one that needs it, 42 places on Direct3D 12, 37 in the browser and 45 on Vulkan, and each has to be refused. Run CTest for `engine-frame-order-tests`. It needs no graphics card. Builds with tests, or with `ENGINE_CHECK_FRAME_ORDER`, also check the steps of each view as it records. Other builds compile the reports to nothing.
+
 ## Name the shadow technique that was drawn
 
 31 December 2026. Rendering. The three ray profiles now print the technique behind each picture with rays, with shadow maps and with rays again. A resize also prints the new size and the bytes of the acceleration structures, which must stay. Rays through `Quality::tracing` are chosen at construction, so that profile draws its maps in a second pipeline. The `upscaling` profile asks for DLSS and the AMD runtime. Without them it prints the reason, and the picture must equal the one from the portable FSR 3.1.

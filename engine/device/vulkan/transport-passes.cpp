@@ -33,6 +33,7 @@
 #include "../passes/stream.hpp"
 #include "../passes/deform.hpp"
 #include "../passes/material.hpp"
+#include "../passes/frame-order.hpp"
 #include "../passes/reflection.hpp"
 #include "../passes/temporal.hpp"
 #include "../passes/view-constants.hpp"
@@ -53,6 +54,7 @@
 
 namespace engine::gpu::vk {
 namespace mx = passes::mixed;
+namespace fo = passes::frame;
 namespace tx = passes::transparency;
 namespace mr = passes::material;
 namespace po = passes::output;
@@ -1584,8 +1586,6 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                                                  .atmosphere = p.atmosphereSky != VK_NULL_HANDLE, .fsr = fsr},
                                                 eye, effects);
     const bool cloudy = opened && pictured && opened->marched();
-    // Points reuse the probe snapshot after the update. Contact masks
-    // survive through the camera pass, so they must follow those points.
     const bool inspect = effects.finish.debug == Finish::layers;
     auto opaque = p.thin.draws.partition(packet.opaque, inspect, p.thin.scene);
     const auto& source = geometry.source;
@@ -1796,6 +1796,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         extension && extension->prepare(frame, light.ambient, effects.resolve, field, camera.scene.a.view,
                                         camera.scene.b.view, camera.history[1 - camera.write].view, flightImports.field);
     auto cmd = flightPlan.waitedAll ? p.timing.begin() : p.timing.beginSlot(flight);
+    fo::Order<fo::vulkan> steps;
     Pages::Recording pageRecording(p.context, picks || last ? nullptr : p.pages, constants, geometry, lobes);
 #ifdef ENGINE_STUDIO_BENCHMARK
     if (p.studio)
@@ -1803,6 +1804,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
 #endif
     if (opened) {
         p.timing.pass("Sky light");
+        steps(fo::sky);
         opened->encode(cmd);
     }
     if (custom) {
@@ -1821,15 +1823,18 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             p.timing.pass("Bounce light");
         else
             p.timing.pass("Light uploads");
+        steps(fo::lights);
         p.diffuse->uploadLights(cmd);
     }
     if (advance) {
         p.timing.pass("Fire and smoke");
+        steps(fo::smoke);
         p.volumes->step(cmd, *volumes.plan, gasWork);
     }
     if (indirect) {
         if (advance)
             p.timing.pass("Bounce light");
+        steps(fo::bounce);
         p.diffuse->encode(cmd, bounce);
     }
 #ifdef ENGINE_STUDIO_BENCHMARK
@@ -1838,6 +1843,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
 #endif
     if (flightPlan.stagePending && !geometry.pending.empty()) {
         p.timing.pass("Geometry edits");
+        steps(fo::edits);
         auto& stage = p.pendingStage[flight];
         geometry.stageEdits(stage);
         VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -1875,13 +1881,16 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                                  &ready, 0, nullptr, 0, nullptr);
         }
     }
+    steps(fo::pose);
     geometry.use(cmd);
     if (p.trace) {
         p.timing.pass("Ray tracing structures");
+        steps(fo::trees);
         p.trace->encode(cmd);
     }
     if (p.rays && p.rays->pending()) {
         p.timing.pass("Ray acceleration structures");
+        steps(fo::trees);
 #ifdef ENGINE_STUDIO_BENCHMARK
         if (p.studio)
             p.studio->mark(cmd, StudioTimer::trees);
@@ -1900,6 +1909,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         overlay->upload(cmd);
     if (p.pages && p.pages->changed()) {
         p.timing.pass("Shadow pages");
+        steps(fo::pages);
         if (const auto middle = pageRecording.commands()) {
             cmd = p.timing.split(middle);
             geometry.bindMesh(cmd);
@@ -1959,6 +1969,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
 
     if (!p.trace) {
         p.timing.pass("Reflective shadow map");
+        steps(fo::sun);
         beginPass(cmd, p.sunPass, p.sun->frame, p.sun->a.extent, {}, true);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sunLayout, 0, 1, &lightSet, 0,
                                 nullptr);
@@ -1967,16 +1978,19 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     }
     if (p.weather) {
         p.timing.pass("Weather");
+        steps(fo::air);
         p.weather->encode(cmd, geometry);
     }
     if (fogged) {
         p.timing.pass("Fog");
+        steps(fo::fog);
         camera.medium->encode(*p.fog, cmd);
     }
     if (opened && p.weather->plan().clear)
         opened->farAir(cmd, p.weather->volume(), p.weather->table());
     if (smoke) {
         p.timing.pass("Light on smoke");
+        steps(fo::smokeLight);
         p.volumes->shine(cmd);
     }
 
@@ -1989,6 +2003,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     geometry.bindLight(cmd);
     if (picks) {
         p.timing.pass("Pick clusters");
+        steps(fo::clusters);
         picks->camera(cmd);
     }
     const auto drawSky = [&](bool mirrored = false) {
@@ -2005,6 +2020,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         }
     };
     if (reflecting) {
+        steps(fo::surfaces);
         const auto capture = [&](std::span<const unsigned> ids) {
             DrawBindings captureBound;
             detail::drawOpaque(
@@ -2043,6 +2059,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         }
         endCapture();
         p.timing.pass("Trace reflections");
+        steps(fo::reflections);
         camera.reflection->encode(*p.reflections, cmd, camera.write, viewport);
     }
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sceneLayout, 0, 1, &sceneSet, 0,
@@ -2076,6 +2093,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                                                 reuseEarlyDepth && (early || reuseOpaqueDepth)};
     recovery.record(test && plan->looks(), [&] {
         p.timing.pass("Visibility depth");
+        steps(fo::visibility);
         if (test) {
             testing = true;
             plan->enter(hidden::FIRST);
@@ -2102,14 +2120,17 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (early) {
         if (cameraWork.needsDepth()) {
             p.timing.pass("Depth");
+            steps(fo::depth);
             drawDepth(false);
             cameraWork.stored(cameraInputs(), mx::Producer::fill);
         }
         if (pointBytes) {
             p.timing.pass("Light points");
+            steps(fo::points);
             cameraWork.sample(cameraInputs(), mx::Reader::points, [&] { p.points->encode(cmd); });
             if (mixed.ambient == mx::Occlusion::current) {
                 p.timing.pass("Ambient occlusion");
+                steps(fo::ambient);
                 cameraWork.sample(cameraInputs(), mx::Reader::ambient, [&] { camera.field.encode(*p.occlusion, cmd, viewport); });
             }
         }
@@ -2119,10 +2140,12 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
 #endif
         if (rayBytes) {
             p.timing.pass("Ray shadows");
+            steps(fo::rays);
             cameraWork.sample(cameraInputs(), mx::Reader::rays, [&] { p.rays->encode(cmd); });
         }
         cameraWork.shade(contactBinding(), [&](const auto& work) {
             p.timing.pass("Contact shadows");
+            steps(fo::contacts);
             p.contacts->encode(cmd, camera.scene.depth, *lights, work);
         });
 #ifdef ENGINE_STUDIO_BENCHMARK
@@ -2136,6 +2159,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (opaqueDepth.load == graph::Load::load)
         restoreDepth(cmd, camera.scene.depth);
     p.timing.pass("Opaque");
+    steps(fo::opaque);
     beginPass(cmd, opaqueDepth.load == graph::Load::load ? p.afterDepth : p.scenePass, camera.scene.frame,
               viewport, {}, true, opaqueDepth.clear);
     {

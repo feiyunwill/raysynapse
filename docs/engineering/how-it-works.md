@@ -12,6 +12,17 @@ The [resource table](../../engine/device/rhi/storage.hpp) can reuse a logical sl
 
 The [graph compiler](../../engine/device/graph/plan.cpp) handles ordering separately. A version identifies the contents a pass expects. A range identifies the portion of a buffer or texture it uses. Two views of overlapping storage can conflict even when their logical names differ. A pass that loads an attachment reads its previous version before writing the new one. A discarded attachment cannot feed a later reader. The compiler checks the whole batch before the encoder sees it, then reports the dependency scopes and the earliest and latest uses. Physical retirement still requires a completion signal.
 
+**The steps of a view.** The [step order](../../engine/device/passes/frame-order.hpp) is the one place that says what comes before what, from the light of the sky to the solid surfaces, with the reason for each rule. The three APIs keep sequences of their own and differ only where no rule binds them, or where a rule names its API:
+
+| Difference | Why |
+| --- | --- |
+| Direct3D 12 poses bodies before the bounce light, the others after it | Hardware probes trace the posed vertices. The other probes trace a tree that the processor builds without poses |
+| Vulkan captures reflecting surfaces and traces them before the first depth, the others after it | The Vulkan capture clears the camera depth. On the others it starts from the first depth |
+| Light points come first on Vulkan and last elsewhere, beside traced and contact shadows | Free. Each writes its own part of one buffer. Only occlusion at the points has to follow them |
+| Edited vertices are a step on Vulkan alone | The others copy them before the view |
+
+To add a step, give it a name and its rules there, then a `steps(...)` report before its call in each adapter. The [order test](../../engine/device/tests/passes/frame-order-tests.cpp) reads the adapters without a graphics card, and builds with tests check every view while it records.
+
 ## Native installation
 
 The [native consumer](../../packaging/README.md#check-the-windows-native-consumers) selects one device per installation. The producer compiles the stock programs with Slang. The installed staging helpers resolve them relative to the moved prefix and copy the requested groups beside the application. This keeps the compiler out of a consumer that uses the supplied programs. Changing the shader source or defining a custom program needs a compiler again. The CPU render target needs neither a device nor shader staging.

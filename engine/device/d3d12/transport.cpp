@@ -14,6 +14,7 @@
 #include "../passes/upscale-bridge.hpp"
 #include "../passes/output.hpp"
 #include "../passes/frame-imports.hpp"
+#include "../passes/frame-order.hpp"
 #include "../../materials/sky.hpp"
 #include "../../render/atmosphere.hpp"
 #include <cstring>
@@ -66,6 +67,7 @@ void passes::warn(const char* message) {
 }
 
 namespace mx = passes::mixed;
+namespace fo = passes::frame;
 namespace tx = passes::transparency;
 namespace mr = passes::material;
 namespace po = passes::output;
@@ -3115,6 +3117,7 @@ struct Pipeline::Impl {
         flightImports.retire([&](auto fence) { return context.finished(fence); });
         passes::FrameImports::Recording recording{flightImports};
         PassTimer::Submission timed(timing, context); // After the wait for this slot, so that its times are there.
+        fo::Order<fo::d3d12> steps;
         if (fsr) upPart->beginMasks(list);
         if (offscreen)
             views->failed = true; // Cleared once this view is submitted.
@@ -3132,11 +3135,13 @@ struct Pipeline::Impl {
             timer.mark(list, StudioTimestamps::FRAME_START);
 #endif
         if (opened) {
+            steps(fo::sky);
             openSky.encode(context, list, &slot);
             if (fsr && !upPart->prepareClouds(openSky.cloudInputs()))
                 return false;
         }
         if (localData) {
+            steps(fo::lights);
             auto& stage = lightStage;
             const Mapping mapped(*stage.Get());
             // Each list has a separate ExecuteCommandLists. This buffer decays
@@ -3221,11 +3226,13 @@ struct Pipeline::Impl {
             gas.flight = flightIndex;
             {
                 const TimedPass pass(list, "Fire and smoke");
+                steps(fo::smoke);
                 volumes.step(context, list, smoke, *packet.volumes, gas, gasWork);
                 if (opened)
                     volumes.around(context, list, smoke, gas, openSky.shares(), OpenSkyPass::EVERYWHERE);
             }
         }
+        steps(fo::pose);
         bool deformed = packet.bend.count != 0;
         if (skinning.count || deformed) {
             const TimedPass pass(list, skinning.count ? "Skinning" : "Bend");
@@ -3253,6 +3260,7 @@ struct Pipeline::Impl {
             rays->setMasks(packet.masks);
             {
                 const TimedPass pass(list, "Ray tracing structures");
+                steps(fo::trees);
                 rays->update(list, packet.instances, *slot.acceleration.Get(), deformed);
             }
         }
@@ -3269,6 +3277,7 @@ struct Pipeline::Impl {
         uint64_t snapshotBytes = 0;
         if (technique != DiffuseTechnique::off) {
             const TimedPass pass(list, "Bounce light");
+            steps(fo::bounce);
             const auto& masks = technique == DiffuseTechnique::hardwareProbes ? packet.probeMasks : packet.masks;
             snapshotBytes = diffuse.encode(list, *localData.Get(), base, cloudsOnBounce, bounceWork,
                                            technique, packet.diffuseReuse, masks, packet.instances, deformed, geometry);
@@ -3430,6 +3439,7 @@ struct Pipeline::Impl {
         };
         if (shadowDepth) {
             if (!pageWork.empty()) {
+                steps(fo::pages);
                 const auto matrices = pageStage->GetGPUVirtualAddress() + render::shadows::MAX_BYTES;
                 // Pages outlive this view. Cut masks with the original maps so a
                 // monitor feed bound for one target never reaches the shared pool.
@@ -3526,6 +3536,7 @@ struct Pipeline::Impl {
             list.SetGraphicsRootDescriptorTable(MAPS, active.gpu(firstMaterial));
         } else {
             const TimedPass pass(list, "Reflective shadow map");
+            steps(fo::sun);
             viewport(list, resolution, resolution);
             start(NORMALS, 1, glm::vec4(0));
             detail::splitShaders(packet.shadows[0], scene, custom, effects.disableLobes ? -1 : lobeProgram, [&](auto ids, int shader) {
@@ -3573,6 +3584,7 @@ struct Pipeline::Impl {
             bindClusters();
             geometry.bind(list);
         };
+        steps(fo::air);
         if (const auto* const above = airPlan.work.shelter) {
             // The map of what keeps rain away. Its draws are those of a shadow page.
             const bool drawn = falling.shelter(context, list, outputSlot, *above, frame.temporal.z, frame.eyeTime.w, &slot, [&](List&, GpuAddress constants) {
@@ -3600,6 +3612,7 @@ struct Pipeline::Impl {
             air.open(list);
             if (fogged) {
                 const TimedPass pass(list, "Fog");
+                steps(fo::fog);
                 fogVolume(list, packet, effects, airPlan, frame, active, base, outputSlot, airSize, offscreen, airs.bits, fogWork);
             }
             if (airPlan.clear)
@@ -3609,6 +3622,7 @@ struct Pipeline::Impl {
         }
         if (smoke.any()) {
             const TimedPass pass(list, "Light on smoke");
+            steps(fo::smokeLight);
             volumes.shine(context, list, smoke, gas);
             rebind();
         }
@@ -3654,11 +3668,13 @@ struct Pipeline::Impl {
         };
         if (picking) {
             const TimedPass pass(list, "Pick clusters");
+            steps(fo::clusters);
             picks.pick(list, outputSlot, flightIndex, clusters::PICTURE, instances, clusterWalk);
         }
         recovery.record(packet.hidden.looks(), [&] {
             const auto z = offscreen ? offscreen->dsv.cpu(0) : dsv.cpu(raster->dsv);
             TimedPass nearest(list, "Depth");
+            steps(fo::visibility);
             list.OMSetRenderTargets(0, nullptr, FALSE, &z);
             list.ClearDepthStencilView(z, D3D12_CLEAR_FLAG_DEPTH, reverse ? 0.f : 1.f, 0, 0, nullptr);
             view(clusters::Lists::CAMERA, clusters::Current::Rounds::first);
@@ -3719,6 +3735,7 @@ struct Pipeline::Impl {
                                     effects.reflections);
                 mirrored = detail::mirrorConstants(frame, packet.mirror, previous.source, reflectionCut);
             }
+            steps(fo::surfaces);
             const auto address =
                 reflect.upload(outputSlot, flightIndex, cfg, frame,
                                mirrored ? &*mirrored : nullptr);
@@ -3765,6 +3782,7 @@ struct Pipeline::Impl {
             }
             surfaces.end();
             TimedPass follow(list, "Trace reflections");
+            steps(fo::reflections);
             auto& output = offscreen ? offscreen->reflection : windowReflection.result;
             auto& prefiltered = offscreen ? offscreen->pyramid : windowReflection.pyramid;
             auto& bounds = offscreen ? offscreen->depthRange : windowReflection.range;
@@ -3809,6 +3827,7 @@ struct Pipeline::Impl {
         const auto& cutouts = inspect ? states.maskedLayers : cutFirst ? holes : states.masked;
         const auto drawDepth = [&] {
             const TimedPass pass(list, "Depth");
+            steps(fo::depth);
             depthFirst(opaqueDraws, whole);
         };
         if (cameraWork.needsDepth()) {
@@ -3822,14 +3841,17 @@ struct Pipeline::Impl {
 #endif
         cameraWork.shade(contactBinding(), [&](const auto& work) {
             const TimedPass pass(list, "Contact shadows");
+            steps(fo::contacts);
             contacts.record(context, list, mixed.view.slot, flightIndex, mixed.view.samples, depth, *localData.Get(), work);
         });
         if (traced.any()) {
             const TimedPass pass(list, "Trees for shadow rays");
+            steps(fo::trees);
             rayShadows.scene.update(list, geometry, tracing);
         }
         if (tracing) {
             const TimedPass pass(list, "Shadow rays");
+            steps(fo::rays);
             cameraWork.sample(cameraInputs(), mx::Reader::rays, [&] {
                 rayShadows.record(context, list, outputSlot, flightIndex, depth, *localData.Get(), geometry, active, *rayBatch, rayPlan);
             });
@@ -3840,6 +3862,7 @@ struct Pipeline::Impl {
 #endif
         if (points) {
             const TimedPass pass(list, "Light points");
+            steps(fo::points);
             auto constants = detail::pointFrame(frame.vp, glm::vec3(frame.eyeTime), packet.temporal.width, packet.temporal.height,
                                                 reverse, atPoints.probes ? packet.diffuseBegin() / 4 : 0,
                                                 unsigned(pointsBegin / 4), occlude, packet.shadeOffset);
@@ -3875,6 +3898,7 @@ struct Pipeline::Impl {
             list.SetDescriptorHeaps(1, heaps);
         };
         if (mixed.ambient == mx::Occlusion::current) {
+            steps(fo::ambient);
             cameraWork.sample(cameraInputs(), mx::Reader::ambient, drawOcclusion);
             // Keep the new field out of earlier passes, including the depth prepass.
             if (states.occlusionField) {
@@ -3891,6 +3915,7 @@ struct Pipeline::Impl {
         auto* const opaqueStats = stats ? &stats->opaque : nullptr;
         auto* const transparentStats = stats ? &stats->transparent : nullptr;
         TimedPass solids(list, "Opaque");
+        steps(fo::opaque);
         const auto opaqueRun = [&](auto run, mr::Program program) {
             const auto shader = program.shader;
             if (shader >= 0) {

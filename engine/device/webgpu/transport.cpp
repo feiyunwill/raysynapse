@@ -15,6 +15,7 @@
 #include "../passes/upscale-bridge.hpp"
 #include "../passes/output.hpp"
 #include "../passes/frame-imports.hpp"
+#include "../passes/frame-order.hpp"
 #include "../lobe-packing.hpp"
 #include <map>
 #include <set>
@@ -69,6 +70,7 @@ using namespace engine::webgpu;
 namespace fp = passes::field;
 namespace st = passes::stream;
 namespace mx = passes::mixed;
+namespace fo = passes::frame;
 namespace li = passes::lighting;
 namespace tx = passes::transparency;
 namespace mr = passes::material;
@@ -2982,6 +2984,7 @@ struct Pipeline::Impl final : MapScene {
         }
         webgpu::PassTimer::Submission timed(timing);
         auto encoder = gpu.CreateCommandEncoder();
+        fo::Order<fo::webgpu> steps;
         // A view that has to wait shows nothing new, but what it renewed for later frames is noted as done:
         // the light of the sky, its clouds, the shelter from rain. So the graphics card gets that all the same.
         passes::volume::Pending gasWork;
@@ -3027,10 +3030,12 @@ struct Pipeline::Impl final : MapScene {
             bindScene();
         }
         if (opened) {
+            steps(fo::sky);
             openSky->encode(queue, encoder);
             if (fsr && !upPart->prepareClouds(openSky->cloudInputs()))
                 return sendUnseen();
-            if (packet.distantWord) { // Before any pass reads the probes.
+            if (packet.distantWord) { // Before any pass reads the probes. The rest of the list comes through the queue.
+                steps(fo::lights);
                 const auto at = lightUpload.gridAddress(packet.distantWord, 16);
                 const float scale = uniforms.reserved[0].w;
                 queue.WriteBuffer(localData, lightUpload.gridAddress(packet.distantWord + packet.distantScale), &scale, sizeof(scale));
@@ -3074,6 +3079,7 @@ struct Pipeline::Impl final : MapScene {
             }
             if (opened)
                 gas.clouds = openSky->shadow();
+            steps(fo::smoke);
             volumes.step(queue, encoder, smoke, *packet.volumes, gas, gasWork);
             if (opened)
                 volumes.around(encoder, smoke, openSky->shares(), webgpu::OpenSkyPart::EVERYWHERE);
@@ -3129,12 +3135,15 @@ struct Pipeline::Impl final : MapScene {
             queue.WriteBuffer(resolvePlan == po::Resolve::field ? field.uniforms : extension.uniforms,
                               0, &postFrame, sizeof(postFrame));
         }
+        steps(fo::bounce);
         const auto snapshotBytes = solveDiffuse(encoder, bounceWork, !packet.diffuseOffset || packet.diffuseReuse);
+        steps(fo::pose);
         if (skinning.count) {
             if (poseOwner)
                 (void)poseOwner->encode(queue, encoder, vertices, skin.offset(), skinning, poseView.reset, target != nullptr, packet.pose);
         } else if (packet.bend.count)
             bends.encode(queue, encoder, vertices, 0, skin.offset(), packet.bend);
+        steps(fo::pages);
         if (pageTable)
             updatePages(encoder, packet, pageWork, uniforms.temporal.z, uniforms.eyeTime.w, effects.disableLobes ? -1 : lobeProgram, outputSlot);
         // Cached shadow pages above always use the original materials. A target
@@ -3167,6 +3176,7 @@ struct Pipeline::Impl final : MapScene {
             commands.End();
         };
         const bool custom = !hosts.empty();
+        steps(fo::sun);
         pass("Reflective shadow map", light, sun.normals.view, sun.flux.view, sun.depth.view,
              [&](auto& cmds) {
                  detail::splitShaders(packet.shadows[0], scene, custom, effects.disableLobes ? -1 : lobeProgram, [&](auto ids, int shader) {
@@ -3177,6 +3187,7 @@ struct Pipeline::Impl final : MapScene {
              },
              {0, 0, 0, 0});
         // After the sun map, which the fog samples, and before the scene that reads the volume.
+        steps(fo::air);
         if (air.begin(queue, airs, fogged))
             bindScene(); // The volume grew.
         if (shade) {
@@ -3215,10 +3226,12 @@ struct Pipeline::Impl final : MapScene {
             }
             if (misty)
                 in.weather = airPlan.work.medium.air;
+            steps(fo::fog);
             fog.encode(queue, encoder, outputSlot, fogged ? effects.fog : Fog{}, packet.camera, viewSize, in, fogWork);
         }
         if (airPlan.clear)
             openSky->farAir(queue, encoder, air.buffer(), airs);
+        steps(fo::smokeLight);
         volumes.shine(encoder, smoke, gas);
         const bool pictured = passes::sky::pictured({.opened = opened, .panorama = sky.ready(), .atmosphere = atmosphereSky.ready(), .fsr = fsr},
                                                     packet.camera, effects);
@@ -3333,10 +3346,12 @@ struct Pipeline::Impl final : MapScene {
             cmds.End();
         };
         const bool rounds = recovery.active();
+        steps(fo::clusters);
         if (picking)
             picks.pick(encoder, outputSlot, clusters::PICTURE, clusterWalk);
         recovery.record(packet.hidden.looks(), [&] {
             view(clusters::Current::Rounds::first);
+            steps(fo::visibility);
             depthPass(true, true);
         }, [&] {
             farthest.cover(encoder, outputSlot, images.depth.view, passes::visibility::Depth(camera.samples));
@@ -3411,6 +3426,7 @@ struct Pipeline::Impl final : MapScene {
                     drawSky(cmds, true);
             };
             const bool active = packet.mirror.index != UINT32_MAX;
+            steps(fo::surfaces);
             if (active && reflection.frontRow) {
                 pass("Mirror and front surfaces", sun.mirror, reflection.radiance.view, reflection.motion.view,
                      reflection.depth.view, [&](auto& cmds) {
@@ -3435,6 +3451,7 @@ struct Pipeline::Impl final : MapScene {
                                      webgpu::ReflectionPass::levels(viewWidth, viewHeight), accumulate, wetted);
             if (packet.mirror.index != UINT32_MAX)
                 detail::mirrorTrace(c, packet.mirror, uniforms, effects.reflections);
+            steps(fo::reflections);
             reflect.reflect(queue, encoder, reflection, c, images.write, packet.temporal.width, packet.temporal.height);
             shading = cachedGroup(reflection.samples[0][readIndex], {}, reflection.reflected,
                                   camera.samples == 1 ? reflection.motion.view : wgpu::TextureView{});
@@ -3500,14 +3517,17 @@ struct Pipeline::Impl final : MapScene {
         // Occlusion and contact shadows need the depth of every surface, also of one that cannot shade after
         // it yet.
         if (cameraWork.needsDepth()) {
+            steps(fo::depth);
             depthPass(true, atPoints.occlusion || mixed.contacts.count);
             cameraWork.stored(cameraInputs(), mx::Producer::fill);
         }
         cameraWork.shade(contactBinding(), [&](const auto& work) {
+            steps(fo::contacts);
             contacts.encode(queue, encoder, mixed.view.slot, mixed.view.samples, images.depth.view, localData, work);
         });
         if (points)
             cameraWork.sample(cameraInputs(), mx::Reader::points, [&] {
+                steps(fo::points);
                 lightPoints.encode(queue, encoder, outputSlot, camera.samples, images.depth.view, localData,
                                    detail::pointFrame(uniforms.vp, glm::vec3(uniforms.eyeTime), packet.temporal.width,
                                                       packet.temporal.height, reverse, atPoints.probes ? packet.diffuseBegin() / 4 : 0,
@@ -3520,12 +3540,15 @@ struct Pipeline::Impl final : MapScene {
             occlusion.encode(queue, encoder, outputSlot, images.depth.view, images.motion.view,
                              lens, localData, cloudsOnBounce);
         };
-        if (mixed.ambient == mx::Occlusion::current)
+        if (mixed.ambient == mx::Occlusion::current) {
+            steps(fo::ambient);
             cameraWork.sample(cameraInputs(), mx::Reader::ambient, drawOcclusion);
+        }
         const bool smoky = smoke.any();
         const bool cloudy = opened && pictured && openSky->marched();
         const bool split = needColour || blurs || smoky || cloudy || (fsr && !packet.transparent.empty());
         const auto opaqueDepth = cameraWork.opaque(cameraInputs(), contactBinding(), split);
+        steps(fo::opaque);
         pass(split ? "Opaque" : "Opaque and transparent", shading, images.hdr.view, images.motion.view,
              images.depth.view,
              [&](auto& cmds) {
