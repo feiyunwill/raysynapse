@@ -58,6 +58,7 @@ const owners = new Map([
   ['engine/device/passes/view-constants.hpp', 'Camera constants'],
   ['engine/device/passes/output.hpp', 'Output'],
   ['engine/device/passes/bloom.hpp', 'Bloom'],
+  ['engine/device/passes/light-points.hpp', 'PointPass'],
   ['engine/device/passes/upscale-bridge.hpp', 'Upscaling inputs'],
   ['engine/device/passes/fog.hpp', 'Fog'],
   ['engine/device/passes/weather.hpp', 'Weather'],

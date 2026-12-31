@@ -4,6 +4,7 @@
 #include "../rhi/effects.hpp"
 #include "graphics.hpp"
 #include <algorithm>
+#include <array>
 #include <string>
 #include <vector>
 
@@ -13,6 +14,7 @@ namespace engine::gpu::vk {
 // their constants.
 class EffectContext {
   public:
+    static constexpr unsigned flights = Context::maxFlights;
     struct Kernel {
         SetLayout bindings;
         Layout layout;
@@ -22,9 +24,20 @@ class EffectContext {
         VkDeviceSize constantBytes = 0;
     };
     using Image = vk::Image;
+    using Buffer = vk::Buffer;
+    // An image as compute and fragment programs read it, or a buffer. A freed handle can come back for another resource,
+    // so the number of the resource belongs to it.
     struct Source {
         VkImageView view{};
+        VkBuffer buffer{};
+        VkDeviceSize offset = 0, bytes = 0;
+        std::uint64_t serial = 0;
         bool operator==(const Source&) const = default;
+    };
+    // The scene leaves its images and buffers readable for compute, so only what an effect writes needs a barrier.
+    struct Lent {
+        Source source;
+        bool written = false; // A buffer.
     };
     class Tables {
         friend class EffectContext;
@@ -38,21 +51,81 @@ class EffectContext {
       public:
         explicit Recorder(VkCommandBuffer commands) : cmd(commands) {}
         void begin(const char*) {}
-        void dispatch(const Kernel& kernel, const Tables& tables, unsigned index, std::span<const Image* const> writes,
-                      rhi::Groups groups) {
-            for (const auto* image : writes)
-                storageTransition(cmd, image->image, true);
+        void order(std::span<const rhi::Change<EffectContext>> changes) {
+            for (const auto& change : changes)
+                if (change.image)
+                    add(*change.image, change.from, change.to);
+                else
+                    add(change.buffer->buffer, 0, VK_WHOLE_SIZE, change.from, change.to);
+            flush();
+        }
+        void borrow(std::span<const Lent* const>) {}
+        void again(const Lent& lent) {
+            const Lent* one[] = {&lent};
+            give(one);
+        }
+        void give(std::span<const Lent* const> loans) {
+            for (const auto* lent : loans)
+                if (lent->written)
+                    add(lent->source.buffer, lent->source.offset, lent->source.bytes, rhi::State::write, rhi::State::none);
+            flush();
+        }
+        void dispatch(const Kernel& kernel, const Tables& tables, unsigned index, rhi::Groups groups) {
             vk::dispatch(cmd, kernel.layout, kernel.program, tables.sets[index], groups.x, groups.y, groups.z);
-            for (const auto* image : writes)
-                storageTransition(cmd, image->image, false);
         }
         void end() {}
 
       private:
+        static constexpr auto reading = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        // What earlier work wrote has to be visible. What it read only has to be over.
+        [[nodiscard]] static VkAccessFlags wrote(rhi::State from) {
+            return from == rhi::State::write ? VkAccessFlags(VK_ACCESS_SHADER_WRITE_BIT) : 0;
+        }
+        void stages(rhi::State from, rhi::State to) {
+            before |= from == rhi::State::write ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : reading;
+            after |= to == rhi::State::write ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : reading;
+        }
+        void add(const Image& image, rhi::State from, rhi::State to) {
+            const auto layout = [](rhi::State state) {
+                return state == rhi::State::write  ? VK_IMAGE_LAYOUT_GENERAL
+                       : state == rhi::State::read ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                                   : VK_IMAGE_LAYOUT_UNDEFINED;
+            };
+            if (images == imageWork.size())
+                flush();
+            VkAccessFlags next = VK_ACCESS_SHADER_READ_BIT;
+            if (to == rhi::State::write)
+                next = from == rhi::State::none ? VK_ACCESS_SHADER_WRITE_BIT : next | VK_ACCESS_SHADER_WRITE_BIT;
+            imageWork[images++] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, wrote(from), next, layout(from), layout(to),
+                                   VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, image.image,
+                                   {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS}};
+            stages(from, to);
+        }
+        void add(VkBuffer buffer, VkDeviceSize offset, VkDeviceSize bytes, rhi::State from, rhi::State to) {
+            if (buffers == bufferWork.size())
+                flush();
+            bufferWork[buffers++] = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, nullptr, wrote(from),
+                                     VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_QUEUE_FAMILY_IGNORED,
+                                     VK_QUEUE_FAMILY_IGNORED, buffer, offset, bytes};
+            stages(from, to);
+        }
+        void flush() {
+            if (images || buffers)
+                vkCmdPipelineBarrier(cmd, before, after, 0, 0, nullptr, buffers, bufferWork.data(), images, imageWork.data());
+            images = buffers = 0;
+            before = after = 0;
+        }
         VkCommandBuffer cmd;
+        std::array<VkImageMemoryBarrier, 8> imageWork;
+        std::array<VkBufferMemoryBarrier, 8> bufferWork;
+        std::uint32_t images = 0, buffers = 0;
+        VkPipelineStageFlags before = 0, after = 0;
     };
 
     EffectContext(Context& owner, std::filesystem::path shaders) : context(owner), directory(std::move(shaders)) {}
+    // Before the first effect of a frame, with the frame whose submission has completed.
+    void begin(unsigned flight) { current = flight; }
+    [[nodiscard]] unsigned flight() const { return current; }
 
     [[nodiscard]] Kernel kernel(const rhi::KernelDesc& desc) {
         const auto d = context.device;
@@ -63,62 +136,74 @@ class EffectContext {
         for (const auto& slot : desc.slots) {
             slots.push_back({slot.number, type(slot.access), VK_SHADER_STAGE_COMPUTE_BIT});
             if (slot.access == rhi::BindingAccess::sampler)
-                made.sampler = sampler(d, desc.edge == rhi::Edge::mirror ? VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT
-                                                                        : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+                made.sampler = sampler(desc);
         }
         made.bindings = descriptorLayout(d, slots);
         made.layout = pipelineLayout(d, {made.bindings});
         made.program = computePipeline(context, made.layout, shader(d, directory / (std::string(desc.file) + ".spv")));
         return made;
     }
-    [[nodiscard]] Image image(rhi::Extent size, rhi::Format format, const char*) {
-        return Image(context, {size.width, size.height}, native(format), VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    [[nodiscard]] Image image(const rhi::ImageDesc& desc) {
+        return Image(context, {desc.size.width, desc.size.height}, native(desc.format),
+                     VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
     }
-    [[nodiscard]] Source source(const Image& image) const { return {image.view}; }
+    [[nodiscard]] Buffer buffer(const rhi::BufferDesc& desc) {
+        return Buffer(context, desc.bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                      Buffer::Placement::local);
+    }
+    [[nodiscard]] Source source(const Image& image) const { return {.view = image.view, .serial = image.serial}; }
+    [[nodiscard]] Source source(const Buffer& buffer) const {
+        return {.buffer = buffer.buffer, .bytes = buffer.size, .serial = buffer.serial};
+    }
     [[nodiscard]] Tables tables(const rhi::TableBudget& budget) {
         Tables made;
-        const auto n = budget.tables;
-        made.sets.resize(n);
-        // A pool must not name a type with a count of zero.
-        made.pool = descriptorPool(context.device, n,
-                                   {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, n},
-                                    {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, (std::max)(1u, n * budget.reads)},
-                                    {VK_DESCRIPTOR_TYPE_SAMPLER, n},
-                                    {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, (std::max)(1u, n * budget.writes)}});
+        made.sets.resize(budget.tables);
+        std::vector<VkDescriptorPoolSize> sizes;
+        for (const auto& slot : budget.slots) {
+            const auto kind = type(slot.access);
+            auto known = std::ranges::find(sizes, kind, &VkDescriptorPoolSize::type);
+            if (known == sizes.end())
+                known = sizes.insert(known, {kind, 0});
+            known->descriptorCount += budget.tables;
+        }
+        made.pool = descriptorPool(context.device, budget.tables, sizes);
         if (budget.constantBytes) {
             const auto step = (std::max)(VkDeviceSize(1), context.properties.limits.minUniformBufferOffsetAlignment);
             made.stride = (budget.constantBytes + step - 1) / step * step;
-            made.constants = Buffer(context, n * made.stride, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+            made.constants = Buffer(context, budget.tables * made.stride, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
         }
         return made;
     }
-    void fill(Tables& tables, unsigned index, const Kernel& kernel, std::span<const std::byte> constants,
-              std::span<const Source> reads, std::span<const Image* const> writes) {
-        if (index >= tables.sets.size() || constants.size() != kernel.constantBytes || constants.size() > tables.stride)
+    void fill(Tables& tables, unsigned index, const Kernel& kernel, std::span<const Source> sources) {
+        using enum rhi::BindingAccess;
+        if (index >= tables.sets.size() || sources.size() != rhi::resources(kernel.slots) || kernel.constantBytes > tables.stride)
             throw std::invalid_argument("A binding table does not match its kernel");
         const auto d = context.device;
         auto& set = tables.sets[index];
         if (!set)
             set = allocate(d, tables.pool, kernel.bindings);
-        if (!constants.empty())
-            tables.constants.write(constants.data(), constants.size(), std::size_t(index * tables.stride));
-        std::size_t read = 0, written = 0;
+        auto source = sources.begin();
         for (const auto& slot : kernel.slots) {
-            using enum rhi::BindingAccess;
             if (slot.access == uniform)
                 bindBuffer(d, set, slot.number, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, tables.constants, index * tables.stride,
-                           constants.size());
+                           kernel.constantBytes);
             else if (slot.access == rhi::BindingAccess::sampler)
                 bindSampler(d, set, slot.number, kernel.sampler);
-            else if (slot.access == sample && read < reads.size())
-                bindTexture(d, set, slot.number, reads[read++].view);
-            else if (slot.access == store && written < writes.size())
-                bindStorageImage(d, set, slot.number, writes[written++]->view);
-            else
-                throw std::invalid_argument("A binding table does not match its kernel");
+            else if (slot.access == sample)
+                bindTexture(d, set, slot.number, (source++)->view);
+            else if (slot.access == store)
+                bindStorageImage(d, set, slot.number, (source++)->view);
+            else {
+                bindBuffer(d, set, slot.number, {source->buffer, source->offset, source->bytes});
+                ++source;
+            }
         }
-        if (read != reads.size() || written != writes.size())
-            throw std::invalid_argument("A binding table does not match its kernel");
+    }
+    void constants(Tables& tables, unsigned index, std::span<const std::byte> bytes) {
+        if (index >= tables.sets.size() || bytes.size() > tables.stride)
+            throw std::invalid_argument("A binding table does not match its constants");
+        if (!bytes.empty())
+            tables.constants.write(bytes.data(), bytes.size(), std::size_t(index * tables.stride));
     }
     void idle() { context.wait(); }
 
@@ -130,8 +215,19 @@ class EffectContext {
         case sample: return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
         case store: return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         case rhi::BindingAccess::sampler: return VK_DESCRIPTOR_TYPE_SAMPLER;
-        default: throw std::invalid_argument("Unknown binding of an effect");
+        case storageRead:
+        case storageWrite:
+        case storageReadWrite: return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         }
+        throw std::invalid_argument("Unknown binding of an effect");
+    }
+    [[nodiscard]] Sampler sampler(const rhi::KernelDesc& desc) const {
+        const auto address = desc.edge == rhi::Edge::mirror ? VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        if (desc.filter == rhi::Filter::linear)
+            return vk::sampler(context.device, address);
+        VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        info.addressModeU = info.addressModeV = info.addressModeW = address;
+        return Sampler::make(context.device, "Create Vulkan effect sampler", vkCreateSampler, &info);
     }
     [[nodiscard]] static VkFormat native(rhi::Format format) {
         switch (format) {
@@ -142,6 +238,7 @@ class EffectContext {
     }
     Context& context;
     std::filesystem::path directory;
+    unsigned current = 0;
 };
 
 } // namespace engine::gpu::vk

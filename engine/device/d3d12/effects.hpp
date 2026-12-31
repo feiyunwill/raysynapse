@@ -4,6 +4,7 @@
 #include "../rhi/effects.hpp"
 #include "pipeline.hpp"
 #include "timing.hpp"
+#include <array>
 #include <memory>
 #include <optional>
 #include <string>
@@ -47,18 +48,32 @@ class EffectContext {
     };
 
   public:
+    static constexpr unsigned flights = FRAME_COUNT;
     struct Kernel {
         ComPtr<ID3D12RootSignature> root;
         Pipeline program;
-        UINT reads = 0, writes = 0, words = 0;
+        std::vector<rhi::Slot> slots;
+        UINT views = 0, buffers = 0, words = 0; // Resources in the descriptor table, as root addresses, and constants.
     };
     struct Image {
         Resource resource;
     };
-    // Held, so that the address of a freed image is never mistaken for its replacement.
+    struct Buffer {
+        Resource resource;
+    };
+    // Held, so that the address of a freed resource is never mistaken for its replacement.
     struct Source {
         Resource resource;
-        bool operator==(const Source& other) const { return resource.Get() == other.resource.Get(); }
+        DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN; // Unknown reads an image as it was made.
+        UINT64 offset = 0;                        // Of a buffer.
+        bool operator==(const Source& other) const {
+            return resource.Get() == other.resource.Get() && format == other.format && offset == other.offset;
+        }
+    };
+    [[nodiscard]] static Source depth(ID3D12Resource& image) { return {&image, DXGI_FORMAT_R32_FLOAT}; }
+    struct Lent {
+        Source source;
+        D3D12_RESOURCE_STATES rest, use;
     };
     class Tables {
       public:
@@ -80,14 +95,15 @@ class EffectContext {
             std::swap(first, other.first);
             std::swap(count, other.count);
             std::swap(width, other.width);
-            std::swap(reads, other.reads);
+            std::swap(roots, other.roots);
             std::swap(words, other.words);
             constants.swap(other.constants);
+            addresses.swap(other.addresses);
         }
-        [[nodiscard]] UINT at(UINT index, bool written) const { return first + index * width + (written ? reads : 0); }
         std::shared_ptr<Heap> heap;
-        UINT first = 0, count = 0, width = 0, reads = 0, words = 0;
+        UINT first = 0, count = 0, width = 0, roots = 0, words = 0; // The last three are the most that one table has.
         std::vector<UINT> constants;
+        std::vector<D3D12_GPU_VIRTUAL_ADDRESS> addresses;
     };
 
     class Recorder {
@@ -101,10 +117,28 @@ class EffectContext {
             root = nullptr;
             program = nullptr;
         }
-        void dispatch(const Kernel& kernel, const Tables& tables, UINT index, std::span<const Image* const> writes,
-                      rhi::Groups groups) {
-            for (const auto* image : writes)
-                transition(list, *image->resource.Get(), READABLE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        void order(std::span<const rhi::Change<EffectContext>> changes) {
+            for (const auto& change : changes) {
+                auto& resource = *(change.image ? change.image->resource : change.buffer->resource).Get();
+                move(resource, native(change.from), native(change.to));
+            }
+            flush();
+        }
+        void borrow(std::span<const Lent* const> loans) {
+            for (const auto* lent : loans)
+                move(*lent->source.resource.Get(), lent->rest, lent->use);
+            flush();
+        }
+        void again(const Lent& lent) {
+            move(*lent.source.resource.Get(), lent.use, lent.use);
+            flush();
+        }
+        void give(std::span<const Lent* const> loans) {
+            for (const auto* lent : loans)
+                move(*lent->source.resource.Get(), lent->use, lent->rest);
+            flush();
+        }
+        void dispatch(const Kernel& kernel, const Tables& tables, UINT index, rhi::Groups groups) {
             if (std::exchange(root, kernel.root.Get()) != kernel.root.Get())
                 list.SetComputeRootSignature(root);
             if (std::exchange(program, kernel.program.Get()) != kernel.program.Get())
@@ -112,19 +146,40 @@ class EffectContext {
             UINT parameter = 0;
             if (kernel.words)
                 list.SetComputeRoot32BitConstants(parameter++, kernel.words, &tables.constants[index * tables.words], 0);
-            if (kernel.reads)
-                list.SetComputeRootDescriptorTable(parameter++, heap.views.gpu(tables.at(index, false)));
-            if (kernel.writes)
-                list.SetComputeRootDescriptorTable(parameter++, heap.views.gpu(tables.at(index, true)));
+            if (kernel.views)
+                list.SetComputeRootDescriptorTable(parameter++, heap.views.gpu(tables.first + index * tables.width));
+            const auto* address = tables.addresses.data() + std::size_t(index) * tables.roots;
+            for (const auto& slot : kernel.slots)
+                if (slot.access == rhi::BindingAccess::storageRead)
+                    list.SetComputeRootShaderResourceView(parameter++, *address++);
+                else if (stored(slot.access))
+                    list.SetComputeRootUnorderedAccessView(parameter++, *address++);
             list.Dispatch(groups.x, groups.y, groups.z);
-            for (const auto* image : writes)
-                transition(list, *image->resource.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, READABLE);
         }
         void end() { pass.reset(); }
 
       private:
+        // Only a resource that programs write stays in its state here. It orders their writes.
+        void move(ID3D12Resource& resource, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
+            if (from == to && to != D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+                return;
+            if (count == pending.size())
+                flush();
+            auto& barrier = pending[count++] = {};
+            if (from == to) {
+                barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                barrier.UAV.pResource = &resource;
+            } else
+                barrier.Transition = {&resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to};
+        }
+        void flush() {
+            if (count)
+                list.ResourceBarrier(std::exchange(count, 0), pending.data());
+        }
         List& list;
         const Heap& heap;
+        std::array<D3D12_RESOURCE_BARRIER, 8> pending;
+        UINT count = 0;
         std::optional<TimedPass> pass;
         ID3D12RootSignature* root = nullptr;
         ID3D12PipelineState* program = nullptr;
@@ -135,10 +190,14 @@ class EffectContext {
         heap->views.create(*context.gpu.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, CAPACITY);
     }
 
+    // Before the first effect of a frame, with the frame whose submission has completed.
+    void begin(unsigned flight) { current = flight; }
+    [[nodiscard]] unsigned flight() const { return current; }
+
     [[nodiscard]] Kernel kernel(const rhi::KernelDesc& desc) {
-        using enum rhi::BindingAccess;
-        Kernel made{.reads = desc.count(sample), .writes = desc.count(store), .words = desc.constantBytes / 4};
-        made.root = shape(desc);
+        Kernel made{.root = shape(desc), .slots{desc.slots.begin(), desc.slots.end()}, .words = desc.constantBytes / 4};
+        for (const auto& slot : desc.slots)
+            made.views += viewed(slot.access), made.buffers += addressed(slot.access);
         const Shader code(directory / (std::string(desc.file) + ".dxil"));
         D3D12_COMPUTE_PIPELINE_STATE_DESC compute{};
         compute.pRootSignature = made.root.Get();
@@ -146,40 +205,87 @@ class EffectContext {
         made.program = build(context, compute, "Create " + std::string(desc.label));
         return made;
     }
-    [[nodiscard]] Image image(rhi::Extent size, rhi::Format format, const char* label) {
-        const std::string_view name(label);
-        return {context.create(imageDesc(size.width, size.height, native(format), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
-                               READABLE, D3D12_HEAP_TYPE_DEFAULT, std::wstring(name.begin(), name.end()))};
+    [[nodiscard]] Image image(const rhi::ImageDesc& desc) {
+        return {context.create(imageDesc(desc.size.width, desc.size.height, native(desc.format), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
+                               READABLE, D3D12_HEAP_TYPE_DEFAULT, wide(desc.label))};
+    }
+    [[nodiscard]] Buffer buffer(const rhi::BufferDesc& desc) {
+        return {context.buffer(desc.bytes, READABLE, D3D12_HEAP_TYPE_DEFAULT, wide(desc.label),
+                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)};
     }
     [[nodiscard]] Source source(const Image& image) const { return {image.resource}; }
+    [[nodiscard]] Source source(const Buffer& buffer) const { return {buffer.resource}; }
     [[nodiscard]] Tables tables(const rhi::TableBudget& budget) {
         Tables made;
-        made.width = budget.reads + budget.writes;
-        made.reads = budget.reads;
+        for (const auto& slot : budget.slots)
+            made.width += viewed(slot.access), made.roots += addressed(slot.access);
         made.words = budget.constantBytes / 4;
         made.constants.resize(std::size_t(budget.tables) * made.words);
-        made.first = heap->take(budget.tables * made.width);
+        made.addresses.resize(std::size_t(budget.tables) * made.roots);
         made.count = budget.tables;
-        made.heap = heap;
+        if (made.width) {
+            made.first = heap->take(budget.tables * made.width);
+            made.heap = heap;
+        }
         return made;
     }
-    void fill(Tables& tables, UINT index, const Kernel& kernel, std::span<const std::byte> constants,
-              std::span<const Source> reads, std::span<const Image* const> writes) {
-        if (index >= tables.count || reads.size() != kernel.reads || writes.size() != kernel.writes ||
-            constants.size() != 4 * kernel.words || kernel.reads > tables.reads ||
-            kernel.writes > tables.width - tables.reads || kernel.words > tables.words)
+    void fill(Tables& tables, UINT index, const Kernel& kernel, std::span<const Source> sources) {
+        if (index >= tables.count || sources.size() != std::size_t(kernel.views) + kernel.buffers ||
+            kernel.views > tables.width || kernel.buffers > tables.roots)
             throw std::invalid_argument("A binding table does not match its kernel");
-        if (!constants.empty())
-            std::memcpy(&tables.constants[index * tables.words], constants.data(), constants.size());
-        for (UINT i = 0; i < reads.size(); ++i)
-            context.gpu->CreateShaderResourceView(reads[i].resource.Get(), nullptr, heap->views.cpu(tables.at(index, false) + i));
-        for (UINT i = 0; i < writes.size(); ++i)
-            context.gpu->CreateUnorderedAccessView(writes[i]->resource.Get(), nullptr, nullptr,
-                                                   heap->views.cpu(tables.at(index, true) + i));
+        auto* address = tables.addresses.data() + std::size_t(index) * tables.roots;
+        auto view = tables.first + index * tables.width;
+        auto source = sources.begin();
+        for (const auto& slot : kernel.slots) {
+            if (!slot.resource())
+                continue;
+            auto& resource = *source->resource.Get();
+            if (addressed(slot.access))
+                *address++ = resource.GetGPUVirtualAddress() + source->offset;
+            else if (slot.access == rhi::BindingAccess::store)
+                context.gpu->CreateUnorderedAccessView(&resource, nullptr, nullptr, heap->views.cpu(view++));
+            else
+                read(resource, source->format, heap->views.cpu(view++));
+            ++source;
+        }
+    }
+    void constants(Tables& tables, UINT index, std::span<const std::byte> bytes) {
+        if (index >= tables.count || bytes.size() > 4 * std::size_t(tables.words))
+            throw std::invalid_argument("A binding table does not match its constants");
+        if (!bytes.empty())
+            std::memcpy(&tables.constants[index * tables.words], bytes.data(), bytes.size());
     }
     void idle() { context.drain(); }
 
   private:
+    // Images are in descriptor tables. Buffers go by address, so another buffer needs no descriptor.
+    [[nodiscard]] static bool viewed(rhi::BindingAccess access) {
+        return access == rhi::BindingAccess::sample || access == rhi::BindingAccess::store;
+    }
+    [[nodiscard]] static bool stored(rhi::BindingAccess access) {
+        return access == rhi::BindingAccess::storageWrite || access == rhi::BindingAccess::storageReadWrite;
+    }
+    [[nodiscard]] static bool addressed(rhi::BindingAccess access) {
+        return access == rhi::BindingAccess::storageRead || stored(access);
+    }
+    [[nodiscard]] static std::wstring wide(std::string_view name) { return {name.begin(), name.end()}; }
+    void read(ID3D12Resource& image, DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE at) const {
+        if (format == DXGI_FORMAT_UNKNOWN)
+            return context.gpu->CreateShaderResourceView(&image, nullptr, at);
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        view.Format = format;
+        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        if (image.GetDesc().SampleDesc.Count > 1) {
+            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMS;
+        } else {
+            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            view.Texture2D.MipLevels = UINT(-1);
+        }
+        context.gpu->CreateShaderResourceView(&image, &view, at);
+    }
+    [[nodiscard]] static D3D12_RESOURCE_STATES native(rhi::State state) {
+        return state == rhi::State::write ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : READABLE;
+    }
     [[nodiscard]] static DXGI_FORMAT native(rhi::Format format) {
         switch (format) {
         case rhi::Format::rgba16f: return DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -191,45 +297,46 @@ class EffectContext {
         std::vector<std::pair<rhi::BindingAccess, UINT>> slots;
         UINT words;
         rhi::Edge edge;
+        rhi::Filter filter;
         ComPtr<ID3D12RootSignature> root;
     };
     ComPtr<ID3D12RootSignature> shape(const rhi::KernelDesc& desc) {
         using enum rhi::BindingAccess;
-        Shape next{.words = desc.constantBytes / 4, .edge = desc.edge};
+        Shape next{.words = desc.constantBytes / 4, .edge = desc.edge, .filter = desc.filter};
         for (const auto& slot : desc.slots)
             next.slots.emplace_back(slot.access, slot.place);
         for (const auto& known : shapes)
-            if (known.slots == next.slots && known.words == next.words && known.edge == next.edge)
+            if (known.slots == next.slots && known.words == next.words && known.edge == next.edge && known.filter == next.filter)
                 return known.root;
-        // One range for each slot, because a program may skip numbers.
-        std::vector<D3D12_DESCRIPTOR_RANGE> reads, writes;
+        // One range for each image, because a program may skip numbers.
+        std::vector<D3D12_DESCRIPTOR_RANGE> views;
+        std::vector<D3D12_ROOT_PARAMETER> buffers;
         std::vector<D3D12_STATIC_SAMPLER_DESC> samplers;
         D3D12_ROOT_PARAMETER constants{};
         constants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         const auto address = desc.edge == rhi::Edge::mirror ? D3D12_TEXTURE_ADDRESS_MODE_MIRROR : D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        const auto filter = desc.filter == rhi::Filter::nearest ? D3D12_FILTER_MIN_MAG_MIP_POINT : D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         for (const auto& [access, place] : next.slots) {
-            if (access == sample)
-                reads.push_back({D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, place, 0, UINT(reads.size())});
-            else if (access == store)
-                writes.push_back({D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, place, 0, UINT(writes.size())});
+            if (viewed(access))
+                views.push_back({access == store ? D3D12_DESCRIPTOR_RANGE_TYPE_UAV : D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, place, 0,
+                                 UINT(views.size())});
+            else if (addressed(access))
+                buffers.push_back(descriptor(stored(access) ? D3D12_ROOT_PARAMETER_TYPE_UAV : D3D12_ROOT_PARAMETER_TYPE_SRV, place));
             else if (access == rhi::BindingAccess::sampler)
-                samplers.push_back(d3d12::sampler(place, D3D12_FILTER_MIN_MAG_MIP_LINEAR, address));
-            else if (access == uniform)
-                constants.Constants = {place, 0, next.words};
+                samplers.push_back(d3d12::sampler(place, filter, address));
             else
-                throw std::invalid_argument("Unknown binding of an effect");
+                constants.Constants = {place, 0, next.words};
         }
         std::vector<D3D12_ROOT_PARAMETER> parameters;
         if (next.words)
             parameters.push_back(constants);
-        for (const auto* ranges : {&reads, &writes}) {
-            if (ranges->empty())
-                continue;
-            D3D12_ROOT_PARAMETER views{};
-            views.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-            views.DescriptorTable = {UINT(ranges->size()), ranges->data()};
-            parameters.push_back(views);
+        if (!views.empty()) {
+            D3D12_ROOT_PARAMETER table{};
+            table.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            table.DescriptorTable = {UINT(views.size()), views.data()};
+            parameters.push_back(table);
         }
+        parameters.insert(parameters.end(), buffers.begin(), buffers.end());
         next.root = signature(*context.gpu.Get(), parameters, samplers);
         shapes.push_back(std::move(next));
         return shapes.back().root;
@@ -238,6 +345,7 @@ class EffectContext {
     std::filesystem::path directory;
     std::shared_ptr<Heap> heap;
     std::vector<Shape> shapes;
+    unsigned current = 0;
 };
 
 } // namespace engine::gpu::d3d12

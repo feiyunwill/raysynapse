@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "../../rhi/effects.hpp"
+#include <map>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+// Records what an effect asks of a graphics card, and refuses what a real one would only show as a wrong picture: a read
+// of something that is not written or not ordered, a table or an image that goes away while submitted work can use it, and
+// a resource that does not return to its rest.
+namespace engine::gpu::test {
+
+struct Recorded {
+    static constexpr unsigned flights = 3;
+    struct Item {
+        rhi::State state = rhi::State::read;
+        bool written = false; // Holds content.
+        bool dirty = false;   // Written since the last order.
+        bool alive = true;
+        long used = never;
+        std::uint64_t bytes = 0;
+    };
+    static constexpr long never = -1000;
+    struct World {
+        std::map<int, Item> items; // The effect's own. What others own has a negative number and is not here.
+        int made = 0;
+        long frame = 0, idle = never; // Work up to this frame is over.
+        std::string fault;            // Of a destructor, which cannot throw.
+        void require(bool ok, const char* message) const {
+            if (!ok || !fault.empty())
+                throw std::logic_error(ok ? fault : message);
+        }
+        [[nodiscard]] bool busy(long used) const { return used > idle && used + long(flights) > frame; }
+    };
+    // An image or a buffer.
+    struct Own {
+        int id = 0;
+        rhi::Extent size;
+        std::shared_ptr<World> world;
+        Own() = default;
+        Own(int number, rhi::Extent extent, std::shared_ptr<World> of) : id(number), size(extent), world(std::move(of)) {}
+        Own(Own&& other) noexcept { swap(other); }
+        Own& operator=(Own&& other) noexcept {
+            Own(std::move(other)).swap(*this);
+            return *this;
+        }
+        ~Own() {
+            if (!world)
+                return;
+            auto& item = world->items.at(id);
+            item.alive = false;
+            if (world->busy(item.used))
+                world->fault = "A resource went away while submitted work could use it";
+        }
+
+      private:
+        void swap(Own& other) noexcept {
+            std::swap(id, other.id), std::swap(size, other.size), world.swap(other.world);
+        }
+    };
+    struct Image : Own {
+        using Own::Own;
+    };
+    struct Buffer : Own {
+        using Own::Own;
+    };
+    struct Kernel {
+        std::string file;
+        std::vector<rhi::Slot> slots;
+        unsigned constantBytes = 0;
+    };
+    struct Source {
+        int id = 0;
+        bool operator==(const Source&) const = default;
+    };
+    struct Lent {
+        Source source;
+        bool written = false;
+    };
+    struct Tables {
+        struct Table {
+            std::vector<rhi::Slot> slots;
+            std::vector<int> bound;
+            std::vector<std::byte> constants;
+            long used = never;
+        };
+        mutable std::vector<Table> tables;
+        unsigned width = 0, constantBytes = 0;
+    };
+
+    struct Recorder {
+        struct Work {
+            std::string kernel;
+            std::vector<int> reads, writes;
+            std::vector<std::byte> constants;
+            rhi::Groups groups;
+            template<class Block>
+            [[nodiscard]] Block block() const {
+                Block copy;
+                if (constants.size() != sizeof(copy))
+                    throw std::logic_error("The constants have another size");
+                std::memcpy(&copy, constants.data(), sizeof(copy));
+                return copy;
+            }
+        };
+        explicit Recorder(Recorded& gpu) : world(*gpu.world) {}
+        std::vector<Work> work;
+        std::vector<std::string> labels;
+        bool open = false;
+        bool disjoint = false; // The dispatches of this effect write apart, or with atomics.
+
+        void begin(const char* name) {
+            world.require(!open, "A scope opened inside another");
+            labels.emplace_back(name), open = true;
+        }
+        void end() {
+            world.require(open, "A scope ended twice");
+            open = false;
+        }
+        void order(std::span<const rhi::Change<Recorded>> changes) {
+            for (const auto& change : changes) {
+                world.require(!change.image != !change.buffer, "A change names one image or one buffer");
+                auto& item = world.items.at(change.image ? change.image->id : change.buffer->id);
+                world.require(item.alive && (change.from == rhi::State::none ? rhi::State::read : change.from) == item.state,
+                              "A change starts from another state");
+                world.require(change.to != rhi::State::none, "A change leads nowhere");
+                if (change.from == rhi::State::none)
+                    item.written = false;
+                item.state = change.to;
+                item.dirty = false;
+            }
+        }
+        void borrow(std::span<const Lent* const> list) {
+            for (const auto* lent : list) {
+                world.require(lent->source.id < 0 && loans.emplace(lent->source.id, *lent).second, "A resource was lent twice");
+                dirty[lent->source.id] = false;
+            }
+        }
+        void again(const Lent& lent) {
+            world.require(loans.contains(lent.source.id) && lent.written, "Nothing to order");
+            dirty[lent.source.id] = false;
+        }
+        void give(std::span<const Lent* const> list) {
+            for (const auto* lent : list)
+                world.require(loans.erase(lent->source.id) == 1, "A resource was returned twice");
+        }
+        void dispatch(const Kernel& kernel, const Tables& tables, unsigned index, rhi::Groups groups) {
+            auto& table = tables.tables.at(index);
+            world.require(open && groups.x && groups.y && groups.z, "A dispatch outside a scope or without groups");
+            world.require(same(table.slots, kernel.slots), "A dispatch used a table of another kernel");
+            world.require(table.constants.size() == kernel.constantBytes, "A dispatch without its constants");
+            Work next{.kernel = kernel.file, .constants = table.constants, .groups = groups};
+            auto id = table.bound.begin();
+            for (const auto& slot : kernel.slots) {
+                if (!slot.resource())
+                    continue;
+                using enum rhi::BindingAccess;
+                const bool reads = slot.access == sample || slot.access == storageRead || slot.access == storageReadWrite;
+                const bool writes = slot.access != sample && slot.access != storageRead;
+                if (reads)
+                    next.reads.push_back(*id);
+                if (writes)
+                    next.writes.push_back(*id);
+                use(*id++, reads, writes);
+            }
+            table.used = world.frame;
+            work.push_back(std::move(next));
+        }
+        // After the effect: everything rests again.
+        void done() const {
+            world.require(!open && loans.empty(), "An effect left a scope or a loan open");
+            for (const auto& [id, item] : world.items)
+                world.require(!item.alive || item.state == rhi::State::read, "An effect left a resource in another state");
+        }
+
+      private:
+        [[nodiscard]] static bool same(std::span<const rhi::Slot> a, std::span<const rhi::Slot> b) {
+            return std::ranges::equal(a, b, [](const rhi::Slot& x, const rhi::Slot& y) {
+                return x.number == y.number && x.access == y.access && x.place == y.place && x.format == y.format &&
+                       x.texel == y.texel && x.multisampled == y.multisampled;
+            });
+        }
+        void use(int id, bool reads, bool writes) {
+            if (id < 0) { // Another part of the renderer orders what it only lends for reading.
+                const auto loan = loans.find(id);
+                world.require(!writes || (loan != loans.end() && loan->second.written), "An effect wrote what it did not borrow");
+                world.require(!dirty[id] || disjoint, "A dispatch does not wait for the writes before it");
+                dirty[id] |= writes;
+                return;
+            }
+            auto& item = world.items.at(id);
+            world.require(item.alive, "A dispatch uses a resource that is gone");
+            world.require(item.state == (writes ? rhi::State::write : rhi::State::read), "A resource is in the wrong state");
+            world.require(!reads || item.written, "A dispatch reads what nothing wrote");
+            world.require(!item.dirty || disjoint, "A dispatch does not wait for the writes before it");
+            item.dirty |= writes, item.written |= writes;
+            item.used = world.frame;
+        }
+        World& world;
+        std::map<int, Lent> loans;
+        std::map<int, bool> dirty;
+    };
+
+    Kernel kernel(const rhi::KernelDesc& desc) {
+        ++kernels;
+        return {desc.file, {desc.slots.begin(), desc.slots.end()}, desc.constantBytes};
+    }
+    Image image(const rhi::ImageDesc& desc) { return {make(8ull * desc.size.width * desc.size.height), desc.size, world}; }
+    // Graphics cards do not all clear a new buffer, so it holds nothing yet.
+    Buffer buffer(const rhi::BufferDesc& desc) { return {make(desc.bytes), {}, world}; }
+    Source source(const Own& own) const { return {own.id}; }
+    Tables tables(const rhi::TableBudget& budget) {
+        return {std::vector<Tables::Table>(budget.tables), rhi::resources(budget.slots), budget.constantBytes};
+    }
+    void fill(Tables& tables, unsigned index, const Kernel& kernel, std::span<const Source> sources) {
+        auto& table = tables.tables.at(index);
+        world->require(!world->busy(table.used), "A table was replaced while submitted work could read it");
+        world->require(sources.size() == rhi::resources(kernel.slots) && sources.size() <= tables.width &&
+                           kernel.constantBytes <= tables.constantBytes, "A table does not match its kernel");
+        table.slots = kernel.slots;
+        table.bound.clear();
+        for (const auto& source : sources)
+            table.bound.push_back(source.id);
+        ++fills;
+    }
+    void constants(Tables& tables, unsigned index, std::span<const std::byte> bytes) {
+        auto& table = tables.tables.at(index);
+        world->require(!world->busy(table.used) || std::ranges::equal(table.constants, bytes),
+                       "Constants changed while submitted work could read them");
+        world->require(bytes.size() <= tables.constantBytes, "The constants do not fit their table");
+        table.constants.assign(bytes.begin(), bytes.end());
+    }
+    [[nodiscard]] unsigned flight() const { return unsigned(world->frame % flights); }
+    void idle() {
+        ++waits;
+        world->idle = world->frame;
+    }
+    // Submit the frame and start the next one.
+    void next() {
+        world->require(true, "");
+        ++world->frame;
+    }
+    [[nodiscard]] long alive() const {
+        return long(std::ranges::count_if(world->items, [](const auto& entry) { return entry.second.alive; }));
+    }
+
+    std::shared_ptr<World> world = std::make_shared<World>();
+    int fills = 0, waits = 0, kernels = 0;
+
+  private:
+    int make(std::uint64_t bytes) {
+        world->items[++world->made] = {.bytes = bytes};
+        return world->made;
+    }
+};
+static_assert(rhi::EffectDevice<Recorded>);
+
+} // namespace engine::gpu::test

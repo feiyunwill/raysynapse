@@ -6,7 +6,7 @@
 #include "../passes/stream.hpp"
 #include "../passes/deform.hpp"
 #include "../passes/pages.hpp"
-#include "../passes/lighting.hpp"
+#include "../passes/light-points.hpp"
 #include "../passes/material.hpp"
 #include "../passes/temporal.hpp"
 #include "../passes/view-constants.hpp"
@@ -48,7 +48,6 @@
 #include "../passes/cluster-walk.hpp"
 #include "contact-shadows.hpp"
 #include "ray-shadows.hpp"
-#include "light-points.hpp"
 #include "lobes.hpp"
 #include "scatter.hpp"
 #include "pictures.hpp"
@@ -1104,7 +1103,8 @@ struct Pipeline::Impl {
     }
 #endif
     d3d12::Resource environment, localData, atmosphere;
-    d3d12::LightPointPass lightPoints; // Quality::diffuseGrid or ambientOcclusion.
+    passes::lighting::PointPass<d3d12::EffectContext> lightPoints;
+    bool canPoint = false; // Quality::diffuseGrid or ambientOcclusion.
     LightPointState lastPoints;
     d3d12::ContactPass contacts; // Quality::contactShadows.
     mx::Sequence cameraOrder;
@@ -1215,6 +1215,7 @@ struct Pipeline::Impl {
     std::string airName; // Before the name of a program that knows the air of an open sky or weather. Empty without either.
     // Quality::outputPass: automatic exposure and HDR for the window.
     std::optional<d3d12::EffectContext> effectContext; // For what is written once for every graphics API.
+    d3d12::EffectContext& shared() { return effectContext ? *effectContext : effectContext.emplace(context, shaderDirectory); }
     d3d12::OutputPass mapping;
     std::array<std::array<passes::FrameImports, d3d12::FRAME_COUNT>, d3d12::OutputPass::SLOTS> imports;
     d3d12::FocusPass focus; // Quality::focusBlur.
@@ -1504,8 +1505,7 @@ struct Pipeline::Impl {
             lightPrefix = lightBytes;
             probeLight = quality.diffuseGrid;
             if ((quality.diffuseGrid || quality.ambientOcclusion) && !trace) {
-                lightPoints.create(context, config.shaderDirectory);
-                readableDepth = true;
+                canPoint = readableDepth = true;
             }
             if (quality.contactShadows && !trace) {
                 contacts.create(context, config.shaderDirectory);
@@ -1575,10 +1575,8 @@ struct Pipeline::Impl {
         if (primary.states.historyState)
             noDetail = historyPair(16);
         resize(config.width, config.height);
-        if (quality.bloomPyramid)
-            effectContext.emplace(context, config.shaderDirectory);
         if (quality.outputPass)
-            mapping.create(context, config.shaderDirectory, effectContext ? &*effectContext : nullptr, quality.openSky ? "open-sky-output-ps.dxil" : "output-ps.dxil");
+            mapping.create(context, config.shaderDirectory, quality.bloomPyramid ? &shared() : nullptr, quality.openSky ? "open-sky-output-ps.dxil" : "output-ps.dxil");
         if (quality.focusBlur)
             focus.create(context, config.shaderDirectory, d3d12::OutputPass::SLOTS);
         if (quality.outlineSamples)
@@ -2445,6 +2443,7 @@ struct Pipeline::Impl {
         // when images[0] is live (not on first resize or after an earlier failed display resize).
         adoptColour(std::move(nextColour));
         scatter.release(0); // It also reads the old motion image.
+        lightPoints.release(0);
         // Display::resize drained the queue before releasing the old targets.
         // Spare tables get a fresh prefix on the next edit.
         if (sets && sets->budget.active())
@@ -2503,6 +2502,7 @@ struct Pipeline::Impl {
                     if (falling.ready())
                         falling.release(i);
                     scatter.release(i);
+                    lightPoints.release(i);
                 }
                 for (UINT i = 0; i < maxTargets; ++i)
                     overlay->pass.setFeed(context, i, nullptr);
@@ -2584,6 +2584,7 @@ struct Pipeline::Impl {
             if (falling.ready())
                 falling.release(i);
             scatter.release(i);
+            lightPoints.release(i);
         }
         v.targets = std::move(next);
         v.drawn = std::move(drawn);
@@ -2932,7 +2933,7 @@ struct Pipeline::Impl {
         // Smooth light at a few points of the picture instead of at every pixel. It needs the depth first.
         const auto pointsBegin = probeLight ? packet.pointsBegin() : lightPrefix;
         const auto pointWork = passes::lighting::points(
-            effects, {packet.temporal.width, packet.temporal.height}, occlude, lightPoints.created() && !rays && states.paged,
+            effects, {packet.temporal.width, packet.temporal.height}, occlude, canPoint && !rays && states.paged,
             packet.diffuseField != 0, occlusion.ready(), {pointsBegin, pointsBegin, UINT64_MAX},
             [&] { return depthHolds(states, packet.opaque, {packet.instances, frame}, route, offscreen != nullptr); });
         const auto atPoints = pointWork.selected;
@@ -2986,7 +2987,7 @@ struct Pipeline::Impl {
         const bool contact = passes::rays::contact(touching.any(), lastRays);
         if (points || contact || packet.diffuseOffset) {
             if (points && !lightPoints.ready(samples))
-                lightPoints.add(context, samples, probeLight, occlusion.ready());
+                lightPoints.add(shared(), d3d12::OutputPass::SLOTS, samples, probeLight, occlusion.ready());
             if (contact && !contacts.ready(samples))
                 contacts.add(context, samples);
             const auto viewEnd = contactBegin + (contact ? detail::contactBytes(packet.temporal.width, packet.temporal.height, touching.lamps) : 0);
@@ -3074,6 +3075,8 @@ struct Pipeline::Impl {
         };
         // What the frame can do without asks for its memory before the list opens. Later a refusal costs the frame.
         const UINT flightIndex = unsent.flight = UINT(offscreen ? offscreen->cursor : cursor);
+        if (effectContext)
+            effectContext->begin(flightIndex);
         const glm::uvec2 pixels{packet.temporal.width, packet.temporal.height};
         const bool picking = packet.store && packet.picked.active();
         auto* const feed = picking ? packet.store : packet.feed;
@@ -3855,7 +3858,6 @@ struct Pipeline::Impl {
             timer.mark(list, StudioTimestamps::SHADE_END);
 #endif
         if (points) {
-            const TimedPass pass(list, "Light points");
             steps(fo::points);
             auto constants = detail::pointFrame(frame.vp, glm::vec3(frame.eyeTime), packet.temporal.width, packet.temporal.height,
                                                 reverse, atPoints.probes ? packet.diffuseBegin() / 4 : 0,
@@ -3867,7 +3869,12 @@ struct Pipeline::Impl {
                 constants.view.temporal.z = 1;
 #endif
             cameraWork.sample(cameraInputs(), mx::Reader::points, [&] {
-                lightPoints.record(context, list, outputSlot, flightIndex, samples, depth, *localData.Get(), constants,
+                const d3d12::EffectContext::Lent z{d3d12::EffectContext::depth(depth), D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                                                   D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
+                const d3d12::EffectContext::Lent light{{localData}, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                                       D3D12_RESOURCE_STATE_UNORDERED_ACCESS};
+                d3d12::EffectContext::Recorder recorder(list, *effectContext);
+                lightPoints.record(*effectContext, recorder, outputSlot, samples, z, light, constants,
                                    passes::lighting::draws(pointWork));
             });
         }

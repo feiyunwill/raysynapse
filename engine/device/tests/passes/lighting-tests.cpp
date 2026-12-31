@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "../../passes/pages.hpp"
 #include "../../passes/lighting.hpp"
+#include "../../passes/light-points.hpp"
 #include "../../passes/occlusion.hpp"
 #include "../../transport.hpp"
+#include "recorded.hpp"
 #include <iostream>
 
 namespace {
@@ -418,6 +420,56 @@ void occlusion() {
     off.submitted(track);
     require(!track.valid, "Accepted disabled view retained stale motion");
 }
+
+void pointEffect() {
+    using test::Recorded;
+    Recorded gpu;
+    passes::lighting::PointPass<Recorded> points;
+    require(!points.ready(1) && !points.ready(4), "Light points exist before they were asked for");
+    points.add(gpu, 2, 1, true, true);
+    require(points.ready(1) && !points.ready(4) && gpu.kernels == 4, "One sample asked for other programs");
+    points.add(gpu, 2, 4, true, false);
+    require(points.ready(4) && gpu.kernels == 6, "A term that is off asked for a program");
+
+    detail::PointFrame frame{};
+    const Recorded::Lent light{{-2}, true};
+    const auto draw = [&](unsigned view, unsigned samples, int depth, const passes::lighting::PointDraws& draws) {
+        Recorded::Recorder recorder(gpu);
+        points.record(gpu, recorder, view, samples, {{depth}}, light, frame, draws);
+        recorder.done();
+        return recorder.work;
+    };
+    // Every step reads and writes the points in the light buffer, and only the first one covers a single layer.
+    const auto both = draw(1, 1, -1, {{20, 12}, true, true});
+    require(both.size() == 4 && both[0].kernel == "point-place" && both[1].kernel == "point-probes" &&
+                both[2].kernel == "point-shade" && both[3].kernel == "point-smooth", "The points are not in order");
+    for (const auto& step : both)
+        require(step.reads == std::vector<int>{-1, -2} && step.writes == std::vector<int>{-2} &&
+                    step.groups == rhi::Groups{20, 12, step.kernel == "point-place" ? 1u : detail::pointLayers},
+                "A step of the points uses something else");
+    require(draw(0, 1, -1, {{20, 12}, true, false}).size() == 2 && draw(0, 1, -1, {{20, 12}, false, true}).size() == 3 &&
+                draw(0, 1, -1, {}).empty(), "A term that is off still costs something");
+
+    // Each frame in flight fills a table once. A steady view then fills nothing, whatever its constants are.
+    for (unsigned i = 0; i < 2 * Recorded::flights; ++i) {
+        gpu.next();
+        frame.view.temporal.x = float(i);
+        (void)draw(1, 1, -1, {{20, 12}, true, true});
+    }
+    const int steady = gpu.fills;
+    gpu.next();
+    (void)draw(1, 1, -1, {{20, 12}, true, true});
+    require(gpu.fills == steady && steady == 1 + int(Recorded::flights) && !gpu.waits, "A steady view binds again or waits");
+    // A new depth image, for example with other samples, is bound before it is read.
+    gpu.next();
+    const auto four = draw(1, 4, -3, {{20, 12}, true, false});
+    require(gpu.fills == steady + 1 && four[0].kernel == "point-place4" && four[0].reads[0] == -3, "The view reads the old depth");
+    gpu.idle();
+    points.release(1);
+    gpu.next();
+    (void)draw(1, 1, -1, {{20, 12}, true, true});
+    require(gpu.fills == steady + 2, "A released view kept its tables");
+}
 } // namespace
 
 int main() try {
@@ -426,6 +478,7 @@ int main() try {
     uploads();
     depthCoverage();
     lightPoints();
+    pointEffect();
     occlusionStorage();
     occlusionChoice();
     occlusion();

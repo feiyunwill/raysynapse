@@ -10,12 +10,13 @@
 
 namespace engine::webgpu {
 
-[[nodiscard]] inline wgpu::Sampler linearSampler(const wgpu::Device& device, gpu::rhi::Edge edge) {
+[[nodiscard]] inline wgpu::Sampler sampler(const wgpu::Device& device, gpu::rhi::Edge edge, gpu::rhi::Filter filter) {
+    const auto blend = filter == gpu::rhi::Filter::linear ? wgpu::FilterMode::Linear : wgpu::FilterMode::Nearest;
     const auto address = edge == gpu::rhi::Edge::mirror ? wgpu::AddressMode::MirrorRepeat : wgpu::AddressMode::ClampToEdge;
     const wgpu::SamplerDescriptor desc{.addressModeU = address,
                                        .addressModeV = address,
-                                       .magFilter = wgpu::FilterMode::Linear,
-                                       .minFilter = wgpu::FilterMode::Linear};
+                                       .magFilter = blend,
+                                       .minFilter = blend};
     return device.CreateSampler(&desc);
 }
 
@@ -24,6 +25,7 @@ class EffectContext {
     static constexpr unsigned STRIDE = 256; // The largest offset alignment that a device may ask for.
 
   public:
+    static constexpr unsigned flights = 1; // The browser orders writes and submissions.
     using Modules = std::function<wgpu::ShaderModule(const char* file)>;
     struct Kernel {
         wgpu::BindGroupLayout bindings;
@@ -32,7 +34,7 @@ class EffectContext {
         std::vector<gpu::rhi::Slot> slots;
         unsigned constantBytes = 0;
     };
-    // Frees its memory at once and not when the browser collects it.
+    // Both free their memory at once and not when the browser collects them.
     struct Image {
         wgpu::Texture texture;
         wgpu::TextureView view;
@@ -53,30 +55,36 @@ class EffectContext {
             std::swap(view, other.view);
         }
     };
-    struct Source {
-        wgpu::TextureView view;
-        bool operator==(const Source& other) const { return view.Get() == other.view.Get(); }
-    };
-    class Tables {
-      public:
-        Tables() = default;
-        Tables(Tables&& other) noexcept { swap(other); }
-        Tables& operator=(Tables&& other) noexcept {
-            Tables(std::move(other)).swap(*this);
+    struct Buffer {
+        wgpu::Buffer buffer;
+        Buffer() = default;
+        explicit Buffer(wgpu::Buffer made) : buffer(std::move(made)) {}
+        Buffer(Buffer&& other) noexcept { std::swap(buffer, other.buffer); }
+        Buffer& operator=(Buffer&& other) noexcept {
+            Buffer old(std::move(other));
+            std::swap(buffer, old.buffer);
             return *this;
         }
-        ~Tables() {
-            if (constants)
-                constants.Destroy();
+        ~Buffer() {
+            if (buffer)
+                buffer.Destroy();
         }
-
-      private:
+    };
+    struct Source {
+        wgpu::TextureView view;
+        wgpu::Buffer buffer;
+        bool operator==(const Source& other) const {
+            return view.Get() == other.view.Get() && buffer.Get() == other.buffer.Get();
+        }
+    };
+    struct Lent {
+        Source source;
+    };
+    class Tables {
         friend class EffectContext;
-        void swap(Tables& other) noexcept {
-            std::swap(constants, other.constants);
-            groups.swap(other.groups);
-        }
-        wgpu::Buffer constants;
+        Buffer constants;
+        std::vector<std::byte> sent; // The constants that the buffer holds.
+        std::vector<bool> known;     // Whether it holds any.
         std::vector<wgpu::BindGroup> groups;
     };
 
@@ -87,8 +95,12 @@ class EffectContext {
             pass = beginPass(encoder, wgpu::ComputePassDescriptor{.label = label});
             program = nullptr;
         }
-        void dispatch(const Kernel& kernel, const Tables& tables, unsigned index, std::span<const Image* const>,
-                      gpu::rhi::Groups groups) {
+        // Dispatches see the writes of those before them.
+        void order(std::span<const gpu::rhi::Change<EffectContext>>) {}
+        void borrow(std::span<const Lent* const>) {}
+        void again(const Lent&) {}
+        void give(std::span<const Lent* const>) {}
+        void dispatch(const Kernel& kernel, const Tables& tables, unsigned index, gpu::rhi::Groups groups) {
             if (std::exchange(program, kernel.program.Get()) != kernel.program.Get())
                 pass.SetPipeline(kernel.program);
             pass.SetBindGroup(0, tables.groups[index]);
@@ -106,6 +118,7 @@ class EffectContext {
     };
 
     EffectContext(const wgpu::Device& owner, Modules source) : device(owner), modules(std::move(source)) {}
+    [[nodiscard]] unsigned flight() const { return 0; }
 
     [[nodiscard]] Kernel kernel(const gpu::rhi::KernelDesc& desc) {
         using namespace wgpu;
@@ -120,15 +133,18 @@ class EffectContext {
             if (slot.access == uniform)
                 entry.buffer = {.type = BufferBindingType::Uniform};
             else if (slot.access == sample)
-                entry.texture = {.sampleType = TextureSampleType::Float};
+                entry.texture = {.sampleType = slot.texel == gpu::rhi::Texel::exact ? TextureSampleType::UnfilterableFloat
+                                                                                    : TextureSampleType::Float,
+                                 .multisampled = slot.multisampled};
             else if (slot.access == store)
                 entry.storageTexture = {.access = StorageTextureAccess::WriteOnly,
                                         .format = native(slot.format)};
             else if (slot.access == gpu::rhi::BindingAccess::sampler) {
-                entry.sampler = {.type = SamplerBindingType::Filtering};
-                made.sampler = linearSampler(device, desc.edge);
+                entry.sampler = {.type = desc.filter == gpu::rhi::Filter::linear ? SamplerBindingType::Filtering
+                                                                                 : SamplerBindingType::NonFiltering};
+                made.sampler = webgpu::sampler(device, desc.edge, desc.filter);
             } else
-                throw std::invalid_argument("Unknown binding of an effect");
+                entry.buffer = {.type = slot.access == storageRead ? BufferBindingType::ReadOnlyStorage : BufferBindingType::Storage};
             entries.push_back(entry);
         }
         const BindGroupLayoutDescriptor shape{.label = desc.label, .entryCount = entries.size(), .entries = entries.data()};
@@ -140,64 +156,78 @@ class EffectContext {
         made.program = device.CreateComputePipeline(&program);
         return made;
     }
-    [[nodiscard]] Image image(gpu::rhi::Extent size, gpu::rhi::Format format, const char* label) {
-        const wgpu::TextureDescriptor desc{.label = label,
+    [[nodiscard]] Image image(const gpu::rhi::ImageDesc& wanted) {
+        const wgpu::TextureDescriptor desc{.label = wanted.label,
                                            .usage = wgpu::TextureUsage::StorageBinding | wgpu::TextureUsage::TextureBinding,
                                            .dimension = wgpu::TextureDimension::e2D,
-                                           .size = {size.width, size.height, 1},
-                                           .format = native(format)};
+                                           .size = {wanted.size.width, wanted.size.height, 1},
+                                           .format = native(wanted.format)};
         Image made;
         made.texture = device.CreateTexture(&desc);
         made.view = made.texture.CreateView();
         return made;
     }
-    [[nodiscard]] Source source(const Image& image) const { return {image.view}; }
+    [[nodiscard]] Buffer buffer(const gpu::rhi::BufferDesc& desc) {
+        return make(desc.label, wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst, desc.bytes);
+    }
+    [[nodiscard]] Source source(const Image& image) const { return {.view = image.view}; }
+    [[nodiscard]] Source source(const Buffer& buffer) const { return {.buffer = buffer.buffer}; }
     [[nodiscard]] Tables tables(const gpu::rhi::TableBudget& budget) {
         if (budget.constantBytes > STRIDE)
             throw std::invalid_argument("The constants of an effect exceed 256 bytes");
         Tables made;
         made.groups.resize(budget.tables);
         if (budget.constantBytes) {
-            const wgpu::BufferDescriptor desc{.label = "Constants of an effect",
-                                              .usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst,
-                                              .size = std::uint64_t(budget.tables) * STRIDE};
-            made.constants = device.CreateBuffer(&desc);
+            made.constants = make("Constants of an effect", wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst,
+                                  std::uint64_t(budget.tables) * STRIDE);
+            made.sent.resize(std::size_t(budget.tables) * STRIDE);
+            made.known.resize(budget.tables);
         }
         return made;
     }
-    void fill(Tables& tables, unsigned index, const Kernel& kernel, std::span<const std::byte> constants,
-              std::span<const Source> reads, std::span<const Image* const> writes) {
-        if (index >= tables.groups.size() || constants.size() != kernel.constantBytes ||
-            (!constants.empty() && !tables.constants))
+    void fill(Tables& tables, unsigned index, const Kernel& kernel, std::span<const Source> sources) {
+        using enum gpu::rhi::BindingAccess;
+        if (index >= tables.groups.size() || sources.size() != gpu::rhi::resources(kernel.slots) ||
+            (kernel.constantBytes && !tables.constants.buffer))
             throw std::invalid_argument("A binding table does not match its kernel");
-        if (!constants.empty())
-            device.GetQueue().WriteBuffer(tables.constants, std::uint64_t(index) * STRIDE, constants.data(), constants.size());
         std::vector<wgpu::BindGroupEntry> entries;
-        std::size_t read = 0, written = 0;
+        auto source = sources.begin();
         for (const auto& slot : kernel.slots) {
-            using enum gpu::rhi::BindingAccess;
             if (slot.access == uniform) {
-                auto slice = bind(slot.number, tables.constants);
+                auto slice = bind(slot.number, tables.constants.buffer);
                 slice.offset = std::uint64_t(index) * STRIDE;
-                slice.size = constants.size();
+                slice.size = kernel.constantBytes;
                 entries.push_back(slice);
             } else if (slot.access == gpu::rhi::BindingAccess::sampler)
                 entries.push_back(bind(slot.number, kernel.sampler));
-            else if (slot.access == sample && read < reads.size())
-                entries.push_back(bind(slot.number, reads[read++].view));
-            else if (slot.access == store && written < writes.size())
-                entries.push_back(bind(slot.number, writes[written++]->view));
+            else if (slot.access == sample || slot.access == store)
+                entries.push_back(bind(slot.number, (source++)->view));
             else
-                throw std::invalid_argument("A binding table does not match its kernel");
+                entries.push_back(bind(slot.number, (source++)->buffer));
         }
-        if (read != reads.size() || written != writes.size())
-            throw std::invalid_argument("A binding table does not match its kernel");
         const wgpu::BindGroupDescriptor desc{.layout = kernel.bindings, .entryCount = entries.size(), .entries = entries.data()};
         tables.groups[index] = device.CreateBindGroup(&desc);
+    }
+    // Each write is a call out of the module, so equal constants are not sent again.
+    void constants(Tables& tables, unsigned index, std::span<const std::byte> bytes) {
+        if (index >= tables.groups.size() || bytes.size() > STRIDE || (!bytes.empty() && tables.known.empty()))
+            throw std::invalid_argument("A binding table does not match its constants");
+        if (bytes.empty())
+            return;
+        const auto held = std::span(tables.sent).subspan(std::size_t(index) * STRIDE, bytes.size());
+        if (tables.known[index] && std::ranges::equal(held, bytes))
+            return;
+        device.GetQueue().WriteBuffer(tables.constants.buffer, std::uint64_t(index) * STRIDE, bytes.data(), bytes.size());
+        std::ranges::copy(bytes, held.begin());
+        tables.known[index] = true;
     }
     void idle() {}
 
   private:
+    [[nodiscard]] Buffer make(const char* label, wgpu::BufferUsage usage, std::uint64_t bytes) const {
+        const wgpu::BufferDescriptor desc{.label = label, .usage = usage, .size = bytes};
+        return Buffer(device.CreateBuffer(&desc));
+    }
     [[nodiscard]] static wgpu::TextureFormat native(gpu::rhi::Format format) {
         switch (format) {
         case gpu::rhi::Format::rgba16f: return HDR;

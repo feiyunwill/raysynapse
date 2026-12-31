@@ -43,11 +43,11 @@ Layout pipelineLayout(VkDevice d, std::initializer_list<VkDescriptorSetLayout> s
     info.pSetLayouts = sets.begin();
     return Layout::make(d, "Create Vulkan pipeline layout", vkCreatePipelineLayout, &info);
 }
-Pool descriptorPool(VkDevice d, uint32_t sets, std::initializer_list<VkDescriptorPoolSize> sizes) {
+Pool descriptorPool(VkDevice d, uint32_t sets, std::span<const VkDescriptorPoolSize> sizes) {
     VkDescriptorPoolCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     info.maxSets = sets;
     info.poolSizeCount = uint32_t(sizes.size());
-    info.pPoolSizes = sizes.begin();
+    info.pPoolSizes = sizes.data();
     return Pool::make(d, "Create Vulkan descriptor pool", vkCreateDescriptorPool, &info);
 }
 VkDescriptorSet allocate(VkDevice d, VkDescriptorPool pool, VkDescriptorSetLayout layout) {
@@ -77,6 +77,9 @@ void bindBuffer(VkDevice d, VkDescriptorSet set, uint32_t binding, VkDescriptorT
     const VkDescriptorBufferInfo info{buffer.buffer, offset,
                                       bytes == VK_WHOLE_SIZE ? buffer.size - offset : bytes};
     write(d, set, binding, type, &info, nullptr);
+}
+void bindBuffer(VkDevice d, VkDescriptorSet set, uint32_t binding, const VkDescriptorBufferInfo& storage) {
+    write(d, set, binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &storage, nullptr);
 }
 void bindTexture(VkDevice d, VkDescriptorSet set, uint32_t binding, VkImageView view) {
     const VkDescriptorImageInfo info{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};

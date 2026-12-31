@@ -3,6 +3,7 @@
 #include "debug-draw.hpp"
 #include "fog-pass.hpp"
 #include "weather-pass.hpp"
+#include "../passes/light-points.hpp"
 #include "../passes/volume.hpp"
 #include "../passes/weather.hpp"
 #include "open-sky.hpp"
@@ -11,7 +12,6 @@
 #include "ray-shadow-pass.hpp"
 #include "../passes/rays.hpp"
 #include "ray-transport.hpp"
-#include "light-points.hpp"
 #include "visibility.hpp"
 #include "clusters.hpp"
 #include "outline.hpp"
@@ -200,7 +200,8 @@ struct TransportPasses::State {
     ThinGeometry& thin;
     ThinPass support;
     std::unique_ptr<Occlusion> occlusion;
-    std::unique_ptr<LightPointPass> points;
+    passes::lighting::PointPass<EffectContext> points;
+    bool canPoint = false; // Quality::diffuseGrid or ambientOcclusion.
     detail::PointDepthCoverage depthCoverage;
     LightPointState lastPoints{};
     uint64_t lastPointBytes = 0;
@@ -369,6 +370,7 @@ struct TransportPasses::State {
         }
     } feeds;
     std::optional<EffectContext> effectContext; // For what is written once for every graphics API.
+    EffectContext& shared() { return effectContext ? *effectContext : effectContext.emplace(context, directory); }
     std::unique_ptr<OutputPass> mapping;
     std::unique_ptr<HudPass> hud, mappedHud, overlayHud;
 
@@ -415,12 +417,15 @@ struct TransportPasses::State {
         if (quality.occlusionCulling)
             visibility = std::make_unique<Visibility>(ctx, config, samples);
         if (quality.shadowPages && (quality.diffuseGrid || quality.ambientOcclusion) &&
-            !quality.differentialMotion)
-            points = std::make_unique<LightPointPass>(ctx, config, quality);
+            !quality.differentialMotion) {
+            canPoint = true;
+            points.add(shared(), 1 + unsigned(maxTargets), unsigned(quality.sceneSamples), quality.diffuseGrid,
+                       quality.ambientOcclusion);
+        }
         if (quality.rayShadows)
             rays = std::make_unique<RayShadowPass>(ctx, config, quality, ctx.rayQueries);
         const bool queries = rays && rays->available();
-        const bool early = visibility || quality.contactShadows || points || queries || quality.virtualGeometry;
+        const bool early = visibility || quality.contactShadows || canPoint || queries || quality.virtualGeometry;
         // A prepass samples the same image even if the final camera discards depth.
         if (readDepth || early)
             depthUsage |= VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -436,7 +441,7 @@ struct TransportPasses::State {
         }
         if (quality.contactShadows)
             contacts = std::make_unique<Contacts>(ctx, config, samples);
-        if (visibility || contacts || points || queries)
+        if (visibility || contacts || canPoint || queries)
             afterDepth =
                 colorPass(d, depthType, sampled, hdr, true, samples, split, split && lit, readDepth, true);
         outputPass = colorPass(d, VK_FORMAT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, output, true,
@@ -612,11 +617,9 @@ struct TransportPasses::State {
                 std::make_unique<ReflectionPass>(ctx, config, quality, clamp, emptyReflection.view,
                                                  sceneBindings, sceneSets, sceneSlots, scenePass, depthType,
                                                  depthUsage);
-        if (quality.bloomPyramid)
-            effectContext.emplace(ctx, directory);
         if (quality.outputPass)
             mapping = std::make_unique<OutputPass>(ctx, config, quality, resolveBindings, reconstructs(),
-                                                   effectContext ? &*effectContext : nullptr);
+                                                   quality.bloomPyramid ? &shared() : nullptr);
     }
 
     void programs(const Quality& quality, const Geometry& geometry) {
@@ -701,7 +704,7 @@ struct TransportPasses::State {
         }
         if (thin.enabled)
             support.prepare(load, program, resolveLayout, windowOverlay, reconstructs() || quality.upscale);
-        if (points && quality.diffuseGrid) {
+        if (canPoint && quality.diffuseGrid) {
             auto front = program;
             front.cameraParts = (program.cameraParts ? program.cameraParts : unsigned(detail::PART_ALL)) &
                                 ~detail::PART_PROBES;
@@ -1521,6 +1524,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                              FlightPlan flightPlan) {
     auto& p = *state;
     const unsigned flight = flightPlan.flight;
+    if (p.effectContext)
+        p.effectContext->begin(flight);
     const auto lightSet = p.lightSets[flight];
     const auto sceneSet = p.sceneSets[flight];
     auto& activeInstances = flight ? p.extraInstances : geometry.instances;
@@ -1623,11 +1628,13 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         return p.depthCoverage.complete(view != 0, p.thin.enabled, asked, source, route, p.seeing, cutOut,
                                         [&](const render::Material&, bool cut) { return cut ? Status::missing : Status::ready; });
     };
-    const auto pointBytes =
-        p.points
-            ? p.points->prepare(effects, frame, viewport, std::ref(depthHolds), bounce, scratch, bounce.fullPrefix, limit, flight)
-            : 0;
-    const auto pointPlan = p.points ? p.points->plan() : passes::lighting::Points{};
+    const bool probed = p.diffuse && bounce.rounds;
+    const auto occlude = detail::supportedOcclusion(effects.ambientOcclusion, probed);
+    const auto pointPlan = passes::lighting::points(effects, {viewport.width, viewport.height}, occlude, p.canPoint, probed,
+                                                    bool(p.occlusion), {scratch, bounce.fullPrefix, limit}, depthHolds);
+    const auto pointBytes = pointPlan.bytes;
+    const auto pointFrame = detail::pointFrame(frame.vp, glm::vec3(frame.eyeTime), viewport.width, viewport.height, p.reversed,
+                                               probed ? bounce.grid / 4 : 0, scratch / 4, occlude, unsigned(frame.direction.w));
     const auto points = pointPlan.selected;
     const auto shadow = unsigned(mx::coverageStart(scratch + pointBytes, mx::CoverageAddress::bounded32));
     const auto rayBytes = p.rays ? p.rays->prepare(geometry, packet.instances, rayInputs, effects, frame,
@@ -1651,8 +1658,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                                      media.shares, frame.reserved[0].w, flight);
     else
         p.writeLights(lightWords, required, flight);
-    if (pointBytes)
-        p.points->bind(camera.scene.depth, *lights);
+    if (pointBytes && scratch + pointBytes > lights->size)
+        throw std::logic_error("Vulkan light points require a reserved light buffer tail");
     if (p.occlusion)
         camera.field.prepare(*p.occlusion, p.context, packet.view, frame, effects, camera.last.cutsOcclusion(effectCut),
                              p.reversed, camera.scene.depth, camera.scene.b, sceneSet,
@@ -2117,7 +2124,13 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         if (pointBytes) {
             p.timing.pass("Light points");
             steps(fo::points);
-            cameraWork.sample(cameraInputs(), mx::Reader::points, [&] { p.points->encode(cmd); });
+            cameraWork.sample(cameraInputs(), mx::Reader::points, [&] {
+                auto& effect = *p.effectContext;
+                const auto& z = camera.scene.depth;
+                EffectContext::Recorder recorder(cmd);
+                p.points.record(effect, recorder, view, unsigned(p.samples), {effect.source(z)}, {effect.source(*lights), true},
+                                pointFrame, passes::lighting::draws(pointPlan));
+            });
             if (mixed.ambient == mx::Occlusion::current) {
                 p.timing.pass("Ambient occlusion");
                 steps(fo::ambient);

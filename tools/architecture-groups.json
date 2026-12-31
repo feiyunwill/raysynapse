@@ -96,15 +96,14 @@
     ]
   },
   {
-    "name": "Bounce light and light points",
+    "name": "Bounce light",
     "native": "Storage buffers, readbacks and dispatch encoding are native.",
     "owner": ["engine/device/passes/lighting.hpp"],
     "tests": ["engine/device/tests/passes/lighting-tests.cpp", "engine/device/light-points-tests.cpp", "engine/device/vulkan/diffuse-tests.cpp", "engine/device/vulkan/light-points-tests.cpp"],
     "review": "A new probe pass or another reader of early depth.",
     "files": [
-      "d3d12/diffuse.hpp", "d3d12/light-points.hpp",
-      "vulkan/diffuse.cpp", "vulkan/light-points.cpp",
-      "webgpu/light-points.hpp"
+      "d3d12/diffuse.hpp",
+      "vulkan/diffuse.cpp"
     ]
   },
   {
@@ -193,11 +192,11 @@
   {
     "name": "Effects that are written once",
     "native": "Descriptor heaps, sets and bind groups, image states and the recording of a dispatch.",
-    "owner": ["engine/device/rhi/effects.hpp", "engine/device/passes/bloom.hpp"],
-    "tests": ["engine/device/tests/passes/output-tests.cpp", "engine/device/vulkan/output-tests.cpp"],
+    "owner": ["engine/device/rhi/effects.hpp", "engine/device/passes/bloom.hpp", "engine/device/passes/light-points.hpp"],
+    "tests": ["engine/device/tests/passes/output-tests.cpp", "engine/device/tests/passes/lighting-tests.cpp", "engine/device/vulkan/output-tests.cpp", "engine/device/vulkan/light-points-tests.cpp"],
     "review": "Another operation in the shared interface, or an effect that needs one API to behave differently.",
     "files": [
-      "d3d12/effects.hpp", "webgpu/effects.hpp"
+      "d3d12/effects.hpp", "vulkan/effects.hpp", "webgpu/effects.hpp"
     ]
   },
   {

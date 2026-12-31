@@ -7,7 +7,7 @@
 #include "../passes/stream.hpp"
 #include "../passes/deform.hpp"
 #include "../passes/pages.hpp"
-#include "../passes/lighting.hpp"
+#include "../passes/light-points.hpp"
 #include "../passes/material.hpp"
 #include "../passes/temporal.hpp"
 #include "../passes/view-constants.hpp"
@@ -46,7 +46,6 @@
 #include "targets.hpp"
 #include "ambient-occlusion.hpp"
 #include "contact-shadows.hpp"
-#include "light-points.hpp"
 #include "scatter.hpp"
 #include "reflections.hpp"
 #include "pictures.hpp"
@@ -139,7 +138,7 @@ struct Pipeline::Impl final : MapScene {
         depthSamples[samples == 4] = true;
         const bool depthReady = !farthest.ready() || farthest.add(load, samples, !repeatable);
         if ((auxiliaryProbes || auxiliaryOcclusion) && !lightPoints.ready(samples))
-            lightPoints.add(gpu, load, samples, auxiliaryProbes, auxiliaryOcclusion);
+            lightPoints.add(shared(), webgpu::OutputPass::SLOTS, samples, auxiliaryProbes, auxiliaryOcclusion);
         if (auxiliaryContacts && !contacts.ready(samples))
             contacts.add(gpu, load, samples);
         return depthReady;
@@ -220,7 +219,7 @@ struct Pipeline::Impl final : MapScene {
         clustersReady = repeatable || (farthest.arrived() && picks.arrived() && collectedReady());
         return clustersReady ? nullptr : "The browser is still compiling its shaders";
     }
-    webgpu::LightPointPass lightPoints;
+    passes::lighting::PointPass<webgpu::EffectContext> lightPoints;
     webgpu::ContactPass contacts; // Quality::contactShadows.
     mx::Sequence cameraOrder;
     unsigned diffuseDraws = 0; // Quality::diffuseDraws, or fewer where a buffer cannot hold them.
@@ -474,6 +473,10 @@ struct Pipeline::Impl final : MapScene {
     std::vector<uint8_t> moving; // Host shaders with materialVertex, by Quality::shaders index.
     // Quality::outputPass: automatic exposure and the extended-range canvas.
     std::optional<webgpu::EffectContext> effectContext; // For what is written once for every graphics API.
+    webgpu::EffectContext& shared() {
+        return effectContext ? *effectContext
+                             : effectContext.emplace(gpu, [this](const char* file) { return shader(shaderDirectory, file); });
+    }
     webgpu::OutputPass mapping;
     webgpu::FocusPass focus; // Quality::focusBlur.
     webgpu::OutlinePass outlines;
@@ -901,8 +904,7 @@ struct Pipeline::Impl final : MapScene {
             if (quality.diffuseGrid || quality.ambientOcclusion)
                 for (const auto samples : {camera.samples, !quality.upscale && spareCamera ? spareCamera->samples : camera.samples})
                     if (!lightPoints.ready(samples))
-                        lightPoints.add(gpu, [&](const char* name) { return shader(cfg.shaderDirectory, name); }, samples,
-                                        quality.diffuseGrid, quality.ambientOcclusion);
+                        lightPoints.add(shared(), webgpu::OutputPass::SLOTS, samples, quality.diffuseGrid, quality.ambientOcclusion);
             if (quality.contactShadows)
                 for (const auto samples : {camera.samples, !quality.upscale && spareCamera ? spareCamera->samples : camera.samples})
                     if (!contacts.ready(samples))
@@ -1265,10 +1267,8 @@ struct Pipeline::Impl final : MapScene {
         if (quality.outputPass) // Before the resolve pipelines, which take its state layout.
             mapping.create(gpu, shader(cfg.shaderDirectory, "output-meter"), shader(cfg.shaderDirectory, "output-adapt"),
                            shader(cfg.shaderDirectory, "output-vs"), shader(cfg.shaderDirectory, quality.openSky ? "open-sky-output-ps" : "output-ps"));
-        if (quality.bloomPyramid) {
-            effectContext.emplace(gpu, [this, folder = cfg.shaderDirectory](const char* file) { return shader(folder, file); });
-            mapping.createBloom(*effectContext);
-        }
+        if (quality.bloomPyramid)
+            mapping.createBloom(shared());
         if (quality.focusBlur)
             focus.create(gpu, [&](const char* name) { return shader(cfg.shaderDirectory, name); }, webgpu::OutputPass::SLOTS);
         constexpr std::array targets{OUTPUT, HDR};
@@ -2536,6 +2536,7 @@ struct Pipeline::Impl final : MapScene {
             if (openSky) openSky->release(i);
             if (falling) falling->release(i);
             scatter.release(i);
+            lightPoints.release(i);
         }
         std::swap(display, next);
         // A new scene-image generation never inherits another generation's history.
@@ -3515,7 +3516,8 @@ struct Pipeline::Impl final : MapScene {
         if (points)
             cameraWork.sample(cameraInputs(), mx::Reader::points, [&] {
                 steps(fo::points);
-                lightPoints.encode(queue, encoder, outputSlot, camera.samples, images.depth.view, localData,
+                webgpu::EffectContext::Recorder recorder(encoder);
+                lightPoints.record(*effectContext, recorder, outputSlot, camera.samples, {{.view = images.depth.view}}, {{.buffer = localData}},
                                    detail::pointFrame(uniforms.vp, glm::vec3(uniforms.eyeTime), packet.temporal.width,
                                                       packet.temporal.height, reverse, atPoints.probes ? packet.diffuseBegin() / 4 : 0,
                                                       unsigned(pointsBegin / 4), occlude, packet.shadeOffset),

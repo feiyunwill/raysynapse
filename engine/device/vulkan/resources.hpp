@@ -40,6 +40,7 @@ struct Buffer {
     enum class Placement { mapped, local };
     VkBuffer buffer{};
     VkDeviceSize size{};
+    std::uint64_t serial{}; // Of this buffer alone. Vulkan may give a freed handle to the next one.
 
     Buffer() = default;
     Buffer(Context&, VkDeviceSize size, VkBufferUsageFlags usage, Placement placement = Placement::mapped);
@@ -114,6 +115,7 @@ struct Image {
     VkExtent2D extent{};
     VkFormat format{};
     VkSampleCountFlagBits sampleCount{};
+    std::uint64_t serial{}; // As that of a buffer.
 
     Image() = default;
     Image(Context&, VkExtent2D, VkFormat, VkImageUsageFlags,

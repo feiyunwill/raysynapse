@@ -117,8 +117,10 @@
   },
   "engine/device/d3d12/effects.hpp": {
     "EffectContext::Recorder::begin": "SetDescriptorHeaps",
-    "EffectContext::Recorder::dispatch": "Dispatch SetComputeRoot32BitConstants SetComputeRootDescriptorTable*2 SetComputeRootSignature SetPipelineState",
-    "EffectContext::fill": "CreateShaderResourceView CreateUnorderedAccessView"
+    "EffectContext::Recorder::dispatch": "Dispatch SetComputeRoot32BitConstants SetComputeRootDescriptorTable SetComputeRootShaderResourceView SetComputeRootSignature SetComputeRootUnorderedAccessView SetPipelineState",
+    "EffectContext::Recorder::flush": "ResourceBarrier",
+    "EffectContext::fill": "CreateUnorderedAccessView GetGPUVirtualAddress",
+    "EffectContext::read": "CreateShaderResourceView*2 GetDesc"
   },
   "engine/device/d3d12/field.hpp": {
     "FieldPass::FieldPass": "GetDesc",
@@ -168,9 +170,6 @@
     "HiddenPass::look": "CopyBufferRegion*2 Dispatch*2 ExecuteIndirect GetGPUVirtualAddress*4 SetComputeRootConstantBufferView SetComputeRootShaderResourceView SetComputeRootSignature SetComputeRootUnorderedAccessView SetPipelineState*3",
     "HiddenPass::occlusionStorage": "GetDesc*5",
     "HiddenPass::reserve": "GetDesc"
-  },
-  "engine/device/d3d12/light-points.hpp": {
-    "LightPointPass::record": "CreateShaderResourceView Dispatch GetGPUVirtualAddress ResourceBarrier SetComputeRoot32BitConstants SetComputeRootDescriptorTable SetComputeRootSignature SetComputeRootUnorderedAccessView SetDescriptorHeaps SetPipelineState"
   },
   "engine/device/d3d12/lobes.hpp": {
     "SceneColour::barrier": "ResourceBarrier",
@@ -554,6 +553,10 @@
     "DiffusePass::uploadLights": "vkCmdCopyBuffer*3 vkCmdFillBuffer",
     "barrier": "vkCmdPipelineBarrier"
   },
+  "engine/device/vulkan/effects.hpp": {
+    "EffectContext::Recorder::flush": "vkCmdPipelineBarrier",
+    "EffectContext::sampler": "ref.vkCreateSampler"
+  },
   "engine/device/vulkan/field.cpp": {
     "FieldRead::bind": "vkUpdateDescriptorSets",
     "HostResolve::Simulation::encode": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdCopyBuffer vkCmdDispatch vkCmdFillBuffer vkCmdPipelineBarrier",
@@ -609,10 +612,6 @@
   "engine/device/vulkan/layer-upload.hpp": {
     "transition": "vkCmdPipelineBarrier",
     "upload": "vkCmdCopyBufferToImage"
-  },
-  "engine/device/vulkan/light-points.cpp": {
-    "LightPointPass::LightPointPass": "ref.vkCreateSampler",
-    "LightPointPass::encode": "vkCmdBindDescriptorSets vkCmdBindPipeline vkCmdDispatch vkCmdPipelineBarrier"
   },
   "engine/device/vulkan/lobes.cpp": {
     "SceneCopy::Camera::Camera": "ref.vkCreateImageView",
@@ -943,15 +942,16 @@
     "Device::Impl::setTargets": "BeginRenderPass CreateCommandEncoder CreateTexture CreateView*2 End GetLimits"
   },
   "engine/device/webgpu/effects.hpp": {
+    "EffectContext::Buffer::~Buffer": "Destroy",
     "EffectContext::Image::~Image": "Destroy",
     "EffectContext::Recorder::dispatch": "DispatchWorkgroups SetBindGroup SetPipeline",
     "EffectContext::Recorder::end": "End",
-    "EffectContext::Tables::~Tables": "Destroy",
-    "EffectContext::fill": "CreateBindGroup GetQueue WriteBuffer",
+    "EffectContext::constants": "GetQueue WriteBuffer",
+    "EffectContext::fill": "CreateBindGroup",
     "EffectContext::image": "CreateTexture CreateView",
     "EffectContext::kernel": "CreateBindGroupLayout CreateComputePipeline CreatePipelineLayout",
-    "EffectContext::tables": "CreateBuffer",
-    "linearSampler": "CreateSampler"
+    "EffectContext::make": "CreateBuffer",
+    "sampler": "CreateSampler"
   },
   "engine/device/webgpu/field-copies.hpp": {
     "FieldCopies::Slot::encode": "ClearBuffer CopyBufferToBuffer GetQueue WriteBuffer",
@@ -981,10 +981,6 @@
     "HiddenPass::begin": "WriteBuffer*3",
     "HiddenPass::close": "WriteBuffer*3",
     "HiddenPass::look": "CopyBufferToBuffer DispatchWorkgroups*2 DispatchWorkgroupsIndirect End SetBindGroup*3 SetPipeline*3"
-  },
-  "engine/device/webgpu/light-points.hpp": {
-    "LightPointPass::add": "CreateBindGroupLayout CreateBuffer CreateComputePipeline CreatePipelineLayout CreateSampler",
-    "LightPointPass::encode": "CreateBindGroup DispatchWorkgroups End SetBindGroup SetPipeline WriteBuffer"
   },
   "engine/device/webgpu/lobes.hpp": {
     "SceneColour::encode": "Draw End SetBindGroup SetPipeline",

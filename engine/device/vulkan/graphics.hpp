@@ -57,10 +57,14 @@ inline SetLayout descriptorLayout(VkDevice d, std::initializer_list<Slot> slots)
     return descriptorLayout(d, std::span<const Slot>(slots.begin(), slots.size()));
 }
 Layout pipelineLayout(VkDevice, std::initializer_list<VkDescriptorSetLayout>);
-Pool descriptorPool(VkDevice, uint32_t sets, std::initializer_list<VkDescriptorPoolSize> sizes);
+Pool descriptorPool(VkDevice, uint32_t sets, std::span<const VkDescriptorPoolSize> sizes);
+inline Pool descriptorPool(VkDevice d, uint32_t sets, std::initializer_list<VkDescriptorPoolSize> sizes) {
+    return descriptorPool(d, sets, std::span(sizes.begin(), sizes.size()));
+}
 VkDescriptorSet allocate(VkDevice, VkDescriptorPool, VkDescriptorSetLayout);
 void bindBuffer(VkDevice, VkDescriptorSet, uint32_t binding, VkDescriptorType, const Buffer&,
                 VkDeviceSize offset = 0, VkDeviceSize bytes = VK_WHOLE_SIZE);
+void bindBuffer(VkDevice, VkDescriptorSet, uint32_t binding, const VkDescriptorBufferInfo& storage);
 void bindTexture(VkDevice, VkDescriptorSet, uint32_t binding, VkImageView);
 void bindStorageImage(VkDevice, VkDescriptorSet, uint32_t binding, VkImageView);
 void bindSampler(VkDevice, VkDescriptorSet, uint32_t binding, VkSampler);

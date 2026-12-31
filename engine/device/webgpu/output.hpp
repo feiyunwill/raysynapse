@@ -92,7 +92,7 @@ class OutputPass {
                                             .format = HDR};
         noGlowImage = gpu.CreateTexture(&black); // Kept, so that closing the pipeline destroys it and not the browser at some time.
         noGlow = noGlowImage.CreateView();
-        edges = linearSampler(gpu, gpu::rhi::Edge::mirror);
+        edges = webgpu::sampler(gpu, gpu::rhi::Edge::mirror, gpu::rhi::Filter::linear);
     }
     // Quality::bloomPyramid: the pyramid's two programs from engine_stage_bloom.
     void createBloom(EffectContext& shared) {

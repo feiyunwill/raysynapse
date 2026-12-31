@@ -90,9 +90,9 @@ class BloomPyramid {
             View next{.plan = Bloom(size)};
             const auto steps = next.plan.steps();
             next.images.reserve(steps.size());
-            next.tables = gpu.tables({pictures + unsigned(steps.size()) - 1, 2, 1, sizeof(steps[0].constants())});
+            next.tables = gpu.tables({pictures + unsigned(steps.size()) - 1, bloomSlots, sizeof(steps[0].constants())});
             for (const auto& step : steps) {
-                next.images.push_back(gpu.image(step.to, rhi::Format::rgba16f, step.up() ? "Bloom sum" : "Bloom level"));
+                next.images.push_back(gpu.image({step.to, rhi::Format::rgba16f, step.up() ? "Bloom sum" : "Bloom level"}));
                 if (step.index)
                     fill(gpu, next, step, table(step), gpu.source(next.images[step.source]),
                          gpu.source(next.images[step.detail]));
@@ -126,10 +126,12 @@ class BloomPyramid {
         const auto& view = views.at(slot);
         recorder.begin("Bloom pyramid");
         for (const auto& step : view.plan.steps()) {
-            const std::array target{&view.images[step.index]};
+            const auto* target = &view.images[step.index];
             const auto groups = step.groups();
-            recorder.dispatch(step.up() ? up : down, view.tables, step.index ? table(step) : view.current, target,
+            recorder.order(std::array{rhi::Change<Gpu>{.image = target, .from = rhi::State::none, .to = rhi::State::write}});
+            recorder.dispatch(step.up() ? up : down, view.tables, step.index ? table(step) : view.current,
                               {groups.width, groups.height});
+            recorder.order(std::array{rhi::Change<Gpu>{.image = target, .from = rhi::State::write, .to = rhi::State::read}});
         }
         recorder.end();
     }
@@ -145,9 +147,8 @@ class BloomPyramid {
     [[nodiscard]] static unsigned table(const Bloom::Step& step) { return pictures + step.index - 1; }
     void fill(Gpu& gpu, View& view, const Bloom::Step& step, unsigned index, const Source& source, const Source& detail) {
         const auto constants = step.constants();
-        const std::array reads{source, detail};
-        const std::array writes{&std::as_const(view.images)[step.index]};
-        gpu.fill(view.tables, index, step.up() ? up : down, std::as_bytes(std::span(constants)), reads, writes);
+        gpu.fill(view.tables, index, step.up() ? up : down, std::array{source, detail, gpu.source(view.images[step.index])});
+        gpu.constants(view.tables, index, std::as_bytes(std::span(constants)));
     }
     typename Gpu::Kernel down, up;
     std::vector<View> views;

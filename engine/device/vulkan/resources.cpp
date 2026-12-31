@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstring>
 #include <limits>
@@ -110,6 +111,11 @@ bool filterable(const Context& context, VkFormat format) {
     return (properties.optimalTilingFeatures & needed) == needed;
 }
 namespace {
+// Threads may make resources at the same time.
+std::uint64_t nextSerial() {
+    static std::atomic<std::uint64_t> last;
+    return ++last;
+}
 bool filterable(const Context& context, render::Format format) {
     return filterable(context, imageFormat(format));
 }
@@ -135,6 +141,7 @@ Buffer::Buffer(Context& context, VkDeviceSize bytes, VkBufferUsageFlags usage, P
     VkBuffer made{};
     check(vkCreateBuffer(device, &info, nullptr, &made), "create Vulkan buffer");
     buffer = made;
+    serial = nextSerial();
     VkMemoryRequirements requirements{};
     vkGetBufferMemoryRequirements(device, buffer, &requirements);
     const MemoryTypes types(context);
@@ -205,6 +212,7 @@ Buffer::~Buffer() {
 }
 void Buffer::swap(Buffer& other) noexcept {
     std::swap(buffer, other.buffer);
+    std::swap(serial, other.serial);
     std::swap(size, other.size);
     std::swap(device, other.device);
     std::swap(memory, other.memory);
@@ -436,6 +444,7 @@ void Image::bind(std::shared_ptr<Memory> allocation, VkDeviceSize offset, VkImag
     VkImageView made{};
     check(vkCreateImageView(device, &info, nullptr, &made), "create Vulkan image view");
     view = made;
+    serial = nextSerial();
 }
 
 Image::~Image() {
@@ -446,6 +455,7 @@ Image::~Image() {
 }
 void Image::swap(Image& other) noexcept {
     std::swap(image, other.image);
+    std::swap(serial, other.serial);
     std::swap(view, other.view);
     std::swap(extent, other.extent);
     std::swap(format, other.format);
