@@ -42,7 +42,7 @@ jobs:
         run: |
           cmake -S . -B out/core -DBUILD_TESTING=ON -DENGINE_BUILD_SHAPING=ON -DENGINE_BUILD_SOUND=ON -DENGINE_BUILD_INPUT=ON -DENGINE_BUILD_SAVE=ON -DENGINE_BUILD_NAVIGATION=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build out/core --config Release --parallel 4
-          ctest --test-dir out/core -C Release --output-on-failure --no-tests=error
+          ctest --test-dir out/core -C Release --parallel 4 --output-on-failure --no-tests=error
 
       - name: Compile both native upscaler adapters and run their CPU tests
         if: runner.os == 'Windows'
