@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Run comparison tools in isolation
+
+31 December 2026. Rendering P2.2, P3.1 and P3.4. The material, outline and volume tests create camera targets. Each executable stages its own HUD shaders. To check for a missing program, run one profile with only its declared files. A shared shader folder can conceal a missing dependency. The [particle test](../tools/particle-batch/main.cpp) requests Direct3D validation through the same device options as the renderer. Build it with the [native checks](engineering/how-it-works.md) and run `ctest --test-dir out/particle-batch -V`.
+
 ## Retry a surface shader build
 
 31 December 2026. Rendering P3.4 and P3.5. The [surface compiler](../packages/raysynapse/cli/shaders.mjs) captures the source and local includes together for each build. A temporary save and restore can no longer cache the interim shader under the original input. Doubled path separators in shader includes stay part of the filename during dependency discovery. The output stays intact on failure. Unchanged successful programs remain available when a different shader fails. Run `node --test packages/raysynapse/pack-shaders.test.mjs` to check both changes, the original error location and recovery.

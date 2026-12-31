@@ -488,7 +488,7 @@ int main(int argc, char** argv) try {
         blobs[i] = readShader(argv[1], ParticleBatch::entries[i]);
         shaders[i] = blobs[i];
     }
-    Context device(true);
+    Context device({.validate = true});
     std::cout << device.name << std::endl;
     checkMotion(device, shaders);
     checkInteractions(device, shaders, argv[1]);
