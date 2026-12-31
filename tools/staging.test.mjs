@@ -99,9 +99,11 @@ for (const ext of ['dxil', 'spv', 'wgsl']) {
       writeFileSync(source, '#include "shared/color.slang"\n');
       const vertex = '// raysynapse: lobes\nvoid materialVertex() {}';
       const moving = build(vertex, 'VERTEX;LOBES');
+      // Slang accepts repeated separators. Only the trailing // starts a comment.
+      writeFileSync(source, '#include /* local */ "shared//color.slang" // discard; behind(); hostPicture0();\n');
       build('behind(); hostPicture1();', '');
       // Only a nested include changes. The player build must discover it.
-      build('/* behind();\n discard; hostPicture0(); */');
+      build('if (x < y /* behind(); */ && z > y) {}\n/* discard;\n hostPicture0(); */');
       assert.deepEqual(build(vertex, 'VERTEX;LOBES'), moving);
     } finally {
       rmSync(folder, { recursive: true, force: true });
