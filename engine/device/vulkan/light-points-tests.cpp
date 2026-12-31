@@ -3,8 +3,10 @@
 // current position even on the first frame. The emitter faces away from the
 // camera, so only probe light can give the wall a warm tint.
 #include "test-scene.hpp"
+#include <chrono>
 #include <cstdio>
 #include <string>
+#include <thread>
 #include <utility>
 
 namespace {
@@ -13,7 +15,7 @@ namespace fs = std::filesystem;
 using Mode = gpu::LightPoints;
 using Tier = gpu::OcclusionQuality;
 
-void check(const gpu::Config& config, const fs::path& output, unsigned samples) {
+engine::render::Scene wallAndCard() {
     auto scene = gpu::test::receiverAndBlocker();
     // Submit the near card first. A camera that fails to restore depth writes
     // after a full prepass will let the wall overwrite it on the next plain view.
@@ -35,6 +37,12 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples) 
     block[1][1] = .42f;
     block[3] = {.58f, .12f, .2f, 1};
     scene.updateWorld();
+    return scene;
+}
+
+void check(const gpu::Config& config, const fs::path& output, unsigned samples) {
+    auto scene = wallAndCard();
+    auto& block = scene.nodes[1].local;
     gpu::Pipeline pipeline(scene, config,
                            {.shadowResolution = 128,
                             .sceneSamples = samples,
@@ -125,12 +133,54 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples) 
         draw("hold", {.probes = true, .occlusion = true}, true);
     }
 }
+
+// A game compiles in the background. What draws meanwhile may look for probes at every pixel, and then the state says so.
+// The picture that first claims light points must hold them.
+void play(gpu::Config config, const fs::path& output) {
+    config.repeatable = false;
+    auto scene = wallAndCard();
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .photometric = true,
+                            .shadowPages = 1,
+                            .pageSize = 256,
+                            .virtualGeometry = 0,
+                            .occlusionCulling = false,
+                            .sunCache = false,
+                            .diffuseGrid = true,
+                            .diffuseDraws = 8});
+    pipeline.setSunCascades(1, 5);
+    const auto view = gpu::test::camera(config);
+    const gpu::Lighting light{.clear = {0, 0, 0, 1}, .ambient = glm::vec3(0), .radiance = glm::vec3(0)};
+    gpu::Effects effects{.indirect = 1, .reflections = 0, .shadows = false};
+    effects.diffuseLight = gpu::DiffuseLight::probes;
+    const auto draw = [&](const char* name, Mode mode, unsigned frames) {
+        effects.lightPoints = mode;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(45);
+        for (unsigned shown = 0, waited = 0;; ++waited) {
+            gpu::FrameStats::Totals stats{};
+            pipeline.draw(view, light, effects, engine::render::ScenePolicy{}, nullptr, &stats);
+            shown += stats.views && pipeline.diffuseLight() == gpu::DiffuseTechnique::probes;
+            if (shown >= frames && pipeline.lightPoints() == gpu::LightPointState{.probes = mode == Mode::automatic}) {
+                std::printf("points-play-%s after %u other frames\n", name, waited + 1 - frames);
+                break;
+            }
+            if (std::chrono::steady_clock::now() >= deadline)
+                throw std::runtime_error(std::string("points-play-") + name + " never drew");
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        pipeline.capture(output / ("points-play-" + std::string(name) + ".png"));
+    };
+    draw("pixel", Mode::everyPixel, 60); // Until the light of the probes stands still.
+    draw("probes", Mode::automatic, 1);
+}
 } // namespace
 
 int main(int argc, char** argv) try {
     const auto config = gpu::test::captureConfig(argc, argv);
     check(config, argv[2], 1);
     check(config, argv[2], 4);
+    play(config, argv[2]);
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Light point test failed. %s\n", error.what());

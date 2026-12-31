@@ -3495,6 +3495,8 @@ struct Pipeline::Impl final : MapScene {
                 draw(cmds, packet.transparent, *alternate, nullptr, stats ? &stats->transparent : nullptr);
         };
         lastPoints = atPoints;
+        // The program that reads light points may still compile. The whole one draws meanwhile and looks for probes at every pixel.
+        const auto standsIn = [&](bool whole) { lastPoints.probes &= !whole; };
         lastDiffuseTail = std::max(pointWork.bytes, snapshotBytes);
         // Occlusion and contact shadows need the depth of every surface, also of one that cannot shade after
         // it yet.
@@ -3550,6 +3552,7 @@ struct Pipeline::Impl final : MapScene {
                                      : packet.upscalePrepared
                                          ? host.front->ready(frontParts, sidesOf(ids), soon, [this](const Prepared& p) { return versionReady(p, repeatable); })
                                          : host.front->ready(frontParts, sidesOf(ids), soon);
+                                 standsIn(!after && !glass && host.front);
                                  const Sides *const solid = after ? after : &host.opaque,
                                              *const cut = after && camera.holes && !cutouts && !own ? after : &host.opaque;
                                  detail::drawOpaque(ids, cutOut, solid, std::optional<const Sides*>(cut),
@@ -3564,6 +3567,7 @@ struct Pipeline::Impl final : MapScene {
                                               : once  ? plain(host, host.opaque, run)
                                                       : host.opaque;
                          const auto* const after = hostFirst(run, shader);
+                         standsIn(!after && host.front);
                          if (lobed && split)
                              draw(cmds, run, chosen, nullptr, opaqueStats, true);
                          else if (after) {
@@ -3579,6 +3583,8 @@ struct Pipeline::Impl final : MapScene {
                      const Sides* const front = !depthFirst ? nullptr : packet.upscalePrepared
                          ? &camera.front->pick(frontParts, sidesOf(run), soon, [this](const Prepared& p) { return versionReady(p, repeatable); })
                          : &camera.front->pick(frontParts, sidesOf(run), soon);
+                     if (lastPoints.probes)
+                         standsIn(!front || front == &camera.front->whole());
                      detail::drawOpaque(
                          run, cutOut, depthFirst && camera.holes && !cutouts ? *front : solid(run), cutouts,
                          [&](auto ids, const Sides& states) { draw(cmds, ids, states, nullptr, opaqueStats); },
@@ -3614,6 +3620,7 @@ struct Pipeline::Impl final : MapScene {
                                cmds.SetBindGroup(0, shading);
                                // With light points every one of these has written its depth first.
                                const auto* const front = points ? scatteringFront->ready(frontParts, sidesOf(late.skin)) : nullptr;
+                               standsIn(!front);
                                draw(cmds, late.skin, front ? *front : scattering, nullptr, opaqueStats, true);
                            });
             late.skin.clear();

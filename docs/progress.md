@@ -2,6 +2,12 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Report light points only when they were read
+
+31 December 2026. Rendering. In a browser the fuller camera program can draw for a while, until the one that reads light points has compiled. It looks for probes at every pixel, but `lightPoints().probes` already said true. The state now follows the program that drew. If the driver refuses the leaner program, the state stays false. The picture and the choice of programs in play are the same as before. `occlusion` was right already, because both programs read it at light points. Direct3D 12 uses one program for both, and Vulkan builds its program for points together with the pipeline, so neither has such a moment.
+
+The profile [`light-points`](../engine/device/vulkan/light-points-tests.cpp) now also plays without `Config::repeatable`. It keeps the first picture that claims light points and compares it with the search at every pixel. In the browser build from before this change that was the first frame, and 122 pixels differed. Now it comes after 436 other frames and 8,160 pixels differ. Vulkan has 7,856 and Direct3D 12 has 8,126, both in the first frame. All 34 pictures agree within 1/255 between the three on an RTX 4090.
+
 ## Wait for the program that reads light points
 
 31 December 2026. Rendering. In a browser, light points under FSR differed from Vulkan by up to 4/255 along the lower rim of a wall, in 246 to 252 pixels of a picture. The browser had not read the points at all. The camera program that reads them compiles in the background, and the fuller one that draws meanwhile looks for probes at every pixel. `Config::repeatable` promises tools that no pixel depends on timing. An ordinary view kept that promise since it compiles on the spot, and an upscaled view did not, since 28 December. Such a view now keeps its last picture until its own programs are ready. Ordinary play still draws the fuller program.

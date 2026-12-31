@@ -67,11 +67,11 @@ In the [light room](../examples/light-room/README.md) press **6** twice for prob
 
 [Check sky leaks](../examples/sponza-gi/README.md#look-under-the-arcade) beneath [small skylights](progress.md#check-the-support-for-a-small-skylight). [Disagreement limits spill](progress.md#blend-sky-under-small-openings). [Brightness steps](progress.md#keep-the-ceiling-shadow-steady) remain. [Test sky history](../examples/sponza-gi/README.md#check-the-sky-above-the-arch). Views share unbaked probes for `Lighting::ambient` and environment light. Updates pause after 400 idle frames. [Long jumps](progress.md#keep-light-in-its-own-room) can dim until probes refill.
 
-**Light points** share probes across nearby pixels. Textures, normals and shadows retain full resolution. `pipeline.lightPoints()` reports the active path. Set `fx.lightPoints = engine::gpu::LightPoints::everyPixel;` to compare.
+**Light points** share probes across nearby pixels. Everything else keeps full resolution. `pipeline.lightPoints()` reports the active path, in a browser once its program has compiled. Set `fx.lightPoints = engine::gpu::LightPoints::everyPixel;` to compare.
 
 ### Try hardware tracing for probes
 
-Rebuild and restage the grid shaders. Press **Left Shift + 6** in the [light room](../examples/light-room/README.md#compare-probe-tracing) to compare.
+Rebuild and restage the grid shaders. Press **Left Shift + 6** in the [light room](../examples/light-room/README.md#compare-probe-tracing).
 
 ```cpp
 fx.diffuseLight = gpu::DiffuseLight::probes;
@@ -90,7 +90,7 @@ const bool accelerated = pipeline.diffuseLight() == gpu::DiffuseTechnique::hardw
 
 ### Light a place full of detailed models
 
-Import scans and props as they are. The light traces the simplest version of each model that strays at most 9 cm from it. The [importer](lod.md) makes these versions and a [Stage](stage.md) hands them over. In your own loop they come from `DrawStyle::levels`, `Scene::levels` or `Scene::clusters`. A mesh without simpler versions counts in full, and there is room for about 185,000 triangles. A [streamed](virtual-geometry.md#read-the-detail-while-you-play) model gives what loads with it.
+Import scans and props as they are. The light traces the simplest version of each model that strays at most 9 cm. The [importer](lod.md) makes these versions and a [Stage](stage.md) hands them over. In your own loop they come from `DrawStyle::levels`, `Scene::levels` or `Scene::clusters`. A mesh without simpler versions counts in full, and there is room for about 185,000 triangles. A [streamed](virtual-geometry.md#read-the-detail-while-you-play) model gives what loads with it.
 
 Live light sees 128 draws at once, large ones near the camera first. A lamp whose walls do not fit gives no bounce light. For a hall of props or a camera high above a level set `q.diffuseDraws = 1024;`, up to 2048. `diffuseLimited()` stays false once everything fits.
 
@@ -110,7 +110,7 @@ Light from a supplied list can [jump at a contact](progress.md#bound-indirect-li
 
 ### Try it in District
 
-Run `./dev district` with `DISTRICT=manual,dusk,lamp`, then `DISTRICT=manual,dusk,bounce`. For `--web` append `?district=manual,dusk,bounce` to the player address. Walk toward the screen. The second run lights the crowd below the same amber lamp.
+Run `./dev district` with `DISTRICT=manual,dusk,lamp`, then `DISTRICT=manual,dusk,bounce`. For `--web` append `?district=manual,dusk,bounce` to the player address. Walk toward the screen. The second run lights the crowd below the amber lamp.
 
 ### Supply the surfaces
 

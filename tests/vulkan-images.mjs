@@ -1017,6 +1017,7 @@ function upscaleLighting(load) {
 }
 
 function lightPoints(load) {
+  readsPoints(load('points-play-probes'), load('points-play-pixel'));
   // The card is 2.8 m from the eye. Check the lit receiver beside its inner
   // edge, excluding the silhouette. The old position must clear at once.
   function shade(off, on, side) {

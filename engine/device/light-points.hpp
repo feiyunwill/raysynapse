@@ -23,7 +23,8 @@ enum class LightPoints {
     automatic,  // At light points where the view can hold them, else at every pixel.
     everyPixel, // At every pixel, to compare or to measure.
 };
-// What the last view read at light points. False for a term that is off or was read at every pixel.
+// What the last view read at light points. False for a term that is off or was read at every pixel. That is also so for
+// probes while the program that reads light points still compiles and a fuller one draws.
 struct LightPointState {
     bool probes = false, occlusion = false;
     // The traced pass sampled the rectangular emitter separately from the other bounce light.
