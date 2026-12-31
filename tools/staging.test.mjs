@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { basename, join, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
+import { core } from '../engine/device/pack-upscaling.mjs';
 import { parts as ofBase } from '../packages/raysynapse/pack-shaders.mjs';
 import { abilities, gather } from '../packages/raysynapse/cli/shaders.mjs';
 
@@ -251,10 +253,12 @@ for (const [backend, ext, options] of [
   ['vulkan', 'spv', ['-DENGINE_VULKAN=ON']],
   ['webgpu', 'wgsl', ['-DBROWSER=ON']],
 ]) {
-  test(`${backend} can load every stock program that the build makes, and the build makes every one it names`, { skip: !cmake && 'needs CMake' }, () => {
+  test(`${backend} can load every stock program that the build makes, and the build makes every one it names`, { skip: !cmake && 'needs CMake' }, t => {
     const folder = mkdtempSync(join(tmpdir(), `raysynapse-programs-${backend}-`));
     try {
-      configure(folder, ...options);
+      const run = spawnSync('cmake', ['-S', join(project, 'cameras'), '-B', folder, '-DUPSCALE_PROBE=ON', ...options], { encoding: 'utf8' });
+      assert.equal(run.status, 0, run.stderr);
+      if (run.stdout.includes('needs Vulkan 1.1')) return t.skip('needs Vulkan 1.1 headers and loader');
       const made = new Set(readdirSync(join(folder, 'package/programs'), { recursive: true })
         .filter(file => file.endsWith('.' + ext)).map(file => basename(file, '.' + ext)));
       assert(made.size > 400, `${made.size} programs`);
@@ -264,6 +268,13 @@ for (const [backend, ext, options] of [
       const named = [...parts].filter(name => /^[a-z][\w-]*-(ps|vs)$/.test(name) && !/^(custom-resolve|field-resolve)4?-ps$/.test(name));
       assert(named.length > 20, `${named.length} names`);
       assert.deepEqual(named.filter(name => ![...made].some(program => program.endsWith(name))).sort(), [], 'loaded and never built');
+      if (backend === 'webgpu') { // The packer and the player each name the programs that every upscaling group holds.
+        const recipes = [...made].filter(name => /^(fsr31|upscale)-(?!camera-)/.test(name)).map(name => name + '.wgsl').sort();
+        const player = readFileSync(new URL('../engine/device/webgpu/upscale-load.cpp', import.meta.url), 'utf8');
+        const [list] = /const passes = [^]*?const core = new Set[^]*?\]\);/.exec(player);
+        assert.deepEqual([...core].sort(), recipes, 'the packer asks for what the build makes');
+        assert.deepEqual([...runInNewContext(`${list} [...core]`)].sort(), recipes, 'the player asks for what the build makes');
+      }
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }
