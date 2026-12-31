@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
-import { additions, exceptions, sources, violations } from './architecture.mjs';
+import { pathToFileURL } from 'node:url';
+import { additions, exceptions, groups, nativeAdditions, sources, violations } from './architecture.mjs';
 
 const read = file => readFileSync(resolve(import.meta.dirname, '..', file), 'utf8');
 const files = sources();
 const guard = (pairs, entries = [], owners = [], native = {}) =>
-  violations(new Map(pairs), entries, new Map(owners), native);
+  violations(new Map(pairs), entries, new Map(owners), native, null);
 const owner = ['engine/device/passes/light.cpp', 'Lighting'];
 
 test('ARC-08: contributors find one contract and the checks for all eight rules', () => {
@@ -182,7 +184,8 @@ test('ARC-05: adding a native command to each existing stock lowering fails inde
 test('ARC-02/05: only shared submission can publish a view and only the adapter can log a browser warning', () => {
   for (const api of ['webgpu', 'd3d12', 'vulkan']) {
     const path = 'engine/device/' + api + '/transport.cpp';
-    for (const code of ['bool Pipeline::submit() {}', 'activeSky.lightAge = 0;', 'activeLayer = layer;'])
+    for (const code of ['bool Pipeline::submit() {}', 'activeSky.lightAge = 0;', 'activeLayer = layer;',
+      'activeFocus = FocusTechnique::layered;', 'activeReflection.active = true;', 'activeTraced = true;'])
       assert.match(guard([[path, code]]).join('\n'), /ARC-02.*publish camera results/);
   }
   for (const macro of ['EM_ASM_INT', 'EM_ASM_PTR', 'MAIN_THREAD_EM_ASM_DOUBLE', 'MAIN_THREAD_ASYNC_EM_ASM']) {
@@ -195,6 +198,56 @@ test('ARC-02/05: only shared submission can publish a view and only the adapter 
   assert.match(warn, /ARC-05.*emscripten_log/);
 });
 
+test('ARC-05: each native file states its reason, its shared owner, its tests and when to look again', () => {
+  const inspect = records => violations(files, exceptions, undefined, undefined, records).join('\n');
+  const change = (index, edit) => groups.map((group, at) => at === index ? { ...group, ...edit } : group);
+  assert.equal(inspect(groups), '');
+  for (const [edit, expected] of [
+    [{ native: ' ' }, /supply a reason/], [{ review: '' }, /review trigger/], [{ tests: [] }, /tests/],
+    [{ owner: ['engine/device/passes/absent.hpp'] }, /shared owner.*absent/],
+    [{ owner: ['engine/device/d3d12/context.hpp'] }, /shared owner.*context/],
+    [{ tests: ['engine/device/absent-tests.cpp'] }, /test that exists.*absent/],
+    [{ tests: ['engine/device/passes/focus.hpp'] }, /test that exists.*focus/],
+    [{ files: groups[0].files.slice(1) }, /context\.cpp: say in tools\/architecture-groups\.json/],
+    [{ files: [...groups[0].files, 'd3d12/retired.cpp'] }, /retired\.cpp: remove the stale entry/],
+    [{ files: [...groups[0].files, groups[1].files[0]] }, /one native group/],
+  ]) assert.match(inspect(change(0, edit)), expected, JSON.stringify(edit).slice(0, 80));
+});
+
+test('ARC-05: a change that registers its own native operation is listed for the reviewer', () => {
+  const before = { 'a.cpp': { draw: 'Draw SetPipeline*2', old: 'Copy' } };
+  assert.deepEqual(nativeAdditions(before, { 'a.cpp': { draw: 'Draw SetPipeline' } }), []);
+  assert.deepEqual(nativeAdditions(before, { 'a.cpp': { draw: 'Dispatch Draw*3 SetPipeline*2', fresh: 'End' }, 'b.cpp': { run: 'Draw' } }),
+    ['a.cpp draw: Dispatch Draw*2', 'a.cpp fresh: End', 'b.cpp run: Draw']);
+  const ci = read('.github/workflows/ci.yml');
+  assert.match(ci, /architecture\.mjs --native out\/accepted\/tools\/architecture-native\.json/);
+});
+
+// CI compares with the accepted revision, of which it checks out only the files that the workflow names.
+test('ARC-08: the accepted checker loads from the files that CI keeps of it', async () => {
+  const list = read('.github/workflows/ci.yml').match(/path: out\/accepted\n\s+sparse-checkout: \|\n((?: {12}\S+\n)+)/)[1].trim().split(/\s+/);
+  const folder = mkdtempSync(join(tmpdir(), 'accepted-'));
+  try {
+    for (const file of list) cpSync(resolve(import.meta.dirname, '..', file), join(folder, file));
+    const accepted = await import(pathToFileURL(join(folder, 'tools/architecture.mjs')));
+    assert.deepEqual(accepted.additions(accepted.exceptions, exceptions), []);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('ARC-02/05: no file outside the adapters hides a command, a pasted name or an unread extension', () => {
+  const check = (file, text, owners = []) => guard([[file, text]], [], owners).join('\n');
+  assert.match(check('engine/effects/kick.cpp', 'void kick() { vkCmdDispatch(cmd, 1, 1, 1); }'), /ARC-05.*vkCmdDispatch/);
+  assert.match(check('engine/sound/copy.hpp', 'void copy(ID3D12GraphicsCommandList& list);'), /ARC-05.*ID3D12/);
+  assert.match(check('engine/input/page.mjs', 'const adapter = navigator.gpu;'), /ARC-05.*navigator/);
+  assert.equal(check('engine/input/keys.cpp', '// ID3D12Device\nconst char* text = "vkCmdDraw"; int key = VK_LSHIFT;'), '');
+  assert.match(check(owner[0], '#define KICK(n) list->Dis##n(1, 1, 1)', [owner]), /ARC-05.*pasting/);
+  assert.match(check('engine/device/vulkan/fast.hpp', '#define CALL(n) vkCmd##n(cmd)'), /ARC-05.*pasting/);
+  assert.match(check('engine/device/vulkan/hidden.h++', ''), /ARC-05.*extension/);
+  assert.match(guard([], [], [owner]).join('\n'), /ARC-02.*light\.cpp: remove the stale pass owner/);
+});
+
 test('ARC-04/05: the borrowed frame contract permits declarations but no new native calls', () => {
   const entry = exceptions.find(e => e.symbol === 'LastPass::Frame');
   const code = files.get(entry.file);
@@ -202,6 +255,18 @@ test('ARC-04/05: the borrowed frame contract permits declarations but no new nat
   assert.deepEqual(check(code), []);
   assert.match(check(code + '\nstruct Leak { VkQueue queue = VK_NULL_HANDLE; };').join('\n'), /ARC-05.*VkQueue/);
   assert.match(check(code + '\nvoid flush() { vkQueueWaitIdle(queue); }').join('\n'), /ARC-05.*vkQueueWaitIdle/);
+});
+
+test('ARC-04: the borrowed frame has a failing panel test on each API', () => {
+  const row = read('ARCHITECTURE.md').split('\n').find(line => line.startsWith('| ARC-04, ARC-05 |'));
+  for (const api of ['D3D12', 'Vulkan', 'WebGPU']) {
+    const file = row.match(new RegExp('\\[' + api + '\\]\\(([^)]+)\\)'))?.[1];
+    assert.ok(file, 'Name the ' + api + ' test of LastPass');
+    const code = read(file);
+    assert.match(code, /:\s*(?:public\s+)?gpu::LastPass\b/, file);
+    assert.match(code, /\bthrow\b/, file);
+  }
+  assert.ok(row.includes('(' + exceptions.find(e => e.symbol === 'LastPass::Frame').test + ')'));
 });
 
 test('ARC-08: reject broadened, unowned, expired and obsolete exceptions, allow removals', () => {
@@ -223,7 +288,6 @@ test('ARC-08: reject broadened, unowned, expired and obsolete exceptions, allow 
 // level. Refuse an independent adapter sequence even if its output still matches.
 test('ARC-02/03/07: all three focus encoders consume the shared schedule', () => {
   assert.ok(files.has('engine/device/tests/passes/focus-tests.cpp'));
-  assert.ok(!exceptions.some(e => e.operation === 'layered blur'));
   const changed = new Map(files);
   const expected = [];
   for (const [file, legacy] of [

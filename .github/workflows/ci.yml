@@ -166,25 +166,30 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || 'main' }}
           path: out/accepted
           sparse-checkout: |
+            engine/device/pipeline.hpp
             tools/architecture-exceptions.json
+            tools/architecture-groups.json
+            tools/architecture-native.json
             tools/architecture.mjs
           sparse-checkout-cone-mode: false
 
       - name: Reject expanded renderer exceptions
         run: |
-          register=tools/architecture-exceptions.json
-          if [ "$(git -C out/accepted rev-parse HEAD)" = "861fb1eac7ecc267dcf08e738f3e5e85dc2eb6d5" ]; then
-            echo "467f751e5118494261d5ff16649c918657fb633e13a6d1ff67709d8c1eb1e432  $register" | sha256sum --check
-          else
-            # The proposed change cannot use its own comparison rules to approve a new exemption.
-            node --input-type=module - "$register" <<'JS'
+          # The proposed change cannot use its own comparison rules to approve a new exemption.
+          node --input-type=module - tools/architecture-exceptions.json <<'JS'
           import { readFileSync } from 'node:fs';
           import { additions, exceptions } from './out/accepted/tools/architecture.mjs';
           const current = JSON.parse(readFileSync(process.argv[2], 'utf8'));
           const added = additions(exceptions, current);
           if (added.length) throw Error('ARC-08: expanded exceptions ' + added.join(', '));
           JS
-          fi
+
+      # A change that adds a native command also registers it, so the check above accepts it. Show it to the reviewer.
+      - name: List new native operations
+        run: |
+          node tools/architecture.mjs --native out/accepted/tools/architecture-native.json | tee "$RUNNER_TEMP/native.txt"
+          grep -q "^New" "$RUNNER_TEMP/native.txt" && echo '::warning title=Native operations::Review the new entries of tools/architecture-native.json' || true
+          { echo '```'; cat "$RUNNER_TEMP/native.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       # Installed before any test, so the starter's model import checks run and cannot skip.
       - name: Set up the asset compiler dependencies

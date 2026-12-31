@@ -134,7 +134,7 @@ class VisibilityPass {
     }
 
     // Draw this view before reusing its output. Set reuse for subsequent views
-    // in the same submission. Only capture counters after the final draw.
+    // in the same submission.
     void dispatch(List& list, GpuAddress camera, ID3D12Resource& source, const visibility::Plan& plan,
                   bool reuse = false) const {
         if (initial || plan.blocks.size() > maxGroups || plan.masks.size() > maxGroups ||
@@ -180,6 +180,7 @@ class VisibilityPass {
         list.ExecuteIndirect(signatureIndexed.Get(), count, args.Get(),
                              UINT64(first) * sizeof(visibility::Indexed), nullptr, 0);
     }
+    // For a host that created the pass with `measure`. Call it once, after the last draw of the frame.
     void captureCounts(List& list) const {
         if (!readback)
             return;

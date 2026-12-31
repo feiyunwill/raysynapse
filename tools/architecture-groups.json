@@ -1,0 +1,265 @@
+[
+  {
+    "name": "Device, queue and memory",
+    "native": "Queues, fences, heaps, loss and the messages of a driver follow a different contract on each API.",
+    "owner": ["engine/device/passes/submission.hpp", "engine/device/rhi/flight.hpp"],
+    "tests": ["engine/device/d3d12/recovery-tests.cpp", "engine/device/d3d12/failure-tests.cpp", "engine/device/vulkan/state-tests.cpp", "engine/device/vulkan/diagnostic-tests.cpp", "engine/device/lost-device-tests.cpp"],
+    "review": "A new queue, a new kind of memory or a change to when an object may be reused.",
+    "files": [
+      "d3d12/context.cpp", "d3d12/context.hpp", "d3d12/slot.hpp", "d3d12/map-cost.hpp",
+      "vulkan/context.cpp", "vulkan/context.hpp", "vulkan/resources.cpp", "vulkan/diagnostics.cpp", "vulkan/diagnostics.hpp",
+      "webgpu/scene-pass.cpp", "webgpu/scene-pass.hpp", "webgpu/asked.hpp", "webgpu/brief.hpp", "webgpu/map-scene.hpp", "webgpu/retirement.js", "webgpu/submission-check.hpp", "webgpu/watch.hpp"
+    ]
+  },
+  {
+    "name": "Programs and their cache",
+    "native": "Pipeline objects, root signatures and driver caches are native. Which variants exist is part of the build recipe.",
+    "owner": ["engine/device/compile.cmake", "engine/device/stage.cmake"],
+    "tests": ["engine/device/d3d12/cache-tests.cpp", "engine/device/vulkan/cache-tests.cpp", "engine/device/vulkan/worker-tests.cpp", "engine/device/webgpu/brief-tests.cpp"],
+    "review": "A new way to compile, cache or replace a program while the game runs.",
+    "files": [
+      "d3d12/pipeline.cpp", "d3d12/cache-proof.cpp",
+      "vulkan/graphics.cpp", "vulkan/graphics.hpp", "vulkan/pipeline-cache.cpp", "vulkan/pipeline-cache.hpp", "vulkan/material.cpp",
+      "webgpu/compute.hpp"
+    ]
+  },
+  {
+    "name": "Frame recording",
+    "native": "Barriers, encoder scopes, attachments and descriptor lifetimes differ. The camera plan supplies what is drawn.",
+    "owner": ["engine/device/transport.cpp", "engine/device/passes/mixed.hpp", "engine/device/passes/view-constants.hpp", "engine/device/passes/material.hpp", "engine/device/passes/transparency.hpp"],
+    "tests": ["engine/device/tests/passes/mixed-tests.cpp", "engine/device/tests/passes/transparency-tests.cpp", "engine/device/vulkan/pipeline-tests.cpp", "engine/device/vulkan/material-tests.cpp", "engine/device/vulkan/state-tests.cpp"],
+    "review": "A new pass, attachment or copy inside a camera, or a decision that two of these files would both make.",
+    "files": [
+      "d3d12/transport.cpp", "d3d12/targets.hpp", "d3d12/lobes.hpp",
+      "vulkan/transport.cpp", "vulkan/transport-passes.cpp", "vulkan/lobes.cpp", "vulkan/thin.cpp", "vulkan/thin.hpp",
+      "webgpu/transport.cpp", "webgpu/targets.hpp", "webgpu/lobes.hpp"
+    ]
+  },
+  {
+    "name": "Forward display",
+    "native": "Swapchains, surfaces and presentation are native. Target identity, view order and statistics are shared.",
+    "owner": ["engine/device/passes/forward.hpp", "engine/device/passes/forward-draw.hpp", "engine/device/forward.cpp"],
+    "tests": ["engine/device/tests/passes/forward-tests.cpp", "engine/device/vulkan/tests.cpp", "engine/device/vulkan/window-tests.cpp"],
+    "review": "A change to view order, target identity or when a picture counts as shown.",
+    "files": [
+      "d3d12/device.cpp", "d3d12/display.cpp", "d3d12/display.hpp",
+      "vulkan/device.cpp",
+      "webgpu/device.cpp"
+    ]
+  },
+  {
+    "name": "Draw culling",
+    "native": "Indirect arguments and their buffers have a native layout and state. The kernels and dispatch counts are shared.",
+    "owner": ["engine/device/passes/cull.hpp", "engine/device/passes/visibility.hpp", "engine/device/visibility.hpp"],
+    "tests": ["engine/device/tests/passes/visibility-tests.cpp", "engine/device/cull-tests.cpp", "engine/device/hidden-tests.cpp", "engine/device/vulkan/hidden-tests.cpp", "engine/device/d3d12/failure-tests.cpp"],
+    "review": "A new indirect command, readback or fallback of the culling passes.",
+    "files": [
+      "d3d12/cull.hpp", "d3d12/depth-pyramid.hpp", "d3d12/hidden.hpp", "d3d12/visibility.hpp",
+      "vulkan/cull.cpp", "vulkan/visibility.cpp",
+      "webgpu/cull.cpp", "webgpu/cull.hpp", "webgpu/depth-pyramid.hpp", "webgpu/hidden.hpp", "webgpu/visibility.mjs"
+    ]
+  },
+  {
+    "name": "Clusters",
+    "native": "Indirect dispatch, storage limits and readback of the picked clusters are native.",
+    "owner": ["engine/device/passes/cluster-walk.hpp"],
+    "tests": ["engine/device/clusters-tests.cpp", "engine/device/vulkan/clusters-tests.cpp"],
+    "review": "A new step in the walk or another way to reserve its memory.",
+    "files": [
+      "d3d12/clusters.hpp",
+      "vulkan/clusters.cpp",
+      "webgpu/clusters.hpp"
+    ]
+  },
+  {
+    "name": "Geometry, terrain and deformation",
+    "native": "Upload memory, copy ranges and vertex buffer states are native.",
+    "owner": ["engine/device/passes/stream.hpp", "engine/device/passes/deform.hpp"],
+    "tests": ["engine/device/tests/passes/stream-tests.cpp", "engine/device/vulkan/streaming-tests.cpp", "engine/device/vulkan/deformation-tests.cpp", "engine/device/vulkan/terrain-tests.cpp"],
+    "review": "A new upload path or a new consumer of posed vertices.",
+    "files": [
+      "d3d12/bend.cpp", "d3d12/bend.hpp", "d3d12/geometry.cpp", "d3d12/geometry.hpp", "d3d12/pictures.hpp", "d3d12/skinning.hpp", "d3d12/terrain-layers.hpp",
+      "vulkan/deform.cpp", "vulkan/geometry.cpp", "vulkan/layer-upload.hpp", "vulkan/pictures.cpp", "vulkan/terrain.cpp",
+      "webgpu/bend.cpp", "webgpu/bend.hpp", "webgpu/pictures.hpp", "webgpu/skinning.hpp", "webgpu/terrain-layers.hpp"
+    ]
+  },
+  {
+    "name": "Shadow pages and contact shadows",
+    "native": "Depth attachments, page copies and storage masks are native. Vulkan records pages on several threads.",
+    "owner": ["engine/device/passes/pages.hpp", "engine/device/passes/lighting.hpp"],
+    "tests": ["engine/device/tests/passes/lighting-tests.cpp", "engine/device/contact-shadows-tests.cpp", "engine/device/vulkan/page-tests.cpp"],
+    "review": "A new page format, page order or contact reader.",
+    "files": [
+      "d3d12/contact-shadows.hpp",
+      "vulkan/pages.cpp",
+      "webgpu/contact-shadows.hpp"
+    ]
+  },
+  {
+    "name": "Bounce light and light points",
+    "native": "Storage buffers, readbacks and dispatch encoding are native.",
+    "owner": ["engine/device/passes/lighting.hpp"],
+    "tests": ["engine/device/tests/passes/lighting-tests.cpp", "engine/device/light-points-tests.cpp", "engine/device/vulkan/diffuse-tests.cpp", "engine/device/vulkan/light-points-tests.cpp"],
+    "review": "A new probe pass or another reader of early depth.",
+    "files": [
+      "d3d12/diffuse.hpp", "d3d12/light-points.hpp",
+      "vulkan/diffuse.cpp", "vulkan/light-points.cpp",
+      "webgpu/light-points.hpp"
+    ]
+  },
+  {
+    "name": "Ambient occlusion",
+    "native": "History images and their storage formats are native.",
+    "owner": ["engine/device/passes/occlusion.hpp"],
+    "tests": ["engine/device/ambient-occlusion-tests.cpp", "engine/device/vulkan/occlusion-tests.cpp"],
+    "review": "A new history, filter or reason to restart it.",
+    "files": [
+      "d3d12/ambient-occlusion.hpp",
+      "vulkan/occlusion.cpp",
+      "webgpu/ambient-occlusion.hpp"
+    ]
+  },
+  {
+    "name": "Hardware ray tracing",
+    "native": "Acceleration structures and ray queries exist on two of the three APIs. Each has a shared fallback.",
+    "owner": ["engine/device/passes/rays.hpp"],
+    "tests": ["engine/device/tests/passes/rays-tests.cpp", "engine/device/ray-shadows-tests.cpp", "engine/device/vulkan/ray-shadow-tests.cpp", "engine/device/vulkan/ray-transport-tests.cpp"],
+    "review": "A browser that offers ray queries, or a new use of the structures.",
+    "files": [
+      "d3d12/rays.cpp", "d3d12/rays.hpp", "d3d12/ray-shadows.hpp",
+      "vulkan/ray-device.cpp", "vulkan/ray-device.hpp", "vulkan/ray-scene.cpp", "vulkan/ray-shadow-pass.cpp", "vulkan/ray-transport.cpp"
+    ]
+  },
+  {
+    "name": "Sky and clouds",
+    "native": "Lookup images, their copies and asynchronous programs are native.",
+    "owner": ["engine/device/passes/sky.hpp"],
+    "tests": ["engine/device/tests/passes/sky-tests.cpp", "engine/device/open-sky-tests.cpp", "engine/device/open-sky-clouds-tests.cpp", "engine/device/vulkan/sky-tests.cpp", "engine/device/vulkan/open-sky-tests.cpp"],
+    "review": "A new sky image, a new cloud pass or another consumer of the light estimate.",
+    "files": [
+      "d3d12/open-sky.hpp", "d3d12/sky-graph.hpp", "d3d12/sky.hpp",
+      "vulkan/cloud-layer.cpp", "vulkan/open-sky.cpp", "vulkan/sky-graph.cpp",
+      "webgpu/open-sky.hpp", "webgpu/sky-graph.hpp", "webgpu/sky.hpp"
+    ]
+  },
+  {
+    "name": "Fog, weather and shared air",
+    "native": "Storage buffers and depth reads inside a pass are native.",
+    "owner": ["engine/device/passes/fog.hpp", "engine/device/passes/weather.hpp"],
+    "tests": ["engine/device/tests/passes/weather-tests.cpp", "engine/device/fog-tests.cpp", "engine/device/weather-frame-tests.cpp", "engine/device/vulkan/fog-tests.cpp", "engine/device/vulkan/weather-tests.cpp"],
+    "review": "A new reader of the air buffer or another weather pass.",
+    "files": [
+      "d3d12/air.hpp", "d3d12/fog.hpp", "d3d12/weather.hpp",
+      "vulkan/fog-pass.cpp", "vulkan/weather-air.hpp", "vulkan/weather-drops.cpp", "vulkan/weather-pass.cpp",
+      "webgpu/air.hpp", "webgpu/fog.hpp", "webgpu/weather.hpp"
+    ]
+  },
+  {
+    "name": "Smoke volumes",
+    "native": "Three-dimensional storage and its copies are native.",
+    "owner": ["engine/device/passes/volume.hpp"],
+    "tests": ["engine/device/tests/passes/volume-tests.cpp", "engine/device/volume-tests.cpp", "engine/device/vulkan/volume-tests.cpp"],
+    "review": "A new simulation step or another light on smoke.",
+    "files": [
+      "d3d12/volumes.hpp",
+      "vulkan/volumes.cpp",
+      "webgpu/volumes.hpp"
+    ]
+  },
+  {
+    "name": "Reflections",
+    "native": "Mip chains, storage formats and resolves of the reflection images are native.",
+    "owner": ["engine/device/passes/reflection.hpp"],
+    "tests": ["engine/device/reflections-tests.cpp", "engine/device/vulkan/reflection-tests.cpp", "engine/device/vulkan/planar-tests.cpp"],
+    "review": "A new trace, filter or history of a mirror.",
+    "files": [
+      "d3d12/reflections.hpp",
+      "vulkan/reflection.cpp",
+      "webgpu/reflections.hpp"
+    ]
+  },
+  {
+    "name": "Focus blur",
+    "native": "Storage images and descriptor tables are native. The schedule and extents are shared.",
+    "owner": ["engine/device/passes/focus.hpp", "engine/device/passes/focus-graph.hpp"],
+    "tests": ["engine/device/tests/passes/focus-tests.cpp", "engine/device/focus-tests.cpp", "engine/device/tests/graph/focus.cpp"],
+    "review": "A new step in the blur or another source of its picture.",
+    "files": [
+      "d3d12/focus.hpp",
+      "vulkan/focus.cpp",
+      "webgpu/focus.hpp"
+    ]
+  },
+  {
+    "name": "Bloom, scattering and outlines",
+    "native": "Viewports, scissors and image states of the small full-screen passes are native.",
+    "owner": ["engine/device/passes/bloom.hpp", "engine/device/passes/output.hpp", "engine/device/outline.hpp"],
+    "tests": ["engine/device/tests/passes/output-tests.cpp", "engine/device/vulkan/scatter-tests.cpp", "engine/device/vulkan/outline-tests.cpp", "engine/device/vulkan/lobe-tests.cpp"],
+    "review": "Another level, copy or full-screen pass.",
+    "files": [
+      "d3d12/bloom.hpp", "d3d12/scatter.hpp", "d3d12/outline.hpp",
+      "vulkan/scatter.cpp", "vulkan/outline.cpp", "vulkan/outline.hpp",
+      "webgpu/bloom.hpp", "webgpu/scatter.hpp", "webgpu/outline.hpp"
+    ]
+  },
+  {
+    "name": "Exposure, display and overlays",
+    "native": "Swapchain formats, HDR colour spaces and glyph uploads are native.",
+    "owner": ["engine/device/passes/output.hpp", "engine/device/hud.hpp", "engine/device/last-pass.hpp"],
+    "tests": ["engine/device/tests/passes/output-tests.cpp", "engine/device/output-tests.cpp", "engine/device/hud-tests.cpp", "engine/device/vulkan/output-tests.cpp", "engine/device/vulkan/debug-tests.cpp"],
+    "review": "A new display format, overlay or field in the callback for a host.",
+    "files": [
+      "d3d12/debug-draw.hpp", "d3d12/output.hpp", "d3d12/overlay.hpp",
+      "vulkan/debug-draw.cpp", "vulkan/hud.cpp", "vulkan/output.cpp",
+      "webgpu/debug-draw.hpp", "webgpu/output.hpp", "webgpu/overlay.hpp"
+    ]
+  },
+  {
+    "name": "Upscaling",
+    "native": "Storage formats and binding limits differ. Two vendor libraries run on Windows only and fall back to the shared technique.",
+    "owner": ["engine/device/passes/temporal.hpp", "engine/device/passes/reconstruction.hpp", "engine/device/passes/upscale-bridge.hpp", "engine/device/upscaling/plan.hpp"],
+    "tests": ["engine/device/tests/passes/temporal-tests.cpp", "engine/device/tests/passes/reconstruction-tests.cpp", "engine/device/upscaling/tests.cpp", "engine/device/upscaling/vendor-plan-tests.cpp", "engine/device/vulkan/upscaling-tests.cpp", "engine/device/vulkan/upscale-tests.cpp"],
+    "review": "A new provider, another input image or a change to what is refused.",
+    "files": [
+      "d3d12/upscale-camera.cpp", "d3d12/upscale-part.cpp", "d3d12/upscaling.cpp", "d3d12/upscale/amd.cpp", "d3d12/upscale/cloud-mask.hpp", "d3d12/upscale/dlss.cpp", "d3d12/upscale/proof.cpp", "d3d12/upscale/upscale.cpp", "d3d12/upscale/vendor-part.cpp",
+      "vulkan/upscale-air.cpp", "vulkan/upscale-part.cpp", "vulkan/upscaling.cpp",
+      "webgpu/upscale-async.hpp", "webgpu/upscale-part.cpp", "webgpu/upscaling.cpp"
+    ]
+  },
+  {
+    "name": "Host fields and particles",
+    "native": "A host lends buffers of its own API. Order, tickets and dispatch counts are shared.",
+    "owner": ["engine/device/passes/field.hpp", "engine/device/passes/field-order.hpp", "engine/device/field.hpp"],
+    "tests": ["engine/device/tests/passes/field-tests.cpp", "engine/device/tests/passes/particle-tests.cpp", "engine/device/vulkan/field-tests.cpp", "engine/device/vulkan/particle-tests.cpp"],
+    "review": "A new kernel, another copy back to the host or a change to when a result is published.",
+    "files": [
+      "d3d12/field.hpp", "d3d12/particles.hpp",
+      "vulkan/field.cpp", "vulkan/particles.cpp",
+      "webgpu/field-copies.hpp", "webgpu/particles.mjs"
+    ]
+  },
+  {
+    "name": "Timing and captures",
+    "native": "Query heaps, timestamp periods and readbacks are native.",
+    "owner": ["engine/device/pass-markers.hpp"],
+    "tests": ["engine/device/tests/marker-tests.cpp", "engine/device/frame-stats-tests.cpp", "engine/device/vulkan/timing-tests.cpp"],
+    "review": "Another query type or a capture that would wait inside a frame.",
+    "files": [
+      "d3d12/capture.cpp", "d3d12/timing.hpp",
+      "vulkan/capture.cpp", "vulkan/pass-timing.cpp", "vulkan/studio-timer.hpp",
+      "webgpu/timing.hpp"
+    ]
+  },
+  {
+    "name": "Standalone hardware draw",
+    "native": "The scene-independent draw in tools/staging/hardware owns its device. The stock renderer does not use these files.",
+    "owner": ["engine/device/rhi/adapter.hpp", "engine/device/rhi/device.hpp"],
+    "tests": ["engine/device/tests/rhi/recording-tests.cpp", "engine/device/tests/rhi/storage-tests.cpp", "engine/device/tests/rhi/imports-tests.cpp", "engine/device/tests/rhi/graphics-tests.cpp"],
+    "review": "The first renderer pass that records through it, or a second allocator that copies it.",
+    "files": [
+      "d3d12/rhi.cpp",
+      "vulkan/rhi.cpp",
+      "webgpu/rhi.cpp"
+    ]
+  }
+]

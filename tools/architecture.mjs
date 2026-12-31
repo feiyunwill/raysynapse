@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: MIT
 // A source-only check. Compiled dependencies, installed files, shader reflection
 // and actual device traces are separate checks. No Git or build tree required.
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 const root = resolve(import.meta.dirname, '..');
 const read = file => readFileSync(resolve(root, file), 'utf8');
 export const exceptions = JSON.parse(read('tools/architecture-exceptions.json'));
+// What each native file is for, which shared code decides for it, its tests and when to look again.
+export const groups = JSON.parse(read('tools/architecture-groups.json'));
+const scanned = /\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|inl|inc|ipp|tpp|mm|def|ixx|cppm|[mc]?js|cmake)$|\/CMakeLists\.txt$/i;
+const passive = /\.(?:slang|md|txt|html|in|py)$/i;
 
 export function sources() {
   const files = new Map();
   for (const raw of readdirSync(resolve(root, 'engine'), { recursive: true })) {
     const file = 'engine/' + raw.replaceAll('\\', '/');
-    if (/\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|inl|inc|ipp|tpp|mm|def|ixx|cppm|[mc]?js|cmake)$|\/CMakeLists\.txt$/i.test(file))
-      files.set(file, read(file));
+    if (scanned.test(file)) files.set(file, read(file));
+    else if (!passive.test(file) && statSync(resolve(root, file)).isFile()) files.set(file, '');
   }
   return files;
 }
@@ -85,7 +89,15 @@ function withoutBorrowedHandles(code) {
       .replace(/\b(?:ID3D12(?:Device|CommandQueue|GraphicsCommandList)|WGPU(?:Device|Queue|RenderPassEncoder)Impl)\*\s+\w+\s*=\s*nullptr;/g, ''));
 }
 
+// What Pipeline reports about the last picture. Only the common submission path may write it.
+const published = new Set(read(device + 'pipeline.hpp').match(/\b(?:active[A-Z]\w*|cloudsShown)\b/g));
+const publishes = new RegExp('\\b(?:' + [...published].join('|') + ')(?:\\s*\\.\\s*\\w+)*\\s*=(?!=)');
+
 const native = /\b(?:Vk[A-Z]\w*|VK_\w+|D3D12\w*|ID3D12\w+|(?:I?DXGI|WGPU)\w+|wgpu|vk(?=\s*::)|(?:(?:MAIN_THREAD|MAIN_THREAD_ASYNC)_)?EM_(?:ASM(?:_\w+)?|(?:ASYNC_)?JS(?:_DEPS)?))\b|(?:\.|->)\s*(?:setBindGroup|dispatchWorkgroups|beginRenderPass|beginComputePass)\s*\(/;
+// The optional modules beside the device may use the page or the window, never the graphics card.
+const graphics = /\b(?:Vk[A-Z]\w*|vk(?:Cmd|Create|Destroy|Allocate|Free|Queue|Get|Map|Bind|Begin|End|Update|Reset|Wait)\w*|I?D3D12\w*|I?DXGI\w+|WGPU\w+|wgpu[A-Z]\w*)\b|\bnavigator\s*\.\s*gpu\b/;
+// Names of options, not of commands.
+const pasted = new Set([device + 'raster-options.hpp', device + 'raster-rules.hpp']);
 const sdk = /^(?:vulkan\/|webgpu\/|emscripten\/|d3d12|dxgi|windows\.h)/i;
 const stripComments = text => text.replace(/\\\r?\n/g, '').replace(
   /R"(\w*)\([^]*?\)\1"|"(?:\\.|[^"\\\n])*"|(?<!\w)'(?:\\.|[^'\\\n])*'|\x60(?:\\.|[^\\\x60])*\x60|\/\/[^\n]*|\/\*[^]*?\*\//g,
@@ -198,6 +210,43 @@ function nativeOperations(file, code) {
     [...ops].sort().map(([name, count]) => count === 1 ? name : name + '*' + count).join(' ')]));
 }
 
+// Which operations a change adds to the register. A reviewer has to see them: the change that adds a command also
+// writes its line, so the comparison with the source alone would let it approve itself.
+export function nativeAdditions(base, current) {
+  const count = text => new Map(String(text ?? '').split(' ').filter(Boolean).map(op => {
+    const [name, times] = op.split('*');
+    return [name, Number(times ?? 1)];
+  }));
+  const added = [];
+  for (const [file, scopes] of Object.entries(current)) for (const [scope, ops] of Object.entries(scopes)) {
+    const before = count(base[file]?.[scope]);
+    const more = [...count(ops)].filter(([name, times]) => times > (before.get(name) ?? 0))
+      .map(([name, times]) => name + (times - (before.get(name) ?? 0) > 1 ? '*' + (times - (before.get(name) ?? 0)) : ''));
+    if (more.length) added.push(file + ' ' + scope + ': ' + more.join(' '));
+  }
+  return added;
+}
+
+// Every native file has one stated reason, one shared owner, its tests and a moment to look again.
+function nativeGroups(files, records, inventory, report) {
+  const found = new Map();
+  for (const { name, native: reason, owner, tests: checks, review, files: members } of records) {
+    if (![name, reason, review].every(text => text?.trim()) || !owner?.length || !checks?.length || !members?.length)
+      report('ARC-05', 'native group ' + name, 'supply a reason, an owner, tests, a review trigger and files');
+    for (const file of owner ?? []) if (!files.has(file) || backends.includes(layer(file)))
+      report('ARC-05', 'native group ' + name, 'name a shared owner that exists instead of ' + file);
+    for (const file of checks ?? []) if (!files.has(file) || !/(?:^|\/)tests\/|tests?\.\w+$/.test(file))
+      report('ARC-05', 'native group ' + name, 'name a test that exists instead of ' + file);
+    for (const file of members ?? []) {
+      if (found.has(device + file)) report('ARC-05', device + file, 'keep the file in one native group');
+      if (!Object.hasOwn(inventory, device + file)) report('ARC-05', device + file, 'remove the stale entry of native group ' + name);
+      found.set(device + file, name);
+    }
+  }
+  for (const file of Object.keys(inventory)) if (!found.has(file))
+    report('ARC-05', file, 'say in tools/architecture-groups.json why this file is native, who owns its decisions and what tests it');
+}
+
 function compareNative(file, current, registered, report) {
   for (const scope of new Set([...Object.keys(registered), ...Object.keys(current)])) {
     const expected = Object.hasOwn(registered, scope) ? registered[scope] : '';
@@ -231,13 +280,23 @@ function sourceEdges(files, report, observe, passOwners, inventory, installed) {
   const edges = new Map();
   const pending = new Set(Object.keys(inventory));
   const helpers = new Map();
+  for (const file of passOwners.keys()) if (!files.has(file)) report('ARC-02', file, 'remove the stale pass owner');
   for (const [file, text] of files) {
+    if (!scanned.test(file)) {
+      report('ARC-05', file, 'use a source extension that this check reads');
+      continue;
+    }
     if (tests.test(file) || /(?:\.cmake|CMakeLists\.txt)$/.test(file)) continue;
     const here = layer(file);
     if (here === 'unknown') report('ARC-02', file, 'classify this device source in an owning layer');
     if (here === 'passes' && !passOwners.get(file)?.trim())
       report('ARC-02', file, 'register the shared pass owner');
     const code = stripComments(text);
+    const bare = code.replace(/"(?:\\.|[^"\\\n])*"/g, '""');
+    if (here === 'other' && graphics.test(bare))
+      report('ARC-05', file, 'move ' + graphics.exec(bare)[0] + ' behind a native adapter of the device');
+    if ((backends.includes(here) || allowed[here]) && !script.test(file) && /##/.test(bare) && !pasted.has(file))
+      report('ARC-05', file, 'write native names out instead of pasting tokens');
     const refs = [];
     edges.set(file, refs);
     if (script.test(file)) {
@@ -270,13 +329,10 @@ function sourceEdges(files, report, observe, passOwners, inventory, installed) {
       if (Object.keys(registered).length) pending.delete(file);
       compareNative(file, current, registered, report);
       if (/\bPipeline::submit\s*\(/.test(code) ||
-          /\b(?:activeDiffuse(?:Bytes)?|activePoints|activeContact(?:Lamps)?|activeLayer|activeRays|activeSky|activeWeather|activeScatter|cloudsShown)(?:\s*\.\s*\w+)*\s*=(?!=)/.test(code))
+          publishes.test(code))
         report('ARC-02', file, 'publish camera results only in the common submission path');
-      if (/\brun\s*\(\s*(?:focus\.)?(?:GATHER|gather)\s*,/.test(code)) {
-        const method = code.match(/\bvoid\s+((?:Focus::Camera::)?(?:encode|record))\s*\(/)?.[1];
-        const symbol = /\bclass\s+FocusPass\b/.test(code) ? 'FocusPass::' + method : method;
-        observe('ARC-02', file, symbol, 'layered blur');
-      }
+      if (/\brun\s*\(\s*(?:focus\.)?(?:GATHER|gather)\s*,/.test(code))
+        report('ARC-02', file, 'take the steps of the layered blur from the shared focus schedule');
       continue;
     }
     let body = code;
@@ -359,7 +415,7 @@ function buildEdges(files, report) {
 
 const key = ({ rule, file, symbol, operation }) => [rule, file, symbol, operation].join(' ');
 export function violations(files, entries = exceptions, passOwners = owners,
-  inventory = JSON.parse(read('tools/architecture-native.json'))) {
+  inventory = JSON.parse(read('tools/architecture-native.json')), records = groups) {
   const problems = [];
   const report = (rule, file, issue) => problems.push(rule + ' ' + file + ': ' + issue);
   const pending = new Set(entries.map(key));
@@ -377,6 +433,7 @@ export function violations(files, entries = exceptions, passOwners = owners,
   }
   const installed = buildEdges(files, report);
   sourceEdges(files, report, observe, passOwners, inventory, installed);
+  if (records) nativeGroups(files, records, inventory, report);
   for (const name of pending) report('ARC-08', name, 'remove the stale exception');
   return problems;
 }
@@ -387,9 +444,13 @@ export function additions(base, current) {
 
 if (import.meta.main) {
   const [flag, file, ...extra] = process.argv.slice(2);
-  if (flag !== '--base' || !file || extra.length) {
-    console.error('Usage: node tools/architecture.mjs --base <previous-architecture-exceptions.json>');
+  if (!['--base', '--native'].includes(flag) || !file || extra.length) {
+    console.error('Usage: node tools/architecture.mjs --base <previous-architecture-exceptions.json>\n' +
+      '       node tools/architecture.mjs --native <previous-architecture-native.json>');
     process.exitCode = 2;
+  } else if (flag === '--native') {
+    const added = nativeAdditions(JSON.parse(readFileSync(file, 'utf8')), JSON.parse(read('tools/architecture-native.json')));
+    console.log(added.length ? 'New native operations to review:\n' + added.join('\n') : 'No new native operations');
   } else {
     const added = additions(JSON.parse(readFileSync(file, 'utf8')), exceptions);
     if (added.length) {
