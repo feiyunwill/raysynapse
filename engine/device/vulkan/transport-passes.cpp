@@ -854,14 +854,10 @@ struct TransportPasses::State {
         return sum;
     }
 
-    void writeLights(std::span<const uint32_t> words, VkDeviceSize required, unsigned flight) {
+    void reserveLights(VkDeviceSize required, unsigned flight) {
         if (!lit)
             return;
-        constexpr std::array<uint32_t, 4> none{};
-        if (words.empty())
-            words = none;
         const auto maxBytes = context.properties.limits.maxStorageBufferRange;
-        required = (std::max)(VkDeviceSize(words.size_bytes()), required);
         detail::requireBuffer(required, maxBytes, "Vulkan light lists");
         auto& buffer = local[flight];
         if (required > buffer.size) {
@@ -869,7 +865,15 @@ struct TransportPasses::State {
             buffer = Buffer(context, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
             bindBuffer(context.device, sceneSets[flight], 5, storage, buffer);
         }
-        buffer.write(words.data(), words.size_bytes());
+    }
+    void writeLights(std::span<const uint32_t> words, VkDeviceSize required, unsigned flight) {
+        if (!lit)
+            return;
+        constexpr std::array<uint32_t, 4> none{};
+        if (words.empty())
+            words = none;
+        reserveLights((std::max)(VkDeviceSize(words.size_bytes()), required), flight);
+        local[flight].write(words.data(), words.size_bytes());
     }
 
     HudPass* prepareHud(const Hud& overlay, const Geometry& geometry, bool linear = false,
@@ -1422,7 +1426,7 @@ TransportPasses::FlightPlan TransportPasses::beginFlight(const Geometry& geometr
         return {.flight = 0, .stagePending = false, .waitedAll = true, .ownsDeform = req.ownsDeform};
     };
     const bool needsFullWait = studioBench || !geometry.skin.ranges().empty() || req.hasTrace ||
-                               (p.rays && req.rayShadowsEnabled) || req.hasPicks || req.hasFeed ||
+                               (p.rays && p.rays->ready() && req.rayShadowsEnabled) || req.hasPicks || req.hasFeed ||
                                req.enlarged || (p.weather && req.hasDrops) || req.hasDebug ||
                                req.hasExtension || req.hasLastPass ||
                                (geometry.pictures && geometry.pictures->needsInit()) ||
@@ -1637,7 +1641,13 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const auto points = pointPlan.selected;
     const auto shadow = unsigned(mx::coverageStart(scratch + pointBytes, mx::CoverageAddress::bounded32));
     const auto rayBytes = p.rays ? p.rays->prepare(geometry, packet.instances, rayInputs, effects, frame,
-                                                   viewport, p.reversed, lightWords, shadowWords, shadow)
+                                                   viewport, p.reversed, lightWords, shadowWords, shadow,
+                                                   [&](VkDeviceSize end) {
+                                                       if (p.diffuse)
+                                                           p.diffuse->reserve(p.context, end);
+                                                       else
+                                                           p.reserveLights(end, flight);
+                                                   })
                                  : 0;
     const auto contactBytes = passes::rays::contact(bool(p.contacts), rayShadows())
                                   ? p.contacts->prepare(effects, frame, viewport, p.reversed, lightWords,

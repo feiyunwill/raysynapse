@@ -13,6 +13,8 @@
 //    in the last frame, ends beside a picture of every triangle, with the limits of clusters.mjs;
 //  - when the simpler versions draw at the end, no buffer of virtual geometry is left;
 //  - what the shot asks for with enough memory is asked for at most twice as often, not in every frame.
+// A card that stays full is asked again after PAUSE frames, as on the native backends, and at once when the scene changes.
+// A shot that goes on for hundreds of frames counts the frames in which the page asks.
 // After that a run without a refusal has to look like the first one. It has a new pipeline, which asks afresh.
 // Then the device goes while the browser owes an answer. The next frame must fail and nothing may wait for ever.
 import assert from 'node:assert/strict';
@@ -24,6 +26,13 @@ import { PNG } from 'pngjs';
 // codes off, so none may be.
 const NOISE = { 'still-on': 2, 'crowd-on': 4, 'near-on': 0, 'more-on': 4 };
 const REASON = 'too little free memory';
+const PAUSE = 300; // MemoryWait::pause in engine/device/passes/visibility.hpp
+const ANSWER = 8; // Frames that a browser may take to say no. What it asks for within them belongs to one attempt.
+const LONG = {
+  clusters: { still: ['still', ...Array(10).fill('still-on')], edit: ['crowd'], edited: 10 },
+  culling: { still: ['plain-walk', ...Array(60).fill('plain-further')] },
+  bodies: { still: ['near', ...Array(10).fill('near-on')] },
+};
 const CASES = {
   clusters: [[['still'], ['still-levels'], 'still-on'], [['crowd'], ['crowd-levels'], 'crowd-on'], [['reveal'], ['reveal-levels'], '', 'reveal-full']],
   culling: [[['plain-walk'], ['plain-walk-off']], [['clusters-walk'], ['clusters-walk-off']], [['drag-walk', 'drag-further'], ['drag-walk-off', 'drag-further-off']]],
@@ -109,12 +118,43 @@ function blocks(one, other) {
   return { share: (100 * each.filter((step) => step > 2).length) / each.length, most: Math.max(...each) };
 }
 
+// Nothing has memory from the first buffer on. The frames in which the page begins to ask.
+async function attempts(page, shots, names) {
+  const run = await page.evaluate(([shots, plan]) => window.run(shots, plan, []), [names.map((name) => shots.indexOf(name)), { from: 1, to: Infinity }]);
+  const begins = [];
+  let last = -Infinity;
+  for (const { frame } of run.asks) {
+    if (frame > last + ANSWER) begins.push(frame);
+    last = frame;
+  }
+  return { ...run, begins };
+}
+async function rests(open, browser, kind, failures) {
+  const page = await browser.newPage({ viewport: { width: 960, height: 540 }, deviceScaleFactor: 1 });
+  await page.addInitScript(hook);
+  await open(page, kind === 'bodies' ? '' : `?${kind}`);
+  await page.evaluate(() => window.ready);
+  const { shots } = JSON.parse(await page.evaluate(() => window.shotLog())), { still, edit, edited } = LONG[kind];
+  const report = (name, { begins, asks, count, threw, errors }, right) => {
+    console.log(`${right ? '' : 'WRONG '}${kind}, ${name} on a full card: ${count} frames, asked for ${asks.length} buffers in the frames from ${begins.join(', ')}`);
+    if (!right || threw || errors.length) failures.push(`${kind}, ${name} on a full card asks in the frames from ${begins}. ${threw} ${errors}`);
+  };
+  const long = await attempts(page, shots, still), gaps = long.begins.slice(1).map((frame, i) => frame - long.begins[i]);
+  report('a scene that stays', long, gaps.length >= 1 && gaps.length === Math.floor((long.count - 1 - long.begins[0]) / (PAUSE + 1)) && gaps.every((gap) => gap >= PAUSE && gap <= PAUSE + ANSWER));
+  if (edit) {
+    const run = await attempts(page, shots, edit);
+    report('a scene that changes', run, run.begins.length === 2 && run.begins[1] >= edited && run.begins[1] <= edited + 1);
+  }
+  await page.close();
+}
+
 export async function check(serve, players, out, only) {
   mkdirSync(out);
   const failures = [];
   for (const [kind, cases] of Object.entries(CASES).filter(([kind]) => !only || kind === only)) {
     const { browser, open, close } = await serve(players[kind === 'bodies' ? 1 : 0]);
     try {
+      await rests(open, browser, kind, failures);
       for (const [names, simple, further, every] of cases) {
         let page, shots, settled, reference, levels, frames = 0; // Frames without clusters or without culling so far.
         const visit = async () => { // After an error the page is of no more use.

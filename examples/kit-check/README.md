@@ -418,7 +418,7 @@ A board with images of 1,024 texels is drawn from its pack, from a file, from a 
 
 ### A browser without the memory
 
-`check.mjs --refused` takes the place of a browser that has no memory for a buffer of virtual geometry or of [occlusion culling](../../docs/culling.md). It counts the buffers that a shot asks for and draws the shot again for each of them. That one is refused, and then that one and all after it. The shots are a scene that stays, one that 9,000 objects and a new model join while it draws, a walk without virtual geometry, a window that somebody drags to a larger size, one body, and 40 more that come while it moves.
+`check.mjs --refused` takes the place of a browser that has no memory for a buffer of virtual geometry or of [occlusion culling](../../docs/culling.md). It counts the buffers that a shot asks for and draws the shot again for each of them. That one is refused, and then that one and all after it. The shots are a scene that stays, one that 9,000 objects and a new model join while it draws, a walk without virtual geometry, a window that somebody drags to a larger size, one body, and 40 more that come while it moves. Before that three runs of up to 700 frames get no memory at all and count the frames in which the page asks: once, then after 300 frames each, and at once when models join.
 
 ```sh
 node examples/kit-check/check.mjs --refused out/kit-check-web/player out/kit-check-web/bodies-player out/refused

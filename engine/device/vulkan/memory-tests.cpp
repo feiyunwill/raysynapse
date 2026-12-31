@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: MIT
+// A graphics card without free memory. The driver's answer is replaced here, so the card itself needs no load. Every
+// optional feature has to ask once, rest, and ask again after the pause or a scene edit, while the game keeps drawing.
+#include "cluster-panel.hpp"
+#include "../clusters.hpp"
+#include "../passes/rays.hpp"
+#include "../passes/visibility.hpp"
+#include <atomic>
+#include <cstdio>
+#include <string>
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#ifdef ENGINE_VULKAN_MEMORY
+#include <vulkan/vulkan.h>
+#else
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#endif
+
+namespace {
+// `plain` spares the memory of acceleration structures, so that only what reads them is short.
+enum class Full { no, plain, all };
+std::atomic<Full> full = Full::no;
+std::atomic<unsigned> refusals = 0;
+} // namespace
+
+#ifdef ENGINE_VULKAN_MEMORY
+// The renderer is a static library, so its calls arrive here before the loader.
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkAllocateMemory(VkDevice device, const VkMemoryAllocateInfo* info,
+                                                           const VkAllocationCallbacks* callbacks, VkDeviceMemory* memory) {
+    bool traced = false;
+    for (auto* next = static_cast<const VkBaseInStructure*>(info->pNext); next; next = next->pNext)
+        traced |= next->sType == VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
+    if (full == Full::all || (full == Full::plain && !traced))
+        return ++refusals, VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    static const auto driver = reinterpret_cast<PFN_vkAllocateMemory>(vkGetDeviceProcAddr(device, "vkAllocateMemory"));
+    return driver(device, info, callbacks, memory);
+}
+#endif
+
+namespace {
+namespace gpu = engine::gpu;
+namespace render = engine::render;
+constexpr unsigned pause = gpu::passes::visibility::MemoryWait::pause;
+
+void require(bool ok, const std::string& message) {
+    if (!ok)
+        throw std::runtime_error(message);
+}
+
+#ifdef ENGINE_VULKAN_MEMORY
+void intercept() {}
+#else
+using Create = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_HEAP_PROPERTIES*, D3D12_HEAP_FLAGS, const D3D12_RESOURCE_DESC*,
+                                           D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**);
+Create driver = nullptr;
+HRESULT STDMETHODCALLTYPE create(ID3D12Device* device, const D3D12_HEAP_PROPERTIES* heap, D3D12_HEAP_FLAGS flags,
+                                 const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear,
+                                 REFIID type, void** result) {
+    if (full != Full::no)
+        return ++refusals, E_OUTOFMEMORY;
+    return driver(device, heap, flags, desc, state, clear, type, result);
+}
+// All devices of an adapter share one table of functions. This process alone sees the change.
+void intercept() {
+    IDXGIFactory6* factory = nullptr;
+    IDXGIAdapter1* adapter = nullptr;
+    ID3D12Device* device = nullptr;
+    require(SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) &&
+                SUCCEEDED(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter))) &&
+                SUCCEEDED(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device))),
+            "Cannot open the hardware adapter");
+    constexpr unsigned committed = 27; // ID3D12Device::CreateCommittedResource
+    auto** const slot = *reinterpret_cast<void***>(device) + committed;
+    DWORD before = 0;
+    require(VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &before), "Cannot replace the driver's answer");
+    driver = reinterpret_cast<Create>(std::exchange(*slot, reinterpret_cast<void*>(&create)));
+    VirtualProtect(slot, sizeof(*slot), before, &before);
+}
+#endif
+
+// `draw` draws one view with the feature on and says why it is missing, or nothing when it draws. The program is warm
+// without the feature. `edit` changes the scene.
+template <class Draw, class Edit>
+void starve(const char* name, Full level, std::string_view reason, const Draw& draw, const Edit& edit) {
+    unsigned views = 0, asked = 0, last = 0;
+    std::string wrong; // The first other reason. How often it asks comes first.
+    const auto view = [&](bool may) {
+        const unsigned before = refusals;
+        const std::string why = draw();
+        ++views;
+        if (refusals != before) {
+            require(may, std::string(name) + " asked again after " + std::to_string(views - last) + " views");
+            ++asked, last = views;
+        }
+        if (why != reason && wrong.empty())
+            wrong = why.empty() ? "nothing" : why;
+        return refusals != before;
+    };
+    full = level;
+    // The trees may take some views before anything needs the rest.
+    while (!view(true))
+        require(views < 16, std::string(name) + " never asked for memory");
+    for (unsigned i = 1; i <= 2 * pause; ++i)
+        require(view(i % pause == 0) == (i % pause == 0), std::string(name) + " did not ask after the pause");
+    for (unsigned i = 0; i < 10; ++i)
+        view(false);
+    edit();
+    require(view(true), std::string(name) + " did not ask after an edit");
+    view(false);
+    require(wrong.empty(), std::string(name) + " says \"" + wrong + "\" on a full card");
+    full = Full::no;
+    edit();
+    std::string why;
+    for (unsigned i = 0; i < 16; ++i)
+        if (why = draw(); why.empty())
+            break;
+    require(why.empty(), std::string(name) + " did not return: " + why);
+    std::printf("%s: %u views on a full card, %u asked for memory, back after an edit\n", name, views, asked);
+}
+
+void clusters(const gpu::Config& config) {
+    auto scene = gpu::test::receiverAndBlocker();
+    scene.nodes.resize(1);
+    scene.draws.resize(1);
+    scene.materials = {{.name = "panel", .base = glm::vec4(1), .unlit = true}};
+    scene.clusters.meshes = {gpu::test::clusterPanel()};
+    scene.clusters.draws = {0};
+    scene.updateWorld();
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .photometric = true,
+                            .shadowPages = 1,
+                            .pageSize = 256,
+                            .virtualGeometry = 8,
+                            .occlusionCulling = false,
+                            .sunCache = false});
+    pipeline.setSunCascades(1, 5);
+    const auto draw = [&](float error) -> std::string {
+        pipeline.draw(gpu::test::camera(config), {.clear = {0, 0, 0, 1}}, {.feedback = 0, .reflections = 0}, gpu::test::PanelCut{.error = error});
+        const auto g = pipeline.virtualGeometry();
+        return g.technique == gpu::GeometryTechnique::clusters && g.draws ? std::string() : g.reason;
+    };
+    for (unsigned i = 0; i < 4; ++i)
+        (void)draw(0);
+    starve("Clusters", Full::all, gpu::clusters::SHORT, [&] { return draw(1); }, [&] {
+        const render::SceneEdit::Range panel{0, 1};
+        pipeline.edit({.draws = {&panel, 1}});
+    });
+}
+
+struct Casters : render::ScenePolicy {
+    void configure(unsigned id, const render::Material&, render::DrawStyle& style) const {
+        style.castsShadow = id == 1;
+        style.moves = id == 1;
+    }
+};
+void rays(const gpu::Config& config, const char* name, bool cutout, Full level) {
+    auto scene = gpu::test::receiverAndBlocker();
+    if (cutout) {
+        scene.textures = {{"coverage", 2, 1, 1, render::Format::srgb8, {255, 255, 255, 255, 255, 255, 255, 0}}};
+        scene.materials[1].cutoff = .5f;
+        scene.materials[1].albedo = 0;
+    }
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .photometric = true,
+                            .shadowPages = 1,
+                            .pageSize = 256,
+                            .virtualGeometry = 0,
+                            .occlusionCulling = false,
+                            .rayShadows = true,
+                            .sunCache = false});
+    pipeline.setShadowPages(render::shadows::Options::sun(1, 5));
+    const auto draw = [&](bool traced) -> std::string {
+        gpu::Effects effects{.extent = 3, .indirect = 0, .reflections = 0};
+        effects.rayShadows = {.enabled = traced, .lamps = 0, .rays = 8};
+        pipeline.draw(gpu::test::camera(config), {.ambient = glm::vec3(.08f), .direction = {1, .25f, 1}}, effects, Casters{});
+        const auto state = pipeline.rayShadows();
+        // The trees that the scene still builds are no refusal.
+        return state.drawn ? std::string() : std::string(state.reason);
+    };
+    for (unsigned i = 0; i < 4; ++i)
+        (void)draw(false);
+    starve(name, level, gpu::passes::rays::noMemory, [&] {
+        auto why = draw(true);
+        return why == gpu::passes::rays::building && full != Full::no ? std::string(gpu::passes::rays::noMemory) : why;
+    }, [&] {
+        const render::SceneEdit::Range blocker{1, 1};
+        pipeline.edit({.draws = {&blocker, 1}});
+    });
+}
+} // namespace
+
+int main(int argc, char** argv) try {
+    const auto config = gpu::test::captureConfig(argc, argv);
+    intercept();
+    clusters(config);
+    rays(config, "Trees of traced shadows", false, Full::all);
+#ifdef ENGINE_VULKAN_MEMORY
+    rays(config, "Samples of traced shadows", false, Full::plain);
+    rays(config, "Cutout masks of traced shadows", true, Full::plain);
+#endif
+    std::puts("A full card is asked once for each pause");
+} catch (const std::exception& error) {
+    std::fprintf(stderr, "Memory test failed. %s\n", error.what());
+    return 1;
+}

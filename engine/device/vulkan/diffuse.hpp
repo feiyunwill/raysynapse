@@ -33,6 +33,8 @@ class DiffusePass {
     const Buffer& prepare(Context&, const DiffuseWork&, std::span<const uint32_t> words,
                           VkDeviceSize required, VkDescriptorSet scene, const Buffer* cloudShadow = nullptr,
                           const Buffer* skyShares = nullptr, float skyScale = 1.f, unsigned flight = 0);
+    // Memory for a longer light list, before the frame counts on it. prepare() then takes it.
+    void reserve(Context&, VkDeviceSize bytes);
     // A volume can update a lamp after upload, before the probes sample it.
     void uploadLights(VkCommandBuffer) const;
     void encode(VkCommandBuffer, const DiffuseWork&) const;
@@ -59,7 +61,7 @@ class DiffusePass {
     Buffer clearSky;
     const Buffer* shares{};
     VkDeviceSize distant{};
-    std::shared_ptr<Buffer> live, next;
+    std::shared_ptr<Buffer> live, next, longer;
     std::array<std::shared_ptr<Buffer>, Context::maxFlights> retained;
     std::array<VkBufferCopy, 3> copies{};
     unsigned regions = 0;

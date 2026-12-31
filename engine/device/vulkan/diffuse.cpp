@@ -47,6 +47,19 @@ DiffusePass::DiffusePass(Context& ctx, const Config& config,
     }
 }
 
+namespace {
+std::shared_ptr<Buffer> lightList(Context& ctx, VkDeviceSize bytes) {
+    constexpr auto usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                           VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    return std::make_shared<Buffer>(ctx, bytes, usage, Buffer::Placement::local);
+}
+} // namespace
+
+void DiffusePass::reserve(Context& ctx, VkDeviceSize bytes) {
+    if ((!live || live->size < bytes) && (!longer || longer->size < bytes))
+        longer = lightList(ctx, bytes);
+}
+
 const Buffer& DiffusePass::prepare(Context& ctx, const DiffuseWork& work, std::span<const uint32_t> words,
                                    VkDeviceSize required, VkDescriptorSet scene, const Buffer* cloudShadow,
                                    const Buffer* skyShares, float skyScale, unsigned flight) {
@@ -69,9 +82,8 @@ const Buffer& DiffusePass::prepare(Context& ctx, const DiffuseWork& work, std::s
     if (!live || live->size < required) {
         ctx.wait();
         retained = {};
-        constexpr auto usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-                               VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        next = std::make_shared<Buffer>(ctx, required, usage, Buffer::Placement::local);
+        next = longer && longer->size >= required ? std::move(longer) : lightList(ctx, required);
+        longer.reset();
     }
     auto& upload = uploads[flight];
     const auto bytes = plan.bytes();

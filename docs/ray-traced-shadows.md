@@ -77,6 +77,6 @@ The Windows build compiles a second version of each camera program with shadow p
 - **`Effects::rayShadows requires Quality::rayShadows`.** Reserve them when you make the pipeline.
 - **`RayShadows::lamps` or `rays` must be in a range.** Correct the field and draw again. The last good frame stays.
 - **`Quality::rayShadows needs rays-….dxil`, or another shader is missing.** Call `engine_stage_ray_shadows` for the target and build again. If you copy shader files yourself, take those that start with `rays-` and `bare-rays-` too. Vulkan also needs `ray-first-cut.spv` and `ray-edge-cut.spv` when a stock cutout first casts a traced shadow.
-- **`drawn` is false.** Read `reason`. A loading scene needs some frames. A view that neither the sun nor a lamp with a shadow map reaches has nothing to trace. When the card runs out of memory, the maps draw and rays try again after a few seconds.
+- **`drawn` is false.** Read `reason`. A loading scene needs some frames. A view that neither the sun nor a lamp with a shadow map reaches has nothing to trace. When the card runs out of memory, the maps draw and rays try again after 300 frames or a scene edit.
 
 [How it works](engineering/how-it-works.md#ray-traced-shadows) · [The plan and its sources](engineering/shadows.md)

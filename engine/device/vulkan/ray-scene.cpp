@@ -161,7 +161,6 @@ struct RayScene::State {
     std::vector<Build> builds, shapes;
     std::vector<VkAccelerationStructureBuildGeometryInfoKHR> commands;
     std::vector<const VkAccelerationStructureBuildRangeInfoKHR*> ranges;
-    unsigned wait{};
     passes::rays::Builds plan;
     bool trace{}, full{}, encoded{};
     uint64_t resident{}, triangles{}, frame{};
@@ -207,7 +206,7 @@ struct RayScene::State {
         cuts.clear();
         scratch = {};
         instances = {};
-        resident = triangles = incoming = wait = 0;
+        resident = triangles = incoming = 0;
         full = false;
         plan = {};
         trace = encoded = false;
@@ -331,10 +330,6 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
     p.begin();
     if (!ctx.rayQueries)
         return {.reason = "Vulkan ray queries are unavailable"};
-    if (p.wait) {
-        --p.wait;
-        return {.full = true, .reason = "Waiting to retry Vulkan ray-query allocation"};
-    }
     const auto& scene = geometry.source;
     if (casters.size() != scene.draws.size() || instances.size() != scene.draws.size() ||
         (!choices.empty() && choices.size() != scene.draws.size()))
@@ -437,8 +432,7 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
     return result;
 } catch (const OutOfMemory&) {
     state->clear();
-    state->wait = passes::rays::retryDelay;
-    return {.full = true, .reason = "Insufficient device memory for Vulkan ray queries"};
+    return {.full = true, .reason = passes::rays::noMemory};
 }
 
 void RayScene::reserveHits(const Geometry& geometry) {
@@ -583,9 +577,6 @@ void RayScene::submitted() noexcept {
 void RayScene::edited() noexcept {
     state->clear();
 }
-bool RayScene::resting() const noexcept {
-    return state->wait != 0;
-}
 uint64_t RayScene::bytes() const noexcept {
     return state->resident + state->scene.bytes;
 }
@@ -609,9 +600,6 @@ bool RayScene::pending() const noexcept {
 void RayScene::encode(VkCommandBuffer) const {}
 void RayScene::submitted() noexcept {}
 void RayScene::edited() noexcept {}
-bool RayScene::resting() const noexcept {
-    return false;
-}
 uint64_t RayScene::bytes() const noexcept {
     return 0;
 }

@@ -5,6 +5,7 @@
 
 #include "../lost-device.hpp"
 #include "../passes/rays.hpp"
+#include "../passes/visibility.hpp"
 #include "../output.hpp"
 #include "../../render/shadow-pages.hpp"
 #include "geometry.hpp"
@@ -103,8 +104,7 @@ class RayScene {
     std::vector<Sheet> sheets; // As many as frames and views need, so that none waits for the card.
     std::size_t cursor = 0, next = 0, room = 0, turn = 0;
     Plan plan;
-    static constexpr unsigned PAUSE = passes::rays::retryDelay;
-    unsigned rest = 0, patience = 0; // Frames until memory is asked for again, after there was none: for rays, and to pack trees.
+    passes::visibility::MemoryWait wait, packing; // For rays at all, and to pack trees.
     bool remap = true, holes = false, wrote = false;
     bool sent = true;   // Nothing has been recorded since submitted().
     bool fresh = false; // A tree changed since the one over all objects was built. A new one can lie where an old one did.
@@ -239,9 +239,7 @@ class RayScene {
     }
     // Takes the memory for update().
     void reserve(Context& context, const render::Scene& scene, const Geometry& geometry, bool traces) {
-        if (patience)
-            --patience;
-        else if (!batches.empty() && batches.front().serial != UNSENT && context.finished(batches.front().serial)) {
+        if (!packing.next() && !batches.empty() && batches.front().serial != UNSENT && context.finished(batches.front().serial)) {
             const auto& batch = batches.front();
             plan.settles = true;
             plan.sizes.resize(batch.parts.size());
@@ -260,7 +258,7 @@ class RayScene {
                 throw;
             } catch (const std::runtime_error&) { // The trees are good as they are, only larger.
                 plan.settles = false;
-                patience = PAUSE;
+                packing.refuse();
             }
         }
         // Without the first one a mesh with more than a frame affords would never come.
@@ -400,7 +398,7 @@ class RayScene {
     };
     // After every edit, with the size of the scene before it.
     void edited(const render::SceneEdit& change, std::size_t vertices, std::size_t indices, const render::Scene& scene) {
-        remap = true, rest = 0;
+        remap = true, wait.retry(), packing.retry();
         const auto touches = [](std::span<const render::SceneEdit::Range> ranges, std::uint64_t first, std::uint64_t end) {
             for (const auto& r : ranges)
                 if (r.first < end && std::uint64_t(r.first) + r.count > first)
@@ -420,8 +418,8 @@ class RayScene {
         }
     }
     // The card has too little memory for a view: the maps draw for a few seconds.
-    void pause() { rest = PAUSE; }
-    [[nodiscard]] bool resting() const { return rest > 0; }
+    void pause() { wait.refuse(); }
+    [[nodiscard]] bool resting() const { return wait.rests(); }
     // The animated vertices changed, whether or not this view traces.
     void posed() {
         for (auto& mesh : meshes)
@@ -453,10 +451,8 @@ class RayScene {
             follow(scene);
         plan = {};
         objects.clear(), cuts.clear(), owners.clear(), wanted.clear(), bodies.clear();
-        if (rest) {
-            --rest;
+        if (wait.next())
             return {.full = true};
-        }
         for (auto& mesh : meshes)
             mesh.wanted = false;
         holes = false;

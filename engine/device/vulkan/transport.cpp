@@ -360,6 +360,8 @@ SceneStorage Pipeline::store(const render::SceneEdit& edit) try {
     impl_->passes->edit(*impl_->geometry, summary, [&](bool waited) { update.commit(waited); });
     if (summary.instancesGrew && impl_->pages)
         impl_->pages->rebind(*impl_->geometry);
+    if (impl_->picks)
+        impl_->picks->edited();
     if (summary.texturesChanged)
         impl_->modes = std::move(modes);
     return update.storage;
@@ -479,6 +481,8 @@ passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& li
     // Without photometric light no view has a policy, and none has a smaller scene to enlarge.
     const bool stockOnly = photometric && packet.upscalePrepared &&
                            (slot ? impl_->targetPolicies.at(slot - 1) : impl_->windowPolicy).stockOnly();
+    const bool feeds = packet.feed && !impl_->picks->rests();
+    // prepareUpscale has settled which views keep the stock resolve. Those have no smaller scene to enlarge.
     const auto route = passes::temporal::route(
         packet.upscale.active, packet.upscalePrepared, stockOnly, [] { return false; },
         [&] { return packet.upscale.render != packet.upscale.output; });
@@ -494,7 +498,7 @@ passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& li
             .hasHud = directView && !impl_->hud.empty(),
             .hasTrace = impl_->trace != nullptr,
             .hasPicks = picks != nullptr,
-            .hasFeed = packet.feed != nullptr,
+            .hasFeed = feeds,
             .enlarged = enlarged,
             .hasDrops = packet.weather.drops.count != 0,
             .hasShelter = packet.weather.shelter != nullptr,
@@ -532,7 +536,7 @@ passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& li
             packet.picked.plain(packet.ranges.empty() ? g.draws : packet.ranges, packet.opaque);
         picks->prepare(slot, packet.picked, g, frame.vp, plain, activeRaster.sceneSamples, reversedDepth,
                        packet.view.reset, !impl_->quality.screenReflections);
-    } else if (packet.feed) {
+    } else if (feeds) {
         impl_->picks->feed();
     }
     impl_->passes->render(

@@ -146,40 +146,51 @@ struct Pipeline::Impl final : MapScene {
         createFarthest(later);
         picks.create(gpu, [&](const char* name) { return shader(shaderDirectory, name); }, later);
     }
-    // What a view tested when culling had no memory for it, why, and how many draws the scene had then.
+    // When to ask the browser again for what it has refused. It answers later, so each buffer remembers a no until then.
+    passes::visibility::MemoryWait pickWait, hideWait;
+    // What a view tested when culling had no memory for it, why, and whether the browser said no.
     struct Uncovered {
         const char* why = nullptr;
         glm::uvec2 pixels{0};
         std::size_t tested = 0;
         unsigned words = 0;
-        std::size_t draws = 0;
+        bool refused = false;
     };
     std::array<Uncovered, webgpu::HiddenPass::SLOTS> uncovered; // The window, then each render target.
+    std::array<bool, webgpu::HiddenPass::SLOTS> flat{};         // Views without a depth pyramid for clusters, after a no.
+    void askCulling() {
+        farthest.retry(), hiding.retry(), hideWait.retry();
+        for (auto& view : uncovered)
+            view.refused = false;
+    }
+    void askClusters() {
+        picks.retry(), farthest.retry(), pickWait.retry();
+        flat = {};
+    }
     // Why Quality::occlusionCulling cannot draw a view yet, or null.
     const char* cullingWaits(unsigned slot) {
         if (!farthest.arrived() || !hiding.arrived())
             return "The browser is still compiling its shaders";
-        auto& view = uncovered[slot];
-        if (view.why && scene.draws.size() < view.draws) // That may leave more memory.
-            farthest.retry(), hiding.retry(), view.draws = scene.draws.size();
+        if (hideWait.again(std::ranges::any_of(uncovered, &Uncovered::refused)))
+            askCulling();
+        const auto& view = uncovered[slot];
         if (view.why)
             (void)covers(slot, view.pixels, view.tested, view.words);
         return view.why;
     }
     // Whether culling has the memory for a view that tests so many objects. Until then every object draws.
     bool covers(unsigned slot, glm::uvec2 pixels, std::size_t tested, unsigned words) {
-        auto& view = uncovered[slot];
         const auto depth = farthest.reserve(slot, pixels), lists = hiding.reserve(tested, words), fit = std::max(depth, lists);
-        view = {fit == webgpu::Fit::yes     ? nullptr
+        uncovered[slot] = {fit == webgpu::Fit::yes ? nullptr
                 : fit == webgpu::Fit::later ? "The memory for occlusion culling is on its way"
                                             : webgpu::shortOfCulling(depth == webgpu::Fit::no ? webgpu::Refused::depth : hiding.refused()),
-                pixels, tested, words, view.why ? view.draws : scene.draws.size()};
+                pixels, tested, words, fit == webgpu::Fit::no};
         return fit == webgpu::Fit::yes;
     }
-    // A scene edit can leave more memory. Clear a refusal before the store tries to grow, or before the lists if it does not.
+    // Models came or went. Clear a refusal before the store tries to grow, or before the lists if it does not.
     void retryClusters() {
         if (picks.changed(*clusterStore))
-            picks.retry(), farthest.retry();
+            askClusters();
     }
     // The first requests for clusters, as large as a view of the whole scene needs them. The first frame would ask for the same,
     // but behind the programs, and no answer comes while the browser compiles those.
@@ -1457,6 +1468,9 @@ struct Pipeline::Impl final : MapScene {
             skin.rebind();
             skins.edited();
         }
+        if (clusterStore)
+            askClusters();
+        askCulling();
         bound = maps;
         modes.resize(scene.textures.size());
         formats.resize(scene.textures.size());
@@ -4265,9 +4279,12 @@ const char* Pipeline::geometryWaits(unsigned slot, glm::uvec2 pixels, std::uint6
     auto& my = *impl_;
     const auto* const compiles = my.wakeClusters();
     my.retryClusters();
+    if (my.pickWait.again(my.picks.isShort() || std::ranges::contains(my.flat, true)))
+        my.askClusters();
     // Asks for the memory while the programs compile. A view that had a depth pyramid can do without one of its new size.
     auto fit = my.picks.reserve(*my.clusterStore, detail, objects, pixels);
     const auto depth = my.farthest.reserve(slot, pixels);
+    my.flat[slot] = depth == clusters::Fit::no;
     if (!my.farthest.has(slot))
         fit = std::max(fit, depth);
     geometryStale |= my.picks.widened();

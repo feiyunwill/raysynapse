@@ -4,6 +4,7 @@
 #include "geometry.hpp"
 #include "lobes.hpp"
 #include "material.hpp"
+#include "../passes/visibility.hpp"
 #include "../pipeline.hpp"
 
 namespace engine::gpu::vk {
@@ -14,6 +15,7 @@ class ClusterPass {
     std::unique_ptr<State> state;
     Context& context;
     std::filesystem::path directory;
+    passes::visibility::MemoryWait memory; // For what a view cannot do without.
     friend class ClusterDraw;
 
   public:
@@ -23,6 +25,7 @@ class ClusterPass {
     ~ClusterPass();
     clusters::Store store;
     const char* reserve(unsigned view, glm::uvec2 pixels, uint64_t triangles, size_t objects, bool& widened);
+    void edited() noexcept;
     unsigned holds(size_t objects, unsigned share);
     [[nodiscard]] const clusters::Room& room() const;
     [[nodiscard]] uint64_t bytes() const;
@@ -30,6 +33,8 @@ class ClusterPass {
     [[nodiscard]] std::span<const clusters::Counts> finished() const;
 
     void feed();
+    // Without memory the pages that come stay with the store.
+    [[nodiscard]] bool rests() const noexcept { return memory.rests(); }
     void prepare(unsigned view, const clusters::Lists&, const Geometry&, const glm::mat4& vp, uint64_t plain,
                  unsigned samples, bool reversed, bool cut, bool test);
     void shadow(VkCommandBuffer, size_t change);

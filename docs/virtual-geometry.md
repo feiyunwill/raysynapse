@@ -113,7 +113,7 @@ Set `effects.finish.layer = engine::gpu::PictureLayer::clusters` to see each clu
 - **`reason` says that no model has clusters.** Import a model again. A small one needs `--virtual-geometry`.
 - **`reason` says that something is still on its way.** Wait a moment.
 - **Leaves vanish at the edge of the picture or lose their shadow.** Raise `displacement` to the size of the movement.
-- **`reason` names too little free memory.** Detail levels or coarser pieces draw. It tries again when models come or go and in a new pipeline, on Windows also after 300 frames.
+- **`reason` names too little free memory.** Detail levels or coarser pieces draw. It tries again after 300 frames, a scene edit or in a new pipeline.
 - **`missing` is not 0, or `waiting` stays above 0.** The pieces need more room. Raise `virtualGeometry`, or load fewer different models at once.
 - **`failed` is not 0.** `error` names the file. Put the `.pages` file of the same import beside the pack. Coarser pieces and images stay until a new try.
 - **An image stays blurred.** If `wanted` in `stage.images()` is over `room`, raise `textureBytes` or import with `--textures compressed`.

@@ -95,6 +95,50 @@ void memory() {
         (void)wait.reserve<Refused>(plan, [] { throw std::logic_error("lists in use"); });
     });
     require(plan.active() && !wait.next(), "Another error must not count as missing memory");
+
+    // rests() foretells the next view, for a choice that comes before it.
+    wait.refuse();
+    for (unsigned view = 0; view < 2 * vis::MemoryWait::pause; ++view) {
+        const bool rests = wait.rests();
+        require(rests == (wait.next() != nullptr), "A rest that the next view did not take");
+    }
+}
+
+// A card that stays full, over three rests. The driver of D3D12 and Vulkan answers at once, a browser two views later.
+void fullCard() {
+    struct Refused {};
+    constexpr unsigned views = 3 * vis::MemoryWait::pause;
+    for (const unsigned edit : {0u, 7u, 450u}) { // The view that changes the scene, if any.
+        unsigned asked = 0, reasons = 0, answers = 0;
+        vis::MemoryWait driver, browser;
+        bool refused = false; // What the buffers of a browser remember.
+        unsigned due = 0;     // Views until its answer comes.
+        for (unsigned view = 0; view < views; ++view) {
+            const bool edited = edit && view == edit;
+            if (edited)
+                driver.retry(), browser.retry(), refused = false;
+            const auto before = asked;
+            if (const auto* why = driver.next("full"))
+                reasons += why == std::string_view("full");
+            else if (!driver.reserve<Refused>([&] { ++asked; throw Refused{}; }))
+                ++reasons;
+            require(!edited || asked == before + 1, "An edit must ask at once");
+            if (due && !--due)
+                refused = true;
+            const auto sent = answers;
+            if (browser.again(refused))
+                refused = false;
+            if (!refused && !due)
+                ++answers, due = 2;
+            require(!edited || answers == sent + 1, "An edit must ask the browser at once");
+        }
+        const auto times = edit ? 4u : 3u;
+        require(asked == times && reasons == views, "A full card must be asked once for each rest");
+        require(answers == times, "A browser must be asked as often as a driver");
+    }
+    vis::MemoryWait wait;
+    for (unsigned view = 0; view < views; ++view)
+        require(wait.reserve<Refused>([] {}) && !wait.again(false) && !wait.rests(), "Memory that is there needs no rest");
 }
 
 void rounds() {
@@ -367,6 +411,7 @@ void refusals() {
 int main() try {
     levels();
     memory();
+    fullCard();
     rounds();
     clusterWalk();
     commands();

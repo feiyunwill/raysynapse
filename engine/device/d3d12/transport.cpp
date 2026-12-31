@@ -1124,9 +1124,7 @@ struct Pipeline::Impl {
     static constexpr passes::selection::Walk<d3d12::Pipeline> clusterWalk{};
     std::string cullingReason;
     // Neither asks for memory again in the frames after it found none, unless the scene changes.
-    static constexpr unsigned PAUSE = 300;
-    unsigned pickPause = 0;
-    passes::visibility::MemoryWait hideWait;
+    passes::visibility::MemoryWait pickWait, hideWait;
     std::vector<unsigned> own, stand;
     ScatterMode lastScatter = ScatterMode::none;
     uint64_t lastDiffuseTail = 0;
@@ -1878,7 +1876,7 @@ struct Pipeline::Impl {
     SceneStorage edit(const render::SceneEdit& change) {
         using namespace d3d12;
         requireUsable();
-        pickPause = 0;
+        pickWait.retry();
         hideWait.retry();
         picks.edited();
         if (rays || sets || bent)
@@ -2980,7 +2978,7 @@ struct Pipeline::Impl {
         const std::string_view obstacle =
             !rayShadows.created() ? "This graphics card cannot trace rays, or Quality::rayShadows is off"
             : !states.paged ? passes::rays::noPages
-            : casting.full ? "The graphics card has too little free memory for rays"
+            : casting.full ? passes::rays::noMemory
             : traced.any() && !casting.ready ? passes::rays::building
             : traced.any() && !rayBatch ? "Ray shadow coverage exceeds DXR buffer limits"
                                          : std::string_view{};
@@ -3090,9 +3088,9 @@ struct Pipeline::Impl {
         if (feed) {
             auto& looks = clusterFrame->views;
             passes::visibility::views(looks, frame.vp, pixels, packet.changes, [&] { return packet.shadowWords.front(); });
-            pickPause = PAUSE; // Unless this returns.
-            picks.prepare(context, outputSlot, flightIndex, *feed, packet.picked, looks, pixels, PAUSE, clusterWalk);
-            pickPause = 0;
+            pickWait.refuse(); // Unless this returns.
+            picks.prepare(context, outputSlot, flightIndex, *feed, packet.picked, looks, pixels, clusterWalk);
+            pickWait.retry();
         }
         if (culling && !(farthest.reserve(context, outputSlot, pixels) && hiding.reserve(context, outputSlot, flightIndex, packet.hidden))) {
             hideWait.refuse(packet.hidden); // Every object draws.
@@ -4951,15 +4949,16 @@ const clusters::Counts& Pipeline::geometryCounts(unsigned slot) const { return i
 std::span<const clusters::Counts> Pipeline::geometryFinished(unsigned slot) const { return {&geometryCounts(slot), 1}; }
 const char* Pipeline::geometryWaits(unsigned slot, glm::uvec2 pixels, std::uint64_t detail, std::size_t objects, bool early) {
     auto& my = *impl_;
-    if (my.pickPause)
-        --my.pickPause;
-    if (!my.pickPause && !((early || my.farthest.reserve(my.context, slot, pixels)) && my.picks.reserve(my.context, *my.clusterStore, pixels, detail, objects, early)))
-        my.pickPause = Impl::PAUSE;
-    return my.pickPause ? "The graphics card has too little free memory for clusters" : nullptr;
+    if (const auto* const wait = my.pickWait.next(clusters::SHORT))
+        return wait;
+    if ((early || my.farthest.reserve(my.context, slot, pixels)) && my.picks.reserve(my.context, *my.clusterStore, pixels, detail, objects, early))
+        return nullptr;
+    my.pickWait.refuse();
+    return clusters::SHORT;
 }
 bool Pipeline::geometryBegun() const { return impl_->picks.begun(); }
 const clusters::Room& Pipeline::geometryRoom() const { return impl_->picks.lists(); }
-unsigned Pipeline::geometryHolds(std::size_t objects, unsigned share) { return impl_->picks.holds(impl_->context, objects, Impl::PAUSE, share); }
+unsigned Pipeline::geometryHolds(std::size_t objects, unsigned share) { return impl_->picks.holds(impl_->context, objects, share); }
 std::uint64_t Pipeline::geometryBytes() const { return impl_->picks.bytes() + impl_->farthest.bytes(); }
 const char* Pipeline::cullingWaits(unsigned) {
     return impl_->hideWait.next();

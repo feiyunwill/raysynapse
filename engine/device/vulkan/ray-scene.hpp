@@ -43,7 +43,6 @@ class RayScene {
     void encode(VkCommandBuffer) const;
     void submitted() noexcept;
     void edited() noexcept;
-    [[nodiscard]] bool resting() const noexcept;
     [[nodiscard]] uint64_t bytes() const noexcept;
     [[nodiscard]] uint64_t triangles() const noexcept;
 

@@ -4,6 +4,7 @@
 
 #include "../clusters.hpp"
 #include "../output.hpp"
+#include "../passes/visibility.hpp"
 #include "pipeline.hpp"
 #include <algorithm>
 #include <array>
@@ -50,7 +51,7 @@ class ClusterPass {
         indexed = argument(D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, sizeof(D3D12_DRAW_INDEXED_ARGUMENTS));
     }
     [[nodiscard]] bool ready() const { return root != nullptr; }
-    void edited() { poolPause = listPause = 0; } // The scene changed, so there may be memory again.
+    void edited() { poolWait.retry(), listWait.retry(); } // The scene changed, so there may be memory again.
     [[nodiscard]] const clusters::Room& lists() const { return room; }
     // The most objects of a first queue.
     [[nodiscard]] unsigned queue() const { return clusters::Room(growth.most).queue; }
@@ -100,20 +101,19 @@ class ClusterPass {
     // Whether the longest list is there, so that a frame can make the rest and draw.
     [[nodiscard]] bool begun() const { return indices || longest; }
     // After reserve(), and while the frame still chooses what draws from clusters: how many objects a first queue can
-    // take, of the `seeds` that a turn may want, each with a `share` of places. Where longer lists find no memory it asks again
-    // after `pause` frames.
-    [[nodiscard]] unsigned holds(Context& context, std::size_t seeds, unsigned pause, unsigned share) {
-        if (!listPause && !lengthen(context, seeds, share))
-            listPause = pause;
+    // take, of the `seeds` that a turn may want, each with a `share` of places. Without memory for longer lists it rests.
+    [[nodiscard]] unsigned holds(Context& context, std::size_t seeds, unsigned share) {
+        if (!listWait.rests() && !lengthen(context, seeds, share))
+            listWait.refuse();
         return room.queue;
     }
     // After reserve(), and before the list of the frame opens, which without memory could not close: read what the flight
     // left, which is idle, and make room for what this frame uploads. Where a longer pool finds no memory the pages stay
-    // away. Without memory for longer lists the clusters get coarser. Both ask again after `pause` frames. What is left to
+    // away. Without memory for longer lists the clusters get coarser. Both rest before they ask again. What is left to
     // throw for lack of memory is the upload and the readback. Those are ordinary memory, and the frame has not begun.
     // `views` are those of the frame. With the lists as long as they are now they say which steps a turn may need.
     void prepare(Context& context, UINT slot, UINT flight, clusters::Store& store, const clusters::Lists& lists, std::span<const clusters::View> views,
-                 glm::uvec2 pixels, unsigned pause, const auto& walker) {
+                 glm::uvec2 pixels, const auto& walker) {
         auto& eye = eyes[slot];
         auto& now = eye.flights[flight];
         if (now.asked) { // It drew clusters.
@@ -127,11 +127,11 @@ class ClusterPass {
         }
         now.retired.clear();
         now.turns = {};
-        poolPause -= poolPause > 0, listPause -= listPause > 0;
+        bool deeper = !poolWait.next(), longer = !listWait.next(); // Whether this frame may ask for memory.
         store.turn(clusters::PACE, [&](std::uint64_t bytes) {
-            if (!poolPause && !deepen(context, bytes))
-                poolPause = pause;
-            return !poolPause;
+            if (deeper && !(deeper = deepen(context, bytes)))
+                poolWait.refuse();
+            return deeper;
         });
         // All copies of this frame are there now. One outside its buffer would cost the device.
         for (const auto& c : store.copies)
@@ -155,19 +155,19 @@ class ClusterPass {
             if (guessed)
                 for (unsigned turn = 0; turn < clusters::TURNS; ++turn)
                     triangles = (std::max)(triangles, growth.saw(eye.last[turn], room, turn));
-            if (triangles > room.triangles && !listPause && !widen(context, triangles))
-                listPause = pause;
+            if (triangles > room.triangles && longer && !(longer = widen(context, triangles)))
+                listWait.refuse();
             if (seeds > room.queue)
                 throw std::logic_error("A view has more objects with clusters than holds() said");
             guessed = true;
         }
         const auto begins = [&](unsigned turn) { return lists.plan(turn, store, room, views, eye.last[turn]); };
         auto picture = begins(clusters::PICTURE);
-        if (picture.triangles && !listPause) {
+        if (picture.triangles && longer) {
             if (widen(context, picture.triangles))
                 picture = begins(clusters::PICTURE);
             else
-                listPause = pause;
+                listWait.refuse();
         }
         for (unsigned turn = 0; turn < clusters::TURNS; ++turn) {
             auto& from = now.turns[turn];
@@ -443,7 +443,7 @@ class ClusterPass {
     std::vector<Resource> replaced; // Since the last frame that reached the graphics card.
     clusters::Room room{0};
     clusters::Growth growth;
-    unsigned poolPause = 0, listPause = 0; // Frames until it asks for a longer pool and longer lists again.
+    passes::visibility::MemoryWait poolWait, listWait; // For a longer pool and longer lists.
     bool guessed = false; // The first frame has said how long its lists may get.
     std::array<Eye, SLOTS> eyes;
     std::array<std::vector<UINT>, clusters::TURNS> start;

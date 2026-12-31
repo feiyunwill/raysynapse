@@ -2,6 +2,12 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Ask a full graphics card once for each pause
+
+31 December 2026. Rendering. Direct3D 12 let views rest for 300 frames after a refused allocation. Vulkan waited for the queue and asked again in every view that wanted clusters, cutout masks or samples of traced shadows. A browser asked for clusters again only after an edit, and for occlusion culling only when objects left. All of them now follow [one rule](../engine/device/passes/visibility.hpp): rest for 300 views, then one asks, and an edit ends the rest. The browser's answer comes later, so only the time of the next question is shared.
+
+The [visibility schedule test](../engine/device/tests/passes/visibility-tests.cpp) plays 900 views on a full card for a driver that answers at once and for a browser that answers two views later. The [memory test](../engine/device/vulkan/memory-tests.cpp) replaces the driver's answer in its own process. Build `engine-vulkan-memory` for each native API and run it with its shader folder and an output folder. `node examples/kit-check/check.mjs --refused` counts the frames in which a page asks. The hardware runs for this change are still open.
+
 ## Name the shadow technique that was drawn
 
 31 December 2026. Rendering. The three ray profiles now print the technique behind each picture with rays, with shadow maps and with rays again. A resize also prints the new size and the bytes of the acceleration structures, which must stay. Rays through `Quality::tracing` are chosen at construction, so that profile draws its maps in a second pipeline. The `upscaling` profile asks for DLSS and the AMD runtime. Without them it prints the reason, and the picture must equal the one from the portable FSR 3.1.

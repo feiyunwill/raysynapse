@@ -42,7 +42,6 @@ inline void browser(Tracing request) {
 // Incremental shadows admit one oversized mesh so the queue can progress.
 // Native memory limits can still refuse the entire request.
 inline constexpr std::uint64_t triangleBudget = 500'000;
-inline constexpr unsigned retryDelay = 300;
 [[nodiscard]] constexpr bool admit(std::uint64_t used, std::uint64_t triangles) {
     return !used || (used < triangleBudget && triangles <= triangleBudget - used);
 }
@@ -186,6 +185,7 @@ template<class Record>
 
 inline constexpr std::string_view noLight = "This view has no shadow that rays could draw";
 inline constexpr std::string_view building = "The trees of the scene are being built";
+inline constexpr const char* noMemory = "The graphics card has too little free memory for rays";
 inline constexpr std::string_view noPages = "Rays need shadow pages. Set Quality::sunCascades or Quality::shadowPages";
 
 // Scene construction can proceed while shadow maps are still active.

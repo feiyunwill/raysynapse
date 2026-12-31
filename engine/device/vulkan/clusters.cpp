@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 #include "clusters.hpp"
-#include "../passes/visibility.hpp"
 #include "../passes/cluster-walk.hpp"
 #include <algorithm>
 #include <bit>
@@ -127,6 +126,8 @@ void grow(Context& ctx, Buffer& buffer, VkDeviceSize bytes, bool preserve) {
     if (buffer.size >= bytes)
         return;
     Buffer next(ctx, bytes, input);
+    if (buffer.buffer)
+        ctx.wait();
     if (preserve && buffer.size) {
         std::vector<std::byte> chunk(std::min<size_t>(size_t(buffer.size), 1u << 20));
         for (size_t offset = 0; offset < buffer.size; offset += chunk.size()) {
@@ -151,6 +152,7 @@ struct ClusterPass::State {
     std::array<Turn, TURNS> turns;
     std::array<Eye, maxTargets + 1> eyes;
     Growth growth;
+    passes::visibility::MemoryWait poolWait, listWait; // For a longer pool and longer lists.
     Room room{0};
     unsigned wanted{}, slot{}, samples{};
     size_t crowd{}, drawCount{};
@@ -158,7 +160,7 @@ struct ClusterPass::State {
     bool pending{}, both{}, looked{}, enlarged{};
     unsigned recorded{};
     Counts latest{};
-    bool told{};
+    std::vector<Counts> told; // Of the frames that finished since the last prepare().
     pyramid::Pyramid size;
     clusters::Constants all;
     glm::vec4 screen{};
@@ -230,7 +232,7 @@ struct ClusterPass::State {
             eye.second.saw(latest[PICTURE], pixels, eye.second.cuts());
         else
             eye.second.drew(latest[PICTURE], pixels, eye.second.cuts());
-        told = true;
+        told.push_back(latest);
         pending = false;
     }
 
@@ -238,6 +240,27 @@ struct ClusterPass::State {
         grow(context, tree, store.treeBytes(), false);
         grow(context, pool, store.poolBytes(), true);
     }
+    // All three lists or none, because they share `room`.
+    void widen(unsigned count) {
+        const Room next(count);
+        Buffer queue(context, uint64_t(ITEM_BYTES) * next.items(), input | to, local);
+        Buffer chosen(context, uint64_t(DRAWN_BYTES) * next.drawn, input, local);
+        Buffer corner(context, 12ull * next.triangles, input | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, local);
+        if (items.buffer)
+            context.wait();
+        items = std::move(queue);
+        drawn = std::move(chosen);
+        triangles = std::move(corner);
+        enlarged |= room.triangles != 0;
+        room = next;
+    }
+    // Longer lists are of use, not needed. Without memory for them clusters get coarser and the others rest.
+    void lengthen(unsigned count, bool asks) {
+        if (asks && count > room.triangles)
+            (void)listWait.reserve<OutOfMemory>([&] { widen(count); });
+    }
+    // Before a view chooses its clusters. It takes memory only where something is missing and waits for the queue only
+    // where a buffer that a frame may still read gives way. A frame that still runs is read in prepare().
     void reserve(Store& store, unsigned view, glm::uvec2 pixels, uint64_t detail, size_t objects) {
         collect(store);
         auto& eye = eyes.at(view);
@@ -245,36 +268,30 @@ struct ClusterPass::State {
         screen = glm::vec4(glm::vec2(pixels), 0.f, 0.f);
         const auto need = 4ull * size.texels;
         if (eye.farthest.size < need) {
-            eye.farthest = Buffer(context, need, input, local);
+            Buffer next(context, need, input, local);
+            if (eye.farthest.buffer)
+                context.wait();
+            eye.farthest = std::move(next);
             eye.fresh = false;
         }
         stock(store);
         const auto count = std::min(
             growth.most,
             std::max(wanted, growth.before(room.triangles, std::max(crowd, objects), detail, pixels)));
-        if (count > room.triangles) {
-            const Room next(count);
-            Buffer queue(context, uint64_t(ITEM_BYTES) * next.items(), input | to, local);
-            Buffer chosen(context, uint64_t(DRAWN_BYTES) * next.drawn, input, local);
-            Buffer listsOfIndices(context, 12ull * next.triangles, input | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                                  local);
-            items = std::move(queue);
-            drawn = std::move(chosen);
-            triangles = std::move(listsOfIndices);
-            enlarged = room.triangles != 0;
-            room = next;
-        }
+        if (!room.triangles)
+            widen(count);
+        else
+            lengthen(count, !listWait.rests());
         wanted = 0;
         crowd = 0;
     }
+    // After the frame has waited for the queue.
     void upload(Store& store) {
+        collect(store);
+        lengthen(std::exchange(wanted, 0), !listWait.next());
+        bool deeper = !poolWait.next(); // Whether this frame may ask for memory.
         store.turn(PACE, [&](uint64_t bytes) {
-            try {
-                grow(context, pool, bytes, true);
-                return true;
-            } catch (const OutOfMemory&) {
-                return false;
-            }
+            return deeper = deeper && poolWait.reserve<OutOfMemory>([&] { grow(context, pool, bytes, true); });
         });
         stock(store);
         for (const auto& copy : store.copies)
@@ -413,19 +430,24 @@ ClusterPass::~ClusterPass() = default;
 
 const char* ClusterPass::reserve(unsigned view, glm::uvec2 pixels, uint64_t detail, size_t objects,
                                  bool& widened) {
-    // The single frame fence is also the retirement point for every list.
-    context.wait();
     const auto limit = context.properties.limits.maxStorageBufferRange;
     if (store.treeBytes() > limit || 4ull * pyramid::Pyramid(pixels).texels > limit)
         return "The cluster tree or depth pyramid exceeds the Vulkan buffer limit";
-    try {
+    if (const auto* wait = memory.next(SHORT))
+        return wait;
+    const bool fits = memory.reserve<OutOfMemory>([&] {
         if (!state)
             state = std::make_unique<State>(context, directory, store);
         state->reserve(store, view, pixels, detail, objects);
-        widened |= std::exchange(state->enlarged, false);
-        return nullptr;
-    } catch (const OutOfMemory&) {
-        return "The Vulkan device has too little free memory for clusters";
+    });
+    widened |= state && std::exchange(state->enlarged, false);
+    return fits ? nullptr : SHORT;
+}
+void ClusterPass::edited() noexcept {
+    memory.retry();
+    if (state) {
+        state->poolWait.retry();
+        state->listWait.retry();
     }
 }
 unsigned ClusterPass::holds(size_t count, unsigned share) {
@@ -460,22 +482,27 @@ const Counts& ClusterPass::counts(unsigned slot) {
     return state->eyes[slot].last;
 }
 std::span<const Counts> ClusterPass::finished() const {
-    return state && state->told ? std::span<const Counts>(&state->latest, 1) : std::span<const Counts>();
+    return state ? std::span<const Counts>(state->told) : std::span<const Counts>();
 }
 void ClusterPass::feed() {
-    if (state)
-        state->upload(store);
-    else
-        store.turn(PACE);
+    (void)memory.reserve<OutOfMemory>([&] {
+        if (state)
+            state->upload(store);
+        else
+            store.turn(PACE);
+    });
 }
 void ClusterPass::prepare(unsigned view, const Lists& lists, const Geometry& geometry, const glm::mat4& vp,
                           uint64_t plain, unsigned samples, bool reverse, bool cut, bool test) {
     auto& p = *state;
+    memory.refuse(); // Unless this returns.
+    p.told.clear(); // Shadow pages have learned from these.
     p.upload(store);
     p.slot = view;
     p.lists = &lists;
     p.screen.z = reverse ? 1.f : 0.f;
     p.begin(geometry, vp, plain, samples, reverse, cut, test, store);
+    memory.retry();
 }
 void ClusterPass::shadow(VkCommandBuffer cmd, size_t change) {
     auto& p = *state;
@@ -509,7 +536,6 @@ void ClusterPass::submitted() noexcept {
     eye.reverse = p.screen.z != 0;
     eye.fresh = p.both;
     p.pending = true;
-    p.told = false;
     p.current.leave();
     p.lists = nullptr;
 }

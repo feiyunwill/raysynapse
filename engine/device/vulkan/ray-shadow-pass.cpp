@@ -2,6 +2,7 @@
 #include "ray-shadow-pass.hpp"
 #include "ray-device.hpp"
 #include "../passes/rays.hpp"
+#include "../passes/visibility.hpp"
 
 namespace engine::gpu::vk {
 namespace {
@@ -130,6 +131,7 @@ struct RayShadowPass::State {
     passes::rays::Shadows batch{};
     std::filesystem::path directory;
     std::unique_ptr<Masks> masks;
+    passes::visibility::MemoryWait memory; // For the trees, the masks and the samples.
     std::string_view obstacle;
     bool checked{}, holes{};
 
@@ -176,13 +178,14 @@ RayShadowPass::RayShadowPass(Context& ctx, const Config& config, const Quality& 
 RayShadowPass::~RayShadowPass() = default;
 
 bool RayShadowPass::ready() const noexcept {
-    return state && !state->scene.resting();
+    return state && !state->memory.rests();
 }
 
 VkDeviceSize RayShadowPass::prepare(const Geometry& geometry, std::span<const render::Instance> instances,
                                     const RayInputs& inputs, const Effects& effects, detail::Constants& frame,
                                     VkExtent2D extent, bool reverse, std::span<const uint32_t> lights,
-                                    std::span<const uint32_t> pages, unsigned first) {
+                                    std::span<const uint32_t> pages, unsigned first,
+                                    const std::function<void(VkDeviceSize)>& reserveLight) {
     last = {};
     prepared = false;
     if (!effects.rayShadows.enabled)
@@ -195,6 +198,10 @@ VkDeviceSize RayShadowPass::prepare(const Geometry& geometry, std::span<const re
     if (!shown.any())
         return 0;
     auto& p = *state;
+    if (const auto* wait = p.memory.next(passes::rays::noMemory)) {
+        last.reason = wait;
+        return 0;
+    }
     const auto [width, height] = extent;
     const auto limit = p.context.properties.limits.maxStorageBufferRange;
     const auto batch = passes::rays::layout(width, height, p.samples, first, limit);
@@ -211,28 +218,27 @@ VkDeviceSize RayShadowPass::prepare(const Geometry& geometry, std::span<const re
     const auto packed = frame.temporal.z >= 0 ? unsigned(frame.temporal.z) : UINT32_MAX;
     const auto casting = p.scene.prepare(geometry, instances, inputs, p.solidHosts, effects, packed, p.obstacle);
     prepared = true;
+    if (casting.full)
+        p.memory.refuse();
     if (!casting.ready) {
         last.reason = casting.reason.empty() ? passes::rays::building : casting.reason;
         return 0;
     }
     p.holes = !casting.cuts.empty();
-    if (p.holes) {
-        try {
+    const auto end = batch->coverage.offset + batch->coverage.size;
+    const bool fits = p.memory.reserve<OutOfMemory>([&] {
+        if (p.holes) {
             if (!p.masks || p.masks->copies.size() != geometry.maps.size())
                 p.masks = std::make_unique<Masks>(p.context, p.directory, p.bindings, uint32_t(geometry.maps.size()));
             p.masks->prepare(p.context, geometry, casting.cuts);
-        } catch (const OutOfMemory&) {
-            last.reason = "Not enough Vulkan memory for cutout ray shadows";
-            return 0;
         }
-    }
-    if (batch->scratch > p.work.size) {
-        try {
+        if (batch->scratch > p.work.size)
             p.work = Buffer(p.context, batch->scratch, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Buffer::Placement::local);
-        } catch (const OutOfMemory&) {
-            last.reason = "Not enough Vulkan memory for ray shadow samples";
-            return 0;
-        }
+        reserveLight(end);
+    });
+    if (!fits) {
+        last.reason = passes::rays::noMemory;
+        return 0;
     }
     unsigned count{};
     const auto ray = detail::rayView(frame, effects, shown, lights, pages, width, height, reverse, first / 4,
@@ -243,7 +249,7 @@ VkDeviceSize RayShadowPass::prepare(const Geometry& geometry, std::span<const re
     p.constants.write(&ray, sizeof(ray));
     p.batch = *batch;
     last = selected;
-    return batch->coverage.offset + batch->coverage.size;
+    return end;
 }
 
 void RayShadowPass::bind(const Image& depth, const Buffer& lights, std::span<const VkDescriptorSet> materials) {
@@ -297,6 +303,7 @@ void RayShadowPass::submitted() noexcept {
 void RayShadowPass::edited() noexcept {
     if (state) {
         state->scene.edited();
+        state->memory.retry();
         state->checked = false;
     }
     prepared = false;

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "ray-scene.hpp"
+#include <functional>
 
 namespace engine::gpu::vk {
 // Inline ray queries run in two compute passes. The camera reads their
@@ -16,7 +17,8 @@ class RayShadowPass {
     [[nodiscard]] RayShadowState result() const noexcept { return last; }
     VkDeviceSize prepare(const Geometry&, std::span<const render::Instance>, const RayInputs&, const Effects&,
                          detail::Constants&, VkExtent2D, bool reverse, std::span<const uint32_t> lights,
-                         std::span<const uint32_t> pages, unsigned first);
+                         std::span<const uint32_t> pages, unsigned first,
+                         const std::function<void(VkDeviceSize)>& reserveLight);
     void bind(const Image& depth, const Buffer& lights, std::span<const VkDescriptorSet> materials);
     [[nodiscard]] bool pending() const noexcept;
     void build(VkCommandBuffer) const;

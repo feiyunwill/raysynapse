@@ -94,33 +94,53 @@ struct Recovery {
     }
 };
 
-// The lists of the object test are optional. Without memory for them a view
-// draws every object, and later views rest before they ask again.
+// Memory that a view can do without: clusters, the lists of the object test, the buffers of traced shadows. After a
+// refusal the views go on without it and rest before one of them asks again. A full card then costs no view a failed
+// allocation or a wait for the queue.
 class MemoryWait {
     unsigned left = 0;
 
   public:
     static constexpr unsigned pause = 300;
+    void refuse() noexcept { left = pause; }
+    // Without the lists of the object test every object draws.
     void refuse(hidden::Plan& plan) {
         plan.begin(0);
-        left = pause;
+        refuse();
     }
     // A scene edit can free memory or need less of it.
     void retry() noexcept { left = 0; }
-    // Once for each view, before it chooses its objects. Null when it may test.
-    [[nodiscard]] const char* next() noexcept {
-        return left && --left ? "The graphics card has too little free memory for occlusion culling" : nullptr;
+    // Whether the next view goes without.
+    [[nodiscard]] bool rests() const noexcept { return left > 1; }
+    // Once for each view, before it asks. Null when it may.
+    [[nodiscard]] const char* next(const char* reason = "The graphics card has too little free memory for occlusion culling") noexcept {
+        return left && --left ? reason : nullptr;
+    }
+    // Instead of next() for an API that answers later and remembers a no. Once for each view, with whether it knows of
+    // one. True when it has to forget the refusal and ask again.
+    [[nodiscard]] bool again(bool refused) noexcept {
+        if (refused && left)
+            return !next();
+        left = refused ? pause : 0;
+        return false;
     }
     // For an API that throws `Refused` for memory. Any other error leaves the frame.
     template<class Refused, class Allocate>
-    [[nodiscard]] bool reserve(hidden::Plan& plan, Allocate&& allocate) {
+    [[nodiscard]] bool reserve(Allocate&& allocate) {
         try {
             allocate();
             return true;
         } catch (const Refused&) {
-            refuse(plan);
+            refuse();
             return false;
         }
+    }
+    template<class Refused, class Allocate>
+    [[nodiscard]] bool reserve(hidden::Plan& plan, Allocate&& allocate) {
+        const bool fits = reserve<Refused>(std::forward<Allocate>(allocate));
+        if (!fits)
+            plan.begin(0);
+        return fits;
     }
 };
 
