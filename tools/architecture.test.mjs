@@ -28,6 +28,24 @@ test('ARC-01/02/05: renderer dependencies and native operations have declared ow
   assert.deepEqual(violations(files), []);
 });
 
+test('ARC-01: installed adapter headers keep their complete include chain', () => {
+  const sources = [
+    ['engine/cmake/install.cmake', read('engine/cmake/install.cmake')],
+    ['engine/device/vulkan/light-points.hpp', '#include "helper.hpp"'],
+    ['engine/device/vulkan/helper.hpp', '#include "../passes/lighting.hpp"'],
+    ['engine/device/vulkan/occlusion.hpp', '#include "../passes/lighting.hpp"'],
+    ['engine/device/passes/lighting.hpp', '#pragma once'],
+    ['engine/device/vulkan/light-points.cpp', '#include "occlusion.hpp"'],
+  ];
+  const inspect = () => guard(sources, [], [['engine/device/passes/lighting.hpp', 'Lighting']]);
+  const errors = inspect();
+  assert.ok(errors.some(line => /helper\.hpp: .*passes\/lighting\.hpp/.test(line)), errors.join('\n'));
+  assert.ok(errors.some(line => /light-points\.hpp: .*passes\/lighting\.hpp/.test(line)), errors.join('\n'));
+  assert.ok(!errors.some(line => /occlusion\.hpp:|light-points\.cpp:/.test(line)));
+  sources[2][1] = '#pragma once';
+  assert.deepEqual(inspect(), []);
+});
+
 test('ARC-01: protect CPU preparation, hardware primitives, graph and installed headers', () => {
   const edges = guard([
     ['engine/render/view.hpp', '#include "helper.hpp"'],

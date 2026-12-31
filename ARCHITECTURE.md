@@ -37,7 +37,7 @@ The [standalone checks](tools/staging/hardware/README.md) show how to reproduce 
 
 ### ARC-01 · Dependencies and API
 
-Keep the native SDK and CPU core independently consumable. Public includes may depend only on their declared public dependencies. Source builds may use private implementation targets. Verify an installed consumer from a moved prefix. Keep Node, Python, the website, training, game assets and test fixtures outside native consumption. Preserve optional modules and the actual tool prerequisites of the starter, authoring, tests and WebGPU build.
+Keep the native SDK and CPU core independently consumable. Public includes may depend only on their declared public dependencies. Source builds may use private implementation targets. The architecture check follows literal includes from installed adapter headers through the SDK exclusion rules in [install.cmake](engine/cmake/install.cmake). Move dependencies on private passes into the source file. Verify an installed consumer from a moved prefix to cover generated and conditional includes. Keep Node, Python, the website, training, game assets and test fixtures outside native consumption. Preserve optional modules and the actual tool prerequisites of the starter, authoring, tests and WebGPU build.
 
 ### ARC-02 · One decision per feature
 

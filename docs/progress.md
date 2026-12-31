@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Keep installed adapter headers usable
+
+31 December 2026. Adoption P0.1–P0.3. The [architecture test](../tools/architecture.test.mjs) follows an installed Vulkan header through a helper into a private pass. It must reject the public include chain and allow the same dependency in an excluded implementation header. Run `node --test tools/architecture.test.mjs` for the fault and recovery controls. The relocated SDK test still checks the actual installed files.
+
 ## Recover the final drawing pass
 
 31 December 2026. Rendering P1.5 and P4.4. Rebuild `engine-vulkan-output` for each native API and run `node tests/vulkan-run.mjs out/vk/device out/check-panel --d3d12 out/dx/engine/device --only output`. The [callback test](../engine/device/vulkan/output-tests.cpp) changes the viewport and scissor, then refuses a frame. At one and four samples the retry must restore the camera feed and the HUD outside the scissor. On queues with timestamps only accepted work may contribute to either row. The [browser test](../examples/kit-check/README.md) checks recovery on WebGPU.

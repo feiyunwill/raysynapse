@@ -226,7 +226,7 @@ function include(file, path, files) {
   return undefined;
 }
 
-function sourceEdges(files, report, observe, passOwners, inventory) {
+function sourceEdges(files, report, observe, passOwners, inventory, installed) {
   const edges = new Map();
   const pending = new Set(Object.keys(inventory));
   const helpers = new Map();
@@ -292,6 +292,7 @@ function sourceEdges(files, report, observe, passOwners, inventory) {
     const from = layer(start);
     const api = backends.includes(from);
     if (!api && !allowed[from]) continue;
+    const exposed = api && installed(start);
     const seen = new Set([start]);
     function visit(next) {
       for (const to of next) {
@@ -300,6 +301,10 @@ function sourceEdges(files, report, observe, passOwners, inventory) {
         const dest = layer(to);
         if (helpers.has(to) || (api && backends.includes(dest) && dest !== from)) {
           report('ARC-05', start, 'remove the native dependency on ' + to + (helpers.has(to) ? ' (' + helpers.get(to) + ')' : ''));
+          continue;
+        }
+        if (exposed && to.startsWith(device) && !installed(to)) {
+          report('ARC-01', start, 'installed header depends on excluded SDK file ' + to);
           continue;
         }
         if (!files.has(to) || (!api && !allowed[from].includes(dest)) || tests.test(to) ||
@@ -317,6 +322,7 @@ function sourceEdges(files, report, observe, passOwners, inventory) {
 // Check literal library edges. Generator expressions, compiler depfiles and
 // actual exports need the configured builds for each target.
 function buildEdges(files, report) {
+  let exclusions;
   const limits = {
     'engine-render': ['glm::glm'], 'engine-rhi': [], 'engine-graph': ['engine-rhi'],
     'engine-passes': ['engine-render', 'engine-graph', 'engine-rhi'],
@@ -337,11 +343,15 @@ function buildEdges(files, report) {
         report('ARC-01', file, 'remove private implementation headers from install()');
       if (/\bDIRECTORY\s+\$\{_rs_dirs\}/.test(args)) {
         const excluded = [...args.matchAll(/\bREGEX\s+"([^"]+)"\s+EXCLUDE/g)].map(([, re]) => new RegExp(re));
+        exclusions = excluded;
         for (const dir of layers) if (!excluded.some(re => re.test('device/' + dir + '/private.hpp') || re.test('device/' + dir)))
           report('ARC-01', file, 'exclude device/' + dir + ' from installed headers');
       }
     }
   }
+  // The SDK installs the directory tree with these literal exclusions. A
+  // backend may use a private pass in its source, never through an export.
+  return path => exclusions && /\.(?:hpp|inl|def)$/.test(path) && !exclusions.some(re => re.test(path));
 }
 
 const key = ({ rule, file, symbol, operation }) => [rule, file, symbol, operation].join(' ');
@@ -362,8 +372,8 @@ export function violations(files, entries = exceptions, passOwners = owners,
     if (!pending.delete(key({rule, file, symbol, operation})))
       report(rule, file, 'unregistered ' + symbol + ' (' + operation + '), move it to its owning layer');
   }
-  sourceEdges(files, report, observe, passOwners, inventory);
-  buildEdges(files, report);
+  const installed = buildEdges(files, report);
+  sourceEdges(files, report, observe, passOwners, inventory, installed);
   for (const name of pending) report('ARC-08', name, 'remove the stale exception');
   return problems;
 }
