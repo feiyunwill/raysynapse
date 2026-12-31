@@ -206,7 +206,7 @@ class Device final {
     // A HUD validation error keeps the recorded views. Retry with a corrected or empty Hud.
     void present(const Hud& hud, glm::vec4 clear = {0, 0, 0, 1});
     [[nodiscard]] DisplayStats displayStats() const;
-#ifndef __EMSCRIPTEN__
+#if !defined(__EMSCRIPTEN__) || defined(ENGINE_WEB_PROFILES) // As in pipeline.hpp.
     void capture(const std::filesystem::path& path) const;
 #endif
 

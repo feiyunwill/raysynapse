@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Check exposure, output and the host's final drawing pass on both native APIs.
+// Check exposure, output and the host's final drawing pass.
 #include "hdr-tests.hpp"
 #include "test-scene.hpp"
 #include "../../render/profile.hpp"
@@ -15,7 +15,9 @@
 #include <system_error>
 #include <utility>
 #include <vector>
-#ifndef ENGINE_VULKAN
+#ifdef __EMSCRIPTEN__
+#include <webgpu/webgpu.h>
+#elif !defined(ENGINE_VULKAN)
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -230,6 +232,12 @@ void checkLastPass(const gpu::Config& config, const fs::path& output, unsigned s
             const VkRect2D rect{{0, 0}, {8, 8}};
             vkCmdSetViewport(f.commands, 0, 1, &viewport);
             vkCmdSetScissor(f.commands, 0, 1, &rect);
+#elif defined(__EMSCRIPTEN__)
+            if (!f.pass || (f.format != WGPUTextureFormat_BGRA8Unorm && f.format != WGPUTextureFormat_RGBA8Unorm))
+                throw std::runtime_error("Invalid WebGPU panel");
+            timestamps = wgpuDeviceHasFeature(f.device, WGPUFeatureName_TimestampQuery);
+            wgpuRenderPassEncoderSetViewport(f.pass, 0, 0, 32, 32, 0, 1);
+            wgpuRenderPassEncoderSetScissorRect(f.pass, 0, 0, 8, 8);
 #else
             if (!f.list || f.format != DXGI_FORMAT_R8G8B8A8_UNORM)
                 throw std::runtime_error("Invalid D3D12 panel");

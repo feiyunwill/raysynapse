@@ -15,13 +15,15 @@ const profiles = ['compare', 'pipeline', 'state', 'pages', 'sky', 'open-sky', 'o
 const rayProfiles = ['ray-shadows', 'ray-transport', 'upscale-rays'];
 const selectable = [...profiles, ...rayProfiles];
 const usage = `node tests/vulkan-run.mjs <vulkan-device-dir> <new-output-dir> [--d3d12 <device-dir>]
-  [--only <profile>] [--window] [--timing] [--software] [--keep-going] [--json]
+  [--webgpu <profiles-dir>] [--only <profile>] [--window] [--timing] [--software] [--keep-going] [--json]
 Use --keep-going to finish independent checks after a failed profile.
 Setup errors stop immediately. Any failure exits nonzero. See results.json and the named logs.
 Profiles include ${profiles.join(', ')}.
 Use --only for the separate ray profiles ${rayProfiles.join(', ')}.
 Supply directories containing engine-vulkan-* and shaders/. Build the selected targets first.
 The window check needs Windows. The D3D12 reference is optional. No builds or downloads.
+Use --webgpu with the folder of the engine-web-profiles target to draw the same profiles in a browser
+and compare them with Vulkan. It needs Playwright, see PLAYWRIGHT_PATH.
 Use --software for an offscreen Vulkan CPU diagnostic. Use --timing to check Vulkan profiler counters.`;
 const tool = file => join(import.meta.dirname, file);
 const exe = (dir, name) => join(dir, 'engine-vulkan-' + name + (process.platform === 'win32' ? '.exe' : ''));
@@ -37,7 +39,7 @@ function run(output, id, command, args) {
 
 function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, options: {
-    d3d12: {type: 'string'}, only: {type: 'string'}, window: {type: 'boolean'},
+    d3d12: {type: 'string'}, webgpu: {type: 'string'}, only: {type: 'string'}, window: {type: 'boolean'},
     software: {type: 'boolean'}, timing: {type: 'boolean'}, 'keep-going': {type: 'boolean'},
     json: {type: 'boolean'}, help: {type: 'boolean', short: 'h'},
   }});
@@ -57,6 +59,8 @@ function main() {
   const canonical = path => realpathSync.native(path).toLowerCase();
   if (builds.length === 2 && canonical(device) === canonical(builds[1][1]))
     throw new Error('Use separate build trees for the Vulkan and D3D12 executables.');
+  if (values.webgpu !== undefined && (!values.webgpu || values.software))
+    throw new Error('Name the folder of the browser page. The browser check needs a graphics card.');
   if (values.software && values.window)
     throw new Error('Use --software for offscreen Vulkan checks without --window.');
   const adapter = values.software ? ['--software'] : [];
@@ -79,6 +83,9 @@ function main() {
         throw new Error(`Build the missing engine-vulkan-${name} target for ${api} in ${dir}.`);
     }
   }
+  const page = values.webgpu && resolve(values.webgpu);
+  for (const file of page ? ['profiles.wasm', ...names.map(name => join(name, 'shaders.json'))] : [])
+    if (!existsSync(join(page, file))) throw new Error(`Build the missing engine-web-profiles target. No ${join(page, file)}.`);
   if (existsSync(output)) throw new Error(`Choose a fresh capture folder. Keeping ${output}.`);
   mkdirSync(dirname(output), {recursive: true});
   mkdirSync(output);
@@ -94,7 +101,15 @@ function main() {
         captures.push(folder);
       }
       const result = run(output, 'check-' + name, process.execPath, [tool('vulkan-images.mjs'), ...captures]);
-      return result.split('\n').at(-1);
+      const lines = [result.split('\n').at(-1)];
+      if (page) {
+        const folder = join(output, 'webgpu', name);
+        run(output, 'webgpu-' + name, process.execPath, [tool('webgpu-profile.mjs'), page, name, folder]);
+        // The first folder is Vulkan's, whose pictures the line above compares with Direct3D 12.
+        lines.push('WebGPU and Vulkan. ' + run(output, 'check-webgpu-' + name, process.execPath,
+          [tool('vulkan-images.mjs'), folder, captures[0]]).split('\n').at(-1));
+      }
+      return lines.join('\n');
     }});
   }
   if (values.timing) jobs.push({name: 'timing', check: () => run(output, 'vulkan-timing', exe(device, 'timing'),
@@ -106,7 +121,7 @@ function main() {
     if (entry.failure) console.error(entry.result);
     else if (!values.json) console.log(entry.name, entry.result);
   });
-  const summary = JSON.stringify({output, software: Boolean(values.software), builds: Object.fromEntries(builds),
+  const summary = JSON.stringify({output, software: Boolean(values.software), builds: Object.fromEntries([...builds, ...page ? [['webgpu', page]] : []]),
     keepGoing, ...results}, null, 2);
   writeFileSync(join(output, 'results.json'), summary + '\n');
   if (values.json) console.log(summary);

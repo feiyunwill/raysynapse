@@ -13,7 +13,7 @@ inline Config captureConfig(int argc, char** argv) {
         throw std::invalid_argument(
             "Supply the staged shader directory, an output directory and optionally --software");
     std::filesystem::create_directories(argv[2]);
-    return {.width = 384, .height = 256, .shaderDirectory = argv[1], .softwareAdapter = software};
+    return {.width = 384, .height = 256, .shaderDirectory = argv[1], .softwareAdapter = software, .repeatable = true};
 }
 
 inline render::Scene receiverAndBlocker() {

@@ -1144,7 +1144,7 @@ class Pipeline final {
             batch.wait(target);
     }
 
-#ifndef __EMSCRIPTEN__
+#if !defined(__EMSCRIPTEN__) || defined(ENGINE_WEB_PROFILES) // The test page brings a capture of its own.
     // Save the last presented frame as an 8-bit PNG at path (Windows only; waits for GPU).
     void capture(const std::filesystem::path& path) const;
 #ifdef ENGINE_STUDIO_BENCHMARK
