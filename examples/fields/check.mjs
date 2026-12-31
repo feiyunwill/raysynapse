@@ -15,8 +15,10 @@ const launch = () => chromium.launch({
 });
 const save = (file, data) => writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
 
-const [native, web, output] = process.argv.slice(2);
-if (!output) throw Error('node examples/fields/check.mjs NATIVE WEB NEW_OUTPUT');
+const [native, web, output, ...only] = process.argv.slice(2);
+const programs = ['prism', 'histogram', 'exchange', 'probe', 'tidal', 'plume'];
+if (!output || only.some((name) => !programs.includes(name)))
+  throw Error('node examples/fields/check.mjs NATIVE WEB NEW_OUTPUT [PROGRAM...]');
 mkdirSync(output);
 const report = { captures: {}, comparisons: {} };
 const mime = {
@@ -138,8 +140,11 @@ async function check(browser, program) {
         { encoding: 'utf8' },
       );
       assert.match(run, /RTX 4090/);
+      // The native folder decides the API. All of its programs have to name the same one.
+      const api = /^(D3D12|Vulkan) raster \| /m.exec(run)?.[1];
+      assert.ok(api && (report.api ??= api) === api, `${id} drew with ${api}, not ${report.api}`);
       const item = await page.evaluate(([t, s, m]) => window.run(t, s, m), [ticks, samples, mode]);
-      console.log(id, JSON.stringify(item));
+      console.log(id, api, JSON.stringify(item));
       report.captures[id] = { native: run.trim(), web: item };
       assert.match(JSON.stringify(item), /RTX 4090/);
       if (program === 'probe' && mode === 'snapshots') assert.equal(item.draws, 8);
@@ -209,8 +214,8 @@ let browser;
 try {
   browser = await launch();
   report.browser = browser.version();
-  for (const program of ['prism', 'histogram', 'exchange', 'probe', 'tidal', 'plume'])
-    await check(browser, program);
+  report.programs = only.length ? only : programs;
+  for (const program of report.programs) await check(browser, program);
   report.ok = true;
 } finally {
   save(join(output, 'results.json'), report);

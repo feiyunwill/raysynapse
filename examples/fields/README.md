@@ -71,6 +71,8 @@ cmake --build out/fields-web
 node examples/fields/check.mjs out/fields out/fields-web out/field-images
 ```
 
+To check native Vulkan, configure a third directory with `-DENGINE_VULKAN=ON` and pass it in place of `out/fields`. `results.json` names the API that drew.
+
 Check the adapter, image differences and readbacks in `results.json`. Both players must report the target card. The test compares motion, pause, resize, reset, bypass, mixed edges, scatter totals and snapshot lifetimes at both sample counts. If a browser cannot expose the adapter, inspect its hardware acceleration setting.
 
 To exercise failed maps and dropped submissions without a GPU, run the [copy test](web-copy/mock.mjs) in an Emscripten shell. It uses the real staging queue with a simulated device.

@@ -2,6 +2,12 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Run the example checks on native Vulkan
+
+31 December 2026. Rendering. [kit-check](../examples/kit-check/README.md) and [fields](../examples/fields/README.md) build with `-DENGINE_VULKAN=ON` and use the same graders as Direct3D 12. `fields` names the API that drew, and its check can run chosen programs only. On an NVIDIA GeForce RTX 4090 with the Khronos validation layer all six `fields` programs pass without a message, and so do `--options`, `--vectors`, `--focus`, `--temporal`, `--exposure`, `--views` and `--indirect` of kit-check.
+
+`--reflections` misses the same eleven checks as before on the other backends, the orthographic mirror and `crossing-step`.
+
 ## Report light points only when they were read
 
 31 December 2026. Rendering. In a browser the fuller camera program can draw for a while, until the one that reads light points has compiled. It looks for probes at every pixel, but `lightPoints().probes` already said true. The state now follows the program that drew. If the driver refuses the leaner program, the state stays false. The picture and the choice of programs in play are the same as before. `occlusion` was right already, because both programs read it at light points. Direct3D 12 uses one program for both, and Vulkan builds its program for points together with the pipeline, so neither has such a moment.

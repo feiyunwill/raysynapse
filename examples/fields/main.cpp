@@ -271,6 +271,11 @@ EMSCRIPTEN_KEEPALIVE const char* message() {
 }
 #else
 namespace {
+#ifdef ENGINE_VULKAN
+constexpr auto api = "Vulkan";
+#else
+constexpr auto api = "D3D12";
+#endif
 constexpr auto usage = "fields out.png [frames=60] [samples=1] [mode=run] [--timing] [--debug]\nfields "
                        "new_dir frames samples run --sequence\n"
                        "1..3600 frames, 1 or 4 samples, mode run|off|reset|pause|resize|resume|clear (prism adds recenter, tidal "
@@ -336,7 +341,7 @@ int main(int argc, char** argv) try {
         throw std::invalid_argument("Use --sequence with run and without --timing");
     Take take({.width = width, .height = height, .shaderDirectory = shaders(), .debug = debug}, frames,
               samples, mode, timing);
-    std::cout << "D3D12 raster | " << take.pipeline.adapter() << " | " << width << "x" << height << " "
+    std::cout << api << " raster | " << take.pipeline.adapter() << " | " << width << "x" << height << " "
               << samples << "x MSAA | ";
 #ifdef FIELD_PRISM
     std::cout << "custom resolve | ";
