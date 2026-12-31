@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Match wet ground in the reflection trace
+
+31 December 2026. Rendering P4.1 and P4.4. The Vulkan weather shader received dry trace settings even when the camera drew wet ground. In the [reflection comparison](../engine/device/vulkan/reflection-tests.cpp) on an RTX 4090, the added wet control at `cb7c105b` differed from D3D12 by more than two codes at 3,094 pixels with one sample and 3,468 with four. The dry controls stayed within one code. The trace now uses the ground decision from the same weather pass as the camera. Run the `reflections`, `weather`, `planar` and `upscale-planar` profiles for wet, dry, restored and mirrored views.
+
 ## Keep FSR uploads alive through the camera submission
 
 31 December 2026. Rendering P1.3–P1.5. The D3D12 [portable FSR adapter](../engine/device/d3d12/upscaling.hpp) rejects a flight with a pending reader and keeps the recording ticket after an impossible fence notification. The [reconstruction test](../engine/device/tests/passes/reconstruction-tests.cpp) queues transfer 9, camera 10 and unrelated work 11. Completing 9 must leave flight zero busy. Completing 10 permits reuse, including after a reset.

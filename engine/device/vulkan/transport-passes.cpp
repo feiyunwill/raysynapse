@@ -1735,7 +1735,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const bool reflecting =
         camera.reflection &&
         camera.reflection->prepare(*p.reflections, eye, effects, frame, reflectionCut,
-                                   packet.view.sampling == render::Sampling::temporal, viewport, camera.write,
+                                   packet.view.sampling == render::Sampling::temporal,
+                                   p.weather && p.weather->plan().work.ground, viewport, camera.write,
                                    mirror, previous ? previous : camera.history[1 - camera.write].view,
                                    sceneSet, flight);
     if (copy)

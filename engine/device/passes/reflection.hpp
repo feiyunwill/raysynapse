@@ -18,7 +18,7 @@ struct Trace {
     [[nodiscard]] detail::ReflectionConstants constants(const History& previous,
                                                         const render::Perspective& camera, const ScreenReflections& settings,
                                                         glm::uvec2 raster, unsigned levels, bool accumulating,
-                                                        bool wet = false) const {
+                                                        bool wet) const {
         auto result = detail::reflectionConstants(previous.source, usable, strength, settings,
                                                   index, {raster, next.source.size});
         result.march.w = float(levels);

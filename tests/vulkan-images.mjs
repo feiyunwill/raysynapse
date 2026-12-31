@@ -1075,6 +1075,7 @@ function reflections(load) {
     const direct = get('direct');
     if (!compare(direct, get('next'), 255)) throw new Error('Reflection control did not advance its sample pattern');
     compare(direct, get('retry'), 0);
+    if (!compare(get('wet'), get('dry'), 255)) throw new Error('Wet and dry reflection controls are identical');
     compare(disabled, get('restart'), 0);
     compare(resize, small('released'), 0);
     compare(resize, small('recreated'), 0);

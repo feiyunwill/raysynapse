@@ -27,7 +27,10 @@ void reflections() {
     first.submitted(state);
     const auto discarded = attempt(false, 3, size);
     const auto retry = attempt(false, 4, size);
-    const auto trace = retry.constants(state, eye, settings.screenReflections, {192, 128}, 6, true);
+    const auto trace = retry.constants(state, eye, settings.screenReflections, {192, 128}, 6, true, false);
+    const auto wet = retry.constants(state, eye, settings.screenReflections, {192, 128}, 6, true, true);
+    check(trace.march.y > 0 && wet.march.y == -trace.march.y && wet.forward.w == trace.forward.w,
+          "Wet reflections must switch march mode without advancing time");
     check(discarded.index == 1 && retry.usable && trace.forward.w == 1 && trace.eye.w == .5f &&
               trace.viewport == glm::uvec4(192, 128, 307, 209), "Refused trace advanced history");
     retry.submitted(state);

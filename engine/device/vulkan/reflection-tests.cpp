@@ -27,7 +27,8 @@ void retry(const gpu::Config& config, const fs::path& output, unsigned samples) 
     const auto prefix = "reflection-" + std::to_string(samples) + "-";
     for (bool reject : {false, true}) {
         gpu::Pipeline pipeline(scene, config, {.shadowResolution = 128, .sceneSamples = samples,
-                                               .photometric = true, .screenReflections = true,
+                                               .photometric = true, .weather = true, .outputPass = true,
+                                               .screenReflections = true,
                                                .reflectionTechnique = Technique::screen});
         auto view = gpu::test::camera(config);
         view.shot = 7;
@@ -57,6 +58,18 @@ void retry(const gpu::Config& config, const fs::path& output, unsigned samples) 
         if (!reject) {
             draw();
             pipeline.capture(output / (prefix + "next.png"));
+            // Wet ground uses the weather shader and a shorter march. The
+            // next dry frame must restore the ordinary trace constants.
+            effects.groundWater.wetness = 1;
+            draw();
+            draw();
+            if (!pipeline.weatherState().sheltered)
+                throw std::runtime_error("Wet reflection missed the ground pass");
+            pipeline.capture(output / (prefix + "wet.png"));
+            effects.groundWater = {};
+            draw();
+            draw();
+            pipeline.capture(output / (prefix + "dry.png"));
         }
     }
 }

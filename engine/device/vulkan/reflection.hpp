@@ -24,7 +24,7 @@ class ReflectionPass {
         ~Camera();
         [[nodiscard]] bool hasMirror() const noexcept { return bool(mirror); }
         bool prepare(ReflectionPass&, const render::Perspective&, const Effects&, detail::Constants&,
-                     bool cut, bool accumulating, VkExtent2D viewport, unsigned write, const detail::Mirror&,
+                     bool cut, bool accumulating, bool wet, VkExtent2D viewport, unsigned write, const detail::Mirror&,
                      VkImageView history, VkDescriptorSet sceneSet, unsigned flight = 0);
         [[nodiscard]] VkImageView reflected() const noexcept { return result.view; }
         [[nodiscard]] bool reusesHistory() const noexcept { return usable; }

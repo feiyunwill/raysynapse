@@ -292,7 +292,7 @@ ReflectionPass::Camera::Camera(Context& ctx, const ReflectionPass& pass, const I
 
 bool ReflectionPass::Camera::prepare(ReflectionPass& pass, const render::Perspective& camera,
                                      const Effects& effects, detail::Constants& scene, bool cut,
-                                     bool accumulating, VkExtent2D viewport, unsigned write,
+                                     bool accumulating, bool wet, VkExtent2D viewport, unsigned write,
                                      const detail::Mirror& plane, VkImageView history,
                                      VkDescriptorSet sceneSet, unsigned flight) {
     const glm::uvec2 size{result.extent.width, result.extent.height};
@@ -317,7 +317,7 @@ bool ReflectionPass::Camera::prepare(ReflectionPass& pass, const render::Perspec
     bindTexture(pass.device, initial, 0, history);
     bindTexture(pass.device, initial, 2, history);
     auto c = attempt.constants(accepted, camera, effects.screenReflections, {viewport.width, viewport.height},
-                               unsigned(previous->levels.size()), accumulating);
+                               unsigned(previous->levels.size()), accumulating, wet);
     const bool planar = plane.index != UINT32_MAX;
     VkImageView input = fallback, color = pass.blank, depth = pass.blank;
     if (planar) {
