@@ -34,5 +34,49 @@ template<class Packet, class Effects, class Fits>
             selectScatter(scene, opaque, packet.transparent, route, effects, lobes, has.scatter, fits)};
 }
 
+// Whether the adapter can run these passes for this camera.
+struct LightPrograms {
+    bool points, contacts, occlusion;
+};
+// Where a view keeps its light in the buffer of local lights, behind the probes: the points of smooth light, which need
+// the depth first, then the shade of every pixel.
+struct Lights {
+    AmbientOcclusion occlude;
+    lighting::Points points;
+    occlusion::Choice occluder;     // What the camera reads as occlusion.
+    detail::ContactLights touching; // The lights whose contact shadows fit. Traced shadows may still replace them.
+    std::uint64_t first, shade;
+
+    // What the view needs of the buffer. None when it reads only the local lights.
+    template<class Packet>
+    [[nodiscard]] std::uint64_t bytes(const Packet& packet, bool contact, const lighting::Bounce& bounce) const {
+        if (!points.bytes && !contact && !packet.diffuseOffset)
+            return 0;
+        const auto marks = contact ? detail::contactBytes(packet.temporal.width, packet.temporal.height, touching.lamps) : 0;
+        return (std::max)(shade + marks, first + bounce.scratch());
+    }
+    // Fills the constants of the camera, which hold the depth direction that draws, and returns what the pass draws.
+    template<class Constants, class Packet, class Effects>
+    [[nodiscard]] detail::ContactPlan contact(Constants& frame, const Packet& packet, const Effects& effects, bool reverse) const {
+        return contactView(frame, effects, touching, packet.lightWords, packet.shadowWords, packet.temporal.width,
+                           packet.temporal.height, reverse, unsigned(shade / 4));
+    }
+};
+// `holds` tells whether the camera draws the depth that points stand on. It is asked only for a view that wants them.
+template<class Packet, class Effects, class Constants, class Holds>
+[[nodiscard]] Lights lights(const Packet& packet, const Effects& effects, const Constants& frame, const lighting::Room& room,
+                            const LightPrograms& has, Holds&& holds) {
+    const glm::uvec2 size{packet.temporal.width, packet.temporal.height};
+    const bool probes = packet.diffuseField != 0;
+    const auto occlude = detail::supportedOcclusion(effects.ambientOcclusion, probes);
+    const auto points = lighting::points(effects, size, occlude, has.points, probes, has.occlusion, room, holds);
+    const auto shade = mixed::coverageStart(room.first + points.bytes);
+    const auto touching = has.contacts ? mixed::contactLights(contactShown(effects, frame, packet.shadowWords), {size.x, size.y},
+                                                              room.remaining(shade))
+                                       : detail::ContactLights{};
+    return {occlude, points, occlusion::choose(points, occlude, has.occlusion, packet.mirror.index != UINT32_MAX),
+            touching, room.first, shade};
+}
+
 } // namespace passes::view
 } // namespace engine::gpu

@@ -2928,22 +2928,16 @@ struct Pipeline::Impl {
         if (shadowDepth && !pageStage)
             pageStage = pageUpload();
         const bool accumulate = packet.view.sampling == render::Sampling::temporal;
-        const auto occlude = detail::supportedOcclusion(effects.ambientOcclusion, packet.diffuseField != 0);
         const UINT samples = raster->profile.sceneSamples;
-        // Smooth light at a few points of the picture instead of at every pixel. It needs the depth first.
-        const auto pointsBegin = probeLight ? packet.pointsBegin() : lightPrefix;
-        const auto pointWork = passes::lighting::points(
-            effects, {packet.temporal.width, packet.temporal.height}, occlude, canPoint && !rays && states.paged,
-            packet.diffuseField != 0, occlusion.ready(), {pointsBegin, pointsBegin, UINT64_MAX},
+        const auto lightBegin = probeLight ? packet.pointsBegin() : lightPrefix;
+        const bool shades = !rays && states.paged;
+        const auto lightPlan = passes::view::lights(packet, effects, frame, {lightBegin, lightBegin, UINT64_MAX},
+            {.points = canPoint && shades, .contacts = contacts.created() && shades, .occlusion = occlusion.ready()},
             [&] { return depthHolds(states, packet.opaque, {packet.instances, frame}, route, offscreen != nullptr); });
+        const auto& [occlude, pointWork, occluder, touching, pointsBegin, contactBegin] = lightPlan;
         const auto atPoints = pointWork.selected;
         const bool points = pointWork.bytes != 0;
-        // The shade of the view lies behind its light points.
-        const auto contactBegin = mx::coverageStart(pointsBegin + pointWork.bytes);
-        const auto touching = contacts.created() && !rays && states.paged ? detail::contactShown(effects, frame, packet.shadowWords)
-                                                                           : detail::ContactLights{};
-        const auto traced = rayShadows.created() && !rays && states.paged ? detail::raysShown(effects, frame, packet.shadowWords)
-                                                                          : detail::ContactLights{};
+        const auto traced = rayShadows.created() && shades ? detail::raysShown(effects, frame, packet.shadowWords) : detail::ContactLights{};
         // The trees of a new scene come in over some frames. The shadow maps draw until they are there.
         d3d12::RayScene::Look casting;
         if (traced.any())
@@ -2985,21 +2979,17 @@ struct Pipeline::Impl {
         lastRays = passes::rays::shadows(effects.rayShadows.enabled, obstacle, traced.sun, lamps);
         const bool tracing = lastRays.drawn;
         const bool contact = passes::rays::contact(touching.any(), lastRays);
-        if (points || contact || packet.diffuseOffset) {
-            if (points && !lightPoints.ready(samples))
-                lightPoints.add(shared(), d3d12::OutputPass::SLOTS, samples, probeLight, occlusion.ready());
-            if (contact && !contacts.ready(samples))
-                contacts.add(context, samples);
-            const auto viewEnd = contactBegin + (contact ? detail::contactBytes(packet.temporal.width, packet.temporal.height, touching.lamps) : 0);
-            reserveLight(std::max(viewEnd, pointsBegin + bounceWork.scratch()));
-        }
+        if (points && !lightPoints.ready(samples))
+            lightPoints.add(shared(), d3d12::OutputPass::SLOTS, samples, probeLight, occlusion.ready());
+        if (contact && !contacts.ready(samples))
+            contacts.add(context, samples);
+        if (const auto bytes = lightPlan.bytes(packet, contact, bounceWork))
+            reserveLight(bytes);
         if (contact)
-            contactPlan = detail::contactView(frame, effects, touching, packet.lightWords, packet.shadowWords, packet.temporal.width,
-                                              packet.temporal.height, reverse, unsigned(contactBegin / 4));
+            contactPlan = lightPlan.contact(frame, packet, effects, reverse);
         lastContact = contact;
         lastContactLamps = contactPlan.count - unsigned(contactPlan.sun);
         using Occluder = passes::occlusion::Source;
-        const auto occluder = passes::occlusion::choose(pointWork, occlude, occlusion.ready(), packet.mirror.index != UINT32_MAX);
         if (occluder.source == Occluder::points) {
             // This path never binds a field. Retire the drained pair on acceptance.
             if (occlusion.bytes(outputSlot))

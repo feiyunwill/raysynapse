@@ -2841,34 +2841,20 @@ struct Pipeline::Impl final : MapScene {
         lastScatter = scatterMode;
         late.begin();
         const bool sees = copies.distance, needColour = copies.first, blurs = scatterMode == ScatterMode::blur;
-        // Smooth light at a few points of the picture instead of at every pixel. It needs the depth first.
-        const auto occlude = detail::supportedOcclusion(effects.ambientOcclusion, packet.diffuseField != 0);
-        const auto pointsBegin = auxiliaryProbes ? packet.pointsBegin() : render::lights::MAX_BYTES;
         const li::Upload lightUpload(packet);
         const li::Bounce bounceWork(packet.diffuseCells, packet.diffuseField, packet.diffuseWide, limits.maxComputeWorkgroupsPerDimension);
         // Decide quality at full capacity so later mesh edits cannot disable light points or shadows.
-        const li::Room room{pointsBegin, auxiliaryProbes ? diffuseEnd(diffuseDraws) : render::lights::MAX_BYTES,
+        const li::Room room{auxiliaryProbes ? packet.pointsBegin() : render::lights::MAX_BYTES, auxiliaryProbes ? diffuseEnd(diffuseDraws) : render::lights::MAX_BYTES,
                             std::min(limits.maxStorageBufferBindingSize, limits.maxBufferSize)};
-        const auto pointWork = li::points(
-            effects, {packet.temporal.width, packet.temporal.height}, occlude, lightPoints.ready(camera.samples) && camera.depth,
-            packet.diffuseField != 0, occlusion.ready(), room,
+        const auto lightPlan = passes::view::lights(packet, effects, uniforms, room,
+            {.points = lightPoints.ready(camera.samples) && camera.depth, .contacts = contacts.ready(camera.samples) && camera.depth,
+             .occlusion = occlusion.ready()},
             [&] { return depthHolds(packet.opaque, {packet.instances, uniforms}, route, target != nullptr); });
+        const auto& [occlude, pointWork, occluder, touching, pointsBegin, contactBegin] = lightPlan;
         const auto atPoints = pointWork.selected;
-        const bool points = pointWork.bytes != 0;
-        // The shade of the view lies behind its light points.
-        const auto contactBegin = mx::coverageStart(pointsBegin + pointWork.bytes);
-        auto touching = contacts.ready(camera.samples) && camera.depth ? detail::contactShown(effects, uniforms, packet.shadowWords)
-                                                                     : detail::ContactLights{};
-        const auto contactEnd = [&](bool lamps) {
-            return contactBegin + detail::contactBytes(packet.temporal.width, packet.temporal.height, lamps);
-        };
-        touching = mx::contactLights(touching, {packet.temporal.width, packet.temporal.height},
-                                     room.remaining(contactBegin));
-        const bool contact = touching.any();
-        if (points || contact || packet.diffuseOffset) {
-            const auto viewEnd = contact ? contactEnd(touching.lamps) : contactBegin;
-            reserveLight(std::max(viewEnd, pointsBegin + bounceWork.scratch()));
-        }
+        const bool points = pointWork.bytes != 0, contact = touching.any();
+        if (const auto bytes = lightPlan.bytes(packet, contact, bounceWork))
+            reserveLight(bytes);
         Submission submission(*this);
         passes::weather::Recording weatherRecording(opened ? openSky.get() : nullptr, falling.get());
         if (localData) {
@@ -2886,11 +2872,7 @@ struct Pipeline::Impl final : MapScene {
                                 skinning.count || packet.bend.count);
         for (const auto& range : streams.skin)
             queue.WriteBuffer(vertices, range.offset, range.bytes.data(), range.bytes.size());
-        // contactView reads uniforms.vp, which holds the depth direction that draws.
-        const auto contactPlan = contact ? detail::contactView(uniforms, effects, touching, packet.lightWords, packet.shadowWords,
-                                                               packet.temporal.width, packet.temporal.height, reverse,
-                                                               unsigned(contactBegin / 4))
-                                         : detail::ContactPlan{};
+        const auto contactPlan = contact ? lightPlan.contact(uniforms, packet, effects, reverse) : detail::ContactPlan{};
         lastContact = contact;
         lastContactLamps = contactPlan.count - unsigned(contactPlan.sun);
         detail::OutputFrame finalPass{};
@@ -2910,7 +2892,6 @@ struct Pipeline::Impl final : MapScene {
         }
         const bool accumulate = packet.view.sampling == render::Sampling::temporal;
         using Occluder = passes::occlusion::Source;
-        const auto occluder = passes::occlusion::choose(pointWork, occlude, occlusion.ready(), packet.mirror.index != UINT32_MAX);
         if (occluder.source == Occluder::points) {
             uniforms.occlusion = detail::pointOcclusion(occlude.strength, unsigned(pointsBegin / 4),
                                                         packet.temporal.width, packet.temporal.height);

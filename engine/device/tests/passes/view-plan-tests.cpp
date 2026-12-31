@@ -72,10 +72,61 @@ void surfaces() {
     f.has.lobes = -1;
     plain("Lobes without a program ask for work");
 }
+
+// The points lie at the start of the free part and the shade of every pixel behind them.
+void lights() {
+    Fixture f;
+    f.packet.temporal.width = 1280;
+    f.packet.temporal.height = 720;
+    constexpr std::array<uint32_t, 9> pages{0, 0, 0, 0, 0, 0, 1, 0, 1}; // One lamp has a shadow page.
+    f.packet.shadowWords = pages;
+    detail::Constants frame{};
+    frame.radiance = glm::vec4(1);
+    frame.vp = glm::mat4(1);
+    constexpr std::uint64_t first = 1 << 20, open = UINT64_MAX;
+    const passes::lighting::Bounce none(0, 0, false);
+    unsigned asked = 0;
+    const auto plan = [&](std::uint64_t limit, view::LightPrograms has = {true, true, true}, bool holds = true) {
+        asked = 0;
+        return view::lights(f.packet, f.effects, frame, {first, first, limit}, has, [&] { return ++asked, holds; });
+    };
+
+    auto off = plan(open);
+    require(!off.points.bytes && !off.touching.any() && off.occluder.source == passes::occlusion::Source::none && !asked &&
+                !off.bytes(f.packet, false, none), "A view without these effects reserves light");
+
+    f.effects.ambientOcclusion.enabled = f.effects.contactShadows.enabled = true;
+    const auto on = plan(open);
+    require(asked == 1 && on.points.bytes && on.occluder.source == passes::occlusion::Source::points, "Horizons left the points");
+    require(on.first == first && on.shade >= first + on.points.bytes && on.shade % 4 == 0, "The shade lies in the points");
+    require(on.touching.sun && on.touching.lamps, "Contacts lost a light");
+    const auto marks = detail::contactBytes(1280, 720, true);
+    require(on.bytes(f.packet, true, none) == on.shade + marks && on.bytes(f.packet, false, none) == on.shade, "Wrong reservation");
+    auto constants = frame;
+    const auto drawn = on.contact(constants, f.packet, f.effects, false);
+    require(drawn.sun && drawn.frames[0].layout.x == on.shade / 4 && constants.contact.x == float(on.shade / 4), "Contacts march elsewhere");
+
+    // Without room for both marks the sun keeps its own. Without room for one there is none.
+    const auto sun = plan(on.shade + marks - 4);
+    require(sun.touching.sun && !sun.touching.lamps && sun.shade == on.shade, "A short buffer lost the sun");
+    require(!plan(on.shade + marks / 2 - 4).touching.any(), "Contacts exceed the buffer");
+
+    // Depth that does not hold, or a missing program, leaves occlusion to a field.
+    require(plan(open, {true, true, true}, false).occluder.source == passes::occlusion::Source::field, "Points stand on missing depth");
+    const auto bare = plan(open, {false, false, false});
+    require(!asked && !bare.points.bytes && !bare.touching.any() && bare.occluder.source == passes::occlusion::Source::none,
+            "Programs that are missing draw");
+
+    // The probes borrow the same space for their last step, also in a view without points.
+    f.packet.diffuseOffset = 1;
+    const passes::lighting::Bounce probes(64, 1, false);
+    require(bare.bytes(f.packet, false, probes) == std::max(bare.shade, first + probes.scratch()), "Probes lost their space");
+}
 } // namespace
 
 int main() try {
     surfaces();
+    lights();
     std::cout << "View plan: passed\n";
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

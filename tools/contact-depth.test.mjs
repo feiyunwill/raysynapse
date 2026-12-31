@@ -35,13 +35,18 @@ function checkOrder(source, label) {
   assert.match(init[2], /\.reversed = reverse\b/, `${label}: detail::viewConstants must know the depth direction`);
   assert.doesNotMatch(body, /detail::constants\(/, `${label}: a second frame would keep the forward depth`);
   assert.doesNotMatch(body, new RegExp(`detail::reverseDepth\\(\\s*${frame}\\s*,`), `${label}: ${frame} is reversed twice`);
-  const contact = new RegExp(`detail::contactView\\(\\s*${frame}\\s*,`).exec(body);
-  assert.ok(contact, `${label}: missing detail::contactView(${frame}, ...)`);
-  assert.ok(init.index < contact.index, `${label}: detail::viewConstants must come before detail::contactView(${frame}, ...)`);
+  const contact = new RegExp(`lightPlan\\.contact\\(\\s*${frame}\\s*,`).exec(body);
+  assert.ok(contact, `${label}: missing lightPlan.contact(${frame}, ...)`);
+  assert.ok(init.index < contact.index, `${label}: detail::viewConstants must come before lightPlan.contact(${frame}, ...)`);
+  assert.doesNotMatch(body, /\bcontactView\(/, `${label}: the view plan calls contactView`);
 }
 
 test('both transports reverse frame depth before contactView', () => {
   checkShared(shared);
+  // The plan hands contactView the constants that the adapter gave it, and never turns the depth itself.
+  const plan = strip(read('passes/view-plan.hpp'));
+  assert.match(plan, /contact\(Constants& frame, [^)]*\) const \{\s*return contactView\(frame, effects, touching,/);
+  assert.doesNotMatch(plan, /reverseDepth/);
   for (const file of ['webgpu/transport.cpp', 'd3d12/transport.cpp'])
     checkOrder(read(file), file);
 });
@@ -63,7 +68,7 @@ bool record(const Packet& packet) {
 Pipeline::Pipeline() {}
 `;
   const good = 'auto uniforms = detail::viewConstants(packet, light, effects, {.reversed = reverse});';
-  const contact = 'const auto plan = detail::contactView(uniforms, effects);';
+  const contact = 'const auto plan = lightPlan.contact(uniforms, packet, effects, reverse);';
   checkOrder(sample(good + contact), 'right order');
   assert.throws(() => checkOrder(sample(contact + good), 'wrong-order'), /must come before/);
   assert.throws(() => checkOrder(sample(good.replace('.reversed = reverse', '') + contact), 'forward'), /depth direction/);
