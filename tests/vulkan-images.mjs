@@ -1567,7 +1567,7 @@ function upscaleEffects(load) {
   }
 }
 
-function upscaling(load) {
+function upscaling(folder, load) {
   function card(image, x, y, red) {
     const i = 4 * (y * image.width + x);
     const [r, g, b] = image.data.subarray(i, i + 3);
@@ -1597,6 +1597,9 @@ function upscaling(load) {
     compare(off, get('disabled'), 0);
     compare(spatial, get('single'), 0);
     for (const name of ['cut', 'rejected', 'restored']) compare(quality, get(name), 0);
+    // A refused vendor program leaves its picture to the portable one. A build that has the program saves none.
+    for (const name of ['dlss', 'amd'])
+      if (existsSync(join(folder, `upscale-${profile}-${name}.png`))) compare(quality, get(name), 0);
     changed(spatial, off, 'spatial reconstruction');
     changed(quality, spatial, 'temporal reconstruction');
     changed(held, quality, 'history');
@@ -1834,6 +1837,8 @@ function upscaleRays(load, software) {
       if (Math.abs(on.data[i] - contacts.data[i]) > 4) ++changes;
     }
     if (changes < 20) throw new Error(`${on.path} ray filtering left the upscaled shadow unchanged`);
+    const small = name => get(name, 307, 209);
+    toggled([small('resized'), small('disabled'), small('again')], [110, 78, 163, 138], 4, .02);
   }
 }
 
@@ -1918,6 +1923,7 @@ function rayShadows(load, software) {
       if (Math.abs(on.data[i] - maps.data[i]) > 4) ++edges;
     }
     if (edges < 20) throw new Error(`${on.path} ray shadows changed only ${edges} pixels around the shadow`);
+    toggled([get('recovered'), get('disabled'), get('again')], [138, 96, 203, 169], 4, .02);
   }
 }
 
@@ -1996,6 +2002,10 @@ function rayTransport(load, software) {
     for (let i = 0; i < bounce.data.length; i += 4)
       if (bounce.data[i] - clear.data[i] > 4 && bounce.data[i] > bounce.data[i + 1] + 4) ++red;
     if (red < 100) throw new Error(`${bounce.path} indirect light reached only ${red} receiver pixels`);
+    // Maps keep the same shadow with another edge.
+    const maps = get('raster');
+    shadow(maps, .62, true);
+    toggled([get('recovered'), maps, get('again')], [160, 96, 240, 169], 4, .01);
   }
 }
 
@@ -2214,7 +2224,7 @@ function check(folder) {
       existsSync(join(folder, 'temporal-native-surface-start.png')));
   if (existsSync(join(folder, 'sprites-on.png'))) sprites(load);
   if (existsSync(join(folder, 'order-zero-copies.png'))) order(folder, load);
-  if (existsSync(join(folder, 'upscale-forward-off.png'))) upscaling(load);
+  if (existsSync(join(folder, 'upscale-forward-off.png'))) upscaling(folder, load);
   if (existsSync(join(folder, 'upscale-effects-forward-ambient-off.png'))) upscaleEffects(load);
   if (existsSync(join(folder, 'outline-1-off.png'))) outline(load);
   if (existsSync(join(folder, 'upscale-display-forward-sharp.png'))) upscaleDisplay(load);

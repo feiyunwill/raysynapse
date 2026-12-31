@@ -17,6 +17,16 @@ using Reason = gpu::UpscaleReason;
 constexpr gpu::Upscale request(Mode mode) {
     return {mode, gpu::UpscaleTechnique::fsr};
 }
+const char* provider(Active active) {
+    switch (active) {
+    case Active::dlss: return "DLSS";
+    case Active::fsr4: return "AMD runtime 4";
+    case Active::fsr31Runtime: return "AMD runtime 3.1";
+    case Active::fsr31: return "portable FSR 3.1";
+    case Active::temporal: return "temporal";
+    default: return "no upscaler";
+    }
+}
 
 render::Scene cards() {
     auto scene = gpu::test::receiverAndBlocker();
@@ -186,6 +196,42 @@ void check(const gpu::Config& config, const fs::path& output, bool reverse) {
     draw("small", Mode::quality, Active::temporal, 1, Reason::viewSizeUnsupported);
     resize(config.width, config.height);
     draw("restored", Mode::quality, Active::fsr31, 1);
+    // A vendor program that this build or adapter does not have gives its reason, and the nearest one draws.
+    const auto vendor = [&](const char* name, gpu::UpscaleTechnique technique) {
+        const gpu::Upscale wanted{Mode::quality, technique};
+        pipeline.setUpscale(wanted);
+        view.cut = true;
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(config.softwareAdapter ? 45 : 5);
+        gpu::UpscaleState drawn;
+        for (;;) {
+            view.time = float(++tick) / 60;
+            gpu::FrameStats::Totals stats{};
+            pipeline.draw(view, {}, effects, render::ScenePolicy{}, nullptr, &stats);
+            drawn = pipeline.upscaleState();
+            if (stats.views && !drawn.preparing)
+                break;
+            if (std::chrono::steady_clock::now() >= deadline)
+                throw std::runtime_error(prefix + name + " could not finish preparation. " + drawn.detail);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        const auto& support =
+            technique == gpu::UpscaleTechnique::dlss ? drawn.support.dlss : drawn.support.fsrRuntime;
+        std::printf("Provider %s%s asked for %s: %s, reason %u, %s drew. %s\n", prefix.c_str(), name,
+                    technique == gpu::UpscaleTechnique::dlss ? "DLSS" : "the AMD runtime",
+                    support.available ? "available" : "refused", unsigned(drawn.reason), provider(drawn.active),
+                    drawn.detail.c_str());
+        // A build with the vendor files may draw with them. Only a refusal has a reason and a fallback.
+        if (drawn.requested != wanted || drawn.heldLastPicture || (!support.available &&
+            (support.reason == Reason::none || drawn.reason != support.reason || drawn.detail.empty() ||
+             drawn.active != Active::fsr31)))
+            throw std::runtime_error(prefix + name + " did not name the refused provider or its fallback");
+        if (!support.available)
+            save(name);
+        view.cut = false;
+    };
+    vendor("dlss", gpu::UpscaleTechnique::dlss);
+    vendor("amd", gpu::UpscaleTechnique::fsrRuntime);
     pipeline.setUpscale(request(Mode::off));
     view.sampling = render::Sampling::single;
     draw("disabled", Mode::off, Active::off, 0);

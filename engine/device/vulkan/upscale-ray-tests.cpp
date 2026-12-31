@@ -101,8 +101,21 @@ void check(const gpu::Config& config, const fs::path& output, bool reverse) {
     view.height = 209;
     view.camera.aspect = float(view.width) / float(view.height);
     draw("resized");
+    const auto technique = [&](const char* step, const char* label) {
+        const bool rays = pipeline.shadowTechnique() == gpu::ShadowTechnique::rayTraced;
+        std::printf("State upscale-rays %s %s%s: %s, %s\n", step, prefix.c_str(), label,
+                    rays ? "upscale-rays" : "portable-fallback",
+                    pipeline.upscaleState().active == gpu::UpscaleActive::fsr31 ? "FSR 3.1" : "another upscaler");
+    };
+    technique("on", "resized");
     effects.rayShadows.enabled = false;
     draw("disabled");
+    technique("off", "disabled");
+    if (config.softwareAdapter)
+        return;
+    effects.rayShadows.enabled = true;
+    draw("again");
+    technique("again", "again");
 }
 } // namespace
 

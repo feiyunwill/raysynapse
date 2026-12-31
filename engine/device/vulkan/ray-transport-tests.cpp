@@ -114,6 +114,23 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples) 
     draw("resized");
     resize(config.width, config.height);
     draw("recovered");
+
+    // The transport belongs to the construction of a pipeline. The same scene on maps, then on rays again.
+    std::printf("State ray-transport on %srecovered: %s\n", prefix.c_str(),
+                pipeline.tracing() ? "ray-transport" : "portable-fallback");
+    const auto rebuild = [&](const char* step, const char* name, gpu::Tracing tracing) {
+        quality.tracing = tracing;
+        gpu::Pipeline other(scene, config, quality);
+        other.draw(view, light, effects, casters);
+        const bool rays = tracing != gpu::Tracing::raster;
+        if (other.tracing() != rays || (other.shadowTechnique() == gpu::ShadowTechnique::rayTraced) != rays)
+            throw std::runtime_error(std::string("Unexpected transport for ") + name);
+        other.capture(output / (prefix + name + ".png"));
+        std::printf("State ray-transport %s %s%s: %s\n", step, prefix.c_str(), name,
+                    other.tracing() ? "ray-transport" : "portable-fallback");
+    };
+    rebuild("off", "raster", gpu::Tracing::raster);
+    rebuild("again", "again", gpu::Tracing::required);
 }
 } // namespace
 

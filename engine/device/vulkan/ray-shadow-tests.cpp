@@ -251,12 +251,31 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
         view.height = height;
         view.camera.aspect = float(width) / float(height);
     };
-    resize(307, 209);
-    draw("resized", true);
-    resize(config.width, config.height);
-    draw("recovered", true);
+    // The trees do not depend on the size of the picture. The images of the mask do.
+    unsigned generation = 0;
+    const auto rebuilt = [&](const char* name, unsigned width, unsigned height) {
+        const auto before = pipeline.rayShadows().bytes;
+        resize(width, height);
+        draw(name, true);
+        const auto rays = pipeline.rayShadows();
+        if (rays.bytes != before)
+            throw std::runtime_error("A resize changed the acceleration structures");
+        std::printf("Ray targets %s %ux%u, structures %llu bytes, generation %u\n", name, width, height,
+                    static_cast<unsigned long long>(rays.bytes), ++generation);
+    };
+    rebuilt("resized", 307, 209);
+    rebuilt("recovered", config.width, config.height);
+    const auto technique = [&](const char* step, const char* name) {
+        const bool rays = pipeline.shadowTechnique() == gpu::ShadowTechnique::rayTraced;
+        std::printf("State ray-shadows %s %s%s: %s\n", step, prefix.c_str(), name, rays ? "ray-shadows" : "portable-fallback");
+    };
+    technique("on", "recovered");
     effects.rayShadows.enabled = false;
     draw("disabled", false);
+    technique("off", "disabled");
+    effects.rayShadows.enabled = true;
+    draw("again", true);
+    technique("again", "again");
 }
 } // namespace
 

@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Name the shadow technique that was drawn
+
+31 December 2026. Rendering. The three ray profiles now print the technique behind each picture with rays, with shadow maps and with rays again. A resize also prints the new size and the bytes of the acceleration structures, which must stay. Rays through `Quality::tracing` are chosen at construction, so that profile draws its maps in a second pipeline. The `upscaling` profile asks for DLSS and the AMD runtime. Without them it prints the reason, and the picture must equal the one from the portable FSR 3.1.
+
 ## Check the order of a frame in one scene
 
 31 December 2026. Rendering. The `order` profile draws a solid wall, a cutout, a thin strip, glass, a surface of a host that reads the picture behind it and a last pass of the host. Its [eleven cases](../engine/device/vulkan/order-tests.cpp) cover the copies of the picture, early depth, both depth directions, the refresh of one shadow page, blending order from two cameras, thin and cutout draws, a refused last pass, exposure, a camera cut, resize and reload, and an image format the card lacks. Add `--case NAME` to run one of them. Each prints its passes, histories or draws. The [image check](../tests/vulkan-images.mjs) computes the expected colours itself. Glass in front of the host surface shows it only when the picture is copied a second time. On the RTX 4090 the largest difference between Vulkan and Direct3D 12 is 1/255 in 51 pictures.
