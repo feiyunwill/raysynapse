@@ -27,7 +27,7 @@ out/viewer/player/model-viewer.exe --orrery
 out/viewer/player/model-viewer.exe --orrery --studio --quality high --capture out/cosmos.png
 ```
 
-With the [web toolchain](../website/README.md#develop-locally), run the following and open [localhost](http://127.0.0.1:8080/?orrery). Use **Ctrl+C** to stop the server. With the [web ZIP](releases.md), extract it and run `node serve.mjs . 8080` instead.
+With the [web tools](build.md#build-the-browser-games), run the following and open [localhost](http://127.0.0.1:8080/?orrery). Use **Ctrl+C** to stop the server. With the [web ZIP](releases.md), extract it and run `node serve.mjs . 8080` instead.
 
 ```sh
 make viewer-web

@@ -2,7 +2,7 @@ import {createServer} from "node:http";
 import {createReadStream, statSync, realpathSync} from "node:fs";
 import {resolve, sep, extname} from "node:path";
 import {pipeline} from "node:stream";
-const root = realpathSync(process.argv[3] ?? "out/site");
+const root = realpathSync(process.argv[3] ?? "out/games");
 const mime = {html:"text/html; charset=utf-8",css:"text/css",js:"text/javascript",mjs:"text/javascript",
  wasm:"application/wasm",json:"application/json",woff2:"font/woff2",mp4:"video/mp4",mp3:"audio/mpeg",webp:"image/webp",
  svg:"image/svg+xml",jpg:"image/jpeg",png:"image/png",txt:"text/plain; charset=utf-8",md:"text/markdown; charset=utf-8",wgsl:"text/plain"};

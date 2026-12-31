@@ -22,7 +22,7 @@ Open [the viewer](http://127.0.0.1:8080/) in desktop Chromium with hardware WebG
 
 Try [Pocket Cosmos](drawing.md) with the viewer, or build [Night Line](../examples/night-line/README.md) from source to explore [Studio and animation](../examples/model-viewer/README.md).
 
-The [alpha source ZIP](https://github.com/georgevibing/raysynapse/releases/download/v0.1.0-alpha.14/raysynapse-0.1.0-alpha.14-source.zip) contains the tagged source and examples. Building the model viewer or running the portable CPU checks does not require `pnpm` (`pnpm install --frozen-lockfile` installs the tools for the offline glTF compiler and [documentation site](../website/README.md)).
+The [alpha source ZIP](https://github.com/georgevibing/raysynapse/releases/download/v0.1.0-alpha.14/raysynapse-0.1.0-alpha.14-source.zip) contains the tagged source and examples. Building the model viewer or running the portable CPU checks does not require `pnpm` (`pnpm install --frozen-lockfile` installs the tools for the offline glTF compiler and the checks of the guides).
 
 The standalone viewer renders a generated MIT scene (`example.pack`) with orbit, zoom, light rotation and [four live presets](engineering/quality-plan.md). The browser build also packs local self-contained `.glb` files up to 32 MiB on the client with no server upload. On Windows, native `--capture` also accepts `--benchmark` and `--no-shadows`. See [examples/model-viewer/README.md](../examples/model-viewer/README.md) for prerequisites, controls and full CLI details.
 
@@ -39,6 +39,18 @@ out/viewer/player/model-viewer.exe
 ```
 
 With GNU Make, run `make viewer-web` then `make serve` (`PORT=8081` changes the port), or `make viewer` on Windows.
+
+## Build the browser games
+
+`make games` builds every game, world and viewer that raysynapse.com hosts into `out/games` and checks the folder. It needs Node 24, pnpm 12.29.0, GNU Make, CMake 3.28+, Ninja, Blender 5.1 (set `BLENDER` to the executable if needed), [Slang 2026.24](https://github.com/shader-slang/slang/releases/tag/v2026.24) with `slangc` on `PATH` and an activated Emscripten 7.0.5 environment. The first build is long.
+
+```sh
+pnpm install --frozen-lockfile
+make games
+node tools/serve.mjs 8080 out/games
+```
+
+Open a game by its folder, such as [the starter](http://127.0.0.1:8080/starter/). For models with KTX2 textures in Studio, run `node engine/assets/basis.mjs --fetch` first.
 
 ## From clone to fire and game
 

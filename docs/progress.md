@@ -3607,7 +3607,7 @@ Removed unused code in the MP3 reader, Night Shift, the Windows viewer and the r
 
 ## Open a GLB in the staged Studio
 
-26 December 2026 · Adoption P0.1 and P0.2 · Chromium 161 on an RTX 4090, Windows · [Build and test Studio](../website/README.md).
+26 December 2026 · Adoption P0.1 and P0.2 · Chromium 161 on an RTX 4090, Windows · [Build and test Studio](https://github.com/georgevibing/raysynapse.com).
 
 The site builder in `31b4b93e` omitted two modules that the importer loads when a player drops a model. Studio now ships both. It includes the optional KTX2 decoder and notices together, and removes stale copies when either decoder file is absent.
 

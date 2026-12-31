@@ -17,7 +17,7 @@ Without Make, run `./dev`, or `./dev.cmd` on Windows. It opens the same menu. Bo
 | `make new DIR=../my-game` | [Start your own game](../examples/starter/README.md) |
 | `make check` | Build and test everything a contribution needs, without a GPU |
 | `make test` | Node tests only |
-| `make docs` | Build the site and serve it |
+| `make games` | Build every browser game that raysynapse.com hosts into `out/games` |
 
 `make` prints this list. `make help-all` adds the single builds used by CI. Run those from an x64 developer shell, with Emscripten active for the browser targets.
 

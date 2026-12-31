@@ -123,7 +123,7 @@ node examples/last-coal/record.mjs native out/fire-native
 node examples/last-coal/record.mjs web out/fire-web
 ~~~
 
-Both commands replay the original twelve seconds of input. To reproduce the current website recording, use the [grain burn and motion commands](review/README.md#compare-the-wood-and-flame). The camera pulls back, the wind changes direction and the fuel cuts off. Each folder contains 360 numbered PNG files and the hashes of the player inputs. Play at 30 frames per second. The simulation runs at 60 ticks per second. Recording reads pixels back to the CPU and cannot measure performance.
+Both commands replay the original twelve seconds of input. To reproduce the recording on the website, use the [grain burn and motion commands](review/README.md#compare-the-wood-and-flame). The camera pulls back, the wind changes direction and the fuel cuts off. Each folder contains 360 numbered PNG files and the hashes of the player inputs. Play at 30 frames per second. The simulation runs at 60 ticks per second. Recording reads pixels back to the CPU and cannot measure performance.
 
 ## Current limits
 

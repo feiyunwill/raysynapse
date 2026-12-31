@@ -166,8 +166,8 @@ export function library(host) {
     make('test', 'Quick tests', 'Node tests, under a minute', 'Run the tool, example and release tests. No compiler or GPU.', host, context),
     make('check', 'Full check', 'What a contribution must pass', 'Build the CPU core and examples, then run every test. No GPU.', host, context, ['cmake', 'ninja', 'msvc'].filter((tool) => tool !== 'msvc' || host.platform === 'win32')),
     make('lint', 'Lint', 'Scripts and documentation links', 'Check every script and each local link in the guides.', host, context),
-    make('setup', 'Install packages', 'Importer and documentation', 'Install the locked Node packages with pnpm. They import models and build the site.', host, context),
-    make('docs', 'Documentation site', 'Guides and live demos', 'Build every browser player and guide, then serve them. The first build is long.', host, context, ['cmake', 'ninja', 'emcmake', 'slangc']),
+    make('setup', 'Install packages', 'Importer and documentation', 'Install the locked Node packages with pnpm. They import models and check the guides.', host, context),
+    make('games', 'Browser games', 'Everything raysynapse.com hosts', 'Build every hosted game, world and viewer into out/games. The first build is long.', host, context, ['cmake', 'ninja', 'emcmake', 'slangc']),
   ];
   return { items, reset: () => { current = undefined; } };
 }

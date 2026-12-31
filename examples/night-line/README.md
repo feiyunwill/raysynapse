@@ -91,7 +91,7 @@ The plate needs one visible opaque draw covering the entire 170 × 90 mm rectang
 
 Build the hall and viewer first. This example separates a paper ticket from its rigid brass clip. When the paper curls, the stock's printed lines follow the bend. Inspect the free edge and the shadow on the board. The close camera deliberately exposes shadow steps on the coupon.
 
-Use the same [Playwright and Chromium setup](../../docs/engineering/viewer-review.md#capture-the-railway-hall) as the measurement tool. The ink generator draws original text and lines with the two website fonts. It runs locally. Choose fresh paths for each build.
+Use the same [Playwright and Chromium setup](../../docs/engineering/viewer-review.md#capture-the-railway-hall) as the measurement tool. The ink generator draws original text and lines in IBM Plex Mono and Manrope. It runs locally. Choose fresh paths for each build.
 
 ```powershell
 $example = "examples/night-line"

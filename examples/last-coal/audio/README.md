@@ -36,7 +36,7 @@ For the film, use the four MP3s already in this checkout. From the repository ro
 
 ~~~sh
 python -B examples/last-coal/audio/film.py out/film-audio
-python -B examples/last-coal/audio/film.py --check website/media/last-coal.mp4
+python -B examples/last-coal/audio/film.py --check ../raysynapse.com/media/last-coal.mp4
 ~~~
 
 [The film mix](film.py) checks the source hashes and writes a 24-bit `mix.wav` and an AAC-LC `mix.m4a`. Both are 48 kHz stereo. To pair the music with your own silent 540-frame edit at 30 fps, copy both streams and check the result.

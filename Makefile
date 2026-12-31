@@ -27,7 +27,7 @@ define ctest
 endef
 
 ##@ Every day
-.PHONY: start new check test lint docs setup help help-all
+.PHONY: start new check test lint setup help help-all
 start: ## Open the menu to play, build and test. Skip it with GAME=orbit, and WEB=1 for the browser
 	@$(dev) $(or $(GAME),start) $(if $(and $(GAME),$(WEB)),$(web_port))
 
@@ -43,20 +43,12 @@ endif
 test: ## Run the tool, example and release Node tests. No compiler or GPU
 	node --test examples/installed/preflight.test.mjs examples/light-room/room.test.mjs examples/sponza-gi/prepare.test.mjs examples/sponza-gi/reference.test.mjs examples/sponza-gi/recovery.test.mjs
 	node tools/run-tests.mjs "engine/device/d3d12/*.test.mjs" "examples/kit-check/*.test.mjs" "examples/kit-check/upscaling/*.test.mjs" "examples/worlds/*.test.mjs" "tests/*.test.mjs" "tools/*.test.mjs" "tools/launcher/*.test.mjs" "examples/starter/*.test.mjs" "packages/create-raysynapse/*.test.mjs" "packages/raysynapse/*.test.mjs" "examples/game/input.test.mjs" "examples/game/measure/*.test.mjs" "examples/particle-lab/*.test.mjs" "examples/model-viewer/*.test.mjs" "examples/night-line/*.test.mjs" "examples/orbit/*.test.mjs" "examples/last-coal/review/*.test.mjs" "examples/last-coal/surfaces/*.test.mjs" "examples/model-viewer/metrics/*.test.mjs" "examples/model-viewer/finish-probe/*.test.mjs"
-	node tools/run-tests.mjs packaging/release.test.mjs website/llms.test.mjs "website/design/*.test.mjs" "website/design/components/*/*.test.mjs"
+	node tools/run-tests.mjs packaging/release.test.mjs
 
 lint: ## Check scripts and documentation links
 	node tools/lint.mjs
 
-docs: site ## Build the site and every browser demo, then serve them with PORT=8080
-	node tools/serve.mjs $(PORT)
-
-.PHONY: storybook
-storybook: ## Show every component of the site with its states, on port 6006
-	pnpm -C website/storybook install --frozen-lockfile
-	pnpm -C website/storybook dev
-
-setup: ## Install the Node packages for importing models and building the site
+setup: ## Install the Node packages for importing models and checking the guides
 	pnpm install --frozen-lockfile
 
 help: ## Show these commands
@@ -209,10 +201,6 @@ games: coal-web particle-lab-web game-web orbit-web viewer-web starter-web distr
 	$(call build,worlds-web,examples/worlds,,emcmake)
 	node packaging/games.mjs
 	node --test packaging/games.test.mjs
-
-site: games ## Build the games and the site around them
-	node website/build.mjs
-	node --test website/site.test.mjs
 
 ##@ Shortcuts for ./dev. They always use out/
 .PHONY: night-line night-line-web particle-lab serve clean

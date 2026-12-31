@@ -174,7 +174,7 @@ Reads the pinned, header-generated API digest (`.raysynapse/api/`) and compiled 
 
 The digest is generated directly from public headers by `node tools/digest.mjs` into [docs/api/index.md](api/index.md) and refreshed in `.raysynapse/api/` and `.raysynapse/recipes/` by `./dev new`, `create-raysynapse`, and `./dev upgrade`. Every recipe in [docs/recipes/index.md](recipes/index.md) is extracted and compiled against the starter template on Windows (MSVC) and Emscripten (WebGPU) in `examples/starter/recipes.test.mjs`.
 
-For browsing agents, `make site` writes `llms.txt`, `llms-full.txt` (all API digests and recipes concatenated), and a plain Markdown copy (`index.md`) beside every HTML guide.
+For browsing agents, the site serves [llms.txt](https://raysynapse.com/llms.txt), [llms-full.txt](https://raysynapse.com/llms-full.txt) (all API digests and recipes concatenated) and a plain Markdown copy (`index.md`) beside every guide.
 
 ### Existing commands with `--json`
 

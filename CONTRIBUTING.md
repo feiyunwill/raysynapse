@@ -44,8 +44,9 @@ The command checks JavaScript syntax and local Markdown file links. Then it runs
 | --- | --- |
 | Code or examples | Run `make check` for the CPU core, first frame and viewer tests. Look for `Opaque draws: 1`. |
 | Assets, animation or materials | Also run `make portable` for the optional CPU modules. |
-| Guides or site | Follow [site setup](website/README.md), run `make site` and preview the page with `make docs`. |
-| Rendering | Test all applicable backends. Check D3D12 and hardware WebGPU with the [viewer](examples/model-viewer/README.md) or an example that exercises your change. [Compare the pictures](#compare-pictures-between-the-apis) of all three. For a custom flight shader, use `make docs`. |
+| Guides | Run `pnpm lint` and `node --test tools/manual.test.mjs`. Preview the page with [the site](https://github.com/georgevibing/raysynapse.com#what-is-where) and this checkout. |
+| The site | Its landing page and look have [their own repository](https://github.com/georgevibing/raysynapse.com). |
+| Rendering | Test all applicable backends. Check D3D12 and hardware WebGPU with the [viewer](examples/model-viewer/README.md) or an example that exercises your change. [Compare the pictures](#compare-pictures-between-the-apis) of all three. For a custom flight shader, run `make games` and open [the site](https://github.com/georgevibing/raysynapse.com#what-is-where) with this checkout. |
 
 ### Update the generated files
 

@@ -362,7 +362,7 @@ Rebuild the player, its shaders and its compiled models together. These defaults
 - Every feature guide has the same four sections after one opening paragraph: Turn it on, Cost, Limits and When it fails. How each technique works moved to one engineering page.
 - The landing page moves: a new world sweeps in, the Direct3D 12 and WebGPU frames part on a leaning line you can drag, the agent's command types itself and the three start commands copy with one press. Motion stops on request and the page works without its script.
 - Search engines and assistants get a canonical address, a description and structured data on every page, plus `sitemap.xml`, `robots.txt` and a Markdown copy of every guide beside `llms.txt`.
-- A [privacy page](website/guides/privacy.md): no cookies, no analytics and nothing loaded from another server. The site test checks every built page.
+- A [privacy page](https://raysynapse.com/docs/privacy/): no cookies, no analytics and nothing loaded from another server. The site test checks every built page.
 - [Compare the AMD FSR 2.2.1 reference](examples/kit-check/README.md#amd-fsr-221-reference-on-windows) in an optional D3D12 test build.
 - [Replay a moving surface](examples/kit-check/README.md) against earlier CPU poses, or compare scaled images with a native pan, a still view and a moving light over a dark wall.
 
@@ -544,7 +544,7 @@ Generated with AI from the [changes since alpha 2](https://github.com/georgevibi
 - [CPU example](examples/light-selection/README.md) with a forced overflow check. Run `make lights`.
 
 - Added three [WebGPU flights](examples/worlds/README.md) with a C++ camera, custom world shaders, guided routes and free flight.
-- Added the [site and generated documentation](website/README.md), search, a captured reel and the hosted alpha model viewer. The original release files are unchanged.
+- Added the [site and generated documentation](https://github.com/georgevibing/raysynapse.com), search, a captured reel and the hosted alpha model viewer. The original release files are unchanged.
 
 ### Changed
 

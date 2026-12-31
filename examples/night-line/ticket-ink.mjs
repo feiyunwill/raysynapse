@@ -1,4 +1,4 @@
-// Original two-sided railway ticket. Ink only. Use local OFL faces from the website.
+// Original two-sided railway ticket. Ink only. Uses local OFL faces from the Fontsource packages.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';

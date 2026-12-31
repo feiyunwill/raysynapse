@@ -1,16 +1,20 @@
-name: Pages
+# Builds the browser games, worlds and viewers that raysynapse.com hosts. The site has a repository of its own and takes the
+# newest package from here, with the guides of the same commit.
+name: Games
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: '17 4 1 * *' # A package is kept for 90 days. A quiet quarter must not leave the site without one.
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: pages-${{ github.ref }}
+  group: games-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -59,9 +63,7 @@ jobs:
           key: basis-${{ runner.os }}-${{ hashFiles('engine/assets/basis.mjs') }}
       - name: Fetch the pinned Basis Universal files
         run: node engine/assets/basis.mjs --fetch
-      - name: Build WebAssembly games, flights and documentation
-        env:
-          UMAMI_WEBSITE_ID: ${{ vars.UMAMI_WEBSITE_ID }}
+      - name: Build the WebAssembly games, flights and viewers
         run: |
           git clone --depth 1 --branch 7.0.5 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
           cd "$RUNNER_TEMP/emsdk"
@@ -70,7 +72,7 @@ jobs:
           ./emsdk activate 7.0.5
           source ./emsdk_env.sh
           cd "$GITHUB_WORKSPACE"
-          make site
+          make games
       # raysynapse.com takes the finished games from here, with the guides of the same commit.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -79,21 +81,3 @@ jobs:
           path: out/games
           if-no-files-found: error
           retention-days: 90
-      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
-        if: github.event_name != 'pull_request'
-        with:
-          path: out/site
-  deploy:
-    needs: build
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Deploy RaySynapse
-        id: deployment
-        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e

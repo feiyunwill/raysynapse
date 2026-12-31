@@ -64,7 +64,7 @@ console.log(compile(noMesh).settings.chain[0].trigger); // death
 
 ## Run locally
 
-Use the [site build tools](../../website/README.md#develop-locally). Run from the repository root.
+Use the [web tools](../../docs/build.md#build-the-browser-games). Run from the repository root.
 
 ```sh
 node --test examples/particle-lab/graph.test.mjs
