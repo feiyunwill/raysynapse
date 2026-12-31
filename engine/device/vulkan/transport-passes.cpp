@@ -31,6 +31,7 @@
 #include "../fog.hpp"
 #include "../passes/stream.hpp"
 #include "../passes/material.hpp"
+#include "../passes/reflection.hpp"
 #include "../passes/temporal.hpp"
 #include "../passes/upscale-bridge.hpp"
 #include "../passes/output.hpp"
@@ -1721,8 +1722,9 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                            media.shadow, media.shares, flight);
     const bool smoke = p.volumes && p.volumes->frame().any();
     const auto previous = fsr ? upscale->previous() : VK_NULL_HANDLE;
-    const bool reflectionCut = effectCut || !camera.valid || (fsr && (!previous || packet.view.reset)) ||
-                               camera.enlarged != bool(upscale);
+    const bool reflectionCut = passes::reflection::cut(
+        effectCut, fsr, packet.view.reset, {.valid = camera.valid, .previous = bool(previous),
+                                           .wasEnlarged = camera.enlarged, .enlarged = bool(upscale)});
     const bool reflecting =
         camera.reflection &&
         camera.reflection->prepare(*p.reflections, eye, effects, frame, reflectionCut,

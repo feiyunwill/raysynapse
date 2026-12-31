@@ -6,6 +6,10 @@
 
 31 December 2026. Rendering. The [lighting](../engine/device/tests/passes/lighting-tests.cpp) and [mixed pass](../engine/device/tests/passes/mixed-tests.cpp) tests cover unavailable depth, shader readiness, separate window and target histories, mask alignment and one-byte shortages. Run the two schedule tests with CTest. Vulkan and WebGPU retain the sun before falling back to ordinary shadow maps. The installed light-point header contains the shared selection data. Private command scheduling stays in the renderer.
 
+## Reuse complete reflection depth and reset the right history
+
+31 December 2026. Rendering. [Transparency tests](../engine/device/tests/passes/transparency-tests.cpp) distinguish storing depth from allowing the lighting pass to reuse it. [Temporal tests](../engine/device/tests/passes/temporal-tests.cpp) exercise a camera cut, a provider reset, a missing previous sample and a resolution change. A whole receiver requiring a replacement depth pass skips the D3D12 reader scan.
+
 ## Keep installed adapter headers usable
 
 31 December 2026. Adoption P0.1–P0.3. The [architecture test](../tools/architecture.test.mjs) follows an installed Vulkan header through a helper into a private pass. It must reject the public include chain and allow the same dependency in an excluded implementation header. Run `node --test tools/architecture.test.mjs` for the fault and recovery controls. The relocated SDK test still checks the actual installed files.

@@ -35,7 +35,21 @@ void reflections() {
               trace.viewport == glm::uvec4(192, 128, 307, 209), "Refused trace advanced history");
     retry.submitted(state);
     check(state.frame == 2 && state.source.gain == 4, "Missing accepted reflection");
-    const auto cut = attempt(true, 5, size);
+    // A cut only takes effect when the camera is submitted. The same
+    // decision invalidates the sampled source and restarts the march.
+    const auto expect = [&](bool fsr, bool reset, passes::reflection::Source live, bool cuts) {
+        const auto candidate = attempt(passes::reflection::cut(false, fsr, reset, live), 5, size);
+        check(candidate.usable == !cuts && candidate.index == (cuts ? 0u : 2u), "Wrong reflection continuity");
+    };
+    expect(false, true, {}, false);
+    expect(true, true, {}, true);
+    expect(false, false, {.valid = false}, true);
+    expect(false, false, {.previous = false}, false);
+    expect(true, false, {.previous = false}, true);
+    expect(false, false, {.enlarged = true}, true);
+    expect(false, false, {.wasEnlarged = true}, true);
+    expect(true, false, {.wasEnlarged = true, .enlarged = true}, false);
+    const auto cut = attempt(passes::reflection::cut(true, false, false), 5, size);
     check(!cut.usable && !cut.index && !attempt(false, 6, {308, 209}).usable, "Stale reflection after cut or resize");
     check(attempt(false, 6, size).index == 2, "Unsubmitted cut rewound history");
     cut.submitted(state);

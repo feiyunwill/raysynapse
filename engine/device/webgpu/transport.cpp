@@ -3031,7 +3031,7 @@ struct Pipeline::Impl final : MapScene {
              .upscale = fsr, .spatial = spatial, .linear = linear},
             cameraInputs(), contact ? &contactPlan : nullptr, contactCapacity);
         mx::Recording cameraWork(cameraOrder, mixed, contactBinding());
-        const bool reflectionCut = packet.effectCut || (fsr && packet.view.reset);
+        const bool reflectionCut = passes::reflection::cut(packet.effectCut, fsr, packet.view.reset);
         const bool preparedTrace = reflect.ready() && profile.screenReflections;
         const auto trace = preparedTrace
             ? passes::reflection::prepare(images.reflect.previous, detail::reflectionStrength(effects),
@@ -3340,7 +3340,7 @@ struct Pipeline::Impl final : MapScene {
         };
         const auto& cutouts = inspect ? maskedLayers : masked;
         const auto opaqueDraws = thin.partition(packet.opaque, inspect, scene);
-        const bool canDepth = camera.depth && !inspect && !effects.jointFiltering;
+        const bool canDepth = mr::separateDepth(bool(camera.depth), inspect, effects.jointFiltering);
         // A tile-based GPU always gains. Elsewhere a view full of triangles draws once.
         const std::span<const render::Draw> triangleDraws = packet.ranges.empty() ? scene.draws : packet.ranges;
         bool depthFirst = canDepth && (tiled || mixed.prepass || recovery.active() ||
@@ -3507,12 +3507,11 @@ struct Pipeline::Impl final : MapScene {
                     pass("Mirrored view", sun.mirror, reflection.radiance.view, reflection.motion.view,
                          reflection.depth.view, mirror, {0, 0, 0, 0});
                 // The camera pass starts with the same depth, unless a blended surface or a thin one adds to it.
-                const bool same = canDepth && packet.captureFront() && materialPass.covers(packet.opaque, opaqueDraws, packet.panes);
+                const auto coverage = materialPass.covers(canDepth && packet.captureFront(), packet.opaque,
+                                                          opaqueDraws, packet.panes);
                 pass("Reflection surfaces", sun.surface, images.hdr.view, images.motion.view, images.depth.view,
-                     [&](auto& cmds) { front(cmds, 0, rounds); }, {0, 0, 0, 0}, same, rounds);
-                // Light points stand for surfaces that have a depth program alone.
-                const bool complete = same && (!points || receivers.whole.empty());
-                cameraWork.stored(cameraInputs(), complete ? mx::Producer::reflection : mx::Producer::partial);
+                     [&](auto& cmds) { front(cmds, 0, rounds); }, {0, 0, 0, 0}, coverage.store, rounds);
+                cameraWork.stored(cameraInputs(), coverage.producer(points, receivers.whole));
                 depthFirst |= cameraWork.hasDepth();
             }
             auto c = trace.constants(reflection.previous, packet.camera, effects.screenReflections,

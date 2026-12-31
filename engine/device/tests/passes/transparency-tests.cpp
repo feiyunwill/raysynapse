@@ -160,6 +160,49 @@ void scatterSchedule() {
     require(writes == 13, "Retry did not rebuild the complete chain");
 }
 
+void reflectionDepth() {
+    Scene data;
+    static constexpr unsigned ids[]{0, 5};
+    const mx::Inputs images{1, 2, 3, {4, 5}};
+    const mx::Camera view({.slot = 0, .samples = 4, .raster = {257, 129}, .output = {257, 129}, .points = true},
+                          images, nullptr, 0);
+    mx::Sequence queue;
+    mx::Recording first(queue, view, {});
+    const mr::Surfaces pass(first, {11, 12, 13}, data.scene, 4, data.route, data.seeing);
+    require(mr::separateDepth(true, false, false) && !mr::separateDepth(false, false, false) &&
+                !mr::separateDepth(true, true, false) && !mr::separateDepth(true, false, true),
+            "Depth-only eligibility ignored a missing program, layer inspection or joint filtering");
+    const auto absent = pass.covers(false, ids, ids, {});
+    const auto front = pass.covers(true, ids, ids, {});
+    require(!absent.store && absent.producer(false, {}) == mx::Producer::partial &&
+                front.store && front.producer(false, ids) == mx::Producer::reflection &&
+                front.producer(true, {}) == mx::Producer::reflection,
+            "The store decision must precede receiver partitioning");
+    unsigned scans = 0;
+    const auto covered = [&] {
+        ++scans;
+        return pass.covers(true, ids, ids, {}).store;
+    };
+    require(mr::ReflectionDepth::producer(true, ids, covered) == mx::Producer::partial && scans == 0,
+            "Whole receivers should skip the reader scan for points");
+    require(mr::ReflectionDepth::producer(true, {}, covered) == mx::Producer::reflection && scans == 1 &&
+                mr::ReflectionDepth::producer(false, ids, covered) == mx::Producer::reflection && scans == 2,
+            "An eligible receiver must check actual coverage once");
+    first.stored(images, mx::Producer::visibility);
+    first.stored(images, front.producer(true, ids));
+    require(first.needsDepth(), "A whole receiver invalidates reuse for light points");
+    unsigned calls = 0;
+    const auto points = [&] { ++calls; };
+    reject("Lighting requires this camera's stored depth", [&] { first.sample(images, mx::Reader::points, points); });
+    auto stale = images;
+    ++stale.depth;
+    reject("Depth store does not belong to this camera", [&] { first.stored(stale, mx::Producer::fill); });
+    first.stored(images, mx::Producer::fill);
+    first.sample(images, mx::Reader::points, points);
+    require(calls == 1 && first.opaque(images, {}, true).load == engine::gpu::graph::Load::load,
+            "Partial depth did not recover through the replacement store");
+}
+
 void materialPasses() {
     Scene data;
     static constexpr unsigned ids[]{0, 3, 1, 4, 5, 6, 2};
@@ -209,8 +252,8 @@ void materialPasses() {
     pass.depth(live, ids, masked, nullptr, allow, choose, depth);
     require(draws == std::vector<unsigned>{10, 25}, "Host refusal, cutoff or transmissive depth changed");
     static constexpr unsigned clear[]{0, 5};
-    require(pass.covers(clear, clear, {}) && !pass.covers(ids, ids, {}) &&
-                !pass.covers(clear, {}, {}) && !pass.covers(clear, clear, clear),
+    require(pass.covers(true, clear, clear, {}).store && !pass.covers(true, ids, ids, {}).store &&
+                !pass.covers(true, clear, {}, {}).store && !pass.covers(true, clear, clear, clear).store,
             "Reflection depth must match the view without readers, thin pieces or panes");
 
     first.stored(live.images, mx::Producer::visibility);
@@ -507,6 +550,7 @@ void refusals() {
 
 int main() try {
     materialPasses();
+    reflectionDepth();
     scatterRoutes();
     scatterSchedule();
     routes();

@@ -21,6 +21,26 @@ struct Program {
     bool lobed;
 };
 
+[[nodiscard]] constexpr bool separateDepth(bool program, bool inspect, bool jointFiltering) {
+    return program && !inspect && !jointFiltering;
+}
+
+// Decide the attachment store before recording. Only after partitioning do
+// we know whether every point receiver had a depth-only program.
+struct ReflectionDepth {
+    bool store;
+
+    // If the attachment is already recorded, skip the reader scan once
+    // we know a light point needs a replacement depth pass.
+    [[nodiscard]] static mixed::Producer producer(bool points, Draws whole, const auto& covered) {
+        return (!points || whole.empty()) && covered() ? mixed::Producer::reflection : mixed::Producer::partial;
+    }
+
+    [[nodiscard]] mixed::Producer producer(bool points, Draws whole) const {
+        return producer(points, whole, [this] { return store; });
+    }
+};
+
 // Preserve draw order. Some adapters select a shader for each run. A
 // pipeline with a native per-material dispatcher keeps the entire batch.
 class Surfaces {
@@ -83,8 +103,8 @@ class Surfaces {
 
     // Blended panes, held readers and independently drawn thin pieces
     // prevent the reflection surface depth from covering this camera.
-    [[nodiscard]] bool covers(Draws all, Draws ordinary, Draws panes) const {
-        return panes.empty() && all.size() == ordinary.size() && !detail::anySeeing(all, scene, seeing);
+    [[nodiscard]] ReflectionDepth covers(bool eligible, Draws all, Draws ordinary, Draws panes) const {
+        return {eligible && panes.empty() && all.size() == ordinary.size() && !detail::anySeeing(all, scene, seeing)};
     }
 
   private:

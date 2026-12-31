@@ -6,6 +6,17 @@ namespace engine::gpu::passes::reflection {
 
 using History = detail::ReflectionHistory;
 
+// Only cameras with independently switched history storage report its
+// validity and size class. An ordinary temporal reset need not cut a mirror.
+struct Source {
+    bool valid = true, previous = true;
+    bool wasEnlarged = false, enlarged = false;
+};
+
+[[nodiscard]] constexpr bool cut(bool effectCut, bool fsr, bool reset, Source live = {}) {
+    return effectCut || !live.valid || (fsr && (!live.previous || reset)) || live.wasEnlarged != live.enlarged;
+}
+
 // One attempt, including the disabled path. No persistent state changes
 // while recording. A rejected view or scene-only prefix drops this value.
 struct Trace {

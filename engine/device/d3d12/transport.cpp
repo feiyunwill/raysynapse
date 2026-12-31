@@ -3154,7 +3154,7 @@ struct Pipeline::Impl {
             scatter.allocate(context, outputSlot, viewWidth, viewHeight);
             scatterViews(outputSlot, offscreen);
         }
-        const bool reflectionCut = packet.effectCut || (fsr && packet.view.reset);
+        const bool reflectionCut = passes::reflection::cut(packet.effectCut, fsr, packet.view.reset);
         const bool preparedTrace = reflect.ready() && profile.screenReflections;
         const auto trace = preparedTrace
             ? passes::reflection::prepare(reflect.history(outputSlot), detail::reflectionStrength(effects),
@@ -3870,10 +3870,11 @@ struct Pipeline::Impl {
             }
             finish(HDR);
             if (packet.captureFront()) {
-                const bool complete = states.paged && !inspect && !effects.jointFiltering &&
-                                      (!points || receivers.whole.empty()) &&
-                                      materialPass.covers(packet.opaque, opaqueDraws, packet.panes);
-                cameraWork.stored(cameraInputs(), complete ? mx::Producer::reflection : mx::Producer::partial);
+                const bool eligible = mr::separateDepth(bool(states.paged), inspect, effects.jointFiltering);
+                const auto covered = [&] {
+                    return materialPass.covers(eligible, packet.opaque, opaqueDraws, packet.panes).store;
+                };
+                cameraWork.stored(cameraInputs(), mr::ReflectionDepth::producer(points, receivers.whole, covered));
             }
             surfaces.end();
             TimedPass follow(list, "Trace reflections");
