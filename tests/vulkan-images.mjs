@@ -1756,6 +1756,17 @@ function sky(load) {
 }
 
 function outputPass(load) {
+  const panels = [1, 4].map(samples => {
+    const panel = name => load(`panel-${samples}-${name}`, 288, 192);
+    const bare = panel('bare'), reference = panel('reference');
+    checkPixel(reference, 245, 159, [0, 255, 0, 255], 'HUD outside the host scissor');
+    // The shifted feed places the red blocker over the grey receiver.
+    const green = (80 * reference.width + 120) * 4 + 1;
+    if (reference.data[green] >= bare.data[green]) throw new Error(`${reference.path} missing camera feed`);
+    for (const name of ['retry', 'repeat', 'restored']) compare(reference, panel(name), 0);
+    return bare;
+  });
+  if (!compare(...panels, 255)) throw new Error('LastPass sample controls were identical');
   const get = name => load('output-' + name, 288, 192);
   const manual = get('manual'), auto = get('auto'), resized = load('output-resized', 253, 171);
   // An unlit 0.5 cd/m² plane. Manual gain, then ISO 100 at EV 2,

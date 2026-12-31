@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-// Compare automatic exposure with a uniform luminance and known EV100.
+// Check exposure, output and the host's final drawing pass on both native APIs.
 #include "hdr-tests.hpp"
 #include "test-scene.hpp"
+#include "../../render/profile.hpp"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -14,6 +15,12 @@
 #include <system_error>
 #include <utility>
 #include <vector>
+#ifndef ENGINE_VULKAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <d3d12.h>
+#endif
 
 namespace {
 namespace gpu = engine::gpu;
@@ -33,7 +40,7 @@ void checkReading(const std::optional<gpu::ExposureReading>& reading, float expe
 #ifdef ENGINE_VULKAN
 // Draw over a black HUD rectangle with a host command. The first draw
 // exercises ordinary SDR resolve and the second uses the FP16 output pass.
-void checkLastPass(gpu::Pipeline& pipeline, const gpu::Config& config, const fs::path& output) {
+void checkVulkanClear(gpu::Pipeline& pipeline, const gpu::Config& config, const fs::path& output) {
     struct Panel final : gpu::LastPass {
         unsigned calls = 0;
         void draw(const Frame& f) override {
@@ -176,7 +183,7 @@ void check(const gpu::Config& config, const fs::path& output) {
         throw std::runtime_error("Failed to disable focus");
     gpu::test::checkHdr(pipeline, config, output);
 #ifdef ENGINE_VULKAN
-    checkLastPass(pipeline, config, output);
+    checkVulkanClear(pipeline, config, output);
 #endif
 }
 
@@ -197,6 +204,131 @@ std::vector<std::uint8_t> captureBytes(const gpu::Pipeline& pipeline, const fs::
     if (bytes.empty())
         throw std::runtime_error("Temporary output capture is empty");
     return bytes;
+}
+
+// Disturb the borrowed recorder before refusing. The following frame must
+// still draw the feed and a HUD rectangle well outside this tiny scissor.
+void checkLastPass(const gpu::Config& config, const fs::path& output, unsigned samples) {
+    struct Panel final : gpu::LastPass {
+        struct Refused {};
+        unsigned calls = 0;
+        bool refuse = false, timestamps = false;
+        void draw(const Frame& f) override {
+            if (!f.device || !f.queue || f.width != 288 || f.height != 192 || f.hdr || f.white != 1)
+                throw std::runtime_error("Expected the SDR display in LastPass");
+#ifdef ENGINE_VULKAN
+            if (!f.physical || !f.commands || !f.pass || f.format != VK_FORMAT_R8G8B8A8_UNORM)
+                throw std::runtime_error("Invalid Vulkan panel");
+            if (!calls) {
+                uint32_t count = 0;
+                vkGetPhysicalDeviceQueueFamilyProperties(f.physical, &count, nullptr);
+                std::vector<VkQueueFamilyProperties> families(count);
+                vkGetPhysicalDeviceQueueFamilyProperties(f.physical, &count, families.data());
+                timestamps = families.at(f.family).timestampValidBits != 0;
+            }
+            const VkViewport viewport{0, 0, 32, 32, 0, 1};
+            const VkRect2D rect{{0, 0}, {8, 8}};
+            vkCmdSetViewport(f.commands, 0, 1, &viewport);
+            vkCmdSetScissor(f.commands, 0, 1, &rect);
+#else
+            if (!f.list || f.format != DXGI_FORMAT_R8G8B8A8_UNORM)
+                throw std::runtime_error("Invalid D3D12 panel");
+            if (!calls) {
+                UINT64 gpu{}, cpu{};
+                timestamps = SUCCEEDED(f.queue->GetClockCalibration(&gpu, &cpu));
+            }
+            const D3D12_VIEWPORT viewport{0, 0, 32, 32, 0, 1};
+            const D3D12_RECT rect{0, 0, 8, 8};
+            f.list->RSSetViewports(1, &viewport);
+            f.list->RSSetScissorRects(1, &rect);
+#endif
+            ++calls;
+            if (refuse)
+                throw Refused{};
+        }
+    } panel;
+    auto scene = gpu::test::receiverAndBlocker();
+    gpu::Pipeline pipeline(scene, config, {.shadowResolution = 128, .sceneSamples = samples, .photometric = true});
+    const gpu::RenderTarget feed{144, 96};
+    pipeline.setTargets({&feed, 1});
+    auto view = gpu::test::camera(config);
+    view.cut = true;
+    auto target = view;
+    target.width = feed.width;
+    target.height = feed.height;
+    target.camera.eye.x = .5f;
+    gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
+    const auto image = [&](const char* name) {
+        return captureBytes(pipeline, output / ("panel-" + std::to_string(samples) + "-" + name + ".png"));
+    };
+    pipeline.draw(view, {}, effects);
+    const auto bare = image("bare");
+    gpu::Hud hud;
+    hud.target(0, {48, 36, feed.width, feed.height});
+    hud.rect({224, 144, 48, 32}, {0, 1, 0, 1});
+    pipeline.setHud(hud);
+    pipeline.renderTo(0, target, {}, effects);
+    pipeline.draw(view, {}, effects);
+    const auto reference = image("reference");
+    if (bare == reference)
+        throw std::runtime_error("Missing HUD control");
+    // Drop the reference feed so a stale target cannot mask a rejected submission.
+    pipeline.setTargets({});
+    pipeline.setTargets({&feed, 1});
+    effects.lastPass = &panel;
+    const auto attempt = [&](bool refuse) {
+        panel.refuse = refuse;
+        const auto before = panel.calls;
+        gpu::FrameStats::Totals stats{};
+        try {
+            pipeline.draw(view, {}, effects, engine::render::ScenePolicy{}, nullptr, &stats);
+            if (!refuse && panel.calls == before + 1 && stats.views)
+                return;
+        } catch (const Panel::Refused&) {
+            if (refuse && panel.calls == before + 1 && !stats.views)
+                return;
+        }
+        throw std::runtime_error("Unexpected LastPass call or submission");
+    };
+    engine::render::Profiler profiler;
+    profiler.start();
+    profiler.frame();
+    pipeline.renderTo(0, target, {}, effects);
+    if (panel.calls)
+        throw std::runtime_error("A render target invoked LastPass");
+    attempt(true); // Ticket 1 keeps the accepted feed. Retry without recording the feed again.
+    profiler.frame();
+    attempt(false);
+    if (image("retry") != reference)
+        throw std::runtime_error("LastPass retry lost the accepted target or HUD");
+    profiler.frame();
+    attempt(true); // Ticket 3 has no accepted work at all.
+    profiler.frame();
+    attempt(false);
+    if (image("repeat") != reference)
+        throw std::runtime_error("Standalone LastPass retry changed the picture");
+    profiler.frame();
+    effects.lastPass = nullptr;
+    pipeline.draw(view, {}, effects); // Collect the preceding submission after its capture.
+    if (image("restored") != reference || panel.calls != 4)
+        throw std::runtime_error("The following draw inherited host state");
+    for (unsigned i = 0; i != 4; ++i) {
+        const auto frame = profiler.latest(i);
+        if (!frame || frame->number != 4 - i || bool(frame->gpu) != (panel.timestamps && frame->number != 3))
+            throw std::runtime_error("Unexpected LastPass profiling ticket");
+    }
+    // Three timed frames, two window submissions. A refused panel must not publish a span.
+    unsigned matched = 0;
+    for (const auto& row : profiler.rows(engine::render::ProfileTrack::graphics))
+        if (row.name == "Last pass" || row.name == "HUD") {
+            if (!std::isfinite(row.ms) || row.ms < 0 || std::abs(row.calls * 3 - 2) > 1e-6)
+                throw std::runtime_error("Unexpected panel timing or call count");
+            ++matched;
+        }
+    if (matched != (panel.timestamps ? 2u : 0u))
+        throw std::runtime_error("Expected HUD and Last pass profiling rows on a timestamp-capable queue");
+    std::printf("LastPass %ux on %s restored the target and HUD. Timestamps %s\n", samples, pipeline.adapter().c_str(),
+                panel.timestamps ? "passed" : "unsupported");
 }
 
 // Consecutive offscreen + main automatic exposure frames with no intermediate
@@ -297,6 +429,8 @@ int main(int argc, char** argv) try {
     config.height = 192;
     check(config, argv[2]);
     checkOverlapExposure(config, argv[2]);
+    for (auto samples : {1u, 4u})
+        checkLastPass(config, argv[2], samples);
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Output test failed. %s\n", error.what());

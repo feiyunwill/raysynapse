@@ -2,13 +2,17 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Recover the final drawing pass
+
+31 December 2026. Rendering P1.5 and P4.4. Rebuild `engine-vulkan-output` for each native API and run `node tests/vulkan-run.mjs out/vk/device out/check-panel --d3d12 out/dx/engine/device --only output`. The [callback test](../engine/device/vulkan/output-tests.cpp) changes the viewport and scissor, then refuses a frame. At one and four samples the retry must restore the camera feed and the HUD outside the scissor. On queues with timestamps only accepted work may contribute to either row. The [browser test](../examples/kit-check/README.md) checks recovery on WebGPU.
+
 ## Avoid copying the same shader twice
 
 31 December 2026. Rendering P3.4 and P4.1. A player that stages both light points and occlusion requested the same point program more than once. CMake now keeps the last source for each output name per player. It preserves the camera registrations and dependencies of every group. A later override followed by the original source still restores the original file. Run `node --test tools/staging.test.mjs` to check the native and browser copy order with 700 files. The check covers staging only. It does not measure shader compilation or frame time.
 
 ## Match wet ground in the reflection trace
 
-31 December 2026. Rendering P4.1 and P4.4. The Vulkan weather shader received dry trace settings even when the camera drew wet ground. In the [reflection comparison](../engine/device/vulkan/reflection-tests.cpp) on an RTX 4090, the added wet control at `cb7c105b` differed from D3D12 by more than two codes at 3,094 pixels with one sample and 3,468 with four. The dry controls stayed within one code. The trace now uses the ground decision from the same weather pass as the camera. Run the `reflections`, `weather`, `planar` and `upscale-planar` profiles for wet, dry, restored and mirrored views.
+31 December 2026. Rendering P4.1 and P4.4. The Vulkan weather shader received dry trace settings even when the camera drew wet ground. In the [reflection comparison](../engine/device/vulkan/reflection-tests.cpp) on an RTX 4090, the added wet control at `cb7c105b` differed from D3D12 by more than two codes at 3,094 pixels with one sample and 3,468 with four. The dry controls stayed within one code. The trace now uses the ground decision from the same weather pass as the camera. Run the `reflections`, `weather`, `planar` and `upscale-planar` profiles for wet, dry, restored and mirrored views. At `62c9ad97` the wet and dry controls both agreed within one code at each sample count.
 
 ## Keep FSR uploads alive through the camera submission
 
