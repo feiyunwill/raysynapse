@@ -568,41 +568,37 @@ void cullingMemory() {
     }
 }
 
+// When another try is due is tested in tests/passes/upscale-policy-tests.cpp.
 void rasterSwitch() {
     using Reason = gpu::UpscaleReason;
-    gpu::vk::RasterSwitch raster;
+    gpu::passes::temporal::SampleSwitch memory;
     gpu::upscaling::View view;
-    view.submitted = 2;
-    view.state.sceneSamples = 4;
-    view.state.historyFrames = 2;
-    unsigned builds = 0;
-    const auto refuse = [&] {
-        ++builds;
-        throw gpu::vk::OutOfMemory("test allocation");
+    unsigned tries = 0;
+    const auto attempt = [&](auto&& failure) {
+        ++view.edits;
+        memory.ask({{384, 256}, view.edits});
+        return gpu::vk::replaceRaster(memory, &view, [&] {
+            ++tries;
+            failure();
+        });
     };
-    for (int i = 0; i < 2; ++i) {
-        require(!raster.attempt(&view, {384, 256}, refuse), "Accepted a refused profile");
-        gpu::upscaling::abandoned(view);
-        const auto& s = view.state;
-        require(s.reason == Reason::memoryRefused && s.detail == "test allocation" && !s.preparing &&
-                    s.heldLastPicture && s.sceneSamples == 4 && s.historyFrames == 2 && builds == 1,
-                "Failed replacement lost the last picture or retried without an edit");
-    }
-    ++view.edits;
-    require(!raster.attempt(&view, {384, 256},
-                            [&] {
-                                ++builds;
-                                throw std::runtime_error("program");
-                            }) &&
-                view.state.reason == Reason::evaluationFailed && view.state.detail == "program" &&
-                builds == 2,
-            "Edited request did not retry after an allocation refusal");
-    require(raster.attempt(&view, {512, 288}, [&] { ++builds; }) && builds == 3,
-            "Resizing did not retry the rejected profile");
+    const auto refused = [&](Reason reason, std::string_view detail) {
+        const auto before = tries;
+        const bool drew = gpu::vk::replaceRaster(memory, &view, [&] { ++tries; });
+        return !drew && tries == before && view.state.reason == reason && view.state.detail == detail && !view.state.preparing;
+    };
+    require(!attempt([] { throw gpu::vk::OutOfMemory("test allocation"); }) && refused(Reason::memoryRefused, "test allocation"),
+            "Accepted or repeated a profile without memory on the graphics card");
+    require(!attempt([] { throw std::bad_alloc(); }) &&
+                refused(Reason::memoryRefused, "Unable to allocate the requested Vulkan raster profile"),
+            "Accepted or repeated a profile without memory");
+    require(!attempt([] { throw std::runtime_error("program"); }) && refused(Reason::evaluationFailed, "program"),
+            "Accepted or repeated a profile without its program");
+    require(attempt([] {}) && tries == 4 && !memory.rests(), "The next request did not replace the profile");
     for (const auto code : {VK_ERROR_DEVICE_LOST, VK_ERROR_SURFACE_LOST_KHR}) {
         bool propagated = false;
         try {
-            raster.attempt(&view, {512, 288}, [&] { gpu::vk::fail(code, "switch", nullptr); });
+            (void)attempt([&] { gpu::vk::fail(code, "switch", nullptr); });
         } catch (const gpu::DeviceLost&) {
             propagated = code == VK_ERROR_DEVICE_LOST;
         } catch (const gpu::VulkanSurfaceLost&) {
@@ -611,7 +607,7 @@ void rasterSwitch() {
         require(propagated, "An optional raster switch suppressed device or surface loss");
     }
     try {
-        raster.attempt(nullptr, {384, 256}, refuse);
+        (void)gpu::vk::replaceRaster(memory, nullptr, [] { throw gpu::vk::OutOfMemory("required"); });
         throw std::logic_error("Required switches must report allocation failures");
     } catch (const gpu::vk::OutOfMemory&) {
     }

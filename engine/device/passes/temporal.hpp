@@ -267,6 +267,35 @@ class UpscalePolicy {
     [[nodiscard]] static std::uint64_t historyRoom(const UpscaleHost::Memory&, std::optional<std::uint64_t> headroom);
 };
 
+// A change of the scene samples, four to one for upscaling. It replaces the images of the camera, so a device can
+// refuse it. The last picture then stays, and only something else that the game asks for is another try.
+class SampleSwitch {
+  public:
+    struct Wanted {
+        upscaling::Extent size{};
+        unsigned edits = 0;                  // upscaling::View::edits. Off and back again counts.
+        unsigned targets = 0, profiles = 0;  // How often the render targets and the view profile changed.
+        bool operator==(const Wanted&) const = default;
+    };
+
+  private:
+    Wanted wanted{};
+    UpscaleReason reason = UpscaleReason::none;
+    std::string detail;
+    bool refused = false;
+
+  public:
+    // Before every try. True when the game asked for something else, so what failed before is dropped.
+    bool ask(const Wanted&);
+    // The refusal stands. Another try would cost a wait or an allocation in every frame.
+    [[nodiscard]] bool rests() const noexcept { return refused; }
+    // Nothing was tried. The next frame looks again.
+    void hold(UpscaleReason, std::string_view);
+    void refuse(UpscaleReason, std::string);
+    void done() noexcept;
+    void report(UpscaleState&) const;
+};
+
 struct Sample {
     std::array<float, 2> jitter{};
     double seconds = 0;

@@ -400,11 +400,8 @@ struct Pipeline::Impl final : MapScene {
         std::string fault;
     } rasterCandidate;
     std::optional<std::vector<RenderTarget>> targetRequest;
-    std::vector<Upscale> rasterTargetRequests;
     unsigned targetGeneration = 0; // Accepted scene-image generation, including profile changes.
-    UpscaleReason rasterReason = UpscaleReason::none;
-    std::string rasterDetail;
-    std::optional<Upscale> rasterRequest; // Observe attempted edits, including ones that never activated.
+    passes::temporal::SampleSwitch sampleSwitch;
     bool reconstruction = false; // Quality::temporalScale prepared the programs.
     // Absent Quality::upscale leaves this empty: no programs, queries or allocations.
     struct UpscaleView {
@@ -1887,7 +1884,6 @@ struct Pipeline::Impl final : MapScene {
         if (!configure(w, h, camera.samples))
             return;
         discardRasterCandidate();
-        rasterReason = UpscaleReason::none;
         if (!upscales.empty()) {
             discardStock(upscales[0]);
             if (upscales[0].part) upscales[0].part->release();
@@ -1987,28 +1983,24 @@ struct Pipeline::Impl final : MapScene {
     }
     void retryRaster() {
         discardRasterCandidate();
-        rasterReason = UpscaleReason::none;
-        rasterDetail.clear();
         farthest.retryAddition();
     }
-    void observeRasterRequest(const Upscale& request) {
-        if (!lazyRaster || rasterRequest == request)
-            return;
-        rasterRequest = request;
-        retryRaster();
+    // Render targets change their samples together with the window here, so their requests count as well.
+    void askRaster(const Pipeline& owner) {
+        auto edits = owner.direct.upscale->edits;
+        for (const auto& view : owner.views) edits += view->history.upscale->edits;
+        if (sampleSwitch.ask({{owner.width, owner.height}, edits, owner.targetSet, owner.viewSet})) retryRaster();
     }
     bool prepareRasterPrograms(Camera& next) {
         bool ready = prepareRasterAuxiliary(next.samples);
         if (const auto error = farthest.additionFault(); !error.empty()) {
-            rasterReason = UpscaleReason::evaluationFailed;
-            rasterDetail = "The graphics driver refused the requested raster profile's depth kernel: " + error;
+            sampleSwitch.refuse(UpscaleReason::evaluationFailed, "The graphics driver refused the requested raster profile's depth kernel: " + error);
             return false;
         }
         for (const auto& program : next.deferred) {
             program.want();
             if (program.refused()) {
-                rasterReason = UpscaleReason::evaluationFailed;
-                rasterDetail = "The graphics driver refused the requested raster profile";
+                sampleSwitch.refuse(UpscaleReason::evaluationFailed, "The graphics driver refused the requested raster profile");
                 return false;
             }
             ready &= program.ready() || program.sleeping();
@@ -2026,8 +2018,6 @@ struct Pipeline::Impl final : MapScene {
             depth = camera.window.depth;
         }
         camera.window.write = 0;
-        rasterReason = UpscaleReason::none;
-        rasterDetail.clear();
         return true;
     }
 
@@ -2594,13 +2584,10 @@ struct Pipeline::Impl final : MapScene {
         const bool changingProfile = samples != camera.samples;
         if (!changingProfile && !targetRequest) return true;
         if (rasterCandidate.checked && rasterCandidate.samples != samples) retryRaster();
-        if (rasterReason == UpscaleReason::memoryRefused || rasterReason == UpscaleReason::memoryBudget ||
-            rasterReason == UpscaleReason::evaluationFailed) return false;
-        rasterReason = UpscaleReason::notPrepared;
-        rasterDetail = "The browser is preparing the requested camera and render targets";
+        if (sampleSwitch.rests()) return false;
+        sampleSwitch.hold(UpscaleReason::notPrepared, "The browser is preparing the requested camera and render targets");
         if (changingProfile && (!spareCamera || spareCamera->samples != samples)) {
-            rasterReason = UpscaleReason::combinationUnsupported;
-            rasterDetail = "The requested camera sample count has no prepared raster profile";
+            sampleSwitch.hold(UpscaleReason::combinationUnsupported, "The requested camera sample count has no prepared raster profile");
             return false;
         }
         auto& nextCamera = changingProfile ? *spareCamera : camera;
@@ -2615,8 +2602,7 @@ struct Pipeline::Impl final : MapScene {
             try {
                 budgets = shareBudget(list, samples);
             } catch (const std::length_error& error) {
-                rasterReason = UpscaleReason::memoryBudget;
-                rasterDetail = error.what();
+                sampleSwitch.refuse(UpscaleReason::memoryBudget, error.what());
                 return false;
             }
             candidate.samples = samples;
@@ -2658,9 +2644,8 @@ struct Pipeline::Impl final : MapScene {
             const auto failure = candidate.failure;
             auto fault = std::move(candidate.fault);
             discardRasterCandidate();
-            rasterReason = failure;
-            rasterDetail = failure == UpscaleReason::memoryRefused
-                ? "The graphics driver refused the requested camera and render-target images" : std::move(fault);
+            sampleSwitch.refuse(failure, failure == UpscaleReason::memoryRefused
+                ? "The graphics driver refused the requested camera and render-target images" : std::move(fault));
             return false;
         }
         // Clear only the newly accepted output pictures, before exposing their feeds.
@@ -2689,8 +2674,7 @@ struct Pipeline::Impl final : MapScene {
         candidate = {};
         targetRequest.reset();
         ++targetGeneration;
-        rasterReason = UpscaleReason::none;
-        rasterDetail.clear();
+        sampleSwitch.done();
         return true;
     }
 
@@ -4080,7 +4064,6 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
     auto& p = *impl_;
     const unsigned slot = target == UINT32_MAX ? 0 : target + 1;
     if (p.upscales.size() <= slot) p.upscales.resize(slot + 1);
-    if (!slot && input.request) p.observeRasterRequest(*input.request);
     // Images, bindings and answers of one view. UpscalePolicy decides.
     struct Host final : passes::temporal::UpscaleHost {
         Pipeline& pipeline;
@@ -4223,20 +4206,10 @@ bool Pipeline::prepareTargetFrame() {
     // between renderTo calls and the draw/present that shows them.
     if (batch) return true;
     auto& p = *impl_;
-    bool edited = p.rasterRequest != direct.upscale->requested || p.rasterTargetRequests.size() != views.size();
     bool enabled = direct.upscale->requested.mode != UpscaleMode::off;
-    for (unsigned i = 0; i < views.size(); ++i) {
-        const auto request = views[i]->history.upscale->requested;
-        enabled |= request.mode != UpscaleMode::off;
-        edited |= i >= p.rasterTargetRequests.size() || p.rasterTargetRequests[i] != request;
-    }
+    for (const auto& view : views) enabled |= view->history.upscale->requested.mode != UpscaleMode::off;
     enabled &= photometric;
-    if (edited) {
-        p.rasterRequest = direct.upscale->requested;
-        p.rasterTargetRequests.clear();
-        for (const auto& view : views) p.rasterTargetRequests.push_back(view->history.upscale->requested);
-        p.retryRaster();
-    }
+    p.askRaster(*this);
     // A caller may deliberately prepare two four-sample profiles. Keep their
     // complete stock fallback when neither profile can provide SR inputs.
     const bool single = p.camera.samples == 1 || (p.spareCamera && p.spareCamera->samples == 1);
@@ -4251,9 +4224,7 @@ bool Pipeline::prepareTargetFrame() {
             bytes += view.stock.bytes + (view.part ? view.part->status().bytes : 0);
         const auto waiting = [&](upscaling::View& view) {
             auto& state = view.state;
-            state.reason = p.rasterReason;
-            state.detail = p.rasterDetail;
-            state.preparing = state.reason == UpscaleReason::notPrepared;
+            p.sampleSwitch.report(state);
             state.sceneSamples = p.camera.samples;
             state.requestedSamples = upscaleRequestedSamples;
             state.gpuBytes = bytes;
@@ -4278,13 +4249,11 @@ bool Pipeline::prepareTargetFrame() {
     return true;
 }
 bool Pipeline::switchRaster() {
-    if (direct.upscale) impl_->observeRasterRequest(direct.upscale->requested);
+    if (direct.upscale) impl_->askRaster(*this);
     const bool ready = impl_->switchRaster();
     if (!ready && direct.upscale) {
         auto& state = direct.upscale->state;
-        state.reason = impl_->rasterReason;
-        state.detail = impl_->rasterDetail;
-        state.preparing = state.reason == UpscaleReason::notPrepared;
+        impl_->sampleSwitch.report(state);
         state.gpuBytes = Impl::stockBytes(impl_->camera.window) + impl_->rasterCandidateBytes() +
                          (impl_->upscaleRetiring ? impl_->upscaleRetiring->load() : 0);
         if (!impl_->upscales.empty()) {

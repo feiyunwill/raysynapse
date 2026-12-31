@@ -57,9 +57,14 @@ test('Off and back again retries a refusal, also when Off was never drawn', () =
     assert.match(own, /policy\.prepare\(std::move\(input\), owner, host\)/, `${adapter} asks the shared policy`);
     assert.doesNotMatch(own, /\bedits\b|\brefused\[/, `${adapter} keeps no rule of its own`);
   }
-  const raster = body(transport, 'bool Pipeline::switchRaster()');
-  assert.match(raster, /rasterEdits != direct\.upscale->edits/);
-  assert.match(raster, /rasterReason = UpscaleReason::none;\s*impl_->rasterFault\.clear\(\)/);
+  // A refused change of the scene samples has one memory too. In the browser the targets' requests count as well.
+  assert.match(body(policy, 'bool SampleSwitch::ask('), /if \(wanted == next\)\s*return false;\s*wanted = next;\s*done\(\);/);
+  const web = read('../webgpu/transport.cpp');
+  assert.match(body(web, 'void askRaster('), /edits \+= view->history\.upscale->edits;[\s\S]*sampleSwitch\.ask\(\{\{owner\.width, owner\.height\}, edits, owner\.targetSet, owner\.viewSet\}\)/);
+  assert.match(body(web, 'bool Pipeline::prepareTargetFrame()'), /p\.askRaster\(\*this\);[\s\S]*prepareRasterTargets\(samples\)/);
+  for (const [adapter, memory, edits] of [['transport.cpp', 'impl_->sampleSwitch', 'direct\\.upscale'], ['../vulkan/transport.cpp', 'memory', 'view']])
+    assert.match(body(read(adapter), 'bool Pipeline::switchRaster()'),
+      new RegExp(`${memory}\\.ask\\(\\{\\{width, height\\}, ${edits}->edits, targetSet, viewSet\\}\\)`), `${adapter} asks the shared memory`);
 });
 
 test('history charges are cached at creation and cleared with their images', () => {

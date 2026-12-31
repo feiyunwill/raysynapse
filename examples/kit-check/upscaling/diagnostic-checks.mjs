@@ -112,6 +112,22 @@ export function targetAllocationRefusal(injection) {
   assert.ok(!labels.some(label=>label.startsWith('FSR ')),'FSR allocations did not consume the target fault');
 }
 
+export function cameraAllocationRefusal(injection) {
+  assert.equal(injection.count,1,'one camera allocation scope was refused');
+  assert.equal(injection.scopes.length,1,'one refused camera scope was observed');
+  const labels=injection.scopes[0];
+  assert.ok(labels.includes('Camera depth'),'the refused scope owns the camera images');
+  assert.ok(!labels.some(label=>label.startsWith('FSR ')),'FSR allocations did not consume the camera fault');
+}
+// A refusal stands in later frames, keeps the picture and asks for nothing.
+export function restingRefusal(row,refusal,before) {
+  assert.equal(row.state.reason,'memoryRefused','the refusal stands');
+  assert.equal(row.state.preparing,false,'a refusal is not a preparation');
+  assert.equal(row.state.heldLastPicture,true,'a refused camera keeps the last picture');
+  assert.equal(row.picture,before.picture,'the last picture is whole');
+  assert.equal(row.scopes,refusal.scopes,'a refused camera asks for no images in later frames');
+}
+
 export function settledRecovery(rows,ordinary) {
   assert.ok(Number.isSafeInteger(ordinary?.state?.gpuBytes) && ordinary.state.gpuBytes>0,'ordinary Quality has accounted GPU bytes');
   assert.ok(rows.length>=1 && rows.length<=8,'recovery observes at most eight extra frames');

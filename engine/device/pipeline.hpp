@@ -1374,6 +1374,7 @@ class Pipeline final {
     RasterProfile activeRaster;
     bool reconstruction = false; // Quality::temporalScale or present upscale prepared the programs.
     ViewProfile activeViews;
+    unsigned viewSet = 0; // How often selectViews changed them.
     std::optional<Upscale> upscaleInitial;
     bool upscaleSceneReaders = false; // Prepared host shaders that sample scene colour/history.
     RasterProfile upscaleOffRaster{}; // Explicit selectRaster edits change the saved off profile.

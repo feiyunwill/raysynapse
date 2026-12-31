@@ -93,7 +93,7 @@ struct Pipeline::Impl {
     DeviceLimits limits;
     Output request;
     OutputState display{.format = "Vulkan RGBA8 SDR"};
-    vk::RasterSwitch raster;
+    passes::temporal::SampleSwitch sampleSwitch;
     passes::temporal::UpscalePolicy windowPolicy;
     std::vector<passes::temporal::UpscalePolicy> targetPolicies;
     UpscaleFormatTier tier = UpscaleFormatTier::none;
@@ -322,9 +322,15 @@ void Pipeline::resize(unsigned w, unsigned h) try {
 
 bool Pipeline::switchRaster() try {
     impl_->watch.require();
-    impl_->context.wait();
-    impl_->geometry->flush();
-    return impl_->raster.attempt(direct.upscale.get(), {width, height}, [&] {
+    auto& memory = impl_->sampleSwitch;
+    auto* view = direct.upscale.get();
+    if (view)
+        memory.ask({{width, height}, view->edits, targetSet, viewSet});
+    if (!view || !memory.rests()) {
+        impl_->context.wait();
+        impl_->geometry->flush();
+    }
+    return vk::replaceRaster(memory, view, [&] {
         auto q = impl_->quality;
         q.shadowResolution = spareRaster->shadowResolution;
         q.sceneSamples = spareRaster->sceneSamples;

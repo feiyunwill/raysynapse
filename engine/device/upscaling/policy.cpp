@@ -399,4 +399,32 @@ Choice UpscalePolicy::prepare(PlanInput input, upscaling::View& owner, UpscaleHo
     return report(choice);
 }
 
+bool SampleSwitch::ask(const Wanted& next) {
+    if (wanted == next)
+        return false;
+    wanted = next;
+    done();
+    return true;
+}
+void SampleSwitch::hold(UpscaleReason why, std::string_view text) {
+    reason = why;
+    detail = text;
+    refused = false;
+}
+void SampleSwitch::refuse(UpscaleReason why, std::string text) {
+    reason = why;
+    detail = std::move(text);
+    refused = true;
+}
+void SampleSwitch::done() noexcept {
+    reason = UpscaleReason::none;
+    detail.clear();
+    refused = false;
+}
+void SampleSwitch::report(UpscaleState& state) const {
+    state.preparing = reason == UpscaleReason::notPrepared;
+    state.reason = reason;
+    state.detail = detail;
+}
+
 } // namespace engine::gpu::passes::temporal

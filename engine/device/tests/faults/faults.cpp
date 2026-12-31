@@ -707,6 +707,58 @@ void providerReplacement(const Lab& lab) {
     same(run(false), wanted, "The picture of the new upscaler");
 }
 
+// Upscaling wants one scene sample. The graphics card refuses those images in a large window, so the last picture stays
+// until the player makes the window smaller, or turns upscaling off and on again between two frames.
+void samplesRefusal(const Lab& lab) {
+    using enum gpu::UpscaleActive;
+    auto quality = enlarged();
+    quality.sceneSamples = 4;
+    const auto wanted = *std::exchange(quality.upscale, gpu::Upscale{gpu::UpscaleMode::off});
+    const auto resize = [](Game& game, unsigned width, unsigned height) {
+        game.pipeline->resize(width, height);
+        game.view.width = width, game.view.height = height;
+        game.view.camera.aspect = float(width) / float(height);
+    };
+    const auto run = [&](bool smaller, bool refuse) {
+        Game game(lab, quality);
+        resize(game, 432, 288);
+        settle(game, 0, off);
+        require(game.pipeline->rasterProfile().sceneSamples == 4, "The camera does not begin with four samples");
+        game.pipeline->setUpscale(wanted);
+        if (refuse) {
+            const auto state = [&] { return game.pipeline->upscaleState(); };
+            lab.refuse(Call::create);
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+            do game.draw(1); // Direct3D 12 waits for the last frame first.
+            while (state().preparing && std::chrono::steady_clock::now() < end);
+            require(calls::refused(), "The fault did not happen");
+            const auto held = [&] {
+                return state().reason == gpu::UpscaleReason::memoryRefused && state().heldLastPicture && !state().preparing;
+            };
+            require(held(), "The refusal is not reported");
+            say("Refused: %s", state().detail.c_str());
+            (void)calls::fallible();
+            for (unsigned i = 0; i < 3; ++i) game.draw(1);
+            require(!calls::fallible() && held(), "A refused camera asks again in every frame");
+        }
+        if (smaller) {
+            resize(game, 288, 192);
+        } else {
+            game.pipeline->setUpscale({gpu::UpscaleMode::off});
+            game.pipeline->setUpscale(wanted);
+        }
+        settle(game, 2, fsr31);
+        require(game.pipeline->rasterProfile().sceneSamples == 1, "Upscaling draws with four samples");
+        cut(game, 3);
+        game.draw(4, frames);
+        return game.picture();
+    };
+    for (const bool smaller : {true, false}) {
+        const auto picture = run(smaller, false);
+        same(run(smaller, true), picture, "The picture after the refused samples");
+    }
+}
+
 void asyncCancel(const Lab& lab) {
     using enum gpu::UpscaleActive;
     const auto run = [&](bool ask) {
@@ -1074,6 +1126,7 @@ constexpr Case cases[]{
     {"cross-device-teardown", crossDeviceTeardown},
     {"stale-generation", staleGeneration},
     {"provider-replacement", providerReplacement},
+    {"samples-refusal", samplesRefusal},
     {"state-restoration", stateRestoration},
     {"delayed-descriptors", delayedDescriptors},
 #ifndef ENGINE_VULKAN

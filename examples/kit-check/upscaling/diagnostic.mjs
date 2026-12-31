@@ -13,13 +13,13 @@ const root = resolve(import.meta.dirname, '../../..');
 const args = process.argv.slice(2), options = { player: 'out/upscaling-diagnostic/player', current: 'out/starter-web/player', base: 'out/base/starter-player', out: 'out/upscaling-1d/browser', part: 'all', effect: '' };
 for (let at=0; at<args.length; ++at) {
   const key=args[at].replace(/^--/,'');
-  if(!(key in options) || !args[at+1]) throw Error('Usage: diagnostic.mjs [--player folder] [--current folder] [--base folder] [--out folder] [--part all|absent|off|sizes|faults|effects] [--effect name,name]');
+  if(!(key in options) || !args[at+1]) throw Error('Usage: diagnostic.mjs [--player folder] [--current folder] [--base folder] [--out folder] [--part all|absent|off|sizes|faults|samples|effects] [--effect name,name]');
   options[key]=args[++at];
 }
 // Parts do not depend on each other. Each one ends in well under a minute; run them one at a time, one of them measures.
 const part=options.part;delete options.part;
 const wantedEffects=options.effect;delete options.effect;
-if(!['all','absent','off','sizes','faults','effects'].includes(part)) throw Error('Unknown --part '+part);
+if(!['all','absent','off','sizes','faults','samples','effects'].includes(part)) throw Error('Unknown --part '+part);
 const runs=(...names)=>part==='all' || names.includes(part);
 const workSeconds=part==='all'?80:40,hardSeconds=workSeconds+6;
 for(const key of Object.keys(options)) options[key]=resolve(root,options[key]);
@@ -71,12 +71,17 @@ function instrument() {
     if(scope?.filter==='out-of-memory' && scope.labels.includes('HDR display target') && seen.injectTargetMemory){
       --seen.injectTargetMemory;++seen.injectedTargetMemory;seen.targetRefusedScopes.push(scope.labels);
       return answer.then(error=>error||new GPUOutOfMemoryError('diagnostic injected target candidate scope refusal'));}
+    if(scope?.filter==='out-of-memory' && scope.labels.includes('Camera depth')){
+      ++seen.cameraScopes;
+      if(seen.injectCameraMemory){--seen.injectCameraMemory;++seen.injectedCameraMemory;seen.cameraRefusedScopes.push(scope.labels);
+        return answer.then(error=>error||new GPUOutOfMemoryError('diagnostic injected camera image scope refusal'));}}
     if(scope?.filter==='out-of-memory' && scope.labels.some(label=>label.startsWith('FSR ')) && seen.injectMemory){
       --seen.injectMemory;++seen.injectedMemory;seen.refusedScopes.push(scope.labels);
       return answer.then(error=>error||new GPUOutOfMemoryError('diagnostic injected FSR graph scope refusal'));}
     return answer;};
   seen.injectMemory=seen.injectedMemory=0;seen.refusedScopes=[];
   seen.injectTargetMemory=seen.injectedTargetMemory=0;seen.targetRefusedScopes=[];
+  seen.injectCameraMemory=seen.injectedCameraMemory=seen.cameraScopes=0;seen.cameraRefusedScopes=[];
   const payload=d=>{
     const size=Array.isArray(d.size)?d.size:[d.size.width,d.size.height,d.size.depthOrArrayLayers];
     const [w,h=1,z=1]=size; let pixels=0;
@@ -511,6 +516,33 @@ async function memoryRefusal(page) {
   await capture(page,'memory-settled',settling.at(-1).frame);
   say(`REFUSAL memory ${JSON.stringify({refusal,transient:recovery,settled:settling.at(-1),budget})}`);
 }
+// The change from four scene samples to one is refused. Off and the same mode between two frames is another try.
+async function samplesRefusal() {
+  const {page,adapter}=await openPage('player');
+  try {
+    await page.evaluate(()=>{const m=window.runtime;if(!m._diagnosticBegin(0))throw Error(m.UTF8ToString(m._diagnosticError()));});
+    const record={name:'samples-refusal-and-recovery',adapter,frames:[]};results.push(record);
+    const draw=async frame=>{const row=await faultFrame(page,frame);record.frames.push(row);
+      row.scopes=await page.evaluate(()=>window.proof.cameraScopes);row.picture=await capture(page,'samples',frame,false);return row;};
+    const until=async(first,done,what)=>{let row;
+      for(let n=0;n<120;++n)if(done(row=await draw(first)))return row;
+      throw Error(`${what}: ${JSON.stringify(row.state)}`);};
+    const before=await until(1,row=>!row.state.preparing && !row.state.heldLastPicture && row.state.outputWidth>0 && row.rasterSamples===4,'four samples without upscaling');
+    await page.evaluate(()=>{const m=window.runtime;window.proof.injectCameraMemory=1;
+      if(!m._diagnosticFsrMode(2))throw Error(m.UTF8ToString(m._diagnosticError()));});
+    const refusal=await until(2,row=>row.state.reason==='memoryRefused' && !row.state.preparing,'the refusal is reported');
+    checks.cameraAllocationRefusal(await page.evaluate(()=>({count:window.proof.injectedCameraMemory,scopes:window.proof.cameraRefusedScopes})));
+    for(let n=0;n<4;++n)checks.restingRefusal(await draw(2),refusal,before);
+    await page.evaluate(()=>{const m=window.runtime;
+      if(!m._diagnosticFsrMode(0)||!m._diagnosticFsrMode(2))throw Error(m.UTF8ToString(m._diagnosticError()));});
+    const recovery=await until(3,row=>!row.state.preparing && row.state.active==='fsr31','Off and the same mode in one frame asks again');
+    checks.active(recovery,2,'recovery of the samples');assert.equal(recovery.rasterSamples,1,'the camera draws one sample');
+    assert.equal(recovery.scopes,refusal.scopes+1,'one more set of camera images was asked for');
+    assert.deepEqual(await page.evaluate(()=>window.gpuErrors),[],'graphics errors');
+    say(`REFUSAL samples ${JSON.stringify({adapter,before:before.state,refusal:refusal.state,recovery:recovery.state})}`);
+    await page.evaluate(()=>window.runtime._diagnosticEnd());
+  } finally {await page.close();}
+}
 async function limitsRefusal() {
   const {page,adapter}=await openPage('player',false,true);
   try {
@@ -576,6 +608,7 @@ try {
     checks.sceneBudget(table);
     }
     if(runs('absent')) await limitsRefusal();
+    if(runs('samples')) await samplesRefusal();
     assert.deepEqual(errors,[],'browser errors');
     say('CHECK PASS: D1 functional diagnostic; this is not AMD image qualification');
   })()]);

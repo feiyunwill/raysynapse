@@ -550,6 +550,102 @@ void unlit() {
               !state.preparing && !state.support.fsr.available,
           "A view without physical light prepared a technique");
 }
+
+// A camera of four samples that upscaling wants with one. The device refuses the new images as long as it is told to.
+struct Camera {
+    // What an implementation gives the memory.
+    using Rule = SampleSwitch::Wanted (*)(SampleSwitch::Wanted, const Upscale&);
+    Rule rule;
+    SampleSwitch memory{};
+    SampleSwitch::Wanted wanted{.size = {3840, 2160}};
+    upscaling::View view{};
+    bool refusing = true, busy = false;
+    unsigned tries = 0;
+
+    explicit Camera(Rule given) : rule(given) {
+        view.submitted = 2;
+        view.state.sceneSamples = 4;
+        view.state.historyFrames = 2;
+        request({UpscaleMode::quality});
+    }
+    void request(Upscale next) {
+        view.requested = next;
+        ++view.edits;
+    }
+    // One frame. True when it draws with the new samples.
+    bool frame() {
+        wanted.edits = view.edits;
+        memory.ask(rule(wanted, view.requested));
+        if (memory.rests()) {
+        } else if (busy)
+            memory.hold(notPrepared, "busy");
+        else if (++tries; refusing)
+            memory.refuse(memoryRefused, "images");
+        else {
+            memory.done();
+            return true;
+        }
+        memory.report(view.state);
+        upscaling::abandoned(view);
+        return false;
+    }
+    void refused(unsigned count) {
+        for (unsigned i = 0; i < 3; ++i) {
+            const auto& s = view.state;
+            check(!frame() && tries == count && s.reason == memoryRefused && s.detail == "images" && !s.preparing,
+                  "A refused change of the samples is not reported, or every frame tries it again");
+            check(s.heldLastPicture && s.sceneSamples == 4 && s.historyFrames == 2, "A refused change of the samples lost the last picture");
+        }
+    }
+    void draws(unsigned count, const std::string& after) {
+        refusing = false;
+        check(frame() && tries == count && !memory.rests(), "A refused change of the samples stayed after " + after);
+    }
+};
+
+void samples() {
+    const Camera::Rule shared = [](SampleSwitch::Wanted wanted, const Upscale&) { return wanted; };
+    // The rules that the implementations had. One knew the request alone, the other its value and not its edits.
+    const Camera::Rule requests = [](SampleSwitch::Wanted wanted, const Upscale&) { return SampleSwitch::Wanted{.edits = wanted.edits}; };
+    const Camera::Rule values = [](SampleSwitch::Wanted wanted, const Upscale& request) {
+        wanted.edits = unsigned(request.mode) + 16 * unsigned(request.technique);
+        return wanted;
+    };
+    const auto smaller = [](Camera::Rule rule) {
+        Camera camera(rule);
+        camera.refused(1);
+        camera.wanted.size = {1280, 720};
+        camera.draws(2, "another size");
+    };
+    const auto offAndOn = [](Camera::Rule rule) {
+        Camera camera(rule);
+        camera.refused(1);
+        camera.request({UpscaleMode::off});
+        camera.request({UpscaleMode::quality});
+        camera.draws(2, "Off and the same mode between two frames");
+    };
+    smaller(shared);
+    offAndOn(shared);
+    offAndOn(requests);
+    smaller(values);
+    rejects([&] { smaller(requests); }, "A rule without the size passed");
+    rejects([&] { offAndOn(values); }, "A rule without the edits passed");
+
+    Camera camera(shared);
+    camera.refused(1);
+    ++camera.wanted.targets;
+    camera.refused(2);
+    ++camera.wanted.profiles;
+    camera.refused(3);
+    camera.request({UpscaleMode::balanced});
+    camera.busy = true;
+    for (unsigned i = 0; i < 3; ++i)
+        check(!camera.frame() && camera.tries == 3 && camera.view.state.preparing && camera.view.state.reason == notPrepared,
+              "Waiting for the last view counts as a refusal");
+    camera.busy = false;
+    camera.draws(4, "the wait");
+    check(!camera.memory.ask(camera.wanted), "The same request is new in the next frame");
+}
 } // namespace
 
 int main() try {
@@ -564,6 +660,7 @@ int main() try {
     transitions();
     shares();
     unlit();
+    samples();
     std::puts("Upscaling policy passed");
 } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());

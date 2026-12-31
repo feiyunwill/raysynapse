@@ -1055,6 +1055,7 @@ void Pipeline::selectViews(const ViewProfile& profile) {
         return;
     configureViews(profile);
     activeViews = profile;
+    ++viewSet;
     upscaleNativeProfile = profile;
     reset();
 }

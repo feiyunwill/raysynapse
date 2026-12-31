@@ -1242,9 +1242,7 @@ struct Pipeline::Impl {
     WindowReflection windowReflection; // Empty while the profile has no reflections.
     bool mirrors = false, temporalMirror = false;
     bool upscalePrepared = false; // Optional history allocations may be refused without losing the frame.
-    std::optional<unsigned> rasterEdits; // Of the request of the window, at the last change of the scene samples.
-    UpscaleReason rasterReason = UpscaleReason::none;
-    std::string rasterFault;
+    passes::temporal::SampleSwitch sampleSwitch;
     struct UpscaleView {
         struct Foreground {
             d3d12::Descriptors table;
@@ -2285,13 +2283,13 @@ struct Pipeline::Impl {
         next.stockColorBytes = 0;
         next.depth = makeDepth(w, h, samples, true, optional);
         if (!next.depth) {
-            if (optional) rasterFault = "The graphics card refused Upscale raster depth; the previous picture is retained";
+            if (optional) sampleSwitch.refuse(UpscaleReason::memoryRefused, "The graphics card refused Upscale raster depth; the previous picture is retained");
             return false;
         }
         for (UINT i = HDR; i < COUNT; ++i) {
             next.color[i - HDR] = makeColor(w, h, i == HDR || i == MOTION ? samples : 1, optional);
             if (!next.color[i - HDR]) {
-                if (optional) rasterFault = "The graphics card refused Upscale raster lighting and history; the previous picture is retained";
+                if (optional) sampleSwitch.refuse(UpscaleReason::memoryRefused, "The graphics card refused Upscale raster lighting and history; the previous picture is retained");
                 return false;
             }
         }
@@ -2308,21 +2306,18 @@ struct Pipeline::Impl {
         if (!next)
             return false;
         if (lazyRaster()) {
-            if (rasterReason != UpscaleReason::none && rasterReason != UpscaleReason::notPrepared)
+            if (sampleSwitch.rests())
                 return false;
             // Only direct window submissions read these attachments. Targets
             // own their images and must not postpone a window-only switch.
             if (!context.finished(viewFence(0))) {
-                rasterReason = UpscaleReason::notPrepared;
-                rasterFault = "Waiting for the previous view before replacing raster images";
+                sampleSwitch.hold(UpscaleReason::notPrepared, "Waiting for the previous view before replacing raster images");
                 return false;
             }
             try {
                 WindowImages images;
-                if (!windowImages(images, width, height, next->profile.sceneSamples, true)) {
-                    rasterReason = UpscaleReason::memoryRefused;
+                if (!windowImages(images, width, height, next->profile.sceneSamples, true))
                     return false;
-                }
                 if (next->deferred) {
                     d3d12::TransportStates states;
                     const auto& deferred = *next->deferred;
@@ -2338,17 +2333,15 @@ struct Pipeline::Impl {
                 raster->window = {};
             } catch (const DeviceLost&) { throw; }
               catch (const std::bad_alloc&) {
-                rasterReason = UpscaleReason::memoryRefused;
-                rasterFault = "The requested raster profile could not allocate its programs";
+                sampleSwitch.refuse(UpscaleReason::memoryRefused, "The requested raster profile could not allocate its programs");
                 return false;
             } catch (const std::exception& e) {
-                rasterReason = UpscaleReason::evaluationFailed;
-                rasterFault = e.what();
+                sampleSwitch.refuse(UpscaleReason::evaluationFailed, e.what());
                 return false;
             }
         }
         raster = next;
-        rasterReason = UpscaleReason::none; rasterFault.clear();
+        sampleSwitch.done();
         write = 0;
         return true;
     }
@@ -4918,19 +4911,12 @@ void Pipeline::finishVendorFrame() noexcept {
             vendors->advanceFrame();
 }
 bool Pipeline::switchRaster() {
-    if (direct.upscale && impl_->rasterEdits != direct.upscale->edits) {
-        impl_->rasterEdits = direct.upscale->edits;
-        impl_->rasterReason = UpscaleReason::none;
-        impl_->rasterFault.clear();
-    }
+    if (direct.upscale)
+        impl_->sampleSwitch.ask({{width, height}, direct.upscale->edits, targetSet, viewSet});
     if (impl_->switchRaster())
         return true;
-    if (direct.upscale) {
-        auto& state = direct.upscale->state;
-        state.preparing = impl_->rasterReason == UpscaleReason::notPrepared;
-        state.reason = impl_->rasterReason;
-        state.detail = impl_->rasterFault;
-    }
+    if (direct.upscale)
+        impl_->sampleSwitch.report(direct.upscale->state);
     return false;
 }
 void Pipeline::setMaterialMaps(std::span<const MaterialMap> maps) {

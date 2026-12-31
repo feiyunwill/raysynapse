@@ -2,6 +2,12 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Ask again for refused scene samples by one rule
+
+31 December 2026. Rendering. With upscaling on, a camera with four scene samples changes to one. When the graphics card refuses the new images, the last picture stays. Each backend had its own rule for the next try. Direct3D 12 did not try again after the window became smaller, so the picture stood still until the player changed the upscaling mode. A browser did not try again after Off and the same mode between two frames. One [memory](../engine/device/passes/temporal.hpp) now decides on all three. Another request, size, set of render targets or view profile is a new try, and a refused camera asks for nothing in between. Vulkan no longer waits for the queue in those frames.
+
+The [policy test](../engine/device/tests/passes/upscale-policy-tests.cpp) runs both scenarios and requires that the two replaced rules fail. On a graphics card the case `samples-refusal` of the [fault tests](../engine/device/tests/faults/faults.cpp) refuses the images on Direct3D 12 and Vulkan, and `node examples/kit-check/upscaling/diagnostic.mjs --part samples` does so in a browser. These hardware runs are still open.
+
 ## Name a damaged Direct3D 12 program
 
 31 December 2026. Rendering. A shader file that was cut on the way to the player stopped Direct3D 12 with an error code and no name. Vulkan names the file and a browser shows the line. The [reader](../engine/device/d3d12/pipeline.cpp) now checks the mark and the length that a DXIL file states about itself, and names the file that does not match. All 1,123 programs of a full Windows build pass. It does not find a changed byte inside a file of the right length. The device still refuses that one with a code. The [failure test](../engine/device/d3d12/failure-tests.cpp) reads a cut file, a file without a length and a file of another kind.

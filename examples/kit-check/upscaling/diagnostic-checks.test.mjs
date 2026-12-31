@@ -2,7 +2,7 @@
 // CPU-only negative controls for deferred target/profile assertions.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { targetSettled, retainedPicture, skippedTarget, fsrAllocationRefusal, targetAllocationRefusal } from './diagnostic-checks.mjs';
+import { targetSettled, retainedPicture, skippedTarget, fsrAllocationRefusal, targetAllocationRefusal, cameraAllocationRefusal, restingRefusal } from './diagnostic-checks.mjs';
 
 const state=(mode=2)=>({requestedMode:mode,active:mode?'fsr31':'off',sceneSamples:mode?1:4,requestedSamples:4,
   preparing:false,heldLastPicture:false,outputWidth:320,outputHeight:320,historyFrames:5});
@@ -39,6 +39,17 @@ test('the memory fault belongs to FSR graph allocations rather than target or ra
     {count:1,scopes:[['Camera depth']]},{count:1,scopes:[['Upscale composed color']]},
     {count:1,scopes:[['FSR constants','Target display']]},{count:1,scopes:[[]]}])
     assert.throws(()=>fsrAllocationRefusal(injection));
+});
+
+test('the camera fault names its images, and a standing refusal asks for nothing',()=>{
+  cameraAllocationRefusal({count:1,scopes:[['Camera depth','Camera color']]});
+  for(const injection of [{count:0,scopes:[]},{count:1,scopes:[['Camera color']]},{count:1,scopes:[['Camera depth','FSR constants']]}])
+    assert.throws(()=>cameraAllocationRefusal(injection));
+  const before={picture:'last'},refusal={scopes:3};
+  const row=(patch={},own={})=>({state:{reason:'memoryRefused',preparing:false,heldLastPicture:true,...patch},picture:'last',scopes:3,...own});
+  restingRefusal(row(),refusal,before);
+  for(const bad of [row({reason:'none'}),row({preparing:true}),row({heldLastPicture:false}),row({},{picture:'new'}),row({},{scopes:4})])
+    assert.throws(()=>restingRefusal(bad,refusal,before));
 });
 
 test('the target fault identifies its replacement display image independently of the FSR fault',()=>{
