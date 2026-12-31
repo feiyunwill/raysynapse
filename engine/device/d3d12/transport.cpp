@@ -2841,8 +2841,9 @@ struct Pipeline::Impl {
         // Which program draws a surface, with and without its lobes.
         const detail::LobeRoute route = effects.disableLobes ? detail::LobeRoute{} : detail::LobeRoute{lobeProgram, lobedHosts};
         // Glass shows a copy of the solid scene, and so do the surfaces of host shaders that look behind them.
-        const auto copies = mx::copies(scene, packet.opaque, packet.transparent, seeing, route, !effects.disableLobes,
-                                       lobeProgram >= 0, effects.finish.debug == Finish::layers);
+        const bool lobes = route.stock >= 0;
+        const auto copies = mx::copies(scene, packet.opaque, packet.transparent, seeing, route, lobes, lobes,
+                                       effects.finish.debug == Finish::layers);
         late.begin();
         const bool needColour = copies.first;
         if (needColour)
@@ -3035,7 +3036,7 @@ struct Pipeline::Impl {
              .upscale = fsr, .spatial = spatial, .linear = linear},
             cameraInputs(), contact ? &contactPlan : nullptr, contactCapacity);
         mx::Recording cameraWork(cameraOrder, mixed, contactBinding());
-        lastScatter = detail::selectScatter(scene, packet.opaque, packet.transparent, route, effects, bool(colour),
+        lastScatter = detail::selectScatter(scene, packet.opaque, packet.transparent, route, effects, lobes,
                                             scatter.ready(), [&] { return scatterFits(outputSlot, viewWidth, viewHeight); });
         const bool blurs = lastScatter == ScatterMode::blur;
         if (blurs && !scatter.fits(outputSlot, viewWidth, viewHeight)) {

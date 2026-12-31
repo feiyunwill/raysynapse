@@ -2837,12 +2837,12 @@ struct Pipeline::Impl final : MapScene {
         const detail::LobeRoute route = effects.disableLobes ? detail::LobeRoute{} : detail::LobeRoute{lobeProgram, lobedHosts};
         // Glass shows a copy of the solid scene, and so do the surfaces of host shaders that look behind them.
         const bool inspect = effects.finish.debug == Finish::layers;
-        const auto copies = mx::copies(scene, packet.opaque, packet.transparent, seeing, route,
-                                       !effects.disableLobes, bool(images.colour), inspect);
+        const bool lobes = route.stock >= 0;
+        const auto copies = mx::copies(scene, packet.opaque, packet.transparent, seeing, route, lobes, lobes, inspect);
         late.begin();
         const bool sees = copies.distance;
         const bool needColour = copies.first;
-        lastScatter = detail::selectScatter(scene, packet.opaque, packet.transparent, route, effects, bool(images.colour),
+        lastScatter = detail::selectScatter(scene, packet.opaque, packet.transparent, route, effects, lobes,
                                             scatter.ready() && packedLobes,
                                             [&] { return scatterFits(outputSlot, viewWidth, viewHeight); });
         const bool blurs = lastScatter == ScatterMode::blur;
