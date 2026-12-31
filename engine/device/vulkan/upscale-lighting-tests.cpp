@@ -69,8 +69,12 @@ void check(const gpu::Config& config, const fs::path& output, bool reverse) {
     const auto draw = [&](const char* name, gpu::LightPointState expected = {}, bool traced = false) {
         view.time = float(++tick) / 60;
         view.cut = true;
-        const auto deadline =
-            std::chrono::steady_clock::now() + std::chrono::seconds(config.softwareAdapter ? 45 : 5);
+#ifdef __EMSCRIPTEN__
+        constexpr bool slow = true; // A browser without a cache compiles the programs for longer than five seconds.
+#else
+        const bool slow = config.softwareAdapter;
+#endif
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(slow ? 45 : 5);
         for (;;) {
             gpu::FrameStats::Totals stats{};
             if (effects.shadows)
