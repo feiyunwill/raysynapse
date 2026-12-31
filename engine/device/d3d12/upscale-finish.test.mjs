@@ -6,6 +6,7 @@ import test from 'node:test';
 
 const source = readFileSync(new URL('./transport.cpp', import.meta.url), 'utf8');
 const bridge = readFileSync(new URL('./upscale-part.cpp', import.meta.url), 'utf8');
+const temporal = readFileSync(new URL('../passes/temporal.hpp', import.meta.url), 'utf8');
 const pipeline = ['../pipeline.hpp', '../view.cpp'].map(name => readFileSync(new URL(name, import.meta.url), 'utf8')).join('\n');
 const focus = readFileSync(new URL('./focus.hpp', import.meta.url), 'utf8');
 const output = readFileSync(new URL('./output.hpp', import.meta.url), 'utf8');
@@ -84,7 +85,8 @@ test('native marked foreground is drawn once at output size with private coverag
 });
 
 test('native foreground bindings prepare before recording and keep depth-dependent fallbacks on stock', () => {
-    assert.match(prepare, /view.stockOnly = input.spatialNeedsDepth \|\|/);
+    assert.match(prepare, /view\.stockOnly = passes::temporal::stockOnly\(input\);/);
+    assert.match(temporal, /const bool only = input\.spatialNeedsDepth \|\|/);
     assert.match(prepare, /const bool needsDetail = off \? activeViews\.temporalScale != TemporalScale::off &&\s*\(!p\.stockImage\(slot, 0\) \|\| view\.detailGivenUp\) &&[^:;]*(?:::[^:;]*)*: upscaling::canRestoreTemporal\(input\);/);
     assert.match(prepare, /view.foreground && !p.context.finished\(view.foreground->lastUse\)/);
     assert.match(prepare, /next->color = color; next->motion = motion; next->sharp = view.part->result\(\)/);

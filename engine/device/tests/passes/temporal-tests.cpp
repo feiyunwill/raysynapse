@@ -331,6 +331,60 @@ void coverage() {
     reactive(gas, {64, 32}, Coverage::draw, mark);
     check(seen == std::vector<Rect>{{0, 2, 64, 18}, {0, 0, 64, 32}, {0, 2, 64, 18}}, "Coverage draw count");
 }
+
+void routes() {
+    using namespace engine::gpu;
+    using passes::mixed::Resolve;
+    using enum UpscaleActive;
+    const auto draw = [](UpscaleActive active, bool prepared, bool stock, bool vendor, bool spatial) {
+        return route(active, prepared, stock, [&] { return vendor; }, [&] { return spatial; });
+    };
+    for (const auto active : {off, dlss, fsr4, fsr31Runtime, fsr31, UpscaleActive::temporal, stock, single})
+        check(draw(active, false, false, true, true) == Resolve::stock, "A view without its upscaling part left the stock resolve");
+    check(draw(fsr31, true, true, false, false) == Resolve::upscale, "Portable FSR asked another technique whether it may draw");
+    for (const auto active : {dlss, fsr4, fsr31Runtime}) {
+        check(draw(active, true, true, true, false) == Resolve::upscale, "A vendor program that draws lost its route");
+        check(draw(active, true, false, false, true) == Resolve::stock, "A vendor program that stopped kept its route");
+    }
+    check(draw(single, true, false, false, true) == Resolve::spatial, "The spatial filter was not chosen");
+    check(draw(single, true, true, false, true) == Resolve::stock, "A view that needs output-size depth used the spatial filter");
+    check(draw(single, true, false, true, false) == Resolve::stock, "A spatial filter that is not ready was chosen");
+    for (const auto active : {off, UpscaleActive::temporal, stock})
+        check(draw(active, true, false, true, true) == Resolve::stock, "A view without an upscaler left the stock resolve");
+    // Only the chosen technique may ask the part, since a status builds text.
+    const auto never = []() -> bool { throw std::runtime_error("The route asked a technique that was not chosen"); };
+    check(route(fsr31, true, false, never, never) == Resolve::upscale, "Portable FSR lost its route");
+    check(route(dlss, true, false, [] { return true; }, never) == Resolve::upscale, "DLSS lost its route");
+    check(route(single, true, true, never, never) == Resolve::stock, "The stock rule came after the filter");
+    check(route(single, false, false, never, never) == Resolve::stock, "A missing part was asked for its state");
+}
+
+void stockResolve() {
+    using namespace engine::gpu;
+    const auto ask = [](bool depth, bool super, bool native, UpscaleReason reason, bool jitter = true, bool samples = true) {
+        upscaling::PlanInput input;
+        input.spatialNeedsDepth = depth;
+        input.allowSuperResolution = super;
+        input.requiresNativeSize = native;
+        input.combinationReason = reason;
+        input.jitterEnabled = jitter;
+        input.temporalSampling = samples;
+        const bool only = stockOnly(input);
+        return std::pair{only, input.requiresNativeSize};
+    };
+    using Answer = std::pair<bool, bool>;
+    using enum UpscaleReason;
+    check(ask(false, true, false, combinationUnsupported) == Answer{false, false}, "An ordinary view needed the stock resolve");
+    check(ask(true, true, false, none) == Answer{true, false}, "Later passes lost their output-size depth");
+    check(ask(false, false, false, combinationUnsupported) == Answer{true, false}, "A combination without its own path left the stock resolve");
+    check(ask(false, false, true, inspection) == Answer{true, true}, "A native-size view left the stock resolve");
+    check(ask(false, false, false, projectionUnsupported) == Answer{false, false}, "Another refusal took the stock resolve");
+    check(ask(false, true, true, combinationUnsupported) == Answer{false, true}, "A view that may enlarge took the stock resolve");
+    // The stock resolve can enlarge only with jitter and history.
+    check(ask(true, true, false, none, false) == Answer{true, true}, "A view without jitter drew a smaller scene");
+    check(ask(true, true, false, none, true, false) == Answer{true, true}, "A view without temporal samples drew a smaller scene");
+    check(ask(false, true, false, none, false, false) == Answer{false, false}, "The stock rule changed the size of another route");
+}
 } // namespace
 
 int main() {
@@ -343,5 +397,7 @@ int main() {
     bridge();
     maskOrder();
     coverage();
+    routes();
+    stockResolve();
     std::puts("Temporal publication and feedback passed");
 }

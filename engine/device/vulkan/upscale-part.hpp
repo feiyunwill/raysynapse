@@ -8,6 +8,7 @@
 namespace engine::gpu::vk {
 class OpenSkyPass;
 struct UpscaleFrame {
+    bool fsr{}; // Otherwise the spatial filter.
     float bias{};
     unsigned phase{};
     glm::vec2 clipPlanes{};

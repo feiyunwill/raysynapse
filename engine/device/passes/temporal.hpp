@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "../hud.hpp"
+#include "mixed.hpp"
 #include "../output.hpp"
 #include "../upscaling/fsr31.hpp"
+#include "../upscaling/plan.hpp"
 
 namespace engine::gpu {
 enum class TemporalHistory;
@@ -93,6 +95,34 @@ struct Feedback {
         dimensions.w = float(height);
     }
 };
+
+// Later passes of some views read colour and physical depth at output size.
+// Only the stock resolve writes both, so a spatial filter cannot stand in.
+// Without jitter or temporal samples it cannot enlarge the scene either.
+[[nodiscard]] inline bool stockOnly(upscaling::PlanInput& input) {
+    const bool only = input.spatialNeedsDepth || (!input.allowSuperResolution &&
+        (input.combinationReason == UpscaleReason::combinationUnsupported || input.requiresNativeSize));
+    if (only && (!input.jitterEnabled || !input.temporalSampling))
+        input.requiresNativeSize = true;
+    return only;
+}
+
+// Which picture ends this camera. `prepared` says that the view has its upscaling part. Only the chosen
+// technique asks that part: `vendor` whether the vendor's program draws, `spatial` whether the filter is ready.
+template<class Vendor, class Spatial>
+[[nodiscard]] mixed::Resolve route(UpscaleActive active, bool prepared, bool stock, Vendor&& vendor, Spatial&& spatial) {
+    using mixed::Resolve;
+    if (!prepared)
+        return Resolve::stock;
+    switch (active) {
+    case UpscaleActive::fsr31: return Resolve::upscale;
+    case UpscaleActive::dlss:
+    case UpscaleActive::fsr4:
+    case UpscaleActive::fsr31Runtime: return vendor() ? Resolve::upscale : Resolve::stock;
+    case UpscaleActive::single: return !stock && spatial() ? Resolve::spatial : Resolve::stock;
+    default: return Resolve::stock;
+    }
+}
 
 struct Sample {
     std::array<float, 2> jitter{};

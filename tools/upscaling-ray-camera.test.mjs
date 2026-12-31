@@ -187,7 +187,10 @@ test('neither backend can override the prepared route through the removed packet
   assert.doesNotMatch(read('engine/device/pipeline.hpp') + read('engine/device/view.cpp'), /mutable\s+upscaling::Choice/);
   for (const backend of ['d3d12', 'webgpu']) {
     const text = read(`engine/device/${backend}/transport.cpp`);
-    assert.match(text, /view.stockOnly = input.spatialNeedsDepth \|\|/);
-    assert.match(text, /packet.upscale.active == UpscaleActive::single &&\s*upPart->status\(\).spatialReady/);
+    assert.match(text, /view\.stockOnly = passes::temporal::stockOnly\(input\);/);
+    assert.match(text, /passes::temporal::route\(packet\.upscale\.active, upPart != nullptr, upscale && upscale->stockOnly,[^;]*\{ return [^;]*; \},[^;]*\[&\] \{ return upPart->status\(\)\.spatialReady; \}\);/);
   }
+  const shared = read('engine/device/passes/temporal.hpp');
+  assert.match(shared, /const bool only = input\.spatialNeedsDepth \|\|/);
+  assert.match(shared, /case UpscaleActive::single: return !stock && spatial\(\) \?/);
 });

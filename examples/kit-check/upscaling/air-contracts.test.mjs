@@ -10,6 +10,7 @@ const clean = text => text.replace(/\/\*[^]*?\*\//g, '').replace(/\/\/[^\n]*/g, 
 const web = clean(read('engine/device/webgpu/transport.cpp'));
 const native = clean(read('engine/device/d3d12/transport.cpp'));
 const shared = clean(read('engine/device/transport.cpp'));
+const temporal = clean(read('engine/device/passes/temporal.hpp'));
 const cmake = read('engine/device/stage.cmake').replace(/#[^\n]*/g, '');
 const compilation = read('engine/device/compile.cmake').replace(/#[^\n]*/g, '');
 function between(text, start, end) {
@@ -52,8 +53,9 @@ test('rain consumes the sharp RGB/depth result before output mapping on both bac
   assert.throws(() => rainNative(native.replace('falling.drops(', `${leave} falling.drops(`)));
 });
 
-function stockFeedback(text) {
-  assert.ok(/view\.stockOnly = input\.spatialNeedsDepth \|\| \(!input\.allowSuperResolution/.test(text));
+function stockFeedback(text, rules = temporal) {
+  assert.match(rules, /bool stockOnly\(upscaling::PlanInput& input\) \{\s*const bool only = input\.spatialNeedsDepth \|\| \(!input\.allowSuperResolution/);
+  assert.ok(text.includes('view.stockOnly = passes::temporal::stockOnly(input);'));
   const condition = text.match(/const bool canSpatial = ([^;]*);/)?.[1] ?? '';
   assert.ok(condition.includes('!view.stockOnly') ||
     (condition.includes('!stockReaders') && text.includes('const bool stockReaders = view.stockOnly;')));
@@ -64,7 +66,8 @@ test('weather and atmosphere fallback preserve stock RGB/depth while successful 
   stockFeedback(web); stockFeedback(native);
   assert.match(native, /if \(input\.spatialNeedsDepth && reason != UpscaleReason::none\) choice\.reason = reason;/);
   assert.match(read('engine/device/upscaling/plan.hpp'), /bool spatialNeedsDepth = false;/);
-  assert.throws(() => stockFeedback(web.replace('input.spatialNeedsDepth || ', '')));
+  assert.throws(() => stockFeedback(web, temporal.replace('input.spatialNeedsDepth || ', '')));
+  assert.throws(() => stockFeedback(web.replace('passes::temporal::stockOnly(input)', 'false')));
   assert.throws(() => stockFeedback(native.replace(' && !view.stockOnly', '')));
 });
 

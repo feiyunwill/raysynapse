@@ -1522,9 +1522,9 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     passes::FrameImports::Recording recording{flightImports};
     const auto extent = camera.color.extent;
     auto* upscale = scale ? camera.upscale.get() : nullptr;
-    if (scale && !upscale)
+    const bool fsr = scale && scale->fsr;
+    if (scale && (!upscale || upscale->active() != fsr))
         throw std::logic_error("Prepare the Vulkan upscaling bridge before drawing");
-    const bool fsr = upscale && upscale->active();
     const bool temporal = !upscale && constants.finishBloom.w >= 4;
     const auto size = detail::temporalViewport(temporal ? p.profile.temporalScale : TemporalScale::off,
                                                extent.width, extent.height);

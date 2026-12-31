@@ -3,6 +3,7 @@
 #include <iostream>
 #include "../passes/rays.hpp"
 #include "../passes/deform.hpp"
+#include "../passes/temporal.hpp"
 #include "transport-passes.hpp"
 #include "device-watch.hpp"
 #include "raster-switch.hpp"
@@ -477,11 +478,12 @@ passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& li
         }
     }
     auto* picks = packet.store && packet.picked.active() ? impl_->picks.get() : nullptr;
-    const vk::UpscaleFrame scale{packet.upscaleDetailBias, packet.upscalePhaseCount, packet.clipPlanes};
-    const bool enlarged =
-        packet.upscalePrepared &&
-        (packet.upscale.active == UpscaleActive::fsr31 ||
-         (packet.upscale.active == UpscaleActive::single && packet.upscale.render != packet.upscale.output));
+    // prepareUpscale has settled which views keep the stock resolve. Those have no smaller scene to enlarge.
+    const auto route = passes::temporal::route(
+        packet.upscale.active, packet.upscalePrepared, false, [] { return false; },
+        [&] { return packet.upscale.render != packet.upscale.output; });
+    const vk::UpscaleFrame scale{route == passes::mixed::Resolve::upscale, packet.upscaleDetailBias, packet.upscalePhaseCount, packet.clipPlanes};
+    const bool enlarged = route != passes::mixed::Resolve::stock;
     const bool hasExtension =
         impl_->extension && (!packet.field.inputs.empty() || packet.field.copy.tag || effects.resolve.enabled);
     const auto flightPlan = impl_->passes->beginFlight(

@@ -2844,11 +2844,11 @@ struct Pipeline::Impl {
         auto* const upscale = packet.upscalePrepared && outputSlot < upscales.size() ? &upscales[outputSlot] : nullptr;
         if (upscale) { upscale->lastVendorError = UpscaleReason::none; upscale->lastVendorDetail.clear(); }
         auto* const upPart = upscale ? upscale->part.get() : nullptr;
-        const bool vendor = upPart &&
-            (packet.upscale.active == UpscaleActive::dlss || packet.upscale.active == UpscaleActive::fsr31Runtime || packet.upscale.active == UpscaleActive::fsr4) && upPart->vendorActive();
-        const bool fsr = upPart && (packet.upscale.active == UpscaleActive::fsr31 || vendor);
-        const bool spatial = upPart && !upscale->stockOnly &&
-            packet.upscale.active == UpscaleActive::single && upPart->status().spatialReady;
+        const auto resolveRoute = passes::temporal::route(packet.upscale.active, upPart != nullptr, upscale && upscale->stockOnly,
+                                                          [&] { return upPart->vendorActive(); },
+                                                          [&] { return upPart->status().spatialReady; });
+        const bool fsr = resolveRoute == mx::Resolve::upscale, spatial = resolveRoute == mx::Resolve::spatial;
+        const bool vendor = fsr && packet.upscale.active != UpscaleActive::fsr31;
         if (states.upscaleCameras) {
             states.upscaleCameras->begin(fsr);
             if (fsr && states.upscaleCameras->waiting()) return false;
@@ -4757,9 +4757,7 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
     input.limits.textureDimension2D = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
     input.limits.invocations = input.limits.workgroupSizeX = D3D12_CS_THREAD_GROUP_MAX_THREADS_PER_GROUP;
     input.limits.workgroupStorage = D3D12_CS_TGSM_REGISTER_COUNT * 4;
-    view.stockOnly = input.spatialNeedsDepth || (!input.allowSuperResolution &&
-        (input.combinationReason == UpscaleReason::combinationUnsupported || input.requiresNativeSize));
-    if (view.stockOnly && (!input.jitterEnabled || !input.temporalSampling)) input.requiresNativeSize = true;
+    view.stockOnly = passes::temporal::stockOnly(input);
     if (view.supportSize != input.output || view.supportSnapshot != input.compositeSnapshot) {
         view.supportSize = input.output;
         view.supportSnapshot = input.compositeSnapshot;

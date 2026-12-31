@@ -2830,11 +2830,11 @@ struct Pipeline::Impl final : MapScene {
         const bool linear = finishing.linear(mapping.ready());
         auto* const upscale = packet.upscalePrepared && outputSlot < upscales.size() ? &upscales[outputSlot] : nullptr;
         auto* const upPart = upscale ? upscale->part.get() : nullptr;
-        const bool fsr = upPart && packet.upscale.active == UpscaleActive::fsr31;
+        const auto resolveRoute = passes::temporal::route(packet.upscale.active, upPart != nullptr, upscale && upscale->stockOnly,
+                                                          [] { return false; }, // No vendor program runs in a browser.
+                                                          [&] { return upPart->status().spatialReady; });
+        const bool fsr = resolveRoute == mx::Resolve::upscale, spatial = resolveRoute == mx::Resolve::spatial;
         beginUpscaleCamera(fsr);
-        const bool spatial = upPart && !upscale->stockOnly &&
-                             packet.upscale.active == UpscaleActive::single &&
-                             upPart->status().spatialReady;
         struct UpscaleSubmission {
             webgpu::UpscalePart* part;
             webgpu::UpscalePart::Ticket ticket{};
@@ -4153,10 +4153,7 @@ upscaling::Choice Pipeline::prepareUpscale(unsigned target, upscaling::PlanInput
     p.createUpscale(view, photometric);
     input.tier = p.upscaleTier;
     input.limits = p.upscaleLimits();
-    view.stockOnly = input.spatialNeedsDepth || (!input.allowSuperResolution &&
-        (input.combinationReason == UpscaleReason::combinationUnsupported || input.requiresNativeSize));
-    if (view.stockOnly && (!input.jitterEnabled || !input.temporalSampling))
-        input.requiresNativeSize = true;
+    view.stockOnly = passes::temporal::stockOnly(input);
     if (view.supportSize != input.output || view.supportSnapshot != input.compositeSnapshot) {
         view.supportSize = input.output;
         view.supportSnapshot = input.compositeSnapshot;
