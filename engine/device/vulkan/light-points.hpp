@@ -4,6 +4,7 @@
 #include "diffuse.hpp"
 #include "../light-points.hpp"
 #include "../transport.hpp"
+#include <functional>
 
 namespace engine::gpu::vk {
 // A 4x4 pixel block can hold points on two distinct surfaces. They live at
@@ -19,7 +20,6 @@ class LightPointPass {
     std::array<VkDescriptorSet, Context::maxFlights> sets{};
     unsigned activeSlot = 0;
     bool reverse;
-    detail::PointDepthCoverage depthCoverage;
     detail::LightPointSelection work;
     VkDeviceSize required{};
 
@@ -27,8 +27,9 @@ class LightPointPass {
     LightPointPass(Context&, const Config&, const Quality&);
     // Called after the slot fence completes, before allocating the
     // light buffer. Decide fit at full scene capacity so edits cannot toggle it.
-    [[nodiscard]] uint64_t prepare(const Effects&, const detail::Constants&, VkExtent2D viewport, bool target,
-                                   bool missingDepth, const DiffuseWork&, unsigned firstByte,
+    // `depthHolds` is asked only while occlusion would go to the points.
+    [[nodiscard]] uint64_t prepare(const Effects&, const detail::Constants&, VkExtent2D viewport,
+                                   const std::function<bool()>& depthHolds, const DiffuseWork&, unsigned firstByte,
                                    uint64_t fullPrefixBytes, uint64_t limit, unsigned flight = 0);
     [[nodiscard]] LightPointState state() const { return work.selected; }
     [[nodiscard]] const detail::LightPointSelection& plan() const { return work; }

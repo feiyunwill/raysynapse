@@ -243,13 +243,10 @@ struct Pipeline::Impl final : MapScene {
                     const detail::LobeRoute& route, bool offscreen) {
         using Status = detail::PointDepthSupport;
         const bool split = std::ranges::find(thin.enabled, 1) != thin.enabled.end();
-        return depthCoverage.complete(offscreen, split, draws, [&](unsigned id) {
-            const auto& material = scene.materials[scene.draws[id].material];
-            const bool cut = instances[id].surface.w > 0;
+        return depthCoverage.complete(offscreen, split, draws, scene, route, seeing, detail::Holes(instances),
+                                      [&](const render::Material& material, bool cut) {
             if (material.shader < 0)
                 return cut && (!camera.holes || masked) ? Status::missing : Status::ready;
-            if (detail::seesBehind(seeing, material.shader) || detail::transmissive(material, route))
-                return Status::ready;
             const auto& host = camera.surfaces[size_t(material.shader)];
             if (cut || !host.depth)
                 return Status::missing;

@@ -196,6 +196,7 @@ struct TransportPasses::State {
     ThinPass support;
     std::unique_ptr<Occlusion> occlusion;
     std::unique_ptr<LightPointPass> points;
+    detail::PointDepthCoverage depthCoverage;
     LightPointState lastPoints{};
     uint64_t lastPointBytes = 0;
     std::unique_ptr<DebugPass> debug;
@@ -1617,11 +1618,15 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const detail::Holes cutOut(packet.instances, frame);
     const auto limit = p.context.properties.limits.maxStorageBufferRange;
     const unsigned scratch = p.diffuse ? bounce.scratch : render::lights::MAX_BYTES;
+    const auto depthHolds = [&] {
+        using Status = detail::PointDepthSupport;
+        const auto asked = std::span<const unsigned>(packet.opaque).first(p.holes ? 0 : packet.opaque.size());
+        return p.depthCoverage.complete(view != 0, p.thin.enabled, asked, source, route, p.seeing, cutOut,
+                                        [&](const render::Material&, bool cut) { return cut ? Status::missing : Status::ready; });
+    };
     const auto pointBytes =
         p.points
-            ? p.points->prepare(effects, frame, viewport, view != 0,
-                                p.thin.enabled || (!p.holes && std::ranges::any_of(packet.opaque, cutOut)),
-                                bounce, scratch, bounce.fullPrefix, limit, flight)
+            ? p.points->prepare(effects, frame, viewport, std::ref(depthHolds), bounce, scratch, bounce.fullPrefix, limit, flight)
             : 0;
     const auto pointPlan = p.points ? p.points->plan() : passes::lighting::Points{};
     const auto points = pointPlan.selected;

@@ -1145,15 +1145,15 @@ struct Pipeline::Impl {
     }
     detail::PointDepthCoverage depthCoverage;
     bool probeLight = false;
-    bool depthHolds(const d3d12::TransportStates& states, std::span<const unsigned> draws,
+    bool depthHolds(const d3d12::TransportStates& states, std::span<const unsigned> draws, const detail::Holes& cut,
                     const detail::LobeRoute& route, bool offscreen) {
         using Status = detail::PointDepthSupport;
-        const bool missing = !states.cutDepth || states.masked || std::ranges::find(thin.enabled, 1) != thin.enabled.end();
-        return depthCoverage.complete(offscreen, missing, states.hosts.empty() ? draws.first(0) : draws, [&](unsigned id) {
-            const auto& material = scene.materials[scene.draws[id].material];
-            if (material.shader < 0 || detail::seesBehind(seeing, material.shader) || detail::transmissive(material, route))
-                return Status::ready;
-            return states.hosts[size_t(material.shader)].cutDepth ? Status::ready : Status::missing;
+        const bool split = std::ranges::find(thin.enabled, 1) != thin.enabled.end();
+        // Without sampleCutouts every stock draw has a depth program.
+        const auto asked = states.hosts.empty() && !states.masked ? draws.first(0) : draws;
+        return depthCoverage.complete(offscreen, split, asked, scene, route, seeing, cut, [&](const render::Material& m, bool holes) {
+            const bool program = m.shader < 0 || states.hosts[size_t(m.shader)].cutDepth;
+            return program && !(holes && states.masked) ? Status::ready : Status::missing;
         });
     }
     std::vector<d3d12::Resource> resolveTextures;
@@ -3001,7 +3001,7 @@ struct Pipeline::Impl {
         const auto pointWork = passes::lighting::points(
             effects, {packet.temporal.width, packet.temporal.height}, occlude, lightPoints.created() && !rays && states.paged,
             packet.diffuseField != 0, occlusion.ready(), {pointsBegin, pointsBegin, UINT64_MAX},
-            [&] { return depthHolds(states, packet.opaque, route, offscreen != nullptr); });
+            [&] { return depthHolds(states, packet.opaque, {packet.instances, frame}, route, offscreen != nullptr); });
         const auto atPoints = pointWork.selected;
         const bool points = pointWork.bytes != 0;
         // The shade of the view lies behind its light points.

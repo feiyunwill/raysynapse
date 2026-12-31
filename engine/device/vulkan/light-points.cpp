@@ -48,7 +48,7 @@ LightPointPass::LightPointPass(Context& ctx, const Config& config, const Quality
 }
 
 uint64_t LightPointPass::prepare(const Effects& effects, const detail::Constants& frame, VkExtent2D viewport,
-                                 bool target, bool missingDepth, const DiffuseWork& bounce,
+                                 const std::function<bool()>& depthHolds, const DiffuseWork& bounce,
                                  unsigned firstByte, uint64_t fullPrefixBytes, uint64_t limit,
                                  unsigned flight) {
     work = {};
@@ -58,9 +58,7 @@ uint64_t LightPointPass::prepare(const Effects& effects, const detail::Constants
     const bool field = probes && bounce.rounds;
     const auto occlusion = detail::supportedOcclusion(effects.ambientOcclusion, field);
     work = passes::lighting::points(
-        effects, {width, height}, occlusion, true, field, bool(shade), {firstByte, fullPrefixBytes, limit}, [&] {
-            return depthCoverage.complete(target, missingDepth);
-        });
+        effects, {width, height}, occlusion, true, field, bool(shade), {firstByte, fullPrefixBytes, limit}, depthHolds);
     if (!work.bytes)
         return 0;
     const auto constants = detail::pointFrame(frame.vp, glm::vec3(frame.eyeTime), width, height, reverse,

@@ -4,6 +4,7 @@
 // ambient occlusion use them. Header-only and GPU-free, for both devices and the portable tests.
 // See shaders/points.slang and shaders/light-points.slang.
 #include "ambient-occlusion.hpp"
+#include "material-route.hpp"
 #include <span>
 
 namespace engine::gpu {
@@ -41,20 +42,26 @@ class PointDepthCoverage {
     bool partial[2]{}; // Window and render targets have separate histories.
 
   public:
-    bool complete(bool target, bool missing) {
-        partial[target] |= missing;
-        return !partial[target];
-    }
-
-    template<class Support>
-    bool complete(bool target, bool missing, std::span<const unsigned> draws, Support support) {
-        if (!complete(target, missing))
+    // Whether the points can stand on the camera depth of these draws. `thin` says that the scene draws strips
+    // of Scene::thin, which this depth leaves out. `cut` tells which draws test their alpha. A host surface that
+    // looks behind itself or lets light through draws after the solid scene, so no point waits for its depth.
+    // `support` tells whether a program writes the depth of a material, given whether the draw is cut.
+    template<class Cut, class Support>
+    bool complete(bool target, bool thin, std::span<const unsigned> draws, const render::Scene& scene,
+                  const LobeRoute& route, std::span<const std::uint8_t> seeing, Cut cut, Support support) {
+        partial[target] |= thin;
+        if (partial[target])
             return false;
         bool ready = true;
         for (auto id : draws) {
-            const auto state = support(id);
-            if (state == PointDepthSupport::missing)
-                return complete(target, true);
+            const auto& material = scene.materials[scene.draws[id].material];
+            if (material.shader >= 0 && (seesBehind(seeing, material.shader) || transmissive(material, route)))
+                continue;
+            const PointDepthSupport state = support(material, bool(cut(id)));
+            if (state == PointDepthSupport::missing) {
+                partial[target] = true;
+                return false;
+            }
             ready &= state == PointDepthSupport::ready;
         }
         return ready;

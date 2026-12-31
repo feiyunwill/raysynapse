@@ -168,31 +168,67 @@ void uploads() {
 constexpr li::Room pointRoom{1024, 4096, 4096 + 161ull * 91 * 2 * 13 * 4};
 
 void depthCoverage() {
-    detail::PointDepthCoverage views;
     using enum detail::PointDepthSupport;
-    const unsigned draws[] = {7, 9};
-    unsigned checked = 0;
-    auto visit = [&](bool target, detail::PointDepthSupport first, detail::PointDepthSupport last) {
-        checked = 0;
-        return views.complete(target, false, draws, [&](unsigned id) {
-            ++checked;
-            return id == 7 ? first : last;
+    using engine::render::Material;
+    // Draw 0 is stock, 1 a host surface, 2 one that looks behind itself, 3 host glass and 4 stock glass.
+    engine::render::Scene scene;
+    scene.materials.resize(5);
+    for (int host : {0, 1, 2})
+        scene.materials[size_t(host) + 1].shader = host;
+    scene.materials[3].lobes.transmission = scene.materials[4].lobes.transmission = 1;
+    scene.draws.resize(5);
+    for (unsigned id = 0; id < 5; ++id)
+        scene.draws[id].material = id;
+    const std::vector<std::uint8_t> seeing{0, 1, 0}, lobed{0, 0, 1};
+    const detail::LobeRoute route(3, lobed);
+
+    detail::PointDepthCoverage views;
+    unsigned cut = 9, asked = 0; // Which draw tests its alpha, and how often a program was looked for.
+    auto host = ready, holes = missing;
+    const auto visit = [&](detail::PointDepthCoverage& cover, bool target, std::initializer_list<unsigned> draws,
+                           bool thin = false, const detail::LobeRoute& lobes = {}) {
+        asked = 0;
+        return cover.complete(target, thin, std::span(draws.begin(), draws.size()), scene, lobes, seeing,
+                              [&](unsigned id) { return id == cut; }, [&](const Material& m, bool tests) {
+            ++asked;
+            return tests ? holes : m.shader < 0 ? ready : host;
         });
     };
-    require(!visit(false, pending, ready) && checked == 2, "A pending host program must wait");
-    require(visit(false, ready, ready), "A compilation delay must not latch");
-    require(!visit(false, pending, missing) && checked == 2, "A pending program hid missing depth");
-    require(!visit(false, ready, ready) && !checked, "Incomplete window changed quality with visibility");
-    require(visit(true, ready, ready), "Window fallback leaked to target cameras");
-    require(!views.complete(true, true) && !views.complete(true, false), "Partial target became complete");
+    require(visit(views, false, {0, 1}) && asked == 2, "An opaque scene lost its light points");
+    host = pending;
+    require(!visit(views, false, {1, 0}) && asked == 2, "A pending host program must wait");
+    host = ready;
+    require(visit(views, false, {1, 0}), "A compilation delay must not latch");
+
+    // An alpha test without a depth program counts only while its draw is in the view.
+    cut = 0;
+    require(visit(views, false, {1}), "A cutout outside the view took the light points");
+    holes = ready;
+    require(visit(views, false, {0, 1}), "A cutout with a depth program took the light points");
+    holes = missing, host = pending;
+    require(!visit(views, false, {1, 0}) && asked == 2, "A pending program hid missing depth");
+    cut = 9, host = ready;
+    require(!visit(views, false, {0, 1}) && !asked, "Incomplete window changed quality with visibility");
+    require(visit(views, true, {0, 1}), "Window fallback leaked to target cameras");
+    require(!visit(views, true, {}, true) && !visit(views, true, {}), "Strips without depth became complete");
+
+    // What draws after the solid scene has no depth to wait for, not even as a cutout.
+    detail::PointDepthCoverage later;
+    host = missing, cut = 2;
+    require(visit(later, false, {0, 2, 3}, false, route) && asked == 1, "Late host surfaces took the light points");
+    cut = 9;
+    require(visit(later, false, {4}, false, route) && asked == 1, "Stock glass was not asked for its depth");
+    cut = 4;
+    require(!visit(later, true, {4}, false, route), "A stock cutout passed as late glass");
+    require(!visit(later, false, {3}), "Host glass without its lobes draws with the solid scene");
 
     detail::PointDepthCoverage lazy;
     Effects effects;
     AmbientOcclusion ao{};
-    ao.enabled = false;
+    ao.enabled = false, cut = 9;
     (void)li::points(effects, {640, 360}, ao, true, true, true, pointRoom,
-                     [&] { return lazy.complete(false, true); });
-    require(lazy.complete(false, false), "Disabled point occlusion poisoned later draws");
+                     [&] { return visit(lazy, false, {}, true); });
+    require(visit(lazy, false, {0}), "Disabled point occlusion poisoned later draws");
 }
 
 void lightPoints() {
