@@ -508,6 +508,7 @@ struct Player {
                 config.vendorUpscaling={.amdRuntime=fs::absolute(root/"private-amd")};
         }
         pipeline=std::make_unique<gpu::Pipeline>(place.scene(),config,quality);
+        std::cout<<"ADAPTER "<<pipeline->adapter()<<'\n';
     }
     void setTargets(unsigned count) {
         std::vector<gpu::RenderTarget> descriptions(count,{viewWidth,viewHeight});

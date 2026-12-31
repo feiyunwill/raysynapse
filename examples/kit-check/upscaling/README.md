@@ -135,6 +135,20 @@ For each scene and mode, `sequences.txt` and `report.json` give two image verdic
 
 The host serves window messages throughout rendering and shutdown. A DLSS process that stalls for two seconds while closing the Pipeline fails the check. Its completed measurements stay in `captured.json` so the remaining processes can run. Only a clean shutdown writes `run.json`. See the [Windows results](../../../docs/engineering/upscaling.md#windows-dlss) before enabling the runtime in a game.
 
+### Windows check with the signed FSR runtime
+
+Put AMD's signed `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll`, the licence text as `AMD-LICENSE.txt` and an `upscale-runtime.json` lock in one folder. Then build and run the check:
+
+```powershell
+cmake -S examples/kit-check -B out/kit-signed -G Ninja -DCMAKE_BUILD_TYPE=Release -DENGINE_ENABLE_FSR_SIGNED=ON
+cmake --build out/kit-signed --target kit-check-upscale-fallbacks
+out/kit-signed/upscale-fallbacks-player/kit-check-upscale-fallbacks.exe out/signed-amd --signed-amd C:\path\to\amd-runtime --debug
+```
+
+It draws through the public pipeline with the signed runtime, hands over to the built-in FSR and returns to the signed runtime. It prints the active provider, its version, the render size and the adapter. A provider other than AMD's, an empty picture, a debug-layer message or a leaked resource fails the check. Any Direct3D 12 card can run it.
+
+`--signed-nvidia` does the same with a folder of NVIDIA's signed files on an RTX card. Add `-DENGINE_ENABLE_STREAMLINE=ON` when you configure. It is a quick check that the runtime draws. The [DLSS check](#windows-rtx-pc-check-dlss) also measures quality, memory and time.
+
 ### Record the renderer's inputs
 
 On the GPU review machine, use the same diagnostic build to capture 40 actual FSR submissions at 960×540 from 640×360. The camera turns for 20 frames and then holds still. This command records the bound colour, depth, motion, masks, exposure and constants, plus the FSR result. A separate stock four-sample run supplies the comparison picture.

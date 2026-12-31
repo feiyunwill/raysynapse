@@ -457,6 +457,7 @@ inline void caseMissingFile(const fs::path& shaders, const fs::path& out, bool d
         config.vendorUpscaling = {.projectId = testProjectId, .engineVersion = "1.0",
                                   .nvidiaRuntime = nvDir, .amdRuntime = amdDir};
         engine::gpu::Pipeline pipeline(world.place.scene(), config, quality);
+        std::cout << "ADAPTER " << pipeline.adapter() << '\n';
 
         auto state = drawSettled(pipeline, world, 0, true, &capture);
         require(state.active == engine::gpu::UpscaleActive::fsr31,
@@ -527,6 +528,7 @@ inline void caseWrongFile(const fs::path& shaders, const fs::path& out, bool deb
         config.vendorUpscaling = {.projectId = testProjectId, .engineVersion = "1.0",
                                   .nvidiaRuntime = nvDir, .amdRuntime = amdDir};
         engine::gpu::Pipeline pipeline(world.place.scene(), config, quality);
+        std::cout << "ADAPTER " << pipeline.adapter() << '\n';
 
         auto state = drawSettled(pipeline, world, 0, true, &capture);
         require(state.active == engine::gpu::UpscaleActive::fsr31,
@@ -558,6 +560,64 @@ inline void caseWrongFile(const fs::path& shaders, const fs::path& out, bool deb
     ResourceTracker::stop();
     std::cout << "PASS fallback wrong-file (dlss=signatureRejected amd=signatureRejected active=fsr31 leaks=0)\n";
 #endif
+}
+
+// Draws with the signed runtime of one vendor on the hardware adapter, hands
+// over to the built-in FSR and returns to the vendor on the same pipeline.
+inline void caseSigned(const fs::path& shaders, const fs::path& out, bool nvidia, const fs::path& runtime, bool debug) {
+    const std::string vendor = nvidia ? "nvidia" : "amd";
+    DebugCounter messages;
+    ResourceTracker::install(debug, false);
+    ResourceTracker::begin();
+    {
+        upscale_host::HiddenWindow window(viewWidth, viewHeight);
+        upscale_host::WindowCapture capture;
+        SimpleScene world;
+        engine::gpu::Quality quality{.shadowResolution = 128, .photometric = true, .virtualGeometry = 0, .occlusionCulling = false, .environment = &world.light};
+        quality.temporalScale = engine::gpu::TemporalScale::native;
+        quality.sunCascades = 3;
+        quality.pageSize = 512;
+        quality.sunDistance = 40.f;
+        quality.outputPass = true;
+        const engine::gpu::Upscale signedRuntime{.mode = engine::gpu::UpscaleMode::quality,
+                                                 .technique = nvidia ? engine::gpu::UpscaleTechnique::dlss
+                                                                     : engine::gpu::UpscaleTechnique::fsrRuntime};
+        quality.upscale = signedRuntime;
+        engine::gpu::Config config{.width = viewWidth, .height = viewHeight, .shaderDirectory = shaders,
+                                   .window = window.handle, .debug = debug, .trackMemory = true, .repeatable = true};
+        if (nvidia)
+            config.vendorUpscaling = {.projectId = testProjectId, .engineVersion = "1.0", .nvidiaRuntime = fs::absolute(runtime)};
+        else
+            config.vendorUpscaling.amdRuntime = fs::absolute(runtime);
+        engine::gpu::Pipeline pipeline(world.place.scene(), config, quality);
+        std::cout << "ADAPTER " << pipeline.adapter() << '\n';
+
+        const auto signedDraw = [&](unsigned frame, bool cut, const std::string& picture) {
+            const auto state = drawSettled(pipeline, world, frame, cut, &capture);
+            const auto& support = nvidia ? state.support.dlss : state.support.fsrRuntime;
+            require(nvidia ? state.active == engine::gpu::UpscaleActive::dlss
+                           : state.active == engine::gpu::UpscaleActive::fsr31Runtime || state.active == engine::gpu::UpscaleActive::fsr4,
+                    "The signed " + vendor + " runtime did not draw: " + support.detail);
+            upscale_host::requireNonBlankPicture(capture.save(out / picture), picture.c_str());
+            return state;
+        };
+        const auto first = signedDraw(0, true, "signed.png");
+        std::cout << "SIGNED " << vendor << " active="
+                  << (nvidia ? "dlss" : first.active == engine::gpu::UpscaleActive::fsr4 ? "fsr4" : "fsr31Runtime") << " version="
+                  << (nvidia ? first.support.dlss : first.support.fsrRuntime).providerVersion << " size=" << first.width << 'x'
+                  << first.height << '\n';
+        pipeline.setUpscale({.mode = engine::gpu::UpscaleMode::quality, .technique = engine::gpu::UpscaleTechnique::fsr});
+        const auto off = drawSettled(pipeline, world, 1, false, &capture);
+        require(off.active == engine::gpu::UpscaleActive::fsr31, "The signed " + vendor + " runtime did not hand over to built-in FSR");
+        upscale_host::requireNonBlankPicture(capture.save(out / "built-in.png"), "built-in");
+        pipeline.setUpscale(signedRuntime);
+        (void)signedDraw(2, false, "signed-again.png");
+        capture.stop();
+    }
+    require(messages.errors.load() == 0, "D3D12 debug layer reported warnings/errors with the signed " + vendor + " runtime");
+    require(ResourceTracker::live.load() == 0, "The signed " + vendor + " runtime leaked D3D12 resources across teardown");
+    ResourceTracker::stop();
+    std::cout << "PASS signed " << vendor << " (signed, built-in, signed again; leaks=0)\n";
 }
 
 inline void caseForeignCard(const fs::path& shaders, const fs::path& out, bool debug, bool software) {
@@ -612,6 +672,7 @@ inline void caseForeignCard(const fs::path& shaders, const fs::path& out, bool d
         config.vendorUpscaling = {.projectId = testProjectId, .engineVersion = "1.0",
                                   .nvidiaRuntime = fs::absolute(out / "fixtures/foreign-nvidia")};
         engine::gpu::Pipeline pipeline(world.place.scene(), config, quality);
+        std::cout << "ADAPTER " << pipeline.adapter() << '\n';
 
         auto state = drawSettled(pipeline, world, 0, true, &capture);
         require(hookState.bindCalls == 1, "foreign-card did not invoke vendor device bind");
@@ -687,6 +748,7 @@ inline void caseMemoryRefused(const fs::path& shaders, const fs::path& out, bool
             config.vendorUpscaling = {.projectId = testProjectId, .engineVersion = "1.0",
                                       .nvidiaRuntime = fs::absolute(out / "fixtures/oom-nvidia")};
             engine::gpu::Pipeline pipeline(world.place.scene(), config, quality);
+            std::cout << "ADAPTER " << pipeline.adapter() << '\n';
 
             auto state = drawSettled(pipeline, world, 0, true, &capture);
             require(state.active == engine::gpu::UpscaleActive::fsr31,
@@ -723,6 +785,7 @@ inline void caseMemoryRefused(const fs::path& shaders, const fs::path& out, bool
                                    .debug = debug, .trackMemory = true,
                                    .softwareAdapter = software, .repeatable = true};
         engine::gpu::Pipeline pipeline(world.place.scene(), config, quality);
+        std::cout << "ADAPTER " << pipeline.adapter() << '\n';
 
         (void)drawSettled(pipeline, world, 0, true);
         (void)drawSettled(pipeline, world, 1, false);
