@@ -24,7 +24,8 @@ jobs:
     name: C++23 CPU core and examples (${{ matrix.os }})
     if: github.event.repository.private == false
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # About 20 minutes on Windows. A slow runner took a third longer in every step.
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
