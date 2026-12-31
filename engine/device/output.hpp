@@ -114,7 +114,13 @@ inline double evOf(double gain) {
     return -std::log2(gain * 1.2);
 }
 
-// Root constants of the output pass, mirrored in shaders/output.slang.
+// Constants of the output pass. All three adapters send the whole struct. On Direct3D 12 it takes 28 of the 64 words of
+// a root signature. A change of its size or order also changes these mirrors:
+// - shaders/output.slang
+// - examples/kit-check/record: `fixedBytes` in format.mjs, `Prefix` in observe.hpp and the table in the kit-check README
+// - examples/model-viewer/finish-probe: `frameData` in pyramid/native.cpp and the uniform buffer in pyramid.mjs
+// Room for an option without a larger struct: bits 1 to 31 of frame.w are free. The shader and `revisit` in
+// d3d12/output.hpp still compare the whole word with zero, so mask bit 0 there first.
 struct alignas(16) OutputFrame {
     glm::vec4 exposure; // x pre-exposure gain, y automatic, z cut, w seconds
     glm::vec4 adapt;    // x brighter, y darker, z compensation, w EV100 to start from without votes
@@ -122,7 +128,8 @@ struct alignas(16) OutputFrame {
     glm::vec4 tone;     // Finish: filmic, temperature, contrast, saturation
     glm::vec4 display;  // x HDR, y headroom (peak / paper white), z output scale, w finish active
     glm::uvec4 view;    // x state slot, y width, z height, w bloom pyramid levels (0 without)
-    glm::uvec4 frame;   // x this view's frame number, starting at 1, y bloom mix and z sharpening as float bits
+    // x this view's frame number, starting at 1, y bloom mix and z sharpening as float bits, w 1 when alpha is a depth
+    glm::uvec4 frame;
 };
 static_assert(sizeof(OutputFrame) == 112);
 
