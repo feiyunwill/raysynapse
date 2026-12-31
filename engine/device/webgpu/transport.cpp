@@ -2835,6 +2835,17 @@ struct Pipeline::Impl final : MapScene {
             (void)skin.bindPose();
         // Which program draws a surface, with and without its lobes.
         const detail::LobeRoute route = effects.disableLobes ? detail::LobeRoute{} : detail::LobeRoute{lobeProgram, lobedHosts};
+        // Glass shows a copy of the solid scene, and so do the surfaces of host shaders that look behind them.
+        const bool inspect = effects.finish.debug == Finish::layers;
+        const auto copies = mx::copies(scene, packet.opaque, packet.transparent, seeing, route,
+                                       !effects.disableLobes, bool(images.colour), inspect);
+        late.begin();
+        const bool sees = copies.distance;
+        const bool needColour = copies.first;
+        lastScatter = detail::selectScatter(scene, packet.opaque, packet.transparent, route, effects, bool(images.colour),
+                                            scatter.ready() && packedLobes,
+                                            [&] { return scatterFits(outputSlot, viewWidth, viewHeight); });
+        const bool blurs = lastScatter == ScatterMode::blur;
         // Smooth light at a few points of the picture instead of at every pixel. It needs the depth first.
         const auto occlude = detail::supportedOcclusion(effects.ambientOcclusion, packet.diffuseField != 0);
         const auto pointsBegin = auxiliaryProbes ? packet.pointsBegin() : render::lights::MAX_BYTES;
@@ -3242,7 +3253,6 @@ struct Pipeline::Impl final : MapScene {
                 cache = {sceneGeneration, readField, shadingGroup(sun, readField, copy, reflected, {}, velocity)};
             return cache.group;
         };
-        const bool inspect = effects.finish.debug == Finish::layers;
         // Most frames use few of the camera program's parts. Their pipelines leave the others out.
         const auto parts = detail::cameraParts(uniforms, pageTable ? &packet.shadowWords : nullptr,
                                                packet.shadeOffset > 0, packet.generalLamps, packet.coated,
@@ -3445,16 +3455,6 @@ struct Pipeline::Impl final : MapScene {
             shading = occlusion.shading(outputSlot, sceneGeneration,
                                          [&](const wgpu::Buffer& field) { return shadingGroup(sun, field); });
         }
-        // Glass shows a copy of the solid scene, and so do the surfaces of host shaders that look behind them.
-        const auto copies = mx::copies(scene, packet.opaque, packet.transparent, seeing, route,
-                                       !effects.disableLobes, bool(images.colour), inspect);
-        late.begin();
-        const bool sees = copies.distance;
-        const bool needColour = copies.first;
-        lastScatter = detail::selectScatter(scene, packet.opaque, packet.transparent, route, effects, bool(images.colour),
-                                            scatter.ready() && packedLobes,
-                                            [&] { return scatterFits(outputSlot, viewWidth, viewHeight); });
-        const bool blurs = lastScatter == ScatterMode::blur;
         const auto plain = [&](auto& states, const Sides& general, std::span<const unsigned> ids) -> const Sides& {
             if (!states.lean) return general;
             return packet.upscalePrepared
