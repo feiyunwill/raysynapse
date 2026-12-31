@@ -136,10 +136,7 @@ int preference(VkPhysicalDeviceType type, const Config& config) {
 // Keep DXGI optional, including at link time. Never retain a host callback's user pointer.
 struct Context::Monitor {
     SurfaceTransform transform;
-    struct Reading {
-        float peak = 0;
-        const char* reason = "The host surface does not report an active HDR display";
-    };
+    static constexpr detail::DisplayProbe unknown{.reason = "The host surface does not report an active HDR display"};
 #ifdef ENGINE_VK_DISPLAY_PROBE
     HWND window{};
     HMODULE library{};
@@ -153,28 +150,27 @@ struct Context::Monitor {
         if (library)
             FreeLibrary(library);
     }
-    Reading read() noexcept {
-        const auto target = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
-        if (!target)
-            return {};
+    detail::DisplayProbe read() noexcept {
+        static constexpr detail::DisplayProbe unlisted{.reason = "Windows could not list the displays", .failed = true};
+        const auto target = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
         if (!factory || !factory->IsCurrent()) {
             output.Reset();
             factory.Reset();
             if (!library)
                 library = LoadLibraryExW(L"dxgi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
             if (!library)
-                return {};
+                return unlisted;
             const auto create = std::bit_cast<decltype(&CreateDXGIFactory1)>(
                 GetProcAddress(library, "CreateDXGIFactory1"));
             if (!create || FAILED(create(IID_PPV_ARGS(&factory))))
-                return {};
+                return unlisted;
         }
         if (!output || last != target) {
             output.Reset();
             for (UINT a = 0; !output; ++a) {
                 Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
                 if (FAILED(factory->EnumAdapters1(a, &adapter)))
-                    return {};
+                    return {.reason = "No display output was found", .failed = true};
                 for (UINT i = 0;; ++i) {
                     Microsoft::WRL::ComPtr<IDXGIOutput> current;
                     if (FAILED(adapter->EnumOutputs(i, &current)))
@@ -189,15 +185,17 @@ struct Context::Monitor {
             }
         }
         DXGI_OUTPUT_DESC1 desc{};
-        if (FAILED(output->GetDesc1(&desc)) || !desc.AttachedToDesktop || desc.Monitor != target)
-            return {};
+        if (FAILED(output->GetDesc1(&desc)) || !desc.AttachedToDesktop || desc.Monitor != target) {
+            last = {}; // Look for the output again at the next check.
+            return {.reason = "Windows could not describe the display", .failed = true};
+        }
         const auto peak = desc.MaxLuminance > 0 && desc.MaxLuminance <= 10000 ? desc.MaxLuminance : 0.f;
         if (desc.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
-            return {peak, "The display is not in HDR mode. Turn on Use HDR in Windows display settings"};
-        return {peak, nullptr};
+            return {.peak = peak, .reason = "The display is not in HDR mode. Turn on Use HDR in Windows display settings"};
+        return {.hdr = true, .peak = peak};
     }
 #else
-    Reading read() noexcept { return {}; }
+    detail::DisplayProbe read() noexcept { return unknown; }
 #endif
 };
 
@@ -566,41 +564,29 @@ bool OutputCheck::due(Hdr mode, bool window) noexcept {
     return passes::output::checkDisplay(mode, window, checks, lost);
 }
 
-const char* OutputCheck::unavailable(Hdr mode) {
-    constexpr auto message = "This surface cannot present FP16 scRGB. Use SDR or capture HDR offscreen";
-    if (mode == Hdr::always)
-        throw std::invalid_argument(message);
-    return message;
-}
-
-OutputState Context::evaluate(const Output& request) {
+OutputState Context::evaluate(const Output& request, const OutputState& current) {
     if (acquired != UINT32_MAX)
         throw std::logic_error("Submit the acquired Vulkan image before changing output");
     detail::validateOutput(request);
-    const bool wanted = request.hdr != Hdr::off;
-    const auto display = wanted && monitor ? monitor->read() : Monitor::Reading{};
-    const char* reason = surface ? display.reason : "An offscreen display has no monitor";
-    const bool force = request.hdr == Hdr::always;
-    bool use = force || (wanted && !reason);
-    if (surface && use && (!colorSpaces || surfaceFormat(physical, surface, true) != linear)) {
-        reason = OutputCheck::unavailable(request.hdr);
-        use = false;
-    }
+    detail::DisplayProbe found{.reason = "An offscreen display has no monitor"};
+    if (surface && request.hdr != Hdr::off)
+        found = monitor ? monitor->read() : Monitor::unknown;
+    const auto choose = [&](bool ready) {
+        return passes::output::state(request, found, current, ready,
+                                     {"R16G16B16A16_SFLOAT scRGB (linear Rec.709, 1 = 80 nits)", "Vulkan RGBA8 SDR"});
+    };
+    auto next = choose(true);
+    if (surface && next.hdr && (!colorSpaces || surfaceFormat(physical, surface, true) != linear))
+        next = choose(false);
     const auto previous = scRgb;
     try {
-        scRgb = use;
-        if (surface && (use != previous || dirty) && !rebuild()) {
-            reason = OutputCheck::unavailable(request.hdr);
-            use = scRgb = false;
+        scRgb = next.hdr;
+        if (surface && (scRgb != previous || dirty) && !rebuild()) {
+            next = choose(false);
+            scRgb = next.hdr;
             rebuild();
         }
-        const float peak = request.peak > 0 ? request.peak : display.peak > 0 ? display.peak : detail::fallbackPeak;
-        return {.hdr = use,
-                .format = use ? "R16G16B16A16_SFLOAT scRGB (linear Rec.709, 1 = 80 nits)" : "Vulkan RGBA8 SDR",
-                .paperWhite = use ? request.paperWhite : 0,
-                .peak = use ? std::max(peak, request.paperWhite) : 0,
-                .displayPeak = display.peak,
-                .reason = wanted && !use && reason ? reason : ""};
+        return next;
     } catch (...) {
         scRgb = previous;
         dirty = true;

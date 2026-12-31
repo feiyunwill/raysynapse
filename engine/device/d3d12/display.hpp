@@ -1,8 +1,8 @@
 #pragma once
 
+#include "../output.hpp"
 #include "context.hpp"
 #include <optional>
-#include <string>
 
 namespace engine::gpu::d3d12 {
 
@@ -26,16 +26,10 @@ class Display {
     // Switch between 8-bit sRGB and FP16 scRGB. Drains the queue when the format changes.
     void encode(Context& context, Descriptors& rtvs, bool hdr, const D3D12_CLEAR_VALUE& hint);
     [[nodiscard]] bool hdr() const { return format == HDR_FORMAT; }
-    struct Capability {
-        bool hdr = false;
-        float peak = 0; // Nits the display reports, zero if none.
-        std::string reason;
-        bool failed = false; // The query itself failed. Keep the current format and ask again later.
-    };
-    // HDR state of the display that holds most of the window. Refreshes the
-    // DXGI factory when the display set changed. Never throws: a failed query
-    // comes back with failed set and the reason.
-    Capability probe() noexcept;
+    // HDR state of the display that holds most of the window, or of the nearest
+    // one. Refreshes the DXGI factory when the display set changed. Never
+    // throws: a failed query comes back with failed set and the reason.
+    detail::DisplayProbe probe() noexcept;
 
   private:
     Context* vendorContext = nullptr; // Context outlives its display.
@@ -48,7 +42,7 @@ class Display {
     // The last answer, reused while the factory is current and the window stays on the
     // same monitor. Windows makes the factory stale when displays or their HDR mode change.
     HMONITOR probedMonitor = nullptr;
-    std::optional<Capability> probed;
+    std::optional<detail::DisplayProbe> probed;
 };
 
 } // namespace engine::gpu::d3d12

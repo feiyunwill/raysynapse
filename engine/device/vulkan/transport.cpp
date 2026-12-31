@@ -113,7 +113,7 @@ struct Pipeline::Impl {
     // histories live if either WSI negotiation or display allocation fails.
     void evaluate(const Output& next) {
         context.wait();
-        auto chosen = context.evaluate(next);
+        auto chosen = context.evaluate(next, display);
         try {
             passes->configureOutput(chosen);
         } catch (const DeviceLost&) {
@@ -121,7 +121,7 @@ struct Pipeline::Impl {
         } catch (...) {
             auto restore = request;
             restore.hdr = display.hdr ? Hdr::always : Hdr::off;
-            (void)context.evaluate(restore);
+            (void)context.evaluate(restore, display);
             throw;
         }
         if (display.hdr != chosen.hdr)

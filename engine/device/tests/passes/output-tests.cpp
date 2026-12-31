@@ -24,6 +24,54 @@ void rejects(Test test) {
     throw std::runtime_error("Invalid output plan accepted");
 }
 
+void displayState() {
+    constexpr po::Formats formats{"FP16", "RGBA8"};
+    constexpr detail::DisplayProbe bright{.hdr = true, .peak = 445}, plain{.peak = 300, .reason = "Not in HDR mode"},
+        failed{.reason = "No answer", .failed = true};
+    const Output automatic{.hdr = Hdr::available};
+    const auto sdr = po::state({}, {}, {}, true, formats);
+    require(!sdr.hdr && sdr.format == "RGBA8" && !sdr.paperWhite && !sdr.peak && sdr.reason.empty(), "Off is not plain SDR");
+
+    const auto high = po::state(automatic, bright, sdr, true, formats);
+    require(high.hdr && high.format == "FP16" && high.paperWhite == 203 && high.peak == 445 && high.displayPeak == 445 &&
+                high.reason.empty(), "An HDR display was not used at its own peak");
+
+    // A failed query keeps HDR, its peak and format. The report names the failure.
+    const auto kept = po::state(automatic, failed, high, true, formats);
+    require(kept.hdr && kept.format == "FP16" && kept.peak == 445 && kept.displayPeak == 445 && kept.reason == "No answer",
+            "A failed query changed the picture");
+    unsigned checks = 0;
+    for (unsigned frame = 1; frame < 30; ++frame)
+        require(!po::checkDisplay(automatic.hdr, true, checks), "A failed query was asked again too soon");
+    require(po::checkDisplay(automatic.hdr, true, checks), "A failed query was never asked again");
+    require(po::state(automatic, bright, kept, true, formats).reason.empty(), "The failure stayed after an answer");
+    const auto waiting = po::state(automatic, failed, sdr, true, formats);
+    require(!waiting.hdr && waiting.format == "RGBA8" && waiting.reason == "No answer", "A failed query switched HDR on");
+    // The host can still change its own values while the display does not answer.
+    const auto dimmer = po::state({.hdr = Hdr::available, .paperWhite = 160, .peak = 400}, failed, high, true, formats);
+    require(dimmer.hdr && dimmer.paperWhite == 160 && dimmer.peak == 400, "A failed query swallowed the request");
+
+    // The display really left HDR mode.
+    const auto lost = po::state(automatic, plain, high, true, formats);
+    require(!lost.hdr && lost.format == "RGBA8" && !lost.peak && lost.displayPeak == 300 && lost.reason == "Not in HDR mode",
+            "An SDR display kept the HDR picture");
+
+    // The surface cannot present the format, whatever the display says.
+    for (const auto& found : {bright, failed}) {
+        const auto refused = po::state(automatic, found, high, false, formats);
+        require(!refused.hdr && refused.format == "RGBA8" && refused.reason.find("scRGB") != std::string::npos,
+                "An unready surface kept HDR");
+    }
+    require(po::state(automatic, plain, high, false, formats).reason == "Not in HDR mode", "The first reason was hidden");
+    rejects([&] { (void)po::state({.hdr = Hdr::always}, bright, high, false, formats); });
+
+    const auto forced = po::state({.hdr = Hdr::always, .paperWhite = 1000, .peak = 0}, plain, sdr, true, formats);
+    require(forced.hdr && forced.peak == 1000 && forced.reason.empty(), "Forced HDR needs no HDR display");
+    require(po::state({.hdr = Hdr::always}, {}, sdr, true, formats).peak == detail::fallbackPeak, "Lost the fallback peak");
+    require(po::state({}, bright, high, true, formats).reason.empty() && !po::state({}, failed, high, true, formats).hdr,
+            "Off kept the HDR format");
+}
+
 void bloomSchedule() {
     rejects([] { (void)po::Bloom({0, 4}); });
     rejects([] { (void)po::Bloom({1, 16u * 65535 + 1}); });
@@ -276,6 +324,7 @@ void submittedViews() {
 
 int main() try {
     submittedViews();
+    displayState();
     bloomSchedule();
     mapping();
     extensions();

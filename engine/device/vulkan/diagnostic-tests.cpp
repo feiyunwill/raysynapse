@@ -169,19 +169,11 @@ void surfaceOutput() {
     for (bool window : {false, true}) {
         check.rebuilt(false); // The active FP16 format disappeared without a resize.
         require(check.due(Hdr::available, window), "Automatic SDR fallback waited for the timer");
-        require(std::string_view(OutputCheck::unavailable(Hdr::available)).find("scRGB") !=
-                    std::string_view::npos,
-                "Missing automatic fallback reason");
         check.applied();
         require(!check.due(Hdr::available, true), "The format change was not acknowledged");
         check.rebuilt(false);
         require(check.due(Hdr::always, window), "A forced output could skip presentation indefinitely");
-        try {
-            (void)OutputCheck::unavailable(Hdr::always);
-            throw std::logic_error("An unsupported forced output silently selected SDR");
-        } catch (const std::invalid_argument&) {
-        }
-        require(check.due(Hdr::always, window), "A refusal swallowed the outstanding format change");
+        require(check.due(Hdr::always, window), "Asking twice swallowed the outstanding format change");
         check.applied(); // The host chose SDR or the display recovered.
         require(!check.due(Hdr::off, window) && !check.due(Hdr::always, window),
                 "Stable SDR or forced HDR repeatedly probed the display");

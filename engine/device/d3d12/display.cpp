@@ -1,6 +1,5 @@
 #include "display.hpp"
 #include "../../render/profile.hpp"
-#include <algorithm>
 #include <stdexcept>
 
 namespace engine::gpu::d3d12 {
@@ -99,57 +98,38 @@ void Display::encode(Context& context, Descriptors& rtvs, bool hdr, const D3D12_
     resize(context, rtvs, width, height, &hint);
 }
 
-Display::Capability Display::probe() noexcept try {
+detail::DisplayProbe Display::probe() noexcept {
     if (!window)
-        return {false, 0, "An offscreen display has no monitor"};
+        return {.reason = "An offscreen display has no monitor"};
     const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
     if (probing && probing->IsCurrent() && probed && monitor == probedMonitor)
         return *probed;
     probed.reset();
     probing.Reset();
     if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&probing))))
-        return {false, 0, "Windows could not list the displays", true};
-    RECT box{};
-    if (!GetWindowRect(window, &box))
-        return {false, 0, "The window has no position"};
-    // The display holding most of the window decides, as in the Microsoft D3D12HDR sample.
-    ComPtr<IDXGIOutput6> best;
-    LONG most = -1;
+        return {.reason = "Windows could not list the displays", .failed = true};
+    ComPtr<IDXGIOutput6> nearest;
     ComPtr<IDXGIAdapter1> adapter;
-    for (UINT a = 0; probing->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
+    for (UINT a = 0; !nearest && SUCCEEDED(probing->EnumAdapters1(a, &adapter)); ++a) {
         ComPtr<IDXGIOutput> output;
-        for (UINT o = 0; adapter->EnumOutputs(o, &output) != DXGI_ERROR_NOT_FOUND; ++o) {
+        for (UINT o = 0; !nearest && SUCCEEDED(adapter->EnumOutputs(o, &output)); ++o) {
             DXGI_OUTPUT_DESC desc{};
-            ComPtr<IDXGIOutput6> six;
-            if (FAILED(output->GetDesc(&desc)) || FAILED(output.As(&six)))
-                continue;
-            const auto& r = desc.DesktopCoordinates;
-            const LONG overlap = std::max(0L, std::min(box.right, r.right) - std::max(box.left, r.left)) *
-                                 std::max(0L, std::min(box.bottom, r.bottom) - std::max(box.top, r.top));
-            if (overlap > most) {
-                most = overlap;
-                best = six;
-            }
+            if (SUCCEEDED(output->GetDesc(&desc)) && desc.Monitor == monitor)
+                output.As(&nearest);
         }
     }
-    if (!best)
-        return {false, 0, "No display output was found", true};
+    if (!nearest)
+        return {.reason = "No display output was found", .failed = true};
     DXGI_OUTPUT_DESC1 desc{};
-    if (FAILED(best->GetDesc1(&desc)))
-        return {false, 0, "Windows could not describe the display", true};
+    if (FAILED(nearest->GetDesc1(&desc)))
+        return {.reason = "Windows could not describe the display", .failed = true};
     probedMonitor = monitor;
-    if (desc.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
-        probed = Capability{false, desc.MaxLuminance,
-                            "The display is not in HDR mode. Turn on Use HDR in Windows display settings"};
-    else
-        probed = Capability{true, desc.MaxLuminance, {}};
+    const bool hdr = desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+    probed = detail::DisplayProbe{
+        .hdr = hdr,
+        .peak = desc.MaxLuminance,
+        .reason = hdr ? "" : "The display is not in HDR mode. Turn on Use HDR in Windows display settings"};
     return *probed;
-} catch (...) {
-    // Only an allocation can fail here. Allocate nothing more: an empty reason and
-    // failed set, which the caller words outside this noexcept function.
-    Capability failed;
-    failed.failed = true;
-    return failed;
 }
 
 void Display::present(Context& context, bool vsync) {

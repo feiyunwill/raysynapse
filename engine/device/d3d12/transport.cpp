@@ -1619,35 +1619,18 @@ struct Pipeline::Impl {
 
     // Decide SDR or HDR for the window and switch the swap chain when it changes.
     void evaluate() {
-        const bool wanted = request.hdr != Hdr::off;
         static_assert(noexcept(display.probe()), "A display check must never throw out of a frame");
-        const auto found = wanted ? display.probe() : d3d12::Display::Capability{};
-        // probe() leaves the reason empty when it ran out of memory.
-        const std::string reason = found.failed && found.reason.empty() ? "Display check failed" : found.reason;
-        // A failed display query keeps what is shown and asks again at the next check.
-        const bool use = found.failed && request.hdr == Hdr::available
-                             ? hdrActive
-                             : mapping.ready() && (request.hdr == Hdr::always || (request.hdr == Hdr::available && found.hdr));
-        if (found.failed && request.hdr == Hdr::available) {
-            state.reason = reason; // Keep the format and peak in use.
-            return;
-        }
-        if (use != display.hdr()) {
-            display.encode(context, rtvs, use, displayHint(use));
+        const auto found = request.hdr == Hdr::off ? detail::DisplayProbe{} : display.probe();
+        auto next = po::state(request, found, state, mapping.ready(),
+                              {"R16G16B16A16_FLOAT scRGB (linear Rec.709, 1 = 80 nits)", "R8G8B8A8_UNORM sRGB"});
+        if (next.hdr != display.hdr()) {
+            display.encode(context, rtvs, next.hdr, displayHint(next.hdr));
             rendered = false;
         }
-        hdrActive = use;
-        if (use) {
-            if (overlay)
-                overlay->pass.enableHdr(context);
-        }
-        const float peak = request.peak > 0 ? request.peak : found.peak > 0 ? found.peak : detail::fallbackPeak;
-        state = {.hdr = use,
-                 .format = use ? "R16G16B16A16_FLOAT scRGB (linear Rec.709, 1 = 80 nits)" : "R8G8B8A8_UNORM sRGB",
-                 .paperWhite = use ? request.paperWhite : 0,
-                 .peak = use ? std::max(peak, request.paperWhite) : 0,
-                 .displayPeak = found.peak,
-                 .reason = wanted && !use ? reason : std::string{}};
+        hdrActive = next.hdr;
+        if (hdrActive && overlay)
+            overlay->pass.enableHdr(context);
+        state = std::move(next);
         context.diagnostics();
     }
     // scRGB value of display white, zero in SDR.

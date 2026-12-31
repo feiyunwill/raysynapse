@@ -40,7 +40,6 @@ class OutputCheck {
         checks = 0;
     }
     [[nodiscard]] bool due(Hdr mode, bool window) noexcept;
-    [[nodiscard]] static const char* unavailable(Hdr mode);
 
   private:
     bool lost = false;
@@ -110,7 +109,7 @@ class Context final {
     void wait(std::uint64_t serial);
     void waitSlot(unsigned slot);
     void resize(std::uint32_t width, std::uint32_t height);
-    [[nodiscard]] OutputState evaluate(const Output& request);
+    [[nodiscard]] OutputState evaluate(const Output& request, const OutputState& current);
 
   private:
     void createInstance(const Config& config);

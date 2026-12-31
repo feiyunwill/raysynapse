@@ -30,6 +30,36 @@ namespace engine::gpu::passes::output {
     return window && mode == Hdr::available && ++checks >= 30;
 }
 
+// The names of the two window formats in the report.
+struct Formats {
+    const char *hdr, *sdr;
+};
+
+// What the window presents after a display query. A failed automatic query
+// keeps the format in use, and the next check asks again. The surface is not
+// ready when it cannot present the HDR format. An automatic request then draws
+// SDR and a forced one is refused.
+[[nodiscard]] inline OutputState state(const Output& request, const detail::DisplayProbe& found,
+                                       const OutputState& current, bool ready, Formats format) {
+    const bool automatic = request.hdr == Hdr::available, kept = automatic && found.failed;
+    bool high = request.hdr == Hdr::always || (automatic && (kept ? current.hdr : found.hdr));
+    const char* reason = automatic && (kept || !found.hdr) ? found.reason : "";
+    if (high && !ready) {
+        reason = "This surface cannot present FP16 scRGB. Use SDR or capture HDR offscreen";
+        if (!automatic)
+            throw std::invalid_argument(reason);
+        high = false;
+    }
+    const float reported = kept ? current.displayPeak : found.peak;
+    const float peak = request.peak > 0 ? request.peak : reported > 0 ? reported : detail::fallbackPeak;
+    return {.hdr = high,
+            .format = high ? format.hdr : format.sdr,
+            .paperWhite = high ? request.paperWhite : 0,
+            .peak = high ? std::max(peak, request.paperWhite) : 0,
+            .displayPeak = reported,
+            .reason = reason};
+}
+
 // Display codes stay unchanged on SDR and the browser canvas. A native
 // scRGB surface takes linear light scaled by diffuse white. Never scale alpha.
 [[nodiscard]] inline glm::vec4 clearColor(glm::vec4 clear, float white) {

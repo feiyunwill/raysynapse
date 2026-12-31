@@ -72,6 +72,15 @@ inline constexpr float meterFloor = -14, meterSpan = 32; // log2 cd/m2 covered b
 inline constexpr float fallbackPeak = 1000;               // Nits when the display reports none.
 inline constexpr float scRgbWhite = 80;                   // Nits of scRGB 1.0.
 
+// What one query of the window's display found. The reasons are literals, so
+// reporting a failure allocates nothing.
+struct DisplayProbe {
+    bool hdr = false;
+    float peak = 0;          // Nits the display reports, zero if none.
+    const char* reason = ""; // Why HDR is not available, or what failed.
+    bool failed = false;     // The query itself failed. It says nothing about the display.
+};
+
 inline void validateExposure(const Exposure& e) {
     const auto finite = [](float v) { return std::isfinite(v); };
     if (e.mode != ExposureMode::manual && e.mode != ExposureMode::automatic)

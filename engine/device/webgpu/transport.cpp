@@ -1348,29 +1348,22 @@ struct Pipeline::Impl final : MapScene {
 
     // Decide SDR or HDR for the canvas. The browser's dynamic-range query guards it.
     void evaluate() {
-        const bool wanted = request.hdr != Hdr::off;
-        const bool high = wanted && EM_ASM_INT({
+        const bool high = request.hdr != Hdr::off && EM_ASM_INT({
             return typeof matchMedia == 'function' && matchMedia('(dynamic-range: high)').matches ? 1 : 0;
         });
-        const bool use = mapping.ready() && (request.hdr == Hdr::always || (request.hdr == Hdr::available && high));
-        if (use != hdrSurface) {
-            if (use) {
+        auto next = po::state(request, {.hdr = high, .reason = "The browser reports a standard dynamic range display"},
+                              state, mapping.ready(),
+                              {"rgba16float extended sRGB (1 = system SDR white)", "bgra8unorm sRGB"});
+        if (next.hdr != hdrSurface) {
+            if (next.hdr) {
                 mapping.enableHdr();
                 if (overlay)
                     overlay->pass.enableHdr();
             }
-            encodeSurface(use);
+            encodeSurface(next.hdr);
         }
-        hdrActive = use;
-        const float peak = request.peak > 0 ? request.peak : detail::fallbackPeak;
-        state = {.hdr = use,
-                 .format = use ? "rgba16float extended sRGB (1 = system SDR white)" : "bgra8unorm sRGB",
-                 .paperWhite = use ? request.paperWhite : 0,
-                 .peak = use ? std::max(peak, request.paperWhite) : 0,
-                 .displayPeak = 0,
-                 .reason = wanted && !use ? std::string(mapping.ready() ? "The browser reports a standard dynamic range display"
-                                                                        : "Quality::outputPass is off")
-                                          : std::string{}};
+        hdrActive = next.hdr;
+        state = std::move(next);
     }
 
     // Every group that reads the frame and instance buffers. Made again when an edit
