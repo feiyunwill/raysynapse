@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Keep FSR uploads alive through the camera submission
+
+31 December 2026. Rendering P1.3–P1.5. The D3D12 [portable FSR adapter](../engine/device/d3d12/upscaling.hpp) rejects a flight with a pending reader and keeps the recording ticket after an impossible fence notification. The [reconstruction test](../engine/device/tests/passes/reconstruction-tests.cpp) queues transfer 9, camera 10 and unrelated work 11. Completing 9 must leave flight zero busy. Completing 10 permits reuse, including after a reset.
+
 ## Retain the reflection sample on a refused view
 
 31 December 2026. Rendering P1.5, P4.1 and P4.2. The D3D12 screen trace consumed a sample when a final callback threw before submission. The retry matched the following frame instead of the direct draw. At `bfb39b69` on an RTX 4090, a roughness of 0.28 exposed 2,662 changed pixels at 1× and 2,611 at 4×. The original polished floor at 0.08 did not distinguish those frames. Vulkan kept the intended sample.

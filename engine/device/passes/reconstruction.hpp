@@ -462,4 +462,33 @@ public:
   }
 };
 
+// For directly mapped constants, each slice belongs to its last GPU reader,
+// even across a history reset. Keep these fences with the upload allocation.
+template <std::size_t Flights> class Uploads {
+  std::array<std::uint64_t, Flights> readers{};
+  std::uint64_t before = 0;
+  std::size_t active = Flights;
+
+public:
+  template <class Finished>
+  void begin(const Recording &recording, unsigned flight, std::uint64_t latest,
+             Finished finished) {
+    if (recording.busy() || flight >= Flights || (readers[flight] && !finished(readers[flight])))
+      throw std::invalid_argument("FSR upload flight is invalid or busy");
+    active = flight;
+    before = latest;
+  }
+
+  // An unrelated list can be submitted before the caller reports this one.
+  // Reject impossible fences before consuming the ticket or advancing history.
+  bool submitted(Recording &recording, std::uint64_t ticket, std::uint64_t serial,
+                 std::uint64_t latest) noexcept {
+    if (active == Flights || serial <= before || serial > latest || !recording.submitted(ticket))
+      return false;
+    readers[active] = serial;
+    active = Flights;
+    return true;
+  }
+};
+
 } // namespace engine::gpu::passes::reconstruction

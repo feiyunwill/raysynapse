@@ -56,8 +56,12 @@ class Fsr31 {
     // Internal resources return to COMMON, including when a later caller pass
     // discards this whole command list. Submit or discard before another encode.
     [[nodiscard]] Ticket encode(List&, upscaling::fsr31::Constants, UINT flight);
+    // Report the serial returned by this Context for the list containing
+    // encode. A transfer or prefix can complete before the upload is read.
+    // The range check cannot identify which list owns an in-range serial.
+    // Invalid notifications leave the ticket pending for a corrected serial.
     void submitted(Ticket, UINT64 serial);
-    void discarded(Ticket);
+    void discarded(Ticket); // Only for a list that was never submitted.
     void reset(); // Next encode resets AMD accumulation/frame info, retaining luma/colour.
     void release(); // Fence-retire active images/bindings; already idle is a no-op.
     [[nodiscard]] std::uint64_t bytes() const; // Accepted and retiring aligned owned bytes.

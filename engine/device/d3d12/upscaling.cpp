@@ -137,6 +137,7 @@ struct Fsr31::Impl {
         Set(sr::Extent r, sr::Extent d) : schedule(r, d) {}
         std::vector<Owned> owned;
         Resource upload, exposure;
+        reconstruction::Uploads<FRAME_COUNT> uploads;
         Descriptors rtvs;
         UINT64 bytes = 0, serial = 0;
         std::unique_ptr<Bindings> bindings;
@@ -370,7 +371,7 @@ struct Fsr31::Impl {
     }
     Ticket encode(List& list, fsr::Constants c, UINT flight) {
         if (!set || !set->bindings || !programsReady) bad("inputs are not ready");
-        if (recording.busy() || flight >= FRAME_COUNT) bad("flight/pending ticket");
+        set->uploads.begin(recording, flight, context.latest(), [&](UINT64 serial) { return context.finished(serial); });
         const UINT64 base = UINT64(flight) * frameStride;
         auto& bindings = *set->bindings;
         // States are local to the unsent list. Every owned image/buffer starts
@@ -466,7 +467,8 @@ Fsr31::Preparation Fsr31::preparation() { impl->collect(); return impl->status; 
 void Fsr31::bindInputs(const Inputs& inputs) { impl->bindInputs(inputs); }
 Fsr31::Ticket Fsr31::encode(List& list, upscaling::fsr31::Constants constants, UINT flight) { return impl->encode(list, constants, flight); }
 void Fsr31::submitted(Ticket ticket, UINT64 serial) {
-    if (!serial || !impl->recording.submitted(ticket.value)) bad("stale submitted ticket");
+    if (!impl->set || !impl->set->uploads.submitted(impl->recording, ticket.value, serial, impl->context.latest()))
+        bad("stale submitted ticket or invalid fence");
     if (impl->pendingDefaultExposure) impl->exposureInitialized = true;
     impl->set->serial = impl->set->bindings->serial = impl->lastSubmission = serial;
 }

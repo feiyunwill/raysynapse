@@ -262,6 +262,51 @@ void recording() {
   check(!track.submitted(retry) && track.submitted(replacement) && callbacks == 6,
         "A retired ticket survived replacement");
 }
+
+void uploads() {
+  const Schedule schedule(render, output);
+  const fsr::Constants input{.deviceToViewDepth = {0, 1, 1, 1}, .tanHalfFov = 1};
+  Recording track;
+  Uploads<2> slots;
+  std::uint64_t completed = 7, latest = 8;
+  unsigned writes = 0;
+  const auto encode = [&](unsigned flight, unsigned previous) {
+    slots.begin(track, flight, latest, [&](auto serial) { return completed >= serial; });
+    return track.encode(schedule, output, input, [&](const Frame &frame) {
+      check(frame.history.previous == previous, "Rejected submission advanced history");
+      ++writes;
+    }, [](const auto &, unsigned) {}, [] {});
+  };
+  const auto accept = [&](auto ticket, auto serial) {
+    return slots.submitted(track, ticket, serial, latest);
+  };
+  refuse([&] { (void)encode(2, 0); });
+  const auto first = encode(0, 0);
+  refuse([&] { (void)encode(1, 0); });
+  // Transfer 9 precedes the camera list at 10. Another list at 11
+  // is already queued by the time the camera owner reports its ticket.
+  latest = 11;
+  Uploads<2> replacement;
+  check(!replacement.submitted(track, first, 9, latest), "Unrelated upload allocation accepted a ticket");
+  check(!accept(first, 0u) && !accept(first, completed) && !accept(first, 8u) &&
+            !accept(first, 12u) && !accept(first + 1, 10u) && track.pending() == first,
+        "A stale or unissued fence consumed a recording");
+  check(accept(first, 10u) && !accept(first, 11u), "Delayed notification or duplicate");
+  completed = 9;
+  refuse([&] { (void)encode(0, 1); });
+  check(writes == 1, "Overwrote upload data before its reader finished");
+  const auto skipped = encode(1, 1);
+  check(track.discard(skipped), "Failed to abandon an upload");
+  const auto retry = encode(1, 1);
+  latest = 12;
+  check(!accept(skipped, latest) && accept(retry, latest), "Discard affected retry");
+  completed = 10;
+  track.reset();
+  refuse([&] { (void)encode(1, 0); });
+  check(track.discard(encode(0, 0)) && writes == 4, "Finished flight stayed blocked");
+  track.retire();
+  replacement.begin(track, 1, latest, [](auto) { return false; });
+}
 } // namespace
 
 int main() {
@@ -270,5 +315,6 @@ int main() {
   publication();
   bindings();
   recording();
+  uploads();
   std::puts("FSR reconstruction schedule passed");
 }
