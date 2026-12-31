@@ -74,6 +74,8 @@ Use the common [display settings](output.hpp) and pipeline API for finishing and
 The renderer resolves camera history before drawing the thin foreground, rain, layered focus and display mapping, in that order. Outlines and debug shapes follow. The window can then draw the HUD and a [host panel](../../docs/own-panels.md). Use the pixel size, format and white scale from `LastPass::Frame` for this draw only. If the callback throws, the renderer abandons the unfinished picture. Correct or disable the callback before retrying.
 
 <a id="try-experimental-vulkan"></a>
+The [point lighting](../../docs/indirect-light.md) schedule decides whether a view has complete depth. Each adapter supplies the availability of its depth programs. Vulkan and WebGPU also report the space left for [contact masks](../../docs/contact-shadows.md#when-the-masks-do-not-fit) after other lighting allocations. The same selection drives allocation and sampling.
+
 ## Try Vulkan
 
 Set `ENGINE_VULKAN` before adding the engine in a **separate native build directory** to select Vulkan for `engine::device`. The older `ENGINE_EXPERIMENTAL_VULKAN` option still works. A regular Windows build still defaults to D3D12, and browser builds use WebGPU and reject Vulkan. For an [installed Vulkan SDK](../../examples/installed/README.md#vulkan-on-linux-or-windows), point CMake at that SDK prefix and call `find_package(RaySynapse CONFIG REQUIRED COMPONENTS device)`. Setting `ENGINE_VULKAN=ON` in the consumer is optional and enforces a Vulkan SDK match. The [capture studio](#studio-captures-on-vulkan) supports native Windows and offscreen Linux builds.

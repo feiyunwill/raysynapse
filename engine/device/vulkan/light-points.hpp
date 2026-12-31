@@ -2,6 +2,7 @@
 #pragma once
 
 #include "diffuse.hpp"
+#include "../light-points.hpp"
 #include "../transport.hpp"
 
 namespace engine::gpu::vk {
@@ -17,10 +18,9 @@ class LightPointPass {
     Pool pool;
     std::array<VkDescriptorSet, Context::maxFlights> sets{};
     unsigned activeSlot = 0;
-    bool reverse, partialDepth[2]{}; // Window and target cameras.
-    bool horizon{};
-    LightPointState selected;
-    VkExtent2D groups{};
+    bool reverse;
+    detail::PointDepthCoverage depthCoverage;
+    detail::LightPointSelection work;
     VkDeviceSize required{};
 
   public:
@@ -30,7 +30,8 @@ class LightPointPass {
     [[nodiscard]] uint64_t prepare(const Effects&, const detail::Constants&, VkExtent2D viewport, bool target,
                                    bool missingDepth, const DiffuseWork&, unsigned firstByte,
                                    uint64_t fullPrefixBytes, uint64_t limit, unsigned flight = 0);
-    [[nodiscard]] LightPointState state() const { return selected; }
+    [[nodiscard]] LightPointState state() const { return work.selected; }
+    [[nodiscard]] const detail::LightPointSelection& plan() const { return work; }
     void bind(const Image& depth, const Buffer& lights);
     // Between the complete depth prepass and any other consumer of that depth.
     // Traced points are filtered separately by the camera's occlusion pass.

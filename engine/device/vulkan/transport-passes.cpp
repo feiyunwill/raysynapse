@@ -60,16 +60,6 @@ constexpr auto storage = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
 constexpr auto texture = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
 constexpr auto filter = VK_DESCRIPTOR_TYPE_SAMPLER;
 
-// Compute writes at an integer word offset, but camera shaders read
-// Constants::contact.x as float. Beyond 64 MiB pad to an exact address,
-// even on large odd-sized views. A saturated offset cannot fit a mask
-// within maxStorageBufferRange, so both passes keep their map fallback.
-constexpr unsigned shadowStart(uint64_t bytes) {
-    if (bytes > (64u << 20))
-        bytes = (bytes + 255u) & ~uint64_t(255u);
-    return bytes > UINT32_MAX ? UINT32_MAX : unsigned(bytes);
-}
-
 // Every mask writer clamps reactivity to 0.9 and transparency to 1.
 // Set that maximum while the mask is attached. Later MAX blending cannot
 // erase it. No sampled read, extra pass or per-volume shader is needed.
@@ -1634,8 +1624,9 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                                 p.thin.enabled || (!p.holes && std::ranges::any_of(packet.opaque, cutOut)),
                                 bounce, scratch, bounce.fullPrefix, limit, flight)
             : 0;
-    const auto points = p.points ? p.points->state() : LightPointState{};
-    const auto shadow = shadowStart(scratch + pointBytes);
+    const auto pointPlan = p.points ? p.points->plan() : passes::lighting::Points{};
+    const auto points = pointPlan.selected;
+    const auto shadow = unsigned(mx::coverageStart(scratch + pointBytes, mx::CoverageAddress::bounded32));
     const auto rayBytes = p.rays ? p.rays->prepare(geometry, packet.instances, rayInputs, effects, frame,
                                                    viewport, p.reversed, lightWords, shadowWords, shadow)
                                  : 0;
@@ -1656,7 +1647,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (p.occlusion)
         camera.field.prepare(*p.occlusion, p.context, packet.view, frame, effects, effectCut || !camera.valid,
                              p.reversed, camera.scene.depth, camera.scene.b, sceneSet,
-                             bounce.rounds ? lights : nullptr, bounce.lampMoved, points, scratch,
+                             bounce.rounds ? lights : nullptr, bounce.lampMoved, pointPlan, scratch,
                              mirror.index != UINT32_MAX, media.shadow);
     // Targets with a monitor material never read their own output. A later
     // camera without a monitor material can see all earlier completed feeds.

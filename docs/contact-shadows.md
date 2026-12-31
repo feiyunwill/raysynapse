@@ -47,6 +47,10 @@ Up to four lamps get them, those that light the view most. A lamp fades out befo
 | `lamps` | 4 | How many lamps get them at most. 0 leaves them to the sun |
 | `thickness` | 0.005 | How thick a surface counts, as a share of its distance to the camera. More catches thin things and can add a dark rim beside close objects. At most 0.1 |
 
+## When the masks do not fit
+
+A camera shares storage with other lighting work. Vulkan and WebGPU reserve the sun mask before the lamp mask, even when only lamps request contact shadows. If the second mask cannot fit, lamps keep their ordinary shadow maps. If neither fits, the sun also keeps its map. The next view checks the available space again. Check `pipeline.contactShadows()` and `pipeline.contactLamps()` after the draw. Try a smaller render size to free space for both masks. D3D12 uses its own allocation limits.
+
 ## Cost
 
 About 0.1 ms at 1920 × 1080 on an RTX 4090 for the sun, and 0.1 to 0.15 ms for one lamp that lights the whole view. Four such lamps take about 0.3 ms, and lamps far away less. It does not grow with the scene or with the number of casters. The shade takes 4 bytes for each pixel, and 4 more while lamps have a shadow map. A view that has no depth pass yet draws one first, so a scene that is heavy in triangles pays more. [Measured for the sun](progress.md#contact-shadows-from-the-sun) and [for lamps](progress.md#contact-shadows-from-lamps).

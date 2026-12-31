@@ -52,9 +52,26 @@ struct Dispatch {
     bool clear;
 };
 
+// One mask stores the sun and a second holds lamps. Reserve both for
+// lamps even when the sun is off. Keep the sun if only one mask fits.
+constexpr detail::ContactLights contactLights(detail::ContactLights requested, rhi::Extent raster,
+                                              std::uint64_t available) {
+    const auto pixels = std::uint64_t(raster.width) * raster.height;
+    if (!pixels || pixels > UINT32_MAX || pixels > available / 4)
+        return {};
+    requested.lamps &= pixels <= UINT32_MAX / 2 && pixels <= available / 8;
+    return requested;
+}
+
+enum class CoverageAddress { packed, bounded32 };
+
 // Compute uses an integer first word, while the fragment shader stores it
 // in a float. Round up to one representable step without moving exact bases.
-constexpr std::uint64_t coverageStart(std::uint64_t bytes) {
+constexpr std::uint64_t coverageStart(std::uint64_t bytes, CoverageAddress address = CoverageAddress::packed) {
+    // The 32-bit mask descriptors keep 256-byte alignment above 64 MiB.
+    // Saturation tells both the ray and contact readers to keep maps.
+    if (address == CoverageAddress::bounded32 && bytes > (64u << 20))
+        return bytes > UINT32_MAX - 255u ? UINT32_MAX : (bytes + 255u) & ~std::uint64_t(255u);
     const auto step = (std::max)(std::uint64_t{4}, std::bit_floor(bytes) >> 23);
     if (bytes > UINT64_MAX - (step - 1))
         throw std::length_error("Contact address overflow");

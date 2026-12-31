@@ -301,6 +301,23 @@ void handoff() {
     // An odd point-block count can leave the light tail between two floats.
     constexpr std::uint64_t raw = (128ull << 20) + 8;
     constexpr auto safe = mx::coverageStart(raw);
+    constexpr auto address = mx::CoverageAddress::bounded32;
+    static_assert(mx::coverageStart(64ull << 20, address) == (64ull << 20));
+    static_assert(mx::coverageStart((64ull << 20) + 4, address) == (64ull << 20) + 256);
+    static_assert(mx::coverageStart((64ull << 20) + 4) == (64ull << 20) + 8);
+    static_assert(mx::coverageStart(UINT32_MAX - 255, address) == UINT32_MAX - 255);
+    static_assert(mx::coverageStart(UINT32_MAX - 254, address) == UINT32_MAX);
+    static_assert(mx::coverageStart(UINT64_MAX, address) == UINT32_MAX);
+    const auto fit = [](std::uint64_t room, bool sun = true) {
+        return mx::contactLights({sun, true}, {33, 17}, room);
+    };
+    constexpr auto plane = 33u * 17 * 4;
+    require(fit(2 * plane).sun && fit(2 * plane).lamps, "Both masks should fit");
+    require(fit(2 * plane - 1).sun && !fit(2 * plane - 1).lamps, "Lamp fallback lost the sun");
+    require(fit(plane).sun && !fit(plane, false).any(), "Lamp-only view invented a sun");
+    require(!fit(plane - 1).any(), "Contact masks exceeded storage");
+    require(!mx::contactLights({true, true}, {UINT32_MAX, UINT32_MAX}, UINT64_MAX).any(),
+            "Oversize contact count wrapped into the buffer");
     static_assert(safe == raw + 8 && mx::coverageStart(safe) == safe && mx::coverageStart(68) == 68);
     const auto large = [&](std::uint64_t offset) {
         auto wide = binding;

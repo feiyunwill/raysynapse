@@ -4,6 +4,7 @@
 // ambient occlusion use them. Header-only and GPU-free, for both devices and the portable tests.
 // See shaders/points.slang and shaders/light-points.slang.
 #include "ambient-occlusion.hpp"
+#include <span>
 
 namespace engine::gpu {
 // Scene-derived diffuse lighting, independent of the legacy full ray camera.
@@ -31,6 +32,41 @@ struct LightPointState {
 
 namespace detail {
 inline constexpr unsigned pointBlock = 4, pointWords = 13, pointLayers = 2; // points.slang, pointStride.
+
+// Missing depth must keep the fallback as geometry comes and goes.
+// A host program being compiled can cover that surface on the next frame.
+enum class PointDepthSupport { ready, pending, missing };
+
+class PointDepthCoverage {
+    bool partial[2]{}; // Window and render targets have separate histories.
+
+  public:
+    bool complete(bool target, bool missing) {
+        partial[target] |= missing;
+        return !partial[target];
+    }
+
+    template<class Support>
+    bool complete(bool target, bool missing, std::span<const unsigned> draws, Support support) {
+        if (!complete(target, missing))
+            return false;
+        bool ready = true;
+        for (auto id : draws) {
+            const auto state = support(id);
+            if (state == PointDepthSupport::missing)
+                return complete(target, true);
+            ready &= state == PointDepthSupport::ready;
+        }
+        return ready;
+    }
+};
+
+struct LightPointSelection {
+    LightPointState selected{};
+    bool traced = false;
+    glm::uvec2 groups{};
+    std::uint64_t bytes = 0;
+};
 
 struct PointLayout {
     unsigned across = 0, down = 0;

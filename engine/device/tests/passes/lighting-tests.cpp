@@ -167,11 +167,45 @@ void uploads() {
 }
 constexpr li::Room pointRoom{1024, 4096, 4096 + 161ull * 91 * 2 * 13 * 4};
 
+void depthCoverage() {
+    detail::PointDepthCoverage views;
+    using enum detail::PointDepthSupport;
+    const unsigned draws[] = {7, 9};
+    unsigned checked = 0;
+    auto visit = [&](bool target, detail::PointDepthSupport first, detail::PointDepthSupport last) {
+        checked = 0;
+        return views.complete(target, false, draws, [&](unsigned id) {
+            ++checked;
+            return id == 7 ? first : last;
+        });
+    };
+    require(!visit(false, pending, ready) && checked == 2, "A pending host program must wait");
+    require(visit(false, ready, ready), "A compilation delay must not latch");
+    require(!visit(false, pending, missing) && checked == 2, "A pending program hid missing depth");
+    require(!visit(false, ready, ready) && !checked, "Incomplete window changed quality with visibility");
+    require(visit(true, ready, ready), "Window fallback leaked to target cameras");
+    require(!views.complete(true, true) && !views.complete(true, false), "Partial target became complete");
+
+    detail::PointDepthCoverage lazy;
+    Effects effects;
+    AmbientOcclusion ao{};
+    ao.enabled = false;
+    (void)li::points(effects, {640, 360}, ao, true, true, true, pointRoom,
+                     [&] { return lazy.complete(false, true); });
+    require(lazy.complete(false, false), "Disabled point occlusion poisoned later draws");
+}
+
 void lightPoints() {
     Effects effects;
     constexpr glm::uvec2 size{641, 361};
     constexpr auto bytes = 161ull * 91 * 2 * 13 * 4;
     constexpr auto room = pointRoom;
+    require(room.remaining(room.first) == bytes && room.remaining(room.first + bytes - 1) == 1,
+            "The point reservation must include every future light");
+    require(!room.remaining(room.first + bytes) && !room.remaining(room.first + bytes + 1) &&
+                !room.remaining(room.first - 1) && !room.remaining(UINT64_MAX) &&
+                !li::Room{4, 3, 10}.remaining(4) && !li::Room{4, 9, 8}.remaining(4),
+            "An invalid tail wrapped into the contact reservation");
     AmbientOcclusion shade{.enabled = true};
     unsigned depthChecks = 0;
     bool covered = true;
@@ -183,7 +217,7 @@ void lightPoints() {
     };
     const auto dispatch = [](const li::Points& work) {
         std::string calls;
-        work.draws().record('P', 'B', 'H', 'F', [&](char kernel, glm::uvec2 groups, unsigned layers, bool after) {
+        li::draws(work).record('P', 'B', 'H', 'F', [&](char kernel, glm::uvec2 groups, unsigned layers, bool after) {
             require(groups == glm::uvec2{21, 12} && layers == (kernel == 'P' ? 1u : 2u), "Light point launch shape");
             require(after == !calls.empty(), "Light point storage barrier");
             calls += kernel;
@@ -324,6 +358,7 @@ int main() try {
     pages();
     diffuse();
     uploads();
+    depthCoverage();
     lightPoints();
     occlusionStorage();
     occlusion();

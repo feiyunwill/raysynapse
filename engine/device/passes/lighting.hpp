@@ -169,21 +169,21 @@ struct PointDraws {
     }
 };
 
-struct Points {
-    LightPointState selected{};
-    bool traced = false;
-    glm::uvec2 groups{};
-    std::uint64_t bytes = 0;
+using Points = detail::LightPointSelection;
 
-    [[nodiscard]] PointDraws draws() const {
-        return {groups, selected.probes, selected.occlusion && !traced};
-    }
-};
+[[nodiscard]] inline PointDraws draws(const Points& points) {
+    return {points.groups, points.selected.probes, points.selected.occlusion && !points.traced};
+}
 
 // Check the largest reserved prefix, not merely today's triangle allocation.
 // A later scene edit must not change the lighting quality of the same view.
 struct Room {
     std::uint64_t first, full, limit;
+    [[nodiscard]] std::uint64_t remaining(std::uint64_t at) const {
+        if (at < first || first > full || full > limit || at - first > limit - full)
+            return 0;
+        return limit - full - (at - first);
+    }
     [[nodiscard]] bool fits(std::uint64_t bytes) const {
         return first <= full && full <= limit && bytes <= limit - full;
     }

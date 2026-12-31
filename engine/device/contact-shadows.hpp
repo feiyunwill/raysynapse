@@ -229,6 +229,11 @@ inline ContactFrame contactFrame(const glm::mat4& viewProjection, glm::vec3 eye,
 inline glm::vec4 contactShade(const ContactShadows& settings, unsigned first, unsigned width, unsigned height, bool sun, bool lamps) {
     return {float(first), float(width), sun ? settings.strength : 0, lamps ? float(height) : 0};
 }
+struct ContactLights {
+    bool sun = false, lamps = false;
+    [[nodiscard]] bool any() const { return sun || lamps; }
+};
+
 // Everything the pass draws for a view: the sun first, then its lamps.
 struct ContactPlan {
     std::array<ContactFrame, 1 + contactSlots> frames{};

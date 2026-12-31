@@ -51,30 +51,24 @@ uint64_t LightPointPass::prepare(const Effects& effects, const detail::Constants
                                  bool target, bool missingDepth, const DiffuseWork& bounce,
                                  unsigned firstByte, uint64_t fullPrefixBytes, uint64_t limit,
                                  unsigned flight) {
-    selected = {};
+    work = {};
     required = 0;
     activeSlot = flight;
     const auto [width, height] = viewport;
     const bool field = probes && bounce.rounds;
     const auto occlusion = detail::supportedOcclusion(effects.ambientOcclusion, field);
-    const auto points = passes::lighting::points(
+    work = passes::lighting::points(
         effects, {width, height}, occlusion, true, field, bool(shade), {firstByte, fullPrefixBytes, limit}, [&] {
-            // A cutout missing from prepass depth would receive its background's
-            // occlusion. Keep the fallback stable as such a surface comes and goes.
-            partialDepth[target] |= missingDepth;
-            return !partialDepth[target];
+            return depthCoverage.complete(target, missingDepth);
         });
-    if (!points.bytes)
+    if (!work.bytes)
         return 0;
     const auto constants = detail::pointFrame(frame.vp, glm::vec3(frame.eyeTime), width, height, reverse,
                                               field ? bounce.grid / 4 : 0, firstByte / 4, occlusion,
                                               unsigned(frame.direction.w));
     uniforms[flight].write(&constants, sizeof(constants));
-    groups = {points.groups.x, points.groups.y};
-    selected = points.selected;
-    horizon = points.draws().horizon;
-    required = firstByte + points.bytes;
-    return points.bytes;
+    required = firstByte + work.bytes;
+    return work.bytes;
 }
 
 void LightPointPass::bind(const Image& depth, const Buffer& lights) {
@@ -100,7 +94,6 @@ void LightPointPass::encode(VkCommandBuffer cmd) const {
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
                              1, &memory, 0, nullptr, 0, nullptr);
     };
-    const passes::lighting::PointDraws draws{{groups.width, groups.height}, selected.probes, horizon};
-    draws.record(place, probes, shade, smooth, run);
+    passes::lighting::draws(work).record(place, probes, shade, smooth, run);
 }
 } // namespace engine::gpu::vk

@@ -366,10 +366,6 @@ struct ReceiverDraws {
 };
 void reverseDepth(Constants& frame, glm::vec2 planes);
 // Whether a view wants contact shadows, and which lights with shadows it has that they can add to.
-struct ContactLights {
-    bool sun = false, lamps = false;
-    [[nodiscard]] bool any() const { return sun || lamps; }
-};
 inline ContactLights contactShown(const Effects& effects, const Constants& frame, std::span<const uint32_t> pages) {
     const auto& c = effects.contactShadows;
     if (!c.enabled || !(c.strength > 0) || effects.jointFiltering || effects.finish.debug == Finish::layers || frame.filter.w < 0)

@@ -167,6 +167,8 @@ Keep `indirectGrid² × source rectangles × all rectangles ≤ 256` per active 
 
 **Probes alone miss small contact.** A ball or a table leg casts no soft shadow, because the probes stand 0.75 m apart. Turn on [traced contact shadows](ambient-occlusion.md#contact-shadows-for-probes) to add them, and [body shade](body-shade.md) for characters. A change of light, or the first clouds, take up to half a second to settle. Probes see `Quality::diffuseDraws` draws, and no animated character.
 
+A surface that cannot write matching depth keeps occlusion on the per-pixel path even when it leaves the picture. The window and the set of render targets remember that decision separately. A WebGPU depth program that is still compiling only postpones the point path. Check again after it completes.
+
 **Per-pixel reads** cost more for blends, mirrors, some cut-outs, layer inspection, `Effects::jointFiltering` and D3D12 without shadow pages. Light points [limit backlighting](progress.md#light-both-sides-of-a-sheet) and [check blockers](progress.md#check-a-skylight-from-the-surface) as [sunlight returns](progress.md#renew-a-reflection-after-sunrise). Restage both [depth variants](../engine/device/README.md#lighting-and-quality).
 
 Keep `Quality::tracing` at `Tracing::raster`. Choose the grid or supplied panels for one Pipeline. Both replace the sun gather. Ambient light and probes remain additive. Exclude dynamic light from the bake. Enhanced falls back to shared when unavailable.

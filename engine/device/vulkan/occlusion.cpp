@@ -68,15 +68,15 @@ Occlusion::Occlusion(Context& ctx, const Config& config, unsigned samples, bool 
 void Occlusion::Camera::prepare(const Occlusion& programs, Context& ctx, const render::FrameView& view,
                                 detail::Constants& frame, const Effects& effects, bool cut, bool reverse,
                                 const Image& depth, const Image& motion, VkDescriptorSet scene,
-                                const Buffer* probes, bool lampMoved, LightPointState atPoints,
+                                const Buffer* probes, bool lampMoved, const passes::lighting::Points& atPoints,
                                 unsigned firstByte, bool mirror, const Buffer* cloudShadow) {
     const auto d = ctx.device;
     // The full-size attachments may contain a reduced scene viewport.
     const auto width = unsigned(view.screen.x), height = unsigned(view.screen.y);
     // The shared fallback uses the high horizon tier when there are no probe trees.
     const auto settings = detail::supportedOcclusion(effects.ambientOcclusion, probes != nullptr);
-    const bool raysAtPoints = atPoints.occlusion && settings.quality == OcclusionQuality::traced;
-    directPoints = atPoints.occlusion && !raysAtPoints;
+    const bool raysAtPoints = atPoints.traced;
+    directPoints = passes::lighting::draws(atPoints).horizon;
     if (directPoints) {
         // The horizon kernels wrote this camera's points directly into its
         // light buffer. No pixel field is retained across the path change.
@@ -255,13 +255,7 @@ VkDeviceSize Contacts::prepare(const Effects& effects, detail::Constants& frame,
                                unsigned flight) {
     activeSlot = flight;
     auto wanted = detail::contactShown(effects, frame, pages);
-    // Keep a stable boundary independent of this frame's light binning. When
-    // space runs short, the sun keeps its shade and lamps use their maps.
-    const auto end = [&](bool lamps) {
-        return first + detail::contactBytes(extent.width, extent.height, lamps);
-    };
-    wanted.lamps = wanted.lamps && end(true) <= limit;
-    wanted.sun = wanted.sun && end(false) <= limit;
+    wanted = passes::mixed::contactLights(wanted, {extent.width, extent.height}, first < limit ? limit - first : 0);
     active = wanted.any();
     plan = {};
     if (!active)
@@ -270,7 +264,7 @@ VkDeviceSize Contacts::prepare(const Effects& effects, detail::Constants& frame,
         throw std::invalid_argument("Vulkan contact shadow storage overlaps the light list");
     plan = detail::contactView(frame, effects, wanted, lights, pages, extent.width, extent.height, reverse,
                                first / 4);
-    return end(wanted.lamps);
+    return first + detail::contactBytes(extent.width, extent.height, wanted.lamps);
 }
 
 void beginDepth(VkCommandBuffer cmd, VkRenderPass depthPass, VkFramebuffer frame, VkExtent2D extent,

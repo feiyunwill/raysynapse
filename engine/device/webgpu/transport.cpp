@@ -238,32 +238,23 @@ struct Pipeline::Impl final : MapScene {
             }
         return ready;
     }
-    // Whether the depth pass draws every opaque surface in view, so that points can hold occlusion. A
-    // surface that cuts its own holes is not in it, and neither is a split thin one. Once one was seen
-    // the answer stays no, so that the picture does not change as such a surface comes and goes.
-    bool partialDepths[2]{}; // Of the window and of the render targets.
-    bool depthHolds(std::span<const unsigned> draws, std::span<const render::Instance> instances, const detail::LobeRoute& route, bool offscreen) {
-        auto& partialDepth = partialDepths[offscreen];
-        partialDepth |= std::ranges::find(thin.enabled, 1) != thin.enabled.end();
-        bool prepared = true;
-        for (const auto id : draws) {
-            if (partialDepth)
-                return false;
+    detail::PointDepthCoverage depthCoverage;
+    bool depthHolds(std::span<const unsigned> draws, std::span<const render::Instance> instances,
+                    const detail::LobeRoute& route, bool offscreen) {
+        using Status = detail::PointDepthSupport;
+        const bool split = std::ranges::find(thin.enabled, 1) != thin.enabled.end();
+        return depthCoverage.complete(offscreen, split, draws, [&](unsigned id) {
             const auto& material = scene.materials[scene.draws[id].material];
             const bool cut = instances[id].surface.w > 0;
-            if (material.shader < 0) { // Lobed surfaces write theirs with the stock programs. Glass has none.
-                partialDepth = cut && (!camera.holes || masked);
-                continue;
-            }
-            // Such a one draws after the others and reads no occlusion, and neither does glass.
+            if (material.shader < 0)
+                return cut && (!camera.holes || masked) ? Status::missing : Status::ready;
             if (detail::seesBehind(seeing, material.shader) || detail::transmissive(material, route))
-                continue;
+                return Status::ready;
             const auto& host = camera.surfaces[size_t(material.shader)];
-            partialDepth = cut || !host.depth;
-            if (!partialDepth)
-                prepared &= available(*host.depth, {!material.doubleSided, material.doubleSided});
-        }
-        return prepared && !partialDepth;
+            if (cut || !host.depth)
+                return Status::missing;
+            return available(*host.depth, {!material.doubleSided, material.doubleSided}) ? Status::ready : Status::pending;
+        });
     }
     uint64_t solveDiffuse(const wgpu::CommandEncoder& encoder, const li::Bounce& work, bool reuse) {
         return work.record(diffuseKernels, reuse, [&](const DiffuseKernel& kernel, unsigned groups, bool) {
@@ -2933,9 +2924,8 @@ struct Pipeline::Impl final : MapScene {
         const auto contactEnd = [&](bool lamps) {
             return contactBegin + detail::contactBytes(packet.temporal.width, packet.temporal.height, lamps);
         };
-        // Where the buffer cannot hold those of lamps, the sun keeps its own.
-        touching.lamps = touching.lamps && room.fits(contactEnd(true) - pointsBegin);
-        touching.sun = touching.sun && (touching.lamps || room.fits(contactEnd(false) - pointsBegin));
+        touching = mx::contactLights(touching, {packet.temporal.width, packet.temporal.height},
+                                     room.remaining(contactBegin));
         const bool contact = touching.any();
         if (points || contact || packet.diffuseOffset) {
             const auto viewEnd = contact ? contactEnd(touching.lamps) : contactBegin;
@@ -3005,7 +2995,7 @@ struct Pipeline::Impl final : MapScene {
         const bool accumulate = packet.view.sampling == render::Sampling::temporal;
         // Traced points keep a history. Only a fresh field can run before the camera pass.
         const bool raysAtPoints = pointWork.traced;
-        const bool shadeAtPoints = pointWork.draws().horizon;
+        const bool shadeAtPoints = passes::lighting::draws(pointWork).horizon;
         if (shadeAtPoints) {
             uniforms.occlusion = detail::pointOcclusion(occlude.strength, unsigned(pointsBegin / 4),
                                                         packet.temporal.width, packet.temporal.height);
@@ -3607,7 +3597,7 @@ struct Pipeline::Impl final : MapScene {
                                    detail::pointFrame(uniforms.vp, glm::vec3(uniforms.eyeTime), packet.temporal.width,
                                                       packet.temporal.height, reverse, atPoints.probes ? packet.diffuseBegin() / 4 : 0,
                                                       unsigned(pointsBegin / 4), occlude, packet.shadeOffset),
-                                   pointWork.draws());
+                                   passes::lighting::draws(pointWork));
             });
         const auto drawOcclusion = [&] {
             const auto lens = occlusion.pending().lens(uniforms, reverse, packet.lampMoved, pointsBegin,

@@ -1155,22 +1155,18 @@ struct Pipeline::Impl {
         context.wait(context.submit(*list.Get()));
         localData = std::move(grown);
     }
-    // Whether the depth draws of a view hold every opaque surface in it, so that points can hold
-    // occlusion. A surface that cuts its own holes is not in them, and neither is a split thin one.
-    // Once one was seen the answer stays no, so that the picture does not change as it comes and goes.
-    bool partialDepths[2]{}, probeLight = false; // Of the window and of the render targets.
-    bool depthHolds(const d3d12::TransportStates& states, std::span<const unsigned> draws, const detail::LobeRoute& route, bool offscreen) {
-        auto& partialDepth = partialDepths[offscreen];
-        partialDepth |= !states.cutDepth || states.masked || std::ranges::find(thin.enabled, 1) != thin.enabled.end();
-        if (!partialDepth && !states.hosts.empty())
-            partialDepth = std::ranges::any_of(draws, [&](unsigned id) {
-                const auto& material = scene.materials[scene.draws[id].material];
-                // Lobed surfaces write theirs with the stock programs. Glass has none, nor what looks behind itself.
-                if (material.shader < 0 || detail::seesBehind(seeing, material.shader) || detail::transmissive(material, route))
-                    return false;
-                return !states.hosts[size_t(material.shader)].cutDepth;
-            });
-        return !partialDepth;
+    detail::PointDepthCoverage depthCoverage;
+    bool probeLight = false;
+    bool depthHolds(const d3d12::TransportStates& states, std::span<const unsigned> draws,
+                    const detail::LobeRoute& route, bool offscreen) {
+        using Status = detail::PointDepthSupport;
+        const bool missing = !states.cutDepth || states.masked || std::ranges::find(thin.enabled, 1) != thin.enabled.end();
+        return depthCoverage.complete(offscreen, missing, states.hosts.empty() ? draws.first(0) : draws, [&](unsigned id) {
+            const auto& material = scene.materials[scene.draws[id].material];
+            if (material.shader < 0 || detail::seesBehind(seeing, material.shader) || detail::transmissive(material, route))
+                return Status::ready;
+            return states.hosts[size_t(material.shader)].cutDepth ? Status::ready : Status::missing;
+        });
     }
     std::vector<d3d12::Resource> resolveTextures;
     std::unique_ptr<d3d12::FieldPass> field;
@@ -3113,7 +3109,7 @@ struct Pipeline::Impl {
         lastContactLamps = contactPlan.count - unsigned(contactPlan.sun);
         // Traced points keep a history. Only a fresh field can run before the camera pass.
         const bool raysAtPoints = pointWork.traced;
-        const bool shadeAtPoints = pointWork.draws().horizon;
+        const bool shadeAtPoints = passes::lighting::draws(pointWork).horizon;
         if (shadeAtPoints) {
             // This path never binds a field. Retire the drained pair on acceptance.
             if (occlusion.bytes(outputSlot))
@@ -3967,7 +3963,7 @@ struct Pipeline::Impl {
 #endif
             cameraWork.sample(cameraInputs(), mx::Reader::points, [&] {
                 lightPoints.record(context, list, outputSlot, flightIndex, samples, depth, *localData.Get(), constants,
-                                   pointWork.draws());
+                                   passes::lighting::draws(pointWork));
             });
         }
         const auto drawOcclusion = [&] {

@@ -4,6 +4,7 @@
 #include "graphics.hpp"
 #include "../transport.hpp"
 #include "../passes/mixed.hpp"
+#include "../passes/lighting.hpp"
 #include "../passes/occlusion.hpp"
 
 namespace engine::gpu::vk {
@@ -32,7 +33,7 @@ class Occlusion {
       public:
         void prepare(const Occlusion&, Context&, const render::FrameView&, detail::Constants&, const Effects&,
                      bool cut, bool reverse, const Image& depth, const Image& motion, VkDescriptorSet scene,
-                     const Buffer* probes, bool lampMoved, LightPointState atPoints = {},
+                     const Buffer* probes, bool lampMoved, const passes::lighting::Points& atPoints = {},
                      unsigned firstByte = 0, bool mirror = false, const Buffer* cloudShadow = nullptr);
         void encode(const Occlusion&, VkCommandBuffer, VkExtent2D);
         [[nodiscard]] bool active() const { return work.step.run; }
