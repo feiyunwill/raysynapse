@@ -2,7 +2,7 @@
 // The WebGPU reflection pass builds the previous history's pyramid before tracing.
 // Only the result texture is visible to the scene pass.
 
-#include "../reflections.hpp"
+#include "../passes/reflection.hpp"
 #include "scene-pass.hpp"
 #include "timing.hpp"
 #include <algorithm>
@@ -282,40 +282,46 @@ class ReflectionPass {
         const wgpu::ComputePassDescriptor desc{.label = "Trace reflections"};
         auto pass = beginPass(encoder, desc);
         const auto& inputs = values.mirror.w > 0 && r.frontRow ? r.combined[write] : r.trace[write];
-        pass.SetPipeline(reset);
-        pass.SetBindGroup(0, inputs);
-        pass.SetBindGroup(1, r.dispatch);
-        pass.DispatchWorkgroups(1, 1, 1);
-        if (values.mirror.w > 0 && r.mirror.pyramid) {
-            if (r.resolve[write]) {
-                pass.SetPipeline(resolve);
-                pass.SetBindGroup(0, r.resolve[write]);
-                pass.DispatchWorkgroups((r.mirror.size[0] + 7) / 8, (r.mirror.size[1] + 7) / 8, 1);
-            }
-            filter(pass, r.mirror, r.resolve[write] ? write : 0);
-        }
-        pass.SetPipeline(classify);
-        pass.SetBindGroup(0, inputs);
-        pass.SetBindGroup(1, r.dispatch);
-        pass.DispatchWorkgroups((width + 7) / 8, (height + 7) / 8, 1);
-        pass.SetBindGroup(1, nullptr);
-        if (values.limits.x > 0)
-            filter(pass, r, 1 - write);
-        pass.SetPipeline(trace);
-        pass.SetBindGroup(0, inputs);
-        pass.DispatchWorkgroupsIndirect(r.args, 0);
+        const bool mirrored = values.mirror.w > 0 && r.mirror.pyramid;
+        const auto count = [](const ReflectionLevels& l) { return unsigned(l.reduce.size() + 1); };
+        using engine::gpu::passes::reflection::Chain;
+        engine::gpu::passes::reflection::record(
+            {mirrored && r.resolve[write], mirrored ? count(r.mirror) : 0, values.limits.x > 0 ? count(r) : 0},
+            engine::gpu::passes::reflection::Commands{
+                .reset = [&] {
+                    pass.SetPipeline(reset);
+                    pass.SetBindGroup(0, inputs);
+                    pass.SetBindGroup(1, r.dispatch);
+                    pass.DispatchWorkgroups(1, 1, 1);
+                },
+                .resolve = [&] {
+                    pass.SetPipeline(resolve);
+                    pass.SetBindGroup(0, r.resolve[write]);
+                    pass.DispatchWorkgroups((r.mirror.size[0] + 7) / 8, (r.mirror.size[1] + 7) / 8, 1);
+                },
+                .reduce = [&](Chain chain, unsigned k) {
+                    const bool own = chain == Chain::mirror;
+                    const ReflectionLevels& l = own ? r.mirror : r;
+                    const unsigned written = !own ? 1 - write : r.resolve[write] ? write : 0;
+                    const auto groups = [k](unsigned pixels) { return (((pixels - 1) >> (k + 1)) + 8) / 8; };
+                    pass.SetPipeline(k ? reduce : first);
+                    pass.SetBindGroup(0, k ? l.reduce[k - 1] : l.first[written]);
+                    pass.DispatchWorkgroups(groups(l.size[0]), groups(l.size[1]), 1);
+                },
+                .filtered = [](Chain) {},
+                .classify = [&] {
+                    pass.SetPipeline(classify);
+                    pass.SetBindGroup(0, inputs);
+                    pass.SetBindGroup(1, r.dispatch);
+                    pass.DispatchWorkgroups((width + 7) / 8, (height + 7) / 8, 1);
+                    pass.SetBindGroup(1, nullptr);
+                },
+                .trace = [&] {
+                    pass.SetPipeline(trace);
+                    pass.SetBindGroup(0, inputs);
+                    pass.DispatchWorkgroupsIndirect(r.args, 0);
+                }});
         pass.End();
-    }
-
-    void filter(const wgpu::ComputePassEncoder& pass, const ReflectionLevels& r, unsigned written) const {
-        unsigned w = r.size[0], h = r.size[1];
-        for (unsigned k = 0; k <= r.reduce.size(); ++k) {
-            w = (w + 1) / 2;
-            h = (h + 1) / 2;
-            pass.SetPipeline(k ? reduce : first);
-            pass.SetBindGroup(0, k ? r.reduce[k - 1] : r.first[written]);
-            pass.DispatchWorkgroups((w + 7) / 8, (h + 7) / 8, 1);
-        }
     }
 
   private:

@@ -281,9 +281,8 @@
     "MirrorTargets::begin": "ClearDepthStencilView ClearRenderTargetView*2 OMSetRenderTargets",
     "MirrorTargets::prepare": "CreateDepthStencilView CreateRenderTargetView*2 GetResourceAllocationInfo*4",
     "ReflectionPass::barrier": "ResourceBarrier",
-    "ReflectionPass::computeTrace": "Dispatch*3 ExecuteIndirect GetGPUVirtualAddress*3 ResourceBarrier*4 SetComputeRootConstantBufferView*2 SetComputeRootDescriptorTable*2 SetComputeRootSignature*4 SetComputeRootUnorderedAccessView*4 SetDescriptorHeaps SetPipelineState*4",
+    "ReflectionPass::computeTrace": "Dispatch*4 ExecuteIndirect GetGPUVirtualAddress*3 ResourceBarrier*4 SetComputeRootConstantBufferView*2 SetComputeRootDescriptorTable*3 SetComputeRootSignature*4 SetComputeRootUnorderedAccessView*5 SetDescriptorHeaps SetPipelineState*5",
     "ReflectionPass::create": "CreateCommandSignature",
-    "ReflectionPass::prefilter": "Dispatch SetComputeRootDescriptorTable SetComputeRootSignature SetComputeRootUnorderedAccessView SetPipelineState",
     "ReflectionPass::pyramidViews": "CreateShaderResourceView*2",
     "ReflectionPass::uav": "CreateUnorderedAccessView",
     "ReflectionPass::upload": "GetGPUVirtualAddress",
@@ -727,7 +726,7 @@
   },
   "engine/device/vulkan/reflection.cpp": {
     "ReflectionPass::Camera::beginMirror": "vkCmdSetScissor vkCmdSetViewport",
-    "ReflectionPass::Camera::encode": "vkCmdBindDescriptorSets*3 vkCmdBindPipeline*3 vkCmdDispatch*2 vkCmdDispatchIndirect vkCmdPipelineBarrier*3",
+    "ReflectionPass::Camera::encode": "vkCmdBindDescriptorSets*2 vkCmdBindPipeline*3 vkCmdDispatch*2 vkCmdDispatchIndirect vkCmdPipelineBarrier*3",
     "ReflectionPass::Camera::prepare": "vkUpdateDescriptorSets",
     "mip": "ref.vkCreateImageView",
     "transition": "vkCmdPipelineBarrier"
@@ -1046,11 +1045,10 @@
     "ReflectionLevels::destroy": "Destroy*2",
     "ReflectionPass::bindTrace": "CreateBindGroup*2 CreateView*5",
     "ReflectionPass::create": "CreateBindGroupLayout*4 CreateBuffer CreateComputePipeline*6 CreatePipelineLayout*4 CreateSampler",
-    "ReflectionPass::filter": "DispatchWorkgroups SetBindGroup SetPipeline",
     "ReflectionPass::history": "CreateBindGroup CreateView*2",
     "ReflectionPass::images": "CreateBindGroup*2 CreateBuffer*2 CreateTexture*2 CreateView*2",
     "ReflectionPass::prepare": "CreateBindGroup CreateTexture*2 CreateView*2",
-    "ReflectionPass::reflect": "DispatchWorkgroups*3 DispatchWorkgroupsIndirect End SetBindGroup*7 SetPipeline*4 WriteBuffer"
+    "ReflectionPass::reflect": "DispatchWorkgroups*4 DispatchWorkgroupsIndirect End SetBindGroup*8 SetPipeline*5 WriteBuffer"
   },
   "engine/device/webgpu/retirement.js": {
     "begin": "pushErrorScope",

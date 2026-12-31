@@ -4,6 +4,7 @@
 // The scene pass reads the result. See shaders/reflections.slang,
 // shaders/reflect-pyramid.slang and docs/reflections.md.
 
+#include "../passes/reflection.hpp"
 #include "../transport.hpp"
 #include "pipeline.hpp"
 #include <array>
@@ -220,28 +221,40 @@ class ReflectionPass {
         list.SetDescriptorHeaps(1, heaps);
         const UINT base = slot * perSlot;
         const auto size = values.viewport;
-        // The previous resolve wrote 1 - write. Keep that history readable for
-        // both reductions and tracing. A cold or cut view skips the reductions.
-        transition(list, history, ps, READABLE);
+        const auto extent = detail::mirrorExtent(size.z, size.w);
+        const bool mirrored = values.mirror.w > 0 && mirror.pyramid, resolved = mirrored && mirror.history[0];
+        const UINT written = 1 - previous;
+        constexpr auto uavState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         const auto requests = mirror.tiles->GetGPUVirtualAddress();
-        list.SetComputeRootSignature(traceRoot.Get());
-        list.SetComputeRootUnorderedAccessView(2, requests);
-        list.SetComputeRootUnorderedAccessView(3, mirror.args->GetGPUVirtualAddress());
-        list.SetPipelineState(reset.Get());
-        list.Dispatch(1, 1, 1);
         D3D12_RESOURCE_BARRIER fence{};
         fence.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        list.ResourceBarrier(1, &fence);
-        if (values.mirror.w > 0 && mirror.pyramid) {
-            // MirrorTargets::end already made the full allocation readable.
-            const auto extent = detail::mirrorExtent(size.z, size.w);
-            UINT firstLevel = base + MIRROR, following = firstLevel + 4;
-            if (mirror.history[0]) {
-                const UINT write = 1 - previous;
-                auto& target = *mirror.history[write].Get();
+        const auto bindTrace = [&] {
+            list.SetComputeRootSignature(traceRoot.Get());
+            list.SetComputeRootDescriptorTable(0, heap.gpu(base + TRACE + previous * TRACE_VIEWS));
+            list.SetComputeRootConstantBufferView(1, address);
+            list.SetComputeRootUnorderedAccessView(2, requests);
+            list.SetComputeRootUnorderedAccessView(3, mirror.args->GetGPUVirtualAddress());
+        };
+        using passes::reflection::Chain;
+        passes::reflection::record({resolved, mirrored ? levels(extent.x, extent.y) : 0,
+                                    values.limits.x > 0 ? levels(size.z, size.w) : 0},
+                                   passes::reflection::Commands{
+            .reset = [&] {
+                // The previous resolve wrote 1 - write. Keep that history readable for
+                // both reductions and tracing. A cold or cut view skips the reductions.
+                transition(list, history, ps, READABLE);
+                list.SetComputeRootSignature(traceRoot.Get());
+                list.SetComputeRootUnorderedAccessView(2, requests);
+                list.SetComputeRootUnorderedAccessView(3, mirror.args->GetGPUVirtualAddress());
+                list.SetPipelineState(reset.Get());
+                list.Dispatch(1, 1, 1);
+                list.ResourceBarrier(1, &fence);
+            },
+            .resolve = [&] {
+                // MirrorTargets::end already made the full allocation readable.
+                auto& target = *mirror.history[written].Get();
                 constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
                 constexpr auto rt = D3D12_RESOURCE_STATE_RENDER_TARGET;
-                constexpr auto uavState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
                 transition(list, *mirror.motion.Get(), rt, read);
                 transition(list, target, read, uavState);
                 list.SetComputeRootSignature(historyRoot.Get());
@@ -251,43 +264,53 @@ class ReflectionPass {
                 list.Dispatch((extent.x + 7) / 8, (extent.y + 7) / 8, 1);
                 transition(list, target, uavState, read);
                 transition(list, *mirror.motion.Get(), read, rt);
-                firstLevel += 4 * write;
-                following += 4;
-            }
-            prefilter(list, firstLevel, following, extent.x, extent.y,
-                      *mirror.pyramid.Get(), *mirror.bounds.Get(), requests);
-            list.ResourceBarrier(1, &fence);
-        }
-        list.SetComputeRootSignature(traceRoot.Get());
-        for (auto* image : {&hdr, &motion})
-            transition(list, *image, ps, READABLE);
-        transition(list, output, ps, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        const auto bindTrace = [&] {
-            list.SetComputeRootSignature(traceRoot.Get());
-            list.SetComputeRootDescriptorTable(0, heap.gpu(base + TRACE + previous * TRACE_VIEWS));
-            list.SetComputeRootConstantBufferView(1, address);
-            list.SetComputeRootUnorderedAccessView(2, requests);
-            list.SetComputeRootUnorderedAccessView(3, mirror.args->GetGPUVirtualAddress());
-        };
-        bindTrace();
-        list.SetPipelineState(classify.Get());
-        list.Dispatch((size.x + 7) / 8, (size.y + 7) / 8, 1);
-        list.ResourceBarrier(1, &fence);
-        if (values.limits.x > 0) {
-            prefilter(list, base + 4 * previous, base + 8, size.z, size.w, pyramid, bounds, requests);
-            bindTrace();
-        }
-        constexpr auto argument = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
-        constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-        transition(list, *mirror.args.Get(), write, argument);
-        list.SetPipelineState(trace.Get());
-        list.ExecuteIndirect(dispatchTiles.Get(), 1, mirror.args.Get(), 0, nullptr, 0);
-        transition(list, *mirror.args.Get(), argument, write);
-        fence.UAV.pResource = mirror.tiles.Get();
-        list.ResourceBarrier(1, &fence);
-        transition(list, output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, ps);
-        for (auto* image : {&hdr, &motion, &history})
-            transition(list, *image, READABLE, ps);
+            },
+            .reduce = [&](Chain chain, UINT k) {
+                const bool own = chain == Chain::mirror;
+                auto& color = own ? *mirror.pyramid.Get() : pyramid;
+                auto& depth = own ? *mirror.bounds.Get() : bounds;
+                const UINT initial = own ? base + MIRROR + (resolved ? 4 * written : 0) : base + 4 * previous;
+                const UINT rest = own ? base + MIRROR + (resolved ? 8 : 4) : base + 8;
+                const auto groups = [k](UINT pixels) { return (((pixels - 1) >> (k + 1)) + 8) / 8; };
+                if (!k) {
+                    list.SetComputeRootSignature(root.Get());
+                    list.SetComputeRootUnorderedAccessView(1, requests);
+                }
+                barrier(list, color, k, READABLE, uavState);
+                barrier(list, depth, k, READABLE, uavState);
+                list.SetPipelineState(k ? reduce.Get() : first.Get());
+                list.SetComputeRootDescriptorTable(0, heap.gpu(k ? rest + 4 * (k - 1) : initial));
+                list.Dispatch(groups(own ? extent.x : size.z), groups(own ? extent.y : size.w), 1);
+                barrier(list, color, k, uavState, READABLE);
+                barrier(list, depth, k, uavState, READABLE);
+            },
+            .filtered = [&](Chain chain) {
+                if (chain == Chain::mirror)
+                    list.ResourceBarrier(1, &fence);
+                else
+                    bindTrace();
+            },
+            .classify = [&] {
+                for (auto* image : {&hdr, &motion})
+                    transition(list, *image, ps, READABLE);
+                transition(list, output, ps, uavState);
+                bindTrace();
+                list.SetPipelineState(classify.Get());
+                list.Dispatch((size.x + 7) / 8, (size.y + 7) / 8, 1);
+                list.ResourceBarrier(1, &fence);
+            },
+            .trace = [&] {
+                constexpr auto argument = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
+                transition(list, *mirror.args.Get(), uavState, argument);
+                list.SetPipelineState(trace.Get());
+                list.ExecuteIndirect(dispatchTiles.Get(), 1, mirror.args.Get(), 0, nullptr, 0);
+                transition(list, *mirror.args.Get(), argument, uavState);
+                fence.UAV.pResource = mirror.tiles.Get();
+                list.ResourceBarrier(1, &fence);
+                transition(list, output, uavState, ps);
+                for (auto* image : {&hdr, &motion, &history})
+                    transition(list, *image, READABLE, ps);
+            }});
     }
 
   private:
@@ -313,24 +336,6 @@ class ReflectionPass {
             view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
             view.Texture2D = {k - 1, 1, 0, 0};
             pair(pyramid, bounds, &view, k);
-        }
-    }
-    void prefilter(List& list, UINT initial, UINT rest, UINT width, UINT height, ID3D12Resource& pyramid,
-                   ID3D12Resource& bounds, D3D12_GPU_VIRTUAL_ADDRESS requests) {
-        const UINT count = levels(width, height);
-        list.SetComputeRootSignature(root.Get());
-        list.SetComputeRootUnorderedAccessView(1, requests);
-        UINT w = width, h = height;
-        for (UINT k = 0; k < count; ++k) {
-            w = (w + 1) / 2;
-            h = (h + 1) / 2;
-            barrier(list, pyramid, k, READABLE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            barrier(list, bounds, k, READABLE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            list.SetPipelineState(k ? reduce.Get() : first.Get());
-            list.SetComputeRootDescriptorTable(0, heap.gpu(k ? rest + 4 * (k - 1) : initial));
-            list.Dispatch((w + 7) / 8, (h + 7) / 8, 1);
-            barrier(list, pyramid, k, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, READABLE);
-            barrier(list, bounds, k, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, READABLE);
         }
     }
     static void uav(ID3D12Device& gpu, ID3D12Resource& pyramid, UINT mip, D3D12_CPU_DESCRIPTOR_HANDLE at) {

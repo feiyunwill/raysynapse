@@ -184,22 +184,14 @@ struct ReflectionPass::Camera::Pyramid {
         for (unsigned i = 0; i < 2; ++i)
             first[i] = reduction(input[i], input[i], levels.front());
     }
-    void encode(const ReflectionPass& pass, VkCommandBuffer cmd, unsigned index, bool usable) const {
-        const auto count = unsigned(levels.size());
-        if (!usable) {
-            // Classification rejects every ray on a cut. The indirect dispatch
-            // still needs its statically referenced descriptors in sampled layouts.
-            transition(cmd, color, depth, VK_IMAGE_LAYOUT_UNDEFINED, read, 0, count);
-            return;
-        }
-        transition(cmd, color, depth, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, count);
-        for (unsigned i = 0; i < count; ++i) {
-            const auto width = (std::max)(1u, color.extent.width >> i);
-            const auto height = (std::max)(1u, color.extent.height >> i);
-            dispatch(cmd, pass.pyramidLayout, i ? pass.reduce : pass.first,
-                     i ? levels[i].reduce : first[index], (width + 7) / 8, (height + 7) / 8);
-            transition(cmd, color, depth, VK_IMAGE_LAYOUT_GENERAL, read, i, 1);
-        }
+    void reduce(const ReflectionPass& pass, VkCommandBuffer cmd, unsigned index, unsigned i) const {
+        if (!i)
+            transition(cmd, color, depth, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, unsigned(levels.size()));
+        const auto width = (std::max)(1u, color.extent.width >> i);
+        const auto height = (std::max)(1u, color.extent.height >> i);
+        dispatch(cmd, pass.pyramidLayout, i ? pass.reduce : pass.first,
+                 i ? levels[i].reduce : first[index], (width + 7) / 8, (height + 7) / 8);
+        transition(cmd, color, depth, VK_IMAGE_LAYOUT_GENERAL, read, i, 1);
     }
 };
 
@@ -237,18 +229,6 @@ struct ReflectionPass::Camera::VirtualView {
         }
         if (pass.resolve || pass.samples == VK_SAMPLE_COUNT_1_BIT)
             pyramid = std::make_unique<Pyramid>(ctx, pass, tiles, extent, inputs);
-    }
-
-    void encode(const ReflectionPass& pass, VkCommandBuffer cmd, unsigned write) const {
-        if (pass.resolve) {
-            const auto& destination = history[write];
-            storageTransition(cmd, destination.image, true);
-            dispatch(cmd, pass.historyLayout, pass.resolve, resolve[write],
-                     (destination.extent.width + 7) / 8, (destination.extent.height + 7) / 8);
-            storageTransition(cmd, destination.image, false);
-        }
-        if (pyramid)
-            pyramid->encode(pass, cmd, write, true);
     }
 };
 
@@ -367,32 +347,59 @@ void ReflectionPass::Camera::beginMirror(const ReflectionPass& pass, VkCommandBu
 
 void ReflectionPass::Camera::encode(const ReflectionPass& pass, VkCommandBuffer cmd, unsigned write,
                                     VkExtent2D viewport) const {
-    storageTransition(cmd, result.image, true);
+    using passes::reflection::Chain;
     const std::array sets{trace[write], request};
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.tileLayout, 0, 2, sets.data(), 0,
-                            nullptr);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.reset);
-    vkCmdDispatch(cmd, 1, 1, 1);
+    const auto bindTiles = [&] {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.tileLayout, 0, 2, sets.data(), 0, nullptr);
+    };
+    const auto count = [](const Pyramid& chain) { return unsigned(chain.levels.size()); };
+    const bool planar = pending.source.plane != UINT32_MAX;
     VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     ready.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     ready.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd, stage, stage, 0, 1, &ready, 0, nullptr, 0, nullptr);
-    if (pending.source.plane != UINT32_MAX) {
-        mirror->encode(pass, cmd, write);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.tileLayout, 0, 2, sets.data(), 0,
-                                nullptr);
-    }
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.classify);
-    vkCmdDispatch(cmd, (viewport.width + 7) / 8, (viewport.height + 7) / 8, 1);
-    ready.dstAccessMask |= VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
-    vkCmdPipelineBarrier(cmd, stage, stage | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &ready, 0, nullptr, 0,
-                         nullptr);
-    previous->encode(pass, cmd, 1 - write, usable);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.trace);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.traceLayout, 0, 1, &trace[write], 0,
-                            nullptr);
-    vkCmdDispatchIndirect(cmd, arguments.buffer, 0);
-    storageTransition(cmd, result.image, false);
+    passes::reflection::record(
+        {planar && pass.resolve, planar && mirror->pyramid ? count(*mirror->pyramid) : 0, usable ? count(*previous) : 0},
+        passes::reflection::Commands{
+            .reset = [&] {
+                storageTransition(cmd, result.image, true);
+                bindTiles();
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.reset);
+                vkCmdDispatch(cmd, 1, 1, 1);
+                vkCmdPipelineBarrier(cmd, stage, stage, 0, 1, &ready, 0, nullptr, 0, nullptr);
+            },
+            .resolve = [&] {
+                const auto& destination = mirror->history[write];
+                storageTransition(cmd, destination.image, true);
+                dispatch(cmd, pass.historyLayout, pass.resolve, mirror->resolve[write],
+                         (destination.extent.width + 7) / 8, (destination.extent.height + 7) / 8);
+                storageTransition(cmd, destination.image, false);
+            },
+            .reduce = [&](Chain chain, unsigned level) {
+                const bool own = chain == Chain::mirror;
+                (own ? *mirror->pyramid : *previous).reduce(pass, cmd, own ? write : 1 - write, level);
+            },
+            .filtered = [&](Chain chain) {
+                if (chain == Chain::mirror)
+                    bindTiles();
+            },
+            .classify = [&] {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.classify);
+                vkCmdDispatch(cmd, (viewport.width + 7) / 8, (viewport.height + 7) / 8, 1);
+                ready.dstAccessMask |= VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+                vkCmdPipelineBarrier(cmd, stage, stage | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &ready, 0, nullptr, 0,
+                                     nullptr);
+            },
+            .trace = [&] {
+                // Classification rejects every ray on a cut. The indirect dispatch
+                // still needs its statically referenced descriptors in sampled layouts.
+                if (!usable)
+                    transition(cmd, previous->color, previous->depth, VK_IMAGE_LAYOUT_UNDEFINED, read, 0, count(*previous));
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.trace);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.traceLayout, 0, 1, &trace[write], 0,
+                                        nullptr);
+                vkCmdDispatchIndirect(cmd, arguments.buffer, 0);
+                storageTransition(cmd, result.image, false);
+            }});
 
     // The following scene pass reuses the two front-surface attachments and depth.
     constexpr auto tests =
