@@ -11,6 +11,7 @@
 #include "../passes/material.hpp"
 #include "../passes/temporal.hpp"
 #include "../passes/view-constants.hpp"
+#include "../passes/view-plan.hpp"
 #include "../passes/sky.hpp"
 #include "../passes/upscale-bridge.hpp"
 #include "../passes/output.hpp"
@@ -2833,19 +2834,13 @@ struct Pipeline::Impl final : MapScene {
         auto* const poseOwner = poseView.owns(skinning.count) ? &skins : nullptr;
         if (skinning.count || packet.bend.count)
             (void)skin.bindPose();
-        // Which program draws a surface, with and without its lobes.
-        const detail::LobeRoute route = effects.disableLobes ? detail::LobeRoute{} : detail::LobeRoute{lobeProgram, lobedHosts};
-        // Glass shows a copy of the solid scene, and so do the surfaces of host shaders that look behind them.
-        const bool inspect = effects.finish.debug == Finish::layers;
-        const bool lobes = route.stock >= 0;
-        const auto copies = mx::copies(scene, packet.opaque, packet.transparent, seeing, route, lobes, lobes, inspect);
+        const auto surfacePlan = passes::view::surfaces(scene, packet.opaque, packet, effects,
+                                                        {lobeProgram, lobedHosts, seeing, scatter.ready() && packedLobes},
+                                                        [&] { return scatterFits(outputSlot, viewWidth, viewHeight); });
+        const auto& [route, inspect, copies, scatterMode] = surfacePlan;
+        lastScatter = scatterMode;
         late.begin();
-        const bool sees = copies.distance;
-        const bool needColour = copies.first;
-        lastScatter = detail::selectScatter(scene, packet.opaque, packet.transparent, route, effects, lobes,
-                                            scatter.ready() && packedLobes,
-                                            [&] { return scatterFits(outputSlot, viewWidth, viewHeight); });
-        const bool blurs = lastScatter == ScatterMode::blur;
+        const bool sees = copies.distance, needColour = copies.first, blurs = scatterMode == ScatterMode::blur;
         // Smooth light at a few points of the picture instead of at every pixel. It needs the depth first.
         const auto occlude = detail::supportedOcclusion(effects.ambientOcclusion, packet.diffuseField != 0);
         const auto pointsBegin = auxiliaryProbes ? packet.pointsBegin() : render::lights::MAX_BYTES;

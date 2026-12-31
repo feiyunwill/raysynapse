@@ -37,6 +37,7 @@
 #include "../passes/reflection.hpp"
 #include "../passes/temporal.hpp"
 #include "../passes/view-constants.hpp"
+#include "../passes/view-plan.hpp"
 #include "../passes/sky.hpp"
 #include "../passes/upscale-bridge.hpp"
 #include "../passes/output.hpp"
@@ -1571,22 +1572,8 @@ void TransportPasses::render(const detail::ViewPacket& packet, const detail::Con
                                                  .atmosphere = p.atmosphereSky != VK_NULL_HANDLE, .fsr = fsr},
                                                 packet.camera, effects);
     const bool cloudy = opened && pictured && opened->marched();
-    const bool inspect = effects.finish.debug == Finish::layers;
-    auto opaque = p.thin.draws.partition(packet.opaque, inspect, p.thin.scene);
+    auto opaque = p.thin.draws.partition(packet.opaque, effects.finish.debug == Finish::layers, p.thin.scene);
     const auto& source = geometry.source;
-    const bool lobes = geometry.lobes && !effects.disableLobes;
-    const auto route =
-        lobes ? detail::LobeRoute(int(p.solids.hosts.size()), p.lobedHosts) : detail::LobeRoute{};
-    const auto behind = [&](const render::Material& m) { return detail::seesBehind(p.seeing, m.shader); };
-    const auto glass = [&](const render::Material& m) { return lobes && detail::transmissive(m, route); };
-    const auto copies = p.copy ? mx::copies(source, opaque, packet.transparent, p.seeing, route, lobes, lobes, inspect)
-                               : mx::Copies{};
-    const bool copy = copies.first;
-    // A view without visible glass or a behind-reading surface needs no
-    // scene pyramid. Keep it once requested, including across material edits.
-    if (copy && !camera.copy)
-        camera.copy = std::make_unique<SceneCopy::Camera>(p.context, *p.copy, camera.scene.a, camera.scene.b,
-                                                          camera.scene.depth, camera.history);
     const auto scatterFits = [&] {
         return passes::scatter::fits(view, bool(camera.scatter), {extent.width, extent.height}, unsigned(p.samples),
                                      p.feeds.cameras.size(), passes::temporal::targetBudget, [&](unsigned index, bool) {
@@ -1595,9 +1582,19 @@ void TransportPasses::render(const detail::ViewPacket& packet, const detail::Con
                    (feed.copy ? p.copy->bytes(feed.scene.a.extent) : 0) + 2 * feed.pendingField;
         });
     };
-    p.scattering = detail::selectScatter(source, opaque, packet.transparent, route, effects, lobes,
-                                         p.scatter && lobes && geometry.lobes->packed, scatterFits);
-    const bool blur = p.scattering == ScatterMode::blur;
+    const auto surfacePlan = passes::view::surfaces(source, opaque, packet, effects,
+        {geometry.lobes ? int(p.solids.hosts.size()) : -1, p.lobedHosts, p.seeing, p.scatter && geometry.lobes && geometry.lobes->packed},
+        scatterFits);
+    const auto& [route, inspect, copies, scatterMode] = surfacePlan;
+    p.scattering = scatterMode;
+    const bool lobes = route.stock >= 0, copy = copies.first, blur = scatterMode == ScatterMode::blur;
+    const auto behind = [&](const render::Material& m) { return detail::seesBehind(p.seeing, m.shader); };
+    const auto glass = [&](const render::Material& m) { return lobes && detail::transmissive(m, route); };
+    // A view without visible glass or a behind-reading surface needs no
+    // scene pyramid. Keep it once requested, including across material edits.
+    if (copy && !camera.copy)
+        camera.copy = std::make_unique<SceneCopy::Camera>(p.context, *p.copy, camera.scene.a, camera.scene.b,
+                                                          camera.scene.depth, camera.history);
     if (blur) {
         if (!camera.scatter)
             camera.scatter = std::make_unique<ScatterPass::Camera>(p.context, *p.scatter, camera.scene.a,

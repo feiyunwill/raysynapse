@@ -10,6 +10,7 @@
 #include "../passes/material.hpp"
 #include "../passes/temporal.hpp"
 #include "../passes/view-constants.hpp"
+#include "../passes/view-plan.hpp"
 #include "../passes/sky.hpp"
 #include "../passes/upscale-bridge.hpp"
 #include "../passes/output.hpp"
@@ -2838,14 +2839,12 @@ struct Pipeline::Impl {
         const bool linear = finishing.linear(mapping.ready(), revisit);
         // Thin draws come over the resolved picture. Without a resolve that enlarges they belong to the opaque pass.
         const bool thinOverlay = po::foreground(!thin.features.empty(), packet.temporal.scale != TemporalScale::off, fsr);
-        // Which program draws a surface, with and without its lobes.
-        const detail::LobeRoute route = effects.disableLobes ? detail::LobeRoute{} : detail::LobeRoute{lobeProgram, lobedHosts};
-        // Glass shows a copy of the solid scene, and so do the surfaces of host shaders that look behind them.
-        const bool lobes = route.stock >= 0;
-        const auto copies = mx::copies(scene, packet.opaque, packet.transparent, seeing, route, lobes, lobes,
-                                       effects.finish.debug == Finish::layers);
+        const auto surfacePlan = passes::view::surfaces(scene, packet.opaque, packet, effects, {lobeProgram, lobedHosts, seeing, scatter.ready()},
+                                                        [&] { return scatterFits(outputSlot, viewWidth, viewHeight); });
+        const auto& [route, inspect, copies, scatterMode] = surfacePlan;
+        lastScatter = scatterMode;
         late.begin();
-        const bool needColour = copies.first;
+        const bool needColour = copies.first, blurs = scatterMode == ScatterMode::blur;
         if (needColour)
             growColour(viewWidth, viewHeight);
         Lighting exposed = lights;
@@ -3036,9 +3035,6 @@ struct Pipeline::Impl {
              .upscale = fsr, .spatial = spatial, .linear = linear},
             cameraInputs(), contact ? &contactPlan : nullptr, contactCapacity);
         mx::Recording cameraWork(cameraOrder, mixed, contactBinding());
-        lastScatter = detail::selectScatter(scene, packet.opaque, packet.transparent, route, effects, lobes,
-                                            scatter.ready(), [&] { return scatterFits(outputSlot, viewWidth, viewHeight); });
-        const bool blurs = lastScatter == ScatterMode::blur;
         if (blurs && !scatter.fits(outputSlot, viewWidth, viewHeight)) {
             context.drain();
             scatter.allocate(context, outputSlot, viewWidth, viewHeight);
@@ -3107,7 +3103,6 @@ struct Pipeline::Impl {
         }
         const bool pictured = passes::sky::pictured({.opened = opened, .panorama = sky.ready(), .atmosphere = atmosphereSky.ready(), .fsr = fsr},
                                                     packet.camera, effects);
-        const bool inspect = effects.finish.debug == Finish::layers;
         const auto opaqueDraws = thin.partition(packet.opaque, inspect, scene);
         const std::span<const render::Draw> triangleDraws = packet.ranges.empty() ? scene.draws : packet.ranges;
         const bool picking = packet.store && packet.picked.active();
