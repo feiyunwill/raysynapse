@@ -540,14 +540,10 @@ passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& li
         impl_->picks->feed();
     }
     impl_->passes->render(
-        packet, frame, exposed, effects, g, {packet.casters, packet.rayLevels, packet.choices},
-        directView ? &impl_->hud : nullptr, packet.lightWords, slot, stats, packet.effectCut,
-        packet.shadowWords, packet.debug, packet.outline,
+        packet, frame, exposed, effects, g, slot, directView ? &impl_->hud : nullptr,
         vk::DiffuseWork{packet,
                         impl_->quality.diffuseGrid ? diffuseEnd(diffuseMost) : render::lights::MAX_BYTES},
-        packet.camera, packet.captureFront(), packet.panes, &packet.hidden, packet.mirror, packet.mirrorDraws,
-        vk::VolumeWork{packet.volumes, packet.lamps, &impl_->scene}, impl_->extension.get(),
-        packet.field, packet.weather, picks, enlarged ? &scale : nullptr, &packet.temporal, flightPlan);
+        impl_->extension.get(), picks, enlarged ? &scale : nullptr, stats, flightPlan);
     if (directView)
         impl_->lastPicture = impl_->passes->displaySerial();
     auto rays = impl_->passes->rayShadows();

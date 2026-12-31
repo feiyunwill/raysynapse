@@ -23,7 +23,6 @@ class OpenSkyPass;
 struct ThinGeometry;
 class Visibility;
 class ClusterPass;
-struct RayInputs;
 class RayTransport;
 // One light map for the current submission. Each camera keeps a separate
 // pair of histories. Retire the flight before render starts its uploads.
@@ -103,21 +102,9 @@ class TransportPasses {
     [[nodiscard]] passes::deform::View beginPose(std::uint64_t windowFrame, bool target, bool cut,
                                                          const detail::SkinUpload&) noexcept;
     [[nodiscard]] FlightPlan beginFlight(const Geometry&, const FlightRequest&);
-    void render(const render::FramePacket<1>& packet, const detail::Constants& constants,
-                const Lighting& light, const Effects& effects, Geometry& geometry,
-                const RayInputs& rayInputs, const Hud* hud = nullptr,
-                std::span<const uint32_t> lightWords = {}, unsigned view = 0,
-                FrameStats::Totals* stats = nullptr, bool effectCut = false,
-                std::span<const uint32_t> shadowWords = {}, const detail::DebugWork& debug = {},
-                const detail::OutlineWork& outline = {}, const DiffuseWork& bounce = {},
-                const render::Perspective& eye = {}, bool captureFront = false,
-                std::span<const unsigned> panes = {}, hidden::Plan* plan = nullptr,
-                const detail::Mirror& mirror = {}, std::span<const unsigned> mirrorDraws = {},
-                const VolumeWork& volumes = {}, HostResolve* extension = nullptr,
-                const FieldFrame& field = {}, const detail::WeatherWork& weather = {},
-                ClusterPass* picks = nullptr, const UpscaleFrame* scale = nullptr,
-                const TemporalState* temporalView = nullptr,
-                FlightPlan flight = FlightPlan{0u, false, false, false});
+    void render(const detail::ViewPacket&, const detail::Constants&, const Lighting&, const Effects&, Geometry&,
+                unsigned view, const Hud*, const DiffuseWork&, HostResolve*, ClusterPass* picks,
+                const UpscaleFrame*, FrameStats::Totals*, FlightPlan);
     void present(const Hud&, glm::vec4 clear, const Geometry&);
     [[nodiscard]] const Image& display() const;
     [[nodiscard]] std::uint64_t displaySerial() const noexcept;
