@@ -513,10 +513,8 @@ void heatAndSparks(gpu::Config config, const fs::path& output, unsigned samples)
     draw("off", false, 0, 0);
     draw("fire", true, 0, 0);
     draw("sparks", true, 0, 256);
-    if (samples == 1) {
-        draw("haze", true, 20, 0);
-        draw("both", true, 20, 256);
-    }
+    draw("haze", true, 20, 0);
+    draw("both", true, 20, 256);
     draw("clear", false, 0, 0);
     std::printf("Heat and sparks in a target at %ux on %s\n", samples, pipeline.adapter().c_str());
 }

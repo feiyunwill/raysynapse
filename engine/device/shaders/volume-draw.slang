@@ -276,7 +276,8 @@ float4 psJoin(float4 position:SV_Position
     }
     float3 moved=0.;
     [branch] if(volume.up.w>0. && dot(bend,bend)>.0004) {
-        float2 to=position.xy+bend;
+        // Vulkan gives a program that runs per sample the place of the sample. The copy has one value per pixel.
+        float2 to=float2(p)+.5+bend;
         // Never pull something from in front of the fire into the picture behind it.
         if(axial(depthAt(clamp(int2(to),0,int2(volume.screen.xy)-1),0))>.9*here) {
             // A smaller camera can reuse the upper left of a larger scene copy. Clamp

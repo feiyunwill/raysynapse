@@ -786,7 +786,6 @@ function heatAndSparks(load) {
     compare(get('off'), get('clear'), 0);
     leavesMark(fire, get('off'), flame, 8, .5);
     leavesMark(sparks, fire, around, 8, .002);
-    if (samples === 4) continue;
     const haze = get('haze'), both = get('both');
     leavesMark(haze, fire, above, 8, .02);
     leavesMark(both, sparks, above, 8, .02);
