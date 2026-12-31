@@ -164,7 +164,7 @@ class OpenSkyPass {
     // Clouds are in the picture, also those that the game took away a moment ago.
     [[nodiscard]] bool cloudy() const { return work.clouds.on; }
     // Clouds are wanted, and what draws them is still on its way.
-    [[nodiscard]] bool waits() const { return work.clouds.coming || work.clouds.grows; }
+    [[nodiscard]] bool waits() const { return work.waits(); }
     [[nodiscard]] bool arrives(unsigned slot) const { return work.clouds.arrives(slot); }
     [[nodiscard]] std::string fault() const { return waits() ? graph.fault() : std::string(); }
     [[nodiscard]] unsigned age() const { return work.track.age(); }
@@ -180,17 +180,16 @@ class OpenSkyPass {
         return in;
     }
     void release(unsigned slot) {
-        work.track.release(slot);
-        work.clouds.release(slot);
+        work.release(slot);
     }
 
     // What this frame of a view has to do. After it scale() is known, and encode() must follow.
     void plan(Context& context, unsigned slot, const render::OpenSky& sky, const render::Perspective& camera, Inputs in) {
         before.work = work, before.galaxy = galaxy, before.size = galaxySize, before.newest = newest, before.blank = blank, before.first = first;
         graph.next();
-        in.ready = work.clouds.wants(sky) && graph.want(context, cover);
-        work.plan(slot, sky, camera, in);
-        schedule.prepare(work, newest, blank);
+        schedule.plan(work, slot, sky, camera, in, newest, blank, [&] {
+            return graph.want(context, cover);
+        });
     }
 
     // The frame of plan() never reached the graphics card, and nothing is on its way any more. The sky goes on from the one before.

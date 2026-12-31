@@ -369,11 +369,11 @@ void OpenSkyPass::State::plan(unsigned slot, const render::OpenSky& sky, const r
     pending = true;
     if (!blank)
         local = {};
-    inputs.ready = work.clouds.wants(sky);
-    if (inputs.ready && !graph)
-        graph = std::make_unique<SkyGraph>(context, config);
-    work.plan(slot, sky, camera, inputs);
-    schedule.prepare(work, newest, blank);
+    schedule.plan(work, slot, sky, camera, inputs, newest, blank, [&] {
+        if (!graph)
+            graph = std::make_unique<SkyGraph>(context, config);
+        return true;
+    });
     viewport = {inputs.size.x, inputs.size.y};
     const auto& now = work.now;
     const auto& clouds = work.clouds;
@@ -572,8 +572,7 @@ void OpenSkyPass::submitted() noexcept {
 }
 
 void OpenSkyPass::release(unsigned slot) {
-    state->work.track.release(slot);
-    state->work.clouds.release(slot);
+    state->work.release(slot);
 }
 
 VkImageView OpenSkyPass::atlas() const {
@@ -624,7 +623,7 @@ bool OpenSkyPass::cloudy() const {
     return state->work.clouds.on;
 }
 bool OpenSkyPass::waits() const {
-    return state->work.clouds.coming || state->work.clouds.grows;
+    return state->work.waits();
 }
 bool OpenSkyPass::arrives(unsigned slot) const {
     return state->work.clouds.arrives(slot);

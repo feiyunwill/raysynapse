@@ -54,6 +54,8 @@ Sun, moon, its phase and the stars then stand where they do on earth. The moon t
 
 ### Choose the clouds
 
+The renderer asks for cloud resources when the sky needs them, including while the previous cover fades out. Readiness is checked before advancing the sky. Each view retains its own history. Releasing a secondary view leaves the main camera's history intact.
+
 | For | Set |
 |---|---|
 | Small clouds of a fine day | `clouds.cover = .3f`, `clouds.thickness = 400` |

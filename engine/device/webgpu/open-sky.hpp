@@ -177,7 +177,7 @@ class OpenSkyPass final : public OpenSkyPart {
     // Clouds are in the picture, also those that the game took away a moment ago.
     [[nodiscard]] bool cloudy() const override { return work.clouds.on; }
     // Clouds are wanted, and what draws them is still on its way.
-    [[nodiscard]] bool waits() const override { return work.clouds.coming || work.clouds.grows; }
+    [[nodiscard]] bool waits() const override { return work.waits(); }
     [[nodiscard]] bool arrives(unsigned slot) const override { return recovery.arrives(slot) || work.clouds.arrives(slot); }
     [[nodiscard]] std::string fault() const override { return waits() ? graph.fault() : std::string(); }
     [[nodiscard]] unsigned age() const override { return recovery.rebuild ? 0 : work.track.age(); }
@@ -195,16 +195,15 @@ class OpenSkyPass final : public OpenSkyPart {
     // scattering tables, atlas and cloud histories on the existing device.
     void abandon() noexcept override { recovery.abandon(); }
     void release(unsigned slot) override {
-        work.track.release(slot);
-        work.clouds.release(slot);
+        work.release(slot);
     }
 
     // What this frame of a view has to do. After it scale() is known, and encode() must follow.
     void plan(unsigned slot, const render::OpenSky& sky, const render::Perspective& camera, Inputs in) override {
         recovery.prepare(slot, work, in, newest, blank);
-        in.ready = work.clouds.wants(sky) && graph.want([this](ComputePrograms& to, const Load& load) { covers(to, load); });
-        work.plan(slot, sky, camera, in);
-        schedule.prepare(work, newest, blank);
+        schedule.plan(work, slot, sky, camera, in, newest, blank, [&] {
+            return graph.want([this](ComputePrograms& to, const Load& load) { covers(to, load); });
+        });
     }
     // First in the frame of a view: whatever else reads the light of the sky comes after it.
     void encode(const wgpu::Queue& queue, const wgpu::CommandEncoder& encoder) override {

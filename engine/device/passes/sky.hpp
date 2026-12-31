@@ -54,6 +54,17 @@ struct LightStep {
 // is bounded and borrows no memory from the previous view or command slot.
 class Schedule {
   public:
+    // Demand includes clouds fading out of the picture. Query the adapter
+    // only on demand and before taking a step that advances view history.
+    template<class Ready>
+    void plan(detail::SkyWork& work, unsigned slot, const render::OpenSky& sky,
+              const render::Perspective& camera, detail::SkyWork::Inputs inputs, unsigned current,
+              bool blank, Ready ready) {
+        inputs.ready = work.clouds.wants(sky) && ready();
+        work.plan(slot, sky, camera, inputs);
+        prepare(work, current, blank);
+    }
+
     void prepare(const detail::SkyWork& work, unsigned current, bool blank) {
         airCount = lightCount = 0;
         const auto& now = work.now;

@@ -39,10 +39,14 @@ void sequence() {
     Schedule schedule;
     unsigned current = 0;
     bool blank = true;
+    unsigned requests = 0;
     const auto step = [&](unsigned slot, bool ready, bool cut = false) {
         sky.time += 1 / 60.;
-        work.plan(slot, sky, camera, {.size = {1920, 1080}, .cut = cut || work.clouds.arrives(slot), .ready = ready});
-        schedule.prepare(work, current, blank);
+        schedule.plan(work, slot, sky, camera, {.size = {1920, 1080}, .cut = cut || work.clouds.arrives(slot)},
+                      current, blank, [&] {
+                          ++requests;
+                          return ready;
+                      });
         current = schedule.newest();
         blank = false;
     };
@@ -76,10 +80,19 @@ void sequence() {
 
     step(1, false, true);
     check(!work.now.drives && schedule.lighting().size() == 1 && schedule.lighting()[0].pass == Light::shine, "secondary view");
-    work.track.release(1);
-    work.clouds.release(1);
+    check(!requests && !work.waits(), "Clear sky requested cloud resources");
+    work.release(1);
     sky.clouds.cover = .4f;
+    const auto age = work.track.age();
+    try {
+        schedule.plan(work, 0, sky, camera, {.size = {1920, 1080}}, current, blank,
+                      []() -> bool { throw std::invalid_argument("Cloud preparation refused"); });
+        check(false, "Cloud allocation refusal swallowed");
+    } catch (const std::invalid_argument&) {
+        check(work.track.age() == age, "Failed allocation advanced the sky");
+    }
     step(0, false);
+    check(requests == 1 && work.waits(), "Pending sky readiness");
     check(!work.clouds.on && work.clouds.coming && work.clouds.list.empty(), "pending cloud programs");
     bool partial = false;
     for (unsigned i = 0; i < 80; ++i) {
@@ -95,6 +108,16 @@ void sequence() {
         }
     }
     check(partial && work.clouds.on && work.clouds.marched, "warm sky and cloud maps");
+    step(1, true, true);
+    const auto allocated = [&](unsigned slot) {
+        for (unsigned i = 0; i < CLOUD_OWN; ++i)
+            if (work.clouds.items[CLOUD_VIEWS + slot * CLOUD_OWN + i].size.x)
+                return true;
+        return false;
+    };
+    check(allocated(0) && allocated(1), "Missing independent cloud views");
+    work.release(1);
+    check(allocated(0) && !allocated(1) && !work.clouds.arrives(1), "Release affected the wrong cloud history");
     camera.eye += glm::vec3(3, 5, 6);
     step(0, true, true);
     check(work.now.drives && schedule.atmosphere().back().pass == Air::view, "camera cut");

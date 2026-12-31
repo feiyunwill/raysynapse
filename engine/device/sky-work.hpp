@@ -1,5 +1,5 @@
 #pragma once
-// What Quality::openSky does in one frame of a view, the same on both devices: the tables of the air, the light that the
+// What Quality::openSky does in one frame of a view, shared by all adapters: the tables of the air, the light that the
 // sky gives and the clouds. GPU-free, so the portable tests check it. See docs/open-sky.md.
 
 #include "cloud-work.hpp"
@@ -31,6 +31,12 @@ struct SkyWork {
     float stored = 1;   // The atlas that surfaces read holds light times this.
     bool fixed = false;  // The other half of that atlas came from the game, so it stays 1.
     bool burned = false; // It has a flash in it.
+
+    [[nodiscard]] bool waits() const { return clouds.coming || clouds.grows; }
+    void release(unsigned slot) {
+        track.release(slot);
+        clouds.release(slot);
+    }
 
     // The light of a flash that drops and haze around the camera get, as if from everywhere.
     [[nodiscard]] glm::vec3 lightning() const {
