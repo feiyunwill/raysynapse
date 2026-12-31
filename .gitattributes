@@ -1,3 +1,9 @@
+# Every checkout has LF, also where Git for Windows sets core.autocrlf=true: tests read these files and compare bytes.
+# Later lines win. Files that are stored with CRLF stay as they are.
+* text=auto eol=lf
+# Windows needs CRLF in its command files.
+*.cmd text eol=crlf
+*.bat text eol=crlf
 dev text eol=lf
 examples/starter/template/dev text eol=lf
 examples/starter/template/dev.cmd text eol=crlf
