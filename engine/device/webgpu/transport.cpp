@@ -10,6 +10,7 @@
 #include "../passes/lighting.hpp"
 #include "../passes/material.hpp"
 #include "../passes/temporal.hpp"
+#include "../passes/sky.hpp"
 #include "../passes/upscale-bridge.hpp"
 #include "../passes/output.hpp"
 #include "../passes/frame-imports.hpp"
@@ -2923,11 +2924,8 @@ struct Pipeline::Impl final : MapScene {
                 if (reverse)
                     detail::reverseDepth(drawn, packet.clipPlanes);
                 openSky->plan(outputSlot, effects.openSky, packet.camera,
-                             {.size = pixels, .jitter = glm::vec2(uniforms.jitter) * glm::vec2(pixels), .gain = uniforms.reserved[1].x,
-                              .dim = effects.environmentScale, .ambient = exposed.ambient, .fog = effects.fog.ambientScale, .cut = packet.effectCut,
-                              .depth = detail::cloudDepth(drawn.vp, packet.camera.eye, packet.camera.forward), .held = detail::rainInAir(effects.openSky, effects.weather), .many = camera.samples == 4});
-                // The atlas holds light times a scale of its own.
-                uniforms.reserved[0].w = effects.environmentScale / openSky->scale();
+                             passes::sky::inputs(drawn, exposed, effects, packet.camera, pixels, packet.effectCut, camera.samples));
+                uniforms.reserved[0].w = passes::sky::atlasScale(effects, openSky->scale());
             }
             uniforms.radiance.w = detail::layerWord(lights, packet.layeredLamps);
             if (alternate)
@@ -3279,8 +3277,8 @@ struct Pipeline::Impl final : MapScene {
         if (airPlan.clear)
             openSky->farAir(queue, encoder, air.buffer(), airs);
         volumes.shine(encoder, smoke, gas);
-        const bool pictured = (opened || ((sky.ready() || (fsr && atmosphereSky.ready())) && !packet.camera.orthographic())) &&
-                              effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
+        const bool pictured = passes::sky::pictured({.opened = opened, .panorama = sky.ready(), .atmosphere = atmosphereSky.ready(), .fsr = fsr},
+                                                    packet.camera, effects);
         const auto drawSky = [&](auto& cmds, bool mirrored) {
             if (opened)
                 openSky->draw(cmds, camera.samples, reverse, mirrored);

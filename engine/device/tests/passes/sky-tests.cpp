@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "../../passes/sky.hpp"
+#include "../../transport.hpp"
 
 #include <cstdio>
 
@@ -175,6 +176,82 @@ void refusal() {
     schedule.prepare(work, 0, false);
     check(schedule.newest() == 1, "retry after malformed transfers");
 }
+
+void viewInputs() {
+    engine::gpu::Effects effects;
+    effects.environmentScale = .5f;
+    effects.fog.ambientScale = .25f;
+    engine::gpu::Lighting light;
+    light.ambient = {.1f, .2f, .3f};
+    const engine::render::Perspective camera{.eye = {3, 2, 1}, .forward = {0, 0, -1}, .fovY = 1,
+                                             .aspect = 2, .nearClip = .5f, .farClip = 100};
+    Constants frame{};
+    frame.vp = camera.projection() * camera.view();
+    frame.jitter = {.25f, -.5f, 7, 8};
+    frame.reserved[1].x = 3;
+    const auto in = inputs(frame, light, effects, camera, {400, 200}, false, 1);
+    check(in.size == glm::uvec2(400, 200) && in.jitter == glm::vec2(100, -100), "Sky jitter must be this frame's, in pixels");
+    check(in.gain == 3 && in.dim == .5f && in.fog == .25f && in.ambient == light.ambient, "Sky lighting inputs");
+    check(!in.cut && !in.many && !in.ready && in.held == 0, "Quiet sky inputs");
+    check(in.depth == cloudDepth(frame.vp, camera.eye, camera.forward), "Cloud depth must describe the drawn view");
+    // The clouds follow a frame that draws with reversed depth.
+    auto reversed = frame;
+    for (int i = 0; i < 4; ++i)
+        reversed.vp[i].z = reversed.vp[i].w - reversed.vp[i].z;
+    check(inputs(reversed, light, effects, camera, {400, 200}, false, 1).depth != in.depth, "Clouds missed the reversed depth");
+    check(inputs(frame, light, effects, camera, {400, 200}, true, 1).cut, "Lost sky cut");
+    check(inputs(frame, light, effects, camera, {400, 200}, false, 4).many && !inputs(frame, light, effects, camera, {400, 200}, false, 2).many,
+          "Only four samples have a depth image of their own");
+    effects.openSky.tier = engine::render::SkyTier::low;
+    effects.openSky.clouds.rain = .8f;
+    effects.weather.precipitation = .4f;
+    check(inputs(frame, light, effects, camera, {400, 200}, false, 1).held == rainInAir(effects.openSky, effects.weather) &&
+              std::abs(rainInAir(effects.openSky, effects.weather) - .5f) < 1e-6f, "Lost rain in the air");
+    check(atlasScale(effects, 1) == .5f && atlasScale(effects, .25f) == 2, "Atlas scale");
+    effects.environmentScale = 0;
+    check(atlasScale(effects, .25f) == 0, "A dark environment still lit surfaces");
+}
+
+void visibleSky() {
+    using engine::gpu::Finish;
+    using engine::gpu::Measurement;
+    using engine::gpu::PictureLayer;
+    const engine::gpu::Effects plain;
+    engine::render::Perspective lens{.eye = {}, .forward = {0, 0, -1}, .fovY = 1, .aspect = 2, .nearClip = .5f, .farClip = 100};
+    auto flat = lens;
+    flat.orthoHeight = 10;
+    check(!pictured({}, lens, plain) && !pictured({.fsr = true}, lens, plain), "A sky without a source");
+    check(pictured({.panorama = true}, lens, plain) && !pictured({.panorama = true}, flat, plain), "A panorama needs a perspective camera");
+    check(pictured({.opened = true}, lens, plain) && pictured({.opened = true}, flat, plain), "The open sky draws for every camera");
+    check(!pictured({.atmosphere = true}, lens, plain), "The plain atmosphere drew without FSR");
+    check(pictured({.atmosphere = true, .fsr = true}, lens, plain), "FSR lost the motion of the plain atmosphere");
+    check(!pictured({.atmosphere = true, .fsr = true}, flat, plain), "The atmosphere drew for a parallel camera");
+    for (const Sources from : {Sources{.opened = true}, Sources{.panorama = true}, Sources{.atmosphere = true, .fsr = true}}) {
+        engine::gpu::Effects effects;
+        effects.measurement = Measurement::illuminance;
+        check(!pictured(from, lens, effects), "The sky covered an illuminance measurement");
+        effects.measurement = Measurement::exposed;
+        check(pictured(from, lens, effects), "An exposed measurement lost its sky");
+        effects.measurement = Measurement::none;
+        effects.finish.debug = Finish::shadedNormals;
+        check(!pictured(from, lens, effects), "The sky covered a surface inspection");
+        effects.finish.debug = int(PictureLayer::light);
+        check(pictured(from, lens, effects), "A light layer lost its sky");
+    }
+}
+
+// The shaders tell a parallel camera from the matrix. A sky that the CPU skips must be one that they skip.
+void parallelCameras() {
+    for (const auto eye : {glm::vec3(0), glm::vec3(13.7f, -4.1f, 900.3f), glm::vec3(-7e4f, 21, 3e4f)})
+        for (const auto forward : {glm::vec3(0, 0, -1), glm::vec3(1, 0, 0), glm::normalize(glm::vec3(.3f, -.9f, .2f)),
+                                   glm::normalize(glm::vec3(-1e-4f, 1e-5f, 1))})
+            for (const float height : {0.f, 1e-3f, 12.f, 5000.f}) {
+                const engine::render::Perspective camera{.eye = eye, .forward = forward, .fovY = 1, .aspect = 1.6f,
+                                                         .nearClip = .1f, .farClip = 2000, .orthoHeight = height};
+                const auto vp = camera.projection() * camera.view();
+                check((vp[0].w == 0 && vp[1].w == 0 && vp[2].w == 0) == camera.orthographic(), "The matrix and the camera disagree on a parallel view");
+            }
+}
 } // namespace
 
 int main() {
@@ -182,6 +259,9 @@ int main() {
         abandonedViews();
         sequence();
         refusal();
+        viewInputs();
+        visibleSky();
+        parallelCameras();
         std::puts("sky schedule: ok");
         return 0;
     } catch (const std::exception& e) {

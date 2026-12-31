@@ -9,6 +9,7 @@
 #include "../passes/lighting.hpp"
 #include "../passes/material.hpp"
 #include "../passes/temporal.hpp"
+#include "../passes/sky.hpp"
 #include "../passes/upscale-bridge.hpp"
 #include "../passes/output.hpp"
 #include "../passes/frame-imports.hpp"
@@ -2940,11 +2941,8 @@ struct Pipeline::Impl {
                 detail::reverseDepth(drawn, packet.clipPlanes);
             unsent.opened = true;
             openSky.plan(context, outputSlot, effects.openSky, packet.camera,
-                         {.size = size, .jitter = glm::vec2(frame.jitter) * glm::vec2(size), .gain = frame.reserved[1].x,
-                          .dim = effects.environmentScale, .ambient = exposed.ambient, .fog = effects.fog.ambientScale, .cut = packet.effectCut,
-                          .depth = detail::cloudDepth(drawn.vp, packet.camera.eye, packet.camera.forward), .held = detail::rainInAir(effects.openSky, effects.weather), .many = raster->profile.sceneSamples == 4});
-            // The atlas holds light times a scale of its own.
-            frame.reserved[0].w = effects.environmentScale / openSky.scale();
+                         passes::sky::inputs(drawn, exposed, effects, packet.camera, size, packet.effectCut, raster->profile.sceneSamples));
+            frame.reserved[0].w = passes::sky::atlasScale(effects, openSky.scale());
         }
         if (packet.plainSpots)
             frame.reserved[0].x = 2;
@@ -3683,8 +3681,8 @@ struct Pipeline::Impl {
         }
         if (airPlan.clear) // The far air brought its own heap.
             rebind();
-        const bool pictured = (opened || ((sky.ready() || (fsr && atmosphereSky.ready())) && !packet.camera.orthographic())) &&
-                              effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
+        const bool pictured = passes::sky::pictured({.opened = opened, .panorama = sky.ready(), .atmosphere = atmosphereSky.ready(), .fsr = fsr},
+                                                    packet.camera, effects);
         // `constants`: those of the view that the targets belong to.
         const auto drawSky = [&](D3D12_GPU_VIRTUAL_ADDRESS constants, bool mirrored) {
             if (opened) {

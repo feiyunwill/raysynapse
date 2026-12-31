@@ -138,10 +138,12 @@ test('atmosphere FSR sky reuses the scene atlas and sampler on both backends and
   assert.match(cmakeBody(cmake, 'engine_stage_atmosphere'), /ENGINE_HAS_ATMOSPHERE TRUE/);
   assert.match(cmakeBody(cmake, '_engine_upscale_programs'), /if\(hasAtmosphere\)[^]*engine-upscaling-atmosphere-shaders/);
   assert.match(web, /atmosphereSky\.createAtmosphere\(gpu, shader\(dir, "upscale-camera-atmosphere-sky-vs"\),\s*shader\(dir, "upscale-camera-atmosphere-sky-ps"\), sceneLayout\)/);
-  assert.match(web, /fsr && atmosphereSky\.ready\(\)/);
+  const drawn = /const bool pictured = passes::sky::pictured\(\{\.opened = opened, \.panorama = sky\.ready\(\), \.atmosphere = atmosphereSky\.ready\(\), \.fsr = fsr\}/;
+  assert.match(clean(read('engine/device/passes/sky.hpp')), /from\.fsr && from\.atmosphere/);
+  assert.match(web, drawn);
   assert.match(web, /atmosphereSky\.draw\(cmds, reverse\)/);
   assert.match(native, /p\.atmosphereSky\.createAtmosphere\(p\.context, p\.shaderDirectory, \*p\.primary\.states\.mesh\.Get\(\)\)/);
-  assert.match(native, /fsr && atmosphereSky\.ready\(\)/);
+  assert.match(native, drawn);
   assert.match(native, /atmosphereSky\.drawAtmosphere\(list, DRAW, reverse\)/);
   assert.match(between(native, 'const auto rebind = [&]', 'if (const auto* const above'), /if \(atmosphere\)\s*list\.SetGraphicsRootDescriptorTable\(ATMOSPHERE, active\.gpu\(firstMaterial - 1\)\);/);
   assert.doesNotMatch(read('examples/kit-check/upscaling/effects-air.hpp'), /"atmosphere"[^\n]*\.fallback/);

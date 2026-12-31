@@ -35,6 +35,7 @@
 #include "../passes/material.hpp"
 #include "../passes/reflection.hpp"
 #include "../passes/temporal.hpp"
+#include "../passes/sky.hpp"
 #include "../passes/upscale-bridge.hpp"
 #include "../passes/output.hpp"
 #include "../passes/frame-imports.hpp"
@@ -1547,28 +1548,20 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     auto* opened = p.openSky && effects.openSky.enabled() ? p.openSky.get() : nullptr;
     SkyMedia media{};
     if (opened) {
-        const glm::uvec2 pixels{viewport.width, viewport.height};
         opened->plan(view, effects.openSky, eye,
-                     {.size = pixels,
-                      .jitter = glm::vec2(frame.jitter) * glm::vec2(pixels),
-                      .gain = frame.reserved[1].x,
-                      .dim = effects.environmentScale,
-                      .ambient = light.ambient,
-                      .fog = effects.fog.ambientScale,
-                      .cut = effectCut,
-                      .depth = detail::cloudDepth(frame.vp, eye.eye, eye.forward),
-                      .held = detail::rainInAir(effects.openSky, effects.weather),
-                      .many = p.samples == VK_SAMPLE_COUNT_4_BIT},
+                     passes::sky::inputs(frame, light, effects, eye, {viewport.width, viewport.height}, effectCut,
+                                         p.samples),
                      camera.scene.a, camera.scene.b, camera.scene.depth);
-        frame.reserved[0].w = effects.environmentScale / opened->scale();
+        frame.reserved[0].w = passes::sky::atlasScale(effects, opened->scale());
         media = {&opened->shares(), opened->shadow(), opened->carried(), opened->lightning(),
                  opened->strike()};
     }
     if (p.openSky)
         bindTexture(p.context.device, sceneSet, 6, opened ? opened->atlas() : p.environment.view);
-    const bool pictured =
-        opened && effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
-    const bool cloudy = pictured && opened->marched();
+    const bool pictured = passes::sky::pictured({.opened = opened != nullptr, .panorama = p.sky != VK_NULL_HANDLE,
+                                                 .atmosphere = p.atmosphereSky != VK_NULL_HANDLE, .fsr = fsr},
+                                                eye, effects);
+    const bool cloudy = opened && pictured && opened->marched();
     if (p.pages)
         frame.reserved[2].x = 1; // Enable the page table lookups in shadow-pages.slang.
     if (p.alternate)
@@ -1978,14 +1971,11 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         picks->camera(cmd);
     }
     const auto drawSky = [&](bool mirrored = false) {
-        if (pictured) {
-            opened->draw(cmd, mirrored);
+        if (!pictured)
             return;
-        }
-        // Same projection test as parallelProjection() in transport.slang.
-        const bool parallel = frame.vp[0].w == 0 && frame.vp[1].w == 0 && frame.vp[2].w == 0;
-        if ((p.sky || (fsr && p.atmosphereSky)) && !parallel &&
-            effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface()) {
+        if (opened) {
+            opened->draw(cmd, mirrored);
+        } else {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.sky ? p.sky : p.atmosphereSky);
             if (p.sky)
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.skyLayout, 1, 1, &p.skySet,

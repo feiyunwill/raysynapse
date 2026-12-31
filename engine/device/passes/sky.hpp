@@ -1,8 +1,37 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "../sky-work.hpp"
+#include "../weather.hpp"
 
 namespace engine::gpu::passes::sky {
+
+// What the open sky takes from a finished view. `frame` holds the depth direction that draws, since the clouds
+// compare themselves with that depth. `size` is the drawn part of the picture in pixels.
+// The settings are template arguments because a pass does not include the pipeline.
+template<class Constants, class Lighting, class Effects>
+[[nodiscard]] detail::SkyWork::Inputs inputs(const Constants& frame, const Lighting& light, const Effects& effects,
+                                             const render::Perspective& camera, glm::uvec2 size, bool cut, unsigned samples) {
+    return {.size = size, .jitter = glm::vec2(frame.jitter) * glm::vec2(size), .gain = frame.reserved[1].x,
+            .dim = effects.environmentScale, .ambient = light.ambient, .fog = effects.fog.ambientScale, .cut = cut,
+            .depth = detail::cloudDepth(frame.vp, camera.eye, camera.forward),
+            .held = detail::rainInAir(effects.openSky, effects.weather), .many = samples == 4};
+}
+
+// The atlas holds light times a scale of its own, see SkyWork::stored. Surfaces read it with this one.
+template<class Effects>
+[[nodiscard]] float atlasScale(const Effects& effects, float stored) { return effects.environmentScale / stored; }
+
+struct Sources {
+    bool opened = false, panorama = false; // Effects::openSky draws, Quality::environment is ready.
+    bool atmosphere = false, fsr = false;  // Only FSR needs the plain atmosphere drawn, for its motion.
+};
+// Whether a view draws a sky behind its surfaces. A picture at infinity has no parallel projection.
+template<class Effects>
+[[nodiscard]] bool pictured(const Sources& from, const render::Perspective& camera, const Effects& effects) {
+    using Measurement = decltype(effects.measurement);
+    return (from.opened || ((from.panorama || (from.fsr && from.atmosphere)) && !camera.orthographic())) &&
+           effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
+}
 
 // Rebuilding the shared cloud data invalidates every view. A monitor
 // recovering first must leave the window's cut pending until it also plans.
