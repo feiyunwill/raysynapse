@@ -878,6 +878,72 @@ extern "C" EMSCRIPTEN_KEEPALIVE int panelFrame(int step) try {
     return -1;
 }
 
+// A target poses the skinned knot and the window borrows it. Step 2 refuses the window, so the
+// target of step 3 must pose again. Zero means that the browser still prepares the picture.
+extern "C" EMSCRIPTEN_KEEPALIVE int poseFrame(int step) try {
+    struct Poses final : gpu::LastPass {
+        enum class Refusal { host };
+        int ball = 0, knot = 0;
+        render::Scene scene = makeScene(ball, knot);
+        std::vector<render::SkinWeights> weights;
+        std::optional<render::Skinning> skinning;
+        std::unique_ptr<gpu::Pipeline> pipeline;
+        bool refuse = false;
+
+        Poses() {
+            const auto& draw = scene.draws.back();
+            const auto used = std::span(scene.indices).subspan(draw.firstIndex, draw.indexCount);
+            scene.deform.firstVertex = *std::ranges::min_element(used);
+            scene.deform.firstDraw = unsigned(scene.draws.size() - 1);
+            const auto tail = std::span(scene.vertices).subspan(scene.deform.firstVertex);
+            weights.resize(tail.size());
+            for (auto& row : weights)
+                row.weights[0] = 1;
+            const render::SkinActor actor{tail, weights, 1, scene.deform.firstVertex};
+            skinning.emplace(scene, std::span(&actor, 1), render::Skinning::Rest::scene);
+            scene.poser = &*skinning;
+            pipeline = std::make_unique<gpu::Pipeline>(
+                scene, gpu::Config{.width = width, .height = height, .shaderDirectory = "/shaders", .canvas = "#view", .repeatable = true},
+                gpu::Quality{.shadowResolution = 512, .photometric = true, .skinning = &*skinning});
+            const gpu::RenderTarget feed{width, height};
+            pipeline->setTargets({&feed, 1});
+            gpu::Hud hud;
+            hud.target(0, {0, 0, float(width), float(height)});
+            pipeline->setHud(hud);
+        }
+        void draw(const Frame&) override {
+            if (refuse)
+                throw Refusal::host;
+        }
+    };
+    static std::unique_ptr<Poses> poses;
+    if (step < 0) {
+        poses.reset();
+        return 1;
+    }
+    if (!poses)
+        poses = std::make_unique<Poses>();
+    constexpr std::array shift{.5f, 0.f, .25f, .5f};
+    glm::mat4 joint(1);
+    joint[3].x = shift.at(size_t(step));
+    if (!poses->skinning->setPalette(0, {&joint, 1}))
+        throw std::runtime_error("The pose was rejected");
+    gpu::Effects effects{.indirect = 0, .feedback = 0, .reflections = 0, .samples = 1};
+    effects.lastPass = poses.get();
+    poses->refuse = step == 2;
+    gpu::FrameStats::Totals feed{}, window{};
+    poses->pipeline->renderTo(0, camera(), {}, effects, render::ScenePolicy{}, &feed);
+    try {
+        poses->pipeline->draw(camera(), {}, effects, render::ScenePolicy{}, nullptr, &window);
+    } catch (Poses::Refusal) {
+        return feed.views == 1;
+    }
+    return feed.views == 1 && window.views == 1 && !poses->refuse;
+} catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return -1;
+}
+
 // Exercise output changes before the first exposure frame acquires this canvas.
 extern "C" EMSCRIPTEN_KEEPALIVE int checkPresents(int defaultLimit) try {
     ExposureCheck check("/", false);

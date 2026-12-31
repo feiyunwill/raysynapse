@@ -285,6 +285,23 @@ window.ready = (async () => {
         if (measured !== (panelTimes ? 2 : 0)) throw Error('Unexpected timed panel count ' + measured);
         return measured;
     };
+    window.checkPoses = async () => {
+        const images = [];
+        for (let step = 0; step < 4; ++step) {
+            let drawn = 0;
+            for (let tries = 0; !drawn && tries < 600; ++tries) {
+                drawn = mod._poseFrame(step);
+                if (drawn > 0) images.push(canvas.toDataURL());
+                await gpu.queue.onSubmittedWorkDone();
+                await new Promise(requestAnimationFrame);
+                if (drawn < 0 || window.errors.length) throw Error(window.errors.join('\n') || 'Pose draw failed');
+            }
+            if (!drawn) throw Error('Pose ' + step + ' never became ready');
+        }
+        mod._poseFrame(-1);
+        if (images[0] === images[1]) throw Error('The pose did not move the picture');
+        if (images[0] !== images[3]) throw Error('The target after a refused window kept an old pose');
+    };
     window.checkPresents = async () => {
         const original = window.matchMedia;
         let calls = 0;

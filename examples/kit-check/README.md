@@ -243,7 +243,7 @@ The final 12 of 231 images check [reflections](../../docs/reflections.md) on the
 
 ## Other checks
 
-The WebGPU exposure check also exercises a final panel that changes the viewport and scissor. It rejects the middle call, retries, then draws without the panel. The HUD must match the initial picture until the check hides it. If the adapter supports timestamp queries, the profiler must report both accepted panel frames and leave the rejected frame unmeasured.
+The WebGPU exposure check also exercises a final panel that changes the viewport and scissor. It rejects the middle call, retries, then draws without the panel. The HUD must match the initial picture until the check hides it. If the adapter supports timestamp queries, the profiler must report both accepted panel frames and leave the rejected frame unmeasured. A second part poses a skinned shape in a render target, refuses the window and moves the shape again. The next target must match a picture that never saw a refusal.
 
 The exposure run includes 30 two-target presents followed by 30 loading screens. Chromium simulates a change in display capability at each boundary and checks the output on every frame. It also checks refusal and recovery for a fog grid 64 bytes over a 128 MiB binding when that limit applies. The fog run compares a restored medium after one empty frame with a fresh view and a continuous-history control.
 
