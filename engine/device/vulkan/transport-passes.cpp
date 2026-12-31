@@ -574,8 +574,7 @@ struct TransportPasses::State {
             if (quality.debugDraw)
                 debug = std::make_unique<DebugPass>(ctx, directory, windowOverlay);
             if (quality.outlineSamples)
-                outlines = std::make_unique<OutlinePass>(ctx, config, quality.outlineSamples, geometry, wrap,
-                                                         windowOverlay);
+                outlines = std::make_unique<OutlinePass>(ctx, config, quality, geometry, wrap, windowOverlay);
         }
         if (thin.enabled && quality.upscale)
             support.foreground = std::make_unique<ThinForeground>(ctx, sceneBindings, sceneSets[0], sceneSlots,
@@ -1919,18 +1918,13 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             split, ids, geometry.runs, counts,
             [&](unsigned, unsigned material) {
                 const auto& m = source.materials.at(material);
-                if constexpr (requires { programs.bind(cmd, layout, geometry, material); }) {
-                    if (copied)
-                        bound.bindSet0(cmd, layout, camera.copy->set(glass(m), behind(m)));
-                    if (programs.needsMaterialMaps(m))
-                        bound.bindSet1(cmd, layout, materials.at(material));
-                    if (&programs == &p.scatterSurface || (fsr && &programs == &p.scaled->scatter))
-                        bound.bindSet2(cmd, layout, geometry.lobes->sets.at(material));
-                    programs.bind(cmd, layout, geometry, material, lobes, bound, prepassed);
-                } else { // Outlines use the unshaded geometry of every material.
+                if (copied)
+                    bound.bindSet0(cmd, layout, camera.copy->set(glass(m), behind(m)));
+                if (programs.needsMaterialMaps(m))
                     bound.bindSet1(cmd, layout, materials.at(material));
-                    bound.bindPipeline(cmd, programs[m.doubleSided]);
-                }
+                if (&programs == &p.scatterSurface || (fsr && &programs == &p.scaled->scatter))
+                    bound.bindSet2(cmd, layout, geometry.lobes->sets.at(material));
+                programs.bind(cmd, layout, geometry, material, lobes, bound, prepassed);
             },
             [&](unsigned id, unsigned first, unsigned count, unsigned copies) {
                 if (testing)

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "geometry.hpp"
+#include "material.hpp"
 #include "../passes/output.hpp"
 
 namespace engine::gpu::vk {
@@ -9,7 +10,7 @@ namespace engine::gpu::vk {
 // provides distance to the visible surface at full display resolution.
 class OutlinePass {
   public:
-    OutlinePass(Context&, const Config&, unsigned samples, const Geometry&, VkSampler, VkRenderPass overlay);
+    OutlinePass(Context&, const Config&, const Quality&, const Geometry&, VkSampler, VkRenderPass overlay);
     [[nodiscard]] std::uint64_t bytes() const noexcept;
     void enableHdr(const Context&, const std::filesystem::path&, VkRenderPass);
     void prepare(Context&, const detail::OutlineWork&, const detail::Constants&, const Buffer& instances,
@@ -46,7 +47,7 @@ class OutlinePass {
     Buffer page, frame;
     SetLayout markBindings;
     Layout markLayout;
-    std::array<Program, 2> marks;
+    MaterialPass marks;
     VkDescriptorSet markSet{};
     Screen find, spread, show;
     Program extended;

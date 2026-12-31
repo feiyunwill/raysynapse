@@ -17,6 +17,8 @@ The 768 MiB of a render target group are divided in the order of the targets, so
 
 **Hair under the sun map.** Vulkan ignored hair when it chose the depth format of the sun map, so hair could shade itself in steps. A scene with hair now keeps precise depth, as on the other backends. In the `lobes` profile the [test](../engine/device/vulkan/lobe-tests.cpp) places a card 45% of a step behind a stored depth. The default picture must equal the one with `Effects::preciseShadowDepth`.
 
+**Outlines of host shaders.** Vulkan outlined the plain mesh. It now marks the shape with the vertex and surface functions of the host shader. In the `outline` profile the [test](../engine/device/vulkan/outline-tests.cpp) moves one card with a shader and cuts a hole into another. The outline must follow both.
+
 ## Prove that a replaced path is gone
 
 31 December 2026. Rendering. The [evidence check](engineering/qualification-check.md) no longer accepts a transition on its own word. The deletion proof names the removed text and its file, and the checker reads both from Git before and after the removal and on the candidate. It refuses the original base as a mixed revision and needs a handoff in each direction across a removed site. Run `node --test tools/qualification.test.mjs`. The [fixtures](../tools/qualification.test.mjs) cover an unrelated cleanup commit, restored text, text that was never there, a missing direction, an unknown site and an unreadable Git object. The tests need no hardware and no project history. No transition result is recorded here.

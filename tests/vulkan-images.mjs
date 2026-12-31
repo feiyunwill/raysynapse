@@ -1253,6 +1253,16 @@ function outline(load) {
     checkPixel(clipped, 383, 128, green, 'fill at right edge');
     checkPixel(clipped, 300, 128, yellow, 'line moved with card');
     checkPixel(clipped, 259, 128, black, 'cleared previous outline');
+    // The host shader moves the left card from x=32..96 to x=96..160. The
+    // right card spans x=224..352 and has a hole at x=256..320, y=96..160.
+    const hosts = get('hosts');
+    checkPixel(hosts, 128, 128, green, 'fill of the moved card');
+    checkPixel(hosts, 93, 128, yellow, 'line left of the moved card');
+    checkPixel(hosts, 163, 128, yellow, 'line right of the moved card');
+    checkPixel(hosts, 64, 128, black, 'place that the card left');
+    checkPixel(hosts, 240, 128, green, 'fill beside the hole');
+    checkPixel(hosts, 259, 128, yellow, 'line inside the hole');
+    checkPixel(hosts, 288, 128, black, 'open hole');
     if (samples === 1) single = on;
     else {
       let changed = 0;

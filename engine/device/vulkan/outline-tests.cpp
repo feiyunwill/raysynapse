@@ -83,6 +83,46 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples) 
     draw("unmarked", 0);
 }
 
+struct Both : render::ScenePolicy {
+    void configure(unsigned, const render::Material&, render::DrawStyle& style) const {
+        style.outline = gpu::maxOutlines;
+    }
+};
+
+// One host shader moves its card 64 pixels to the right, the other cuts a
+// hole into its card. The outline follows the shape on the screen.
+void hostShapes(const gpu::Config& config, const fs::path& output, unsigned samples) {
+    auto scene = gpu::test::receiverAndBlocker();
+    scene.materials = {{.name = "moved",
+                        .base = glm::vec4(1),
+                        .unlit = true,
+                        .shader = 0,
+                        .parameters = {0, 0, 0, 2},
+                        .displacement = 2},
+                       {.name = "pierced", .base = glm::vec4(1), .cutoff = .5f, .unlit = true, .shader = 1}};
+    auto &moved = scene.nodes[0].local, &pierced = scene.nodes[1].local;
+    moved = pierced = glm::mat4(1);
+    moved[0][0] = .375f;
+    moved[1][1] = pierced[0][0] = pierced[1][1] = .75f;
+    moved[3].x = -1.5f;
+    pierced[3].x = 1.125f;
+    scene.updateWorld();
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .photometric = true,
+                            .shaders = {"outline_shift", "outline_hole"},
+                            .fixedMaterials = samples == 4,
+                            .outlineSamples = samples});
+    const auto view = gpu::test::camera(config);
+    const gpu::Lighting light{.clear = {0, 0, 0, 1}};
+    gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
+    effects.outlines.back() = {.line = {1, 1, 0, 1}, .fill = {0, 1, 0, .5f}, .width = 6};
+    pipeline.draw(view, light, effects, Both{});
+    if (pipeline.outlineState().draws != 2)
+        throw std::runtime_error("Expected two outlined host surfaces");
+    pipeline.capture(output / ("outline-" + std::to_string(samples) + "-hosts.png"));
+}
+
 struct TempCapture {
     fs::path path;
     ~TempCapture() {
@@ -204,8 +244,10 @@ void overlapOutline(const gpu::Config& config, const fs::path& output) {
 
 int main(int argc, char** argv) try {
     const auto config = engine::gpu::test::captureConfig(argc, argv);
-    for (const auto samples : {1u, 4u})
+    for (const auto samples : {1u, 4u}) {
         check(config, argv[2], samples);
+        hostShapes(config, argv[2], samples);
+    }
     overlapOutline(config, argv[2]);
     return 0;
 } catch (const std::exception& e) {

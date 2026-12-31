@@ -60,9 +60,10 @@ void region(VkCommandBuffer cmd, glm::uvec4 area) {
 }
 } // namespace
 
-OutlinePass::OutlinePass(Context& ctx, const Config& config, unsigned count, const Geometry& geometry,
+OutlinePass::OutlinePass(Context& ctx, const Config& config, const Quality& quality, const Geometry& geometry,
                          VkSampler wrap, VkRenderPass overlay)
-    : samples(count == 4 ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT), format(markFormat(ctx, samples)),
+    : samples(quality.outlineSamples == 4 ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT),
+      format(markFormat(ctx, samples)),
       marking(markPass(ctx.device, format, samples)),
       shapes(colorPass(ctx.device, VK_FORMAT_UNDEFINED, sampled, shapeFormat)),
       distances(colorPass(ctx.device, VK_FORMAT_UNDEFINED, sampled, distanceFormat)),
@@ -72,21 +73,26 @@ OutlinePass::OutlinePass(Context& ctx, const Config& config, unsigned count, con
     const auto load = [&](const char* name) { return shader(d, config.shaderDirectory / name); };
     pool = descriptorPool(d, 4, {{uniform, 4}, {storage, 1}, {filter, 1}, {texture, 6}});
     markBindings = descriptorLayout(d, {{0, uniform}, {1, storage}, {2, filter, fragment}});
-    markLayout = pipelineLayout(d, {markBindings, geometry.materials});
+    markLayout = materialLayout(d, markBindings, geometry);
     markSet = allocate(d, pool, markBindings);
     bindBuffer(d, markSet, 0, uniform, page);
     bindSampler(d, markSet, 2, wrap);
-    const auto vs = load("page-vs.spv"), ps = load("page-ps.spv");
-    for (unsigned i = 0; i < 2; ++i)
-        marks[i] = graphics(ctx, {.pass = marking,
-                                .layout = markLayout,
-                                .vs = vs,
-                                .ps = ps,
-                                .twoSided = i != 0,
-                                .samples = samples,
-                                .compare = VK_COMPARE_OP_GREATER_OR_EQUAL,
-                                .depthOnly = true,
-                                .markStencil = true});
+    // The shape is that of the shadow pages, with the holes and moved vertices
+    // of host shaders. Glass casts light there, but its outline stays whole.
+    auto shape = quality;
+    shape.lobes = false;
+    MaterialShaders stages(ctx, config.shaderDirectory, shape);
+    const auto vs = stages("page-vs"), ps = stages("page-ps");
+    marks.build(stages,
+                {.pass = marking,
+                 .layout = markLayout,
+                 .vs = vs,
+                 .ps = ps,
+                 .samples = samples,
+                 .compare = VK_COMPARE_OP_GREATER_OR_EQUAL,
+                 .depthOnly = true,
+                 .markStencil = true},
+                "page", "page-ps");
 
     const auto cover = load("outline-vs.spv");
     const auto screen = [&](Screen& pass, std::initializer_list<Slot> slots, VkRenderPass target,
@@ -106,7 +112,7 @@ OutlinePass::OutlinePass(Context& ctx, const Config& config, unsigned count, con
     };
     screen(find,
            {{0, uniform, fragment}, {1, texture, fragment}, {2, texture, fragment}, {3, texture, fragment}},
-           shapes, count == 4 ? "outline-find4-ps.spv" : "outline-find-ps.spv");
+           shapes, quality.outlineSamples == 4 ? "outline-find4-ps.spv" : "outline-find-ps.spv");
     screen(spread, {{0, uniform, fragment}, {4, texture, fragment}}, distances, "outline-spread-ps.spv");
     screen(show, {{0, uniform, fragment}, {4, texture, fragment}, {5, texture, fragment}}, overlay,
            "outline-show-ps.spv", true);
