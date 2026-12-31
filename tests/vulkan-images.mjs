@@ -753,6 +753,7 @@ function upscaleAir(load) {
     changed(moving, get('rain-still'), 0, 256, 200);
     compare(moving, get('rain-retry'), 0);
     compare(get('cut-direct'), get('cut-retry'), 0);
+    compare(get('resize-direct'), get('resize-retry'), 0);
   }
 }
 

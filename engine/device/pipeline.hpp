@@ -1096,6 +1096,8 @@ class Pipeline final {
               FrameStats::Totals* stats = nullptr, FieldFrame field = {}) {
         if (stats)
             *stats = {};
+        // A held HUD or a pending surface can return before view preparation.
+        direct.pendingCut |= input.cut;
 #ifdef __EMSCRIPTEN__
         if (upscaleInitial && !prepareTargetFrame())
             return;
@@ -1120,6 +1122,7 @@ class Pipeline final {
             *stats = {};
         if (target >= views.size())
             throw std::invalid_argument("Render target out of range");
+        views[target]->history.pendingCut |= input.cut;
 #ifdef __EMSCRIPTEN__
         if (upscaleInitial && !prepareTargetFrame())
             return;

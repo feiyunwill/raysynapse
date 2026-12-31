@@ -76,6 +76,20 @@ void retryRain(const gpu::Config& config, const fs::path& output, render::Scene&
             refuse(4, true);
         draw(5, !reject);
         pipeline.capture(output / (prefix + (reject ? "cut-retry.png" : "cut-direct.png")));
+
+        // A resize can reject the input before recording even begins.
+        view.camera.eye.x = .27f;
+        if (reject) {
+            --view.width;
+            try {
+                draw(6, true);
+                throw std::runtime_error("Mismatched rain view was accepted");
+            } catch (const std::invalid_argument&) {
+                ++view.width;
+            }
+        }
+        draw(7, !reject);
+        pipeline.capture(output / (prefix + (reject ? "resize-retry.png" : "resize-direct.png")));
     }
 }
 
