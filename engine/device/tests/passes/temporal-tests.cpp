@@ -3,6 +3,9 @@
 #include "../../passes/reflection.hpp"
 #include "../../transport.hpp"
 #include "../../passes/upscale-bridge.hpp"
+#include "../../passes/fog.hpp"
+#include "../../passes/occlusion.hpp"
+#include "../../passes/view-constants.hpp"
 #include <cstdio>
 
 namespace {
@@ -140,6 +143,58 @@ void sharing() {
     check(!take(room, 101) && room == 100, "A mirror that does not fit was charged");
     check(!take(room, 0) && room == 100, "An absent mirror was granted");
     check(take(room, 100) && !room && !take(room, 1), "The exact room did not hold a later mirror");
+}
+
+// The images of a target where the driver is not asked, as docs/display.md counts them.
+void targetCost() {
+    using namespace engine::gpu;
+    constexpr RenderTarget hd{1920, 1080};
+    constexpr std::uint64_t pixels = 1920 * 1080;
+    static_assert(targetBytes(hd, 1, false) == 40 * pixels && targetBytes(hd, 4, false) == 100 * pixels);
+    static_assert(targetBytes(hd, 4, true) == 100 * pixels + detail::reflectionBytes(1920, 1080));
+    const auto refused = [](std::span<const RenderTarget> views, unsigned samples, bool reflections) {
+        try {
+            (void)targetRoom(views, samples, reflections);
+        } catch (const std::length_error&) {
+            return true;
+        }
+        return false;
+    };
+    const std::array set{hd, hd, hd, RenderTarget{1280, 720}};
+    check(targetRoom(std::span(set).first(3), 4, false) == targetBudget - 300 * pixels, "Three views have the wrong room");
+    check(!refused(set, 4, false) && refused(set, 4, true) && !refused(set, 1, true), "Reflections did not count");
+    const std::array last{RenderTarget{20132659, 1}}, over{RenderTarget{20132660, 1}};
+    check(targetRoom(last, 1, false) == 8 && refused(over, 1, false), "The limit is not at its last pixel");
+    check(targetRoom({}, 1, false) == targetBudget, "An empty set was charged");
+}
+
+// What each effect takes from the view before, on every API.
+void viewHistory() {
+    using namespace engine::gpu;
+    using passes::view::History;
+    const auto occlusion = [](bool cut) {
+        AmbientOcclusion settings;
+        settings.enabled = true;
+        detail::OcclusionTrack track;
+        const detail::OcclusionCamera camera{};
+        detail::occlusionRecorded(track, settings, 64, 32, detail::occlusionStep(track, settings, 64, 32, true, false, camera, true));
+        return detail::occlusionStep(track, settings, 64, 32, cut, false, camera, true);
+    };
+    const Fog medium{.extinction = .02f};
+    const engine::render::Perspective eye{.eye = {0, 1, 0}, .forward = {0, 0, -1}, .fovY = 1, .aspect = 2, .nearClip = .1f, .farClip = 100};
+    const auto fog = [&](bool cut) {
+        const passes::fog::Inputs in{{64, 32}, 8, 16, 1, cut, {}, 0};
+        const auto first = passes::fog::prepare(medium, eye, {{}, {}, 0, 0, false, false}, in);
+        return passes::fog::prepare(medium, eye, {{true, {64, 32}, first.basis, medium, 1}, first.grid, 1, 0, true, true}, in);
+    };
+    constexpr History steady, unseen{.drawn = false}, sharper{.picture = false};
+    static_assert(steady.color() && !unseen.color() && !sharper.color());
+    check(occlusion(steady.cutsOcclusion(false)).apply && fog(steady.cutsFog(false)).history, "A steady view lost its history");
+    // New detail images for the resolve start the picture again. The air and the shade of corners go on.
+    check(occlusion(sharper.cutsOcclusion(false)).apply && fog(sharper.cutsFog(false)).history, "A sharper picture restarted fog or occlusion");
+    check(!occlusion(unseen.cutsOcclusion(false)).apply, "Occlusion read a view that nobody kept");
+    for (const auto& last : {steady, unseen, sharper})
+        check(!occlusion(last.cutsOcclusion(true)).apply && !fog(last.cutsFog(true)).history, "A cut kept a history");
 }
 
 void publication() {
@@ -387,10 +442,12 @@ void stockResolve() {
 }
 } // namespace
 
-int main() {
+int main() try {
     reflections();
     sampling();
     sharing();
+    targetCost();
+    viewHistory();
     publication();
     filters();
     projection();
@@ -400,4 +457,7 @@ int main() {
     routes();
     stockResolve();
     std::puts("Temporal publication and feedback passed");
+} catch (const std::exception& issue) {
+    std::fprintf(stderr, "%s\n", issue.what());
+    return 1;
 }

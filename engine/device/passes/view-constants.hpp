@@ -6,6 +6,21 @@
 namespace engine::gpu {
 struct Effects;
 
+namespace passes::view {
+// What the last frame of a camera left for this one. Each effect asks for the part that it reads, so that a new
+// picture history does not start fog and occlusion again.
+struct History {
+    bool drawn = true;   // The images of the camera hold a frame, and its caller keeps that view as the last one.
+    bool picture = true; // The finished picture before is of the kind that this frame reads.
+
+    [[nodiscard]] constexpr bool color() const { return drawn && picture; }
+    // Occlusion finds its last field through the motion since the view that the caller kept.
+    [[nodiscard]] constexpr bool cutsOcclusion(bool effectCut) const { return effectCut || !drawn; }
+    // Fog keeps the camera that it last drew from, and compares that with this one by itself. See detail::fogCut.
+    [[nodiscard]] static constexpr bool cutsFog(bool effectCut) { return effectCut; }
+};
+} // namespace passes::view
+
 namespace detail {
 struct Constants;
 // transport.hpp holds this one and the functions that fill its result. A pass does not include the pipeline.

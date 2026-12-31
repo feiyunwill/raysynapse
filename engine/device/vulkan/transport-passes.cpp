@@ -251,7 +251,7 @@ struct TransportPasses::State {
         uint64_t lastSerial = 0;
         bool enlarged = false;
         unsigned write = 0;
-        bool valid = false;
+        passes::view::History last{false, false};
 
         Camera(State& state, RenderTarget desc, bool display, VkDeviceSize perField = 0,
                bool reserveMirror = false)
@@ -809,20 +809,7 @@ struct TransportPasses::State {
         bool mirror = false;
     };
     std::vector<Budget> detailBudget(std::span<const RenderTarget> targets, const ViewProfile& views) const {
-        // The entire group shares a budget. Each sample has two RGBA16F surfaces
-        // and depth, followed by two stock histories and a single-sample output.
-        auto available = passes::temporal::targetBudget;
-        for (const auto& target : targets) {
-            auto bytes = uint64_t(target.width) * target.height * (20u * unsigned(samples) + 20u);
-            if (copy)
-                bytes += copy->bytes({target.width, target.height});
-            if (views.screenReflections)
-                bytes += detail::reflectionBytes(target.width, target.height);
-            if (bytes > available)
-                throw std::length_error(
-                    "HDR render targets exceed 768 MiB. Reduce their size, count or samples");
-            available -= bytes;
-        }
+        auto available = passes::temporal::targetRoom(targets, unsigned(samples), views.screenReflections);
         std::vector<Budget> result(targets.size());
         if (reconstructs() && (temporalFallback || views.temporalScale != TemporalScale::off)) {
             const auto shares = passes::temporal::shareTargets(targets, available, views.temporalHistory, detailLimit());
@@ -1089,11 +1076,11 @@ void TransportPasses::configureViews(const ViewProfile& profile) {
             cameras[i]->locks = {};
             cameras[i]->bindDetail(p);
         }
-        cameras[i]->valid = false;
+        cameras[i]->last.picture = false;
     }
     p.window->locks = {};
     p.window->bindDetail(p);
-    p.window->valid = false;
+    p.window->last.picture = false;
     p.profile = profile;
 }
 
@@ -1156,7 +1143,7 @@ void TransportPasses::makeDetail(unsigned slot, uint64_t perField) {
     }
     camera.pendingField = 0;
     camera.bindDetail(p);
-    camera.valid = false;
+    camera.last.picture = false;
 }
 
 bool TransportPasses::supportsUpscale() const noexcept {
@@ -1233,7 +1220,7 @@ detail::ViewState TransportPasses::viewState(unsigned slot, const TemporalState&
     return {.samples = unsigned(p.samples),
             .output = {camera.shape.width, camera.shape.height},
             .supersampled = camera.supersampled(),
-            .history = camera.valid && camera.enlarged == enlarged,
+            .history = camera.last.color() && camera.enlarged == enlarged,
             .alternate = p.alternate.has_value(),
             .thin = p.thin.enabled,
             .atmosphere = p.atmosphere.view != VK_NULL_HANDLE,
@@ -1606,9 +1593,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         return passes::scatter::fits(view, bool(camera.scatter), {extent.width, extent.height}, unsigned(p.samples),
                                      p.feeds.cameras.size(), passes::temporal::targetBudget, [&](unsigned index, bool) {
             const auto& feed = *p.feeds.cameras[index];
-            const auto target = feed.scene.a.extent;
-            return uint64_t(target.width) * target.height * (20u * unsigned(p.samples) + 20u) +
-                   extraTargetBytes(index) + p.pending(feed);
+            return passes::temporal::targetBytes(feed.shape, unsigned(p.samples), false) + extraTargetBytes(index) -
+                   (feed.copy ? p.copy->bytes(feed.scene.a.extent) : 0) + 2 * feed.pendingField;
         });
     };
     p.scattering = detail::selectScatter(source, opaque, packet.transparent, route, effects, lobes,
@@ -1664,7 +1650,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (pointBytes)
         p.points->bind(camera.scene.depth, *lights);
     if (p.occlusion)
-        camera.field.prepare(*p.occlusion, p.context, packet.view, frame, effects, effectCut || !camera.valid,
+        camera.field.prepare(*p.occlusion, p.context, packet.view, frame, effects, camera.last.cutsOcclusion(effectCut),
                              p.reversed, camera.scene.depth, camera.scene.b, sceneSet,
                              bounce.rounds ? lights : nullptr, bounce.lampMoved, pointPlan, scratch,
                              mirror.index != UINT32_MAX, media.shadow);
@@ -1728,7 +1714,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         planned.presents(), planned.bind(imageId(feedback)), linear ? imageId(*intermediate.image) : 0,
         {foreground, drops, intermediate.focus, planned.linear});
     const bool fogged = p.fog && camera.medium->prepare(*p.fog, p.context, eye, viewport, light, effects,
-                                                        effectCut || !camera.valid, frame.reserved[1].x,
+                                                        passes::view::History::cutsFog(effectCut), frame.reserved[1].x,
                                                         *lights, sceneSet, p.air, p.weather.get(), flight);
     if (p.volumes)
         p.volumes->prepare(volumes, frame, eye, light, effects, viewport, camera.scene.a, camera.scene.depth,
@@ -1741,7 +1727,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const bool smoke = p.volumes && p.volumes->frame().any();
     const auto previous = fsr ? upscale->previous() : VK_NULL_HANDLE;
     const bool reflectionCut = passes::reflection::cut(
-        effectCut, fsr, packet.view.reset, {.valid = camera.valid, .previous = bool(previous),
+        effectCut, fsr, packet.view.reset, {.valid = camera.last.color(), .previous = bool(previous),
                                            .wasEnlarged = camera.enlarged, .enlarged = bool(upscale)});
     const bool reflecting =
         camera.reflection &&
@@ -1811,7 +1797,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         p.timing.pass("Field and resolve inputs");
         extension->encode(cmd);
     }
-    if (!camera.valid) {
+    if (!camera.last.color()) {
         p.timing.pass("Clear history");
         clearSampled(cmd, camera.history[1 - camera.write], 0);
     }
@@ -2260,7 +2246,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             // The attachment clear and cloud reset also run on cold frames.
             maskPlan.begin(true, true,
                            [&] { upscale->masks(cmd, reflected, reflecting && camera.reflection->reusesHistory()); },
-                           [&] { upscale->clouds(cmd, pictured ? opened : nullptr, packet.view.reset || !camera.valid); },
+                           [&] { upscale->clouds(cmd, pictured ? opened : nullptr, packet.view.reset || !camera.last.color()); },
                            [&] { upscale->snapshot(cmd); });
         }
         if (cloudy) { // They lie over every solid surface, skin included.
@@ -2386,7 +2372,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (fsr) {
         maskPlan.finish([&] { upscale->composite(cmd); }, [&] { upscale->save(cmd, reflected); }, [] {});
         p.timing.pass("FSR 3.1");
-        upscale->encode(cmd, *scale, frame, eye, p.reversed, packet.view.reset || !camera.valid);
+        upscale->encode(cmd, *scale, frame, eye, p.reversed, packet.view.reset || !camera.last.color());
     }
     if (upscale)
         p.timing.pass(fsr ? render::ProfileName("Upscale finish") : render::ProfileName("Spatial upscale"));
@@ -2396,7 +2382,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         p.timing.pass("Temporal resolve");
     else
         p.timing.pass("Resolve");
-    if (temporal && camera.valid) {
+    if (temporal && camera.last.color()) {
         // A queue fence protects descriptor reuse. Make the previous resolve's
         // storage writes visible to this resolve as it exchanges the two fields.
         VkMemoryBarrier memory{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -2574,7 +2560,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         // An accepted list owns the write side. A failed presentation
         // still needs a cut because the caller never committed this view.
         camera.write ^= 1;
-        camera.valid = returned;
+        camera.last = {returned, returned};
     };
     cameraWork.seal(true);
     flightImports.submitting();

@@ -3,6 +3,7 @@
 #include "../hud.hpp"
 #include "mixed.hpp"
 #include "../output.hpp"
+#include "../reflections.hpp"
 #include "../upscaling/fsr31.hpp"
 #include "../upscaling/plan.hpp"
 #include "../upscaling/view.hpp"
@@ -17,6 +18,27 @@ namespace engine::gpu::passes::temporal {
 // All render targets share the first budget. The window keeps its own history.
 inline constexpr std::uint64_t targetBudget = std::uint64_t(768) << 20;
 inline constexpr std::uint64_t windowBudget = std::uint64_t(256) << 20;
+
+
+// What the images of one target take where the driver is not asked. Each sample has two RGBA16F images and a 32-bit
+// depth. Two RGBA16F pictures of the resolve and one of 8 bits follow, then the images of screen reflections.
+// Parts that a view makes once something shows them are not among them: the copy of the scene behind glass and the
+// blur of skin. The latter asks for room when it starts. Finer histories and mirrors share what is left of the budget.
+[[nodiscard]] constexpr std::uint64_t targetBytes(const RenderTarget& view, unsigned samples, bool reflections) {
+    return std::uint64_t(view.width) * view.height * (samples * (8ull + 8 + 4) + 2 * 8 + 4) +
+           (reflections ? detail::reflectionBytes(view.width, view.height) : 0);
+}
+// The room of the budget beside these images. Check the sizes with detail::validateTargets first.
+[[nodiscard]] inline std::uint64_t targetRoom(std::span<const RenderTarget> views, unsigned samples, bool reflections) {
+    auto room = targetBudget;
+    for (const auto& view : views) {
+        const auto bytes = targetBytes(view, samples, reflections);
+        if (bytes > room)
+            throw std::length_error("HDR render targets exceed 768 MiB. Reduce their size, count or samples");
+        room -= bytes;
+    }
+    return room;
+}
 
 // What two buffers take when the device rounds each one up to `unit` bytes.
 [[nodiscard]] constexpr std::uint64_t pairBytes(std::uint64_t each, std::uint64_t unit = 1) {

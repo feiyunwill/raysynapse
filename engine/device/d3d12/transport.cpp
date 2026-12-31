@@ -2712,7 +2712,7 @@ struct Pipeline::Impl {
                              : static_cast<const void*>(&slots[cursor]);
         in.ambient = airPlan.ambient;
         in.gain = frame.reserved[1].x;
-        in.cut = packet.effectCut;
+        in.cut = passes::view::History::cutsFog(packet.effectCut);
         in.volume = &air.buffer();
         in.parts = parts;
         if (airPlan.clear) {
@@ -2882,10 +2882,11 @@ struct Pipeline::Impl {
         if (overlays.debug && finishing.hdr)
             debugShapes.enableHdr(context);
         const bool opened = openSky.ready() && effects.openSky.enabled();
+        const passes::view::History last{.drawn = !offscreen || views->drawn[packet.target]};
         auto frame = detail::viewConstants(packet, exposed, effects,
             {.shadowResolution = resolution, .firstDraw = skin.firstDraw(), .samples = raster->profile.sceneSamples,
              .output = {viewWidth, viewHeight}, .fsr = fsr, .defocused = defocused, .supersampled = detailPair.enhanced,
-             .history = !offscreen || views->drawn[packet.target], .photometric = localData != nullptr,
+             .history = last.color(), .photometric = localData != nullptr,
              .environment = hasEnvironment || opened,
              .strands = localData && lobeProgram >= 0 && detail::anyHair(scene, detail::LobeRoute{lobeProgram, lobedHosts}),
              .alternate = states.alternate.has_value(), .thin = widths != nullptr, .atmosphere = atmosphere != nullptr,
@@ -3011,7 +3012,7 @@ struct Pipeline::Impl {
         } else if (occlusion.ready())
             frame.occlusion = occlusion.prepare(
                 context, outputSlot, packet.temporal.width, packet.temporal.height, occlude,
-                packet.effectCut || (offscreen && !views->drawn[packet.target]), packet.view.reset,
+                last.cutsOcclusion(packet.effectCut), packet.view.reset,
                 detail::occlusionCamera(packet.view.inverseVP, glm::vec3(packet.view.eyeTime)), accumulate, occluder);
         const auto sceneImage = [&](UINT attachment) {
             return reinterpret_cast<std::uintptr_t>(surface(*raster, attachment, offscreen).Get());

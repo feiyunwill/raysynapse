@@ -58,7 +58,7 @@ test('Vulkan publishes camera resources only on queue acceptance, including pres
     for (const statement of [
       'flightImports.submitted(serial);', 'camera.lastSerial = serial;', 'upscale->submitted();',
       'p.trace->submitted();', 'p.rays->submitted();', 'overlay->submitted();', 'p.hudSerial = serial;',
-      'p.outlineSerial = serial;', 'p.mapping->submitted(view, serial);', 'camera.write ^= 1;', 'camera.valid = returned;',
+      'p.outlineSerial = serial;', 'p.mapping->submitted(view, serial);', 'camera.write ^= 1;', 'camera.last = {returned, returned};',
       'p.deformSerial = serial;', 'passes::deform::submitted(p.posing, view != 0, geometry.skin,',
       'gasWork.submitted();',
     ]) {
@@ -71,7 +71,7 @@ test('Vulkan publishes camera resources only on queue acceptance, including pres
   }
   check(vk);
   assert.throws(() => check(vk.replace('upscale->submitted();', '')));
-  assert.throws(() => check(vk.replace('camera.valid = returned;', 'camera.valid = true;')));
+  assert.throws(() => check(vk.replace('camera.last = {returned, returned};', 'camera.valid = true;')));
   assert.throws(() => check(vk.replace('cameraWork.seal(true);', 'cameraWork.seal(true); p.trace->submitted();')));
   assert.throws(() => check(vk.replace('passes::deform::submitted(p.posing, view != 0,', 'passes::deform::submitted(p.posing, true,')));
   assert.throws(() => check(vk.replace('p.deformSerial = serial;', '')));

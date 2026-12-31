@@ -418,7 +418,7 @@ void Pipeline::presentTargets(const Hud& hud, glm::vec4 clear) try {
 std::uint64_t Pipeline::targetStorage(unsigned i) const noexcept {
     if (i >= targets.size())
         return 0;
-    return uint64_t(targets[i].width) * targets[i].height * (20u * activeRaster.sceneSamples + 16u + 4u) +
+    return passes::temporal::targetBytes(targets[i], activeRaster.sceneSamples, false) + // Reflections are among the extra ones.
            impl_->passes->extraTargetBytes(i) + impl_->passes->upscaleBytes(i + 1);
 }
 void Pipeline::chargeViewStorage(RasterStorage& storage) const noexcept {

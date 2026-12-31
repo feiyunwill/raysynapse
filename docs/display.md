@@ -277,7 +277,7 @@ A host that never calls these functions keeps the original path and never loads 
 |---|---|
 | A set of Pipeline targets | Up to **768 MiB** |
 | A Pipeline target pixel | 40 bytes with one scene sample, 100 with four |
-| Three 1920 × 1080 Pipeline targets at four samples | About 593 MiB before reflections. With reflections the set exceeds the cap |
+| Three 1920 × 1080 Pipeline targets at four samples | About 593 MiB, and 673 with reflections |
 | [Reflections](reflections.md) reserved at 1920 × 1080 | About 26.4 MiB more per view, even at zero strength. Use fewer targets or reduce their dimensions |
 | Forward Device targets at their limit | About 256 MiB of colour and depth |
 
@@ -296,7 +296,7 @@ Old and new sets coexist during a replacement. [`pipeline.targetStorage(index)`]
 
 | | Direct3D 12 | WebGPU |
 |---|---|---|
-| How the 768 MiB is counted | Allocation sizes reported by the adapter, which can be larger than the pixel total | The pixel total above |
+| How the 768 MiB is counted | Allocation sizes reported by the adapter, which can be larger than the pixel total | The pixel total above, as on Vulkan |
 | Changing the set | Waits for the GPU | Does not wait. The browser frees old images after submitted work |
 | `renderTo` calls per window frame | No separate check | Up to 64 |
 | Largest side | 16,384 pixels | The smaller of 16,384 and the device texture limit |

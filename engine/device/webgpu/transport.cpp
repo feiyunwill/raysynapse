@@ -2427,7 +2427,7 @@ struct Pipeline::Impl final : MapScene {
         const auto& item = display.items[index];
         const auto mirror = item.scene.reflect.radiance.texture
                                 ? detail::mirrorBytes(item.shape.width, item.shape.height, camera.samples, temporalMirror) : 0;
-        auto bytes = targetBytes(item.shape, camera.samples, profile.screenReflections) + item.scene.temporal.bytes +
+        auto bytes = passes::temporal::targetBytes(item.shape, camera.samples, profile.screenReflections) + item.scene.temporal.bytes +
                      item.scene.reflect.extraBytes + mirror;
         if (!upscales.empty() && !item.scene.history[0].texture)
             bytes -= std::uint64_t(item.shape.width) * item.shape.height * 16;
@@ -2456,7 +2456,7 @@ struct Pipeline::Impl final : MapScene {
     std::vector<ViewBudget> shareBudget(std::span<const RenderTarget> list, unsigned samples = 0) const {
         if (!samples) samples = camera.samples;
         const bool reflections = reflect.ready() && profile.screenReflections;
-        auto available = validateTargetMemory(list, samples, reflections, passes::temporal::targetBudget);
+        auto available = passes::temporal::targetRoom(list, samples, reflections);
         std::vector<ViewBudget> shares(list.size());
         if (profile.temporalScale != TemporalScale::off) {
             const auto histories = passes::temporal::shareTargets(list, available, profile.temporalHistory, historyLimit());
@@ -2829,10 +2829,11 @@ struct Pipeline::Impl final : MapScene {
             exposed.exposure = exposure.begin(track, outputSlot, lights.exposure, packet.hostCut, automatic);
         }
         const bool opened = openSky && effects.openSky.enabled();
+        const passes::view::History last{.drawn = !target || display.rendered[packet.target]};
         auto uniforms = detail::viewConstants(packet, exposed, effects,
             {.shadowResolution = sun.resolution, .firstDraw = skin.firstDraw(), .samples = camera.samples,
              .output = {viewWidth, viewHeight}, .fsr = fsr, .defocused = defocused, .supersampled = images.temporal.supersampled,
-             .history = !target || display.rendered[packet.target], .photometric = localData != nullptr,
+             .history = last.color(), .photometric = localData != nullptr,
              .environment = hasEnvironment || opened,
              .strands = localData && lobeProgram >= 0 && detail::anyHair(scene, detail::LobeRoute{lobeProgram, lobedHosts}),
              .alternate = alternate.has_value(), .thin = widths != nullptr, .atmosphere = atmosphere.view != nullptr,
@@ -2922,7 +2923,7 @@ struct Pipeline::Impl final : MapScene {
         } else if (occlusion.ready())
             uniforms.occlusion = occlusion.prepare(
                 outputSlot, packet.temporal.width, packet.temporal.height, occlude,
-                packet.effectCut || (target && !display.rendered[packet.target]), packet.view.reset,
+                last.cutsOcclusion(packet.effectCut), packet.view.reset,
                 detail::occlusionCamera(packet.view.inverseVP, glm::vec3(packet.view.eyeTime)), accumulate, occluder);
         const bool occluding = occluder.source == Occluder::field && occlusion.running();
         const auto imageId = [](const wgpu::Texture& t) { return reinterpret_cast<std::uintptr_t>(t.Get()); };
@@ -3217,7 +3218,7 @@ struct Pipeline::Impl final : MapScene {
             }
             in.ambient = airPlan.ambient;
             in.gain = uniforms.reserved[1].x;
-            in.cut = packet.effectCut;
+            in.cut = passes::view::History::cutsFog(packet.effectCut);
             in.volume = air.buffer();
             in.parts = airs.bits;
             if (opened) {
