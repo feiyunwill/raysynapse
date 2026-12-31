@@ -17,8 +17,8 @@ Follow the [native build](../engine/device/README.md#try-vulkan) and [paired exa
 | --- | --- |
 | Built-in FSR 3.1 | Needs independent blending and D32 depth. Wide storage costs more memory. Selection checks hardware limits, the reported local budget and other views. |
 | Reconstructed effects | Test [thin surfaces and scene readers](../engine/device/vulkan/upscale-materials-tests.cpp), [volumes](../engine/device/vulkan/upscale-volumes-tests.cpp), [reflections](../engine/device/vulkan/upscale-planar-tests.cpp), [virtual geometry](../engine/device/vulkan/upscale-clusters-tests.cpp), [ray shadows](../engine/device/vulkan/upscale-ray-tests.cpp) or [sky and weather](../engine/device/vulkan/upscale-air-tests.cpp) separately. Held clouds can still differ from D3D12. |
-| [Fallbacks](progress.md#vulkan-reconstruction-and-simulation) | Small views can use temporal reconstruction. Disabling jitter can select spatial resizing. Full ray transport, per-sample cutouts, custom resolve and cameras without a compatible single-sample profile need native size. Check [sample switches](../engine/device/vulkan/upscale-samples-tests.cpp). |
-| Refused allocation | A failed optional raster switch keeps the last submitted picture. Check `heldLastPicture`, `reason`, `detail` and `gpuBytes`. Change mode or resize to retry. |
+| [Fallbacks](progress.md#vulkan-reconstruction-and-simulation) | Small views can use temporal reconstruction. Disabling jitter can select spatial resizing. Full ray tracing, a custom resolve and cameras without a compatible single-sample profile draw at native size, and `detail` says why. Check [sample switches](../engine/device/vulkan/upscale-samples-tests.cpp). |
+| Refused allocation | The next technique draws. A failed optional raster switch keeps the last submitted picture. Check `heldLastPicture`, `reason`, `detail` and `gpuBytes`. |
 | Vendor runtimes | Both report `backendUnavailable`. |
 
 ### In your C++ loop
@@ -98,7 +98,7 @@ Mode chooses how much scene detail to draw; technique chooses how to rebuild it.
 
 Automatic chooses a supported technique. Read `support` to fill the list; hide choices with `backendUnavailable` or `notBuilt`, and hide `dlss` and `fsrRuntime` when their reason is `notPrepared` (vendor runtimes are configured only at Pipeline creation). The viewer requires Cinematic quality.
 
-Show what draws and its sizes first. Explain a fallback only for an explicit choice that could not draw. While Off, say “Off”. Keep `detail` in the developer console or JSON state, not in player messages.
+Show what draws and its sizes first. The `modes` of a technique hold the sizes that it draws. Explain a fallback only for an explicit choice that could not draw. While Off, say “Off”. Keep `detail` in the developer console or JSON state, not in player messages.
 
 **Tools that draw on demand must keep drawing** while `preparing` or `heldLastPicture` is true. Read state after every draw, without repeating the setter. Limit this to 600 frames per change; then stop automatic retries, keep the last picture and show a restart or retry message. The active technique and sizes describe that last picture; before any completed draw they are Off and zero.
 
@@ -133,7 +133,7 @@ Camera motion keeps the same DLSS mode and history. Quality can still differ fro
 
 If a runtime is unavailable (browser, another card, missing or rejected files, fifth view, or refused memory), the renderer tries AMD’s runtime if supplied, then built-in FSR 3.1.6, existing temporal reconstruction and finally spatial enlargement. It keeps the last completed picture while a change prepares.
 
-On Windows and in the browser, built-in FSR draws surfaces, glass, smoke, fire, particles, the sky with its clouds, weather, reflections, mirrors, bloom and lens blur. The renderer’s earlier reconstruction draws instead, and `detail` says why, with:
+Built-in FSR draws surfaces, glass, smoke, fire, particles, the sky with its clouds, weather, reflections, mirrors, bloom and lens blur. The renderer’s earlier reconstruction draws instead, and `detail` says why, with:
 
 - an orthographic camera, path tracing, or a resolve shader or distance field of your own;
 - clouds in a scene drawn less than 256 pixels wide;
@@ -149,8 +149,8 @@ Active upscaling uses one scene sample; Off can restore four where supported. Re
 - **Invalid setting:** correct the named mode or technique. C++ throws `invalid_argument`; TypeScript reports an option error. The old request survives.
 - **Invalid vendor identity or path:** correct the named `Config.vendorUpscaling` field before constructing Pipeline. Missing files, rejected signatures or unsupported hardware are provider refusals; inspect `support` while the fallback draws.
 - **Not prepared:** while `preparing` is true, keep drawing and let the current technique run. If `upscale` was absent at construction, recreate with it present and the staged programs. For a bad C++ target index, use a current target.
-- **Program refused:** read the program name in `detail`; a fallback keeps drawing. Correct missing shader files or update a failing graphics driver before retrying the setting.
-- **Too little memory or an unsupported combination:** read `reason`, lower the size or choose Off. The renderer uses a fallback or keeps the last picture. To try again, choose Off and then the mode.
+- **Program refused:** read the program name in `detail`; a fallback keeps drawing. Correct missing shader files or update a failing graphics driver, then choose Off and the mode again. In the browser that also repeats a failed download.
+- **Too little memory or an unsupported combination:** read `reason`, lower the size or choose Off. The renderer uses a fallback or keeps the last picture. To try again, choose Off and then the mode, or change the mode, the technique or the size. A refused history of earlier pictures also comes back by itself: the renderer asks again after 300 pictures.
 - **Device lost:** use the game’s device recovery. A browser without WebGPU shows guidance before downloading the game.
 
 [Compiled example](recipes/upscaling.md) · [How it works](engineering/how-it-works.md#upscaling)

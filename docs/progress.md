@@ -2,6 +2,14 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Decide the upscaling technique of a view once
+
+31 December 2026. Rendering. Direct3D 12, WebGPU and Vulkan each chose the upscaling technique of a view with their own copy of the rules, and the copies disagreed. One [policy](../engine/device/passes/temporal.hpp) now decides for all three. A backend supplies allocations, fences and byte counts.
+
+**What changed for a game.** Vulkan reports the sizes that temporal reconstruction draws, names a refusal in `support`, says why a camera stays at native size and counts the stock pictures and history in `gpuBytes`. In the browser the restored history follows the view profile, and Off and on asks again for a program that failed to download. On all three a driver that refuses the history is asked again after 300 views or after an edit. A refusal by the budgets costs no allocation.
+
+**Run it.** The [policy test](../engine/device/tests/passes/upscale-policy-tests.cpp) needs no graphics card: run `engine-upscale-policy-tests` with CTest. A simulated device says yes, no or later. For each rule on which the backends disagreed the test also runs the replaced rule and requires that it fails. The hardware runs for this change are still open.
+
 ## Ask a full graphics card once for each pause
 
 31 December 2026. Rendering. Direct3D 12 let views rest for 300 frames after a refused allocation. Vulkan waited for the queue and asked again in every view that wanted clusters, cutout masks or samples of traced shadows. A browser asked for clusters again only after an edit, and for occlusion culling only when objects left. All of them now follow [one rule](../engine/device/passes/visibility.hpp): rest for 300 views, then one asks, and an edit ends the rest. The browser's answer comes later, so only the time of the next question is shared.
