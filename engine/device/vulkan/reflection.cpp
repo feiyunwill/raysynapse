@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "../passes/reflection.hpp"
 #include "reflection.hpp"
 
 namespace engine::gpu::vk {
@@ -295,10 +296,11 @@ bool ReflectionPass::Camera::prepare(ReflectionPass& pass, const render::Perspec
                                      const detail::Mirror& plane, VkImageView history,
                                      VkDescriptorSet sceneSet, unsigned flight) {
     const glm::uvec2 size{result.extent.width, result.extent.height};
-    const bool active = effects.reflections > 0 && effects.measurement != Measurement::illuminance &&
-                        !effects.finish.inspectsSurface();
-    pending.store(camera, scene.reserved[1].x, size, !active, plane);
-    pendingFrame = frame;
+    const auto attempt = passes::reflection::prepare(accepted, detail::reflectionStrength(effects),
+                                                     camera, scene.reserved[1].x, size, cut, plane);
+    const bool active = attempt.active;
+    pending = attempt.next;
+    usable = attempt.usable;
     bindTexture(pass.device, sceneSet, 14, active ? result.view : pass.blank);
     // The single-sample motion attachment transports a moving reflected
     // solid's velocity to its receiver. The virtual view itself writes it.
@@ -306,7 +308,6 @@ bool ReflectionPass::Camera::prepare(ReflectionPass& pass, const render::Perspec
     bindTexture(pass.device, sceneSet, 19, carry ? mirror->motion.view : pass.blank);
     if (!active)
         return false;
-    usable = source.usable(cut, size);
     // FSR returns exposed colour and physical receiver depth in its result,
     // distinct from the ordinary ping-pong history. Rebind both consumers
     // after the camera's previous submission has retired, also on the return to stock.
@@ -315,20 +316,15 @@ bool ReflectionPass::Camera::prepare(ReflectionPass& pass, const render::Perspec
     const auto initial = previous->first[1 - write];
     bindTexture(pass.device, initial, 0, history);
     bindTexture(pass.device, initial, 2, history);
-    if (cut)
-        pendingFrame = 0;
-    auto c = detail::reflectionConstants(source, usable, effects.reflections, effects.screenReflections,
-                                         pendingFrame++, {viewport.width, viewport.height, size.x, size.y});
-    c.currentEye = {camera.eye, camera.orthographic() ? 1.f : 0.f};
-    c.currentForward = {camera.forward, accumulating ? 1.f : 0.f};
-    c.march.w = float(previous->levels.size());
+    auto c = attempt.constants(accepted, camera, effects.screenReflections, {viewport.width, viewport.height},
+                               unsigned(previous->levels.size()), accumulating);
     const bool planar = plane.index != UINT32_MAX;
     VkImageView input = fallback, color = pass.blank, depth = pass.blank;
     if (planar) {
         if (!mirror || plane.size.x > mirror->radiance.extent.width ||
             plane.size.y > mirror->radiance.extent.height)
             throw std::logic_error("Planar reflection exceeds Vulkan mirror reservation");
-        const auto view = detail::mirrorConstants(scene, plane, source, cut);
+        const auto view = detail::mirrorConstants(scene, plane, accepted.source, cut);
         pass.mirrorFrame[flight].write(&view, sizeof(view));
         detail::mirrorTrace(c, plane, scene, effects.reflections);
         input = mirror->radiance.view;
@@ -381,7 +377,7 @@ void ReflectionPass::Camera::encode(const ReflectionPass& pass, VkCommandBuffer 
     ready.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     ready.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(cmd, stage, stage, 0, 1, &ready, 0, nullptr, 0, nullptr);
-    if (pending.plane != UINT32_MAX) {
+    if (pending.source.plane != UINT32_MAX) {
         mirror->encode(pass, cmd, write);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pass.tileLayout, 0, 2, sets.data(), 0,
                                 nullptr);
@@ -408,7 +404,6 @@ void ReflectionPass::Camera::encode(const ReflectionPass& pass, VkCommandBuffer 
 }
 
 void ReflectionPass::Camera::submitted() noexcept {
-    source = pending;
-    frame = pendingFrame;
+    accepted = pending;
 }
 } // namespace engine::gpu::vk

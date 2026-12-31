@@ -27,8 +27,7 @@ struct ReflectionLevels {
 
 // New views, including replacements at the same size, start without a source.
 struct ReflectionImages : ReflectionLevels {
-    engine::gpu::detail::ReflectionSource source;
-    std::uint32_t frame = 0;
+    engine::gpu::detail::ReflectionHistory previous;
     Image radiance, motion, depth;
     wgpu::Texture result;
     wgpu::Buffer tiles, args;
@@ -272,7 +271,7 @@ class ReflectionPass {
         }
         bindTrace(r, a, b, r.radiance.view, r.motion.view, r.frontRow != 0);
         r.upscaleHistory = upscaled ? a : TextureView{};
-        r.source = {};
+        r.previous.source = {};
     }
 
     // A scaled scene only writes the active viewport in the output-sized attachments.

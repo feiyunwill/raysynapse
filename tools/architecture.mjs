@@ -46,6 +46,7 @@ const owners = new Map([
   ['engine/device/passes/occlusion.hpp', 'Ambient occlusion'],
   ['engine/device/passes/rays.hpp', 'Ray tracing'],
   ['engine/device/passes/material.hpp', 'Camera materials'],
+  ['engine/device/passes/reflection.hpp', 'Screen and planar reflections'],
   ['engine/device/passes/transparency.hpp', 'Transparency'],
   ['engine/device/passes/reconstruction.hpp', 'Reconstruction'],
   ['engine/device/passes/temporal.hpp', 'Temporal history'],

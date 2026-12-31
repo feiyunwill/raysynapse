@@ -1,3 +1,4 @@
+#include "../passes/reflection.hpp"
 #include "../passes/submission.hpp"
 #include <iostream>
 #include "../transport.hpp"
@@ -3157,10 +3158,15 @@ struct Pipeline::Impl {
             scatter.allocate(context, outputSlot, viewWidth, viewHeight);
             scatterViews(outputSlot, offscreen);
         }
-        const bool reflecting = reflect.ready() && profile.screenReflections && effects.reflections > 0 &&
-                                effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
         const bool reflectionCut = packet.effectCut || (fsr && packet.view.reset);
-        const bool reflectionHistoryValid = reflecting && reflect.source(outputSlot).usable(reflectionCut, {viewWidth, viewHeight});
+        const bool preparedTrace = reflect.ready() && profile.screenReflections;
+        const auto trace = preparedTrace
+            ? passes::reflection::prepare(reflect.history(outputSlot), detail::reflectionStrength(effects),
+                                          packet.camera, frame.reserved[1].x, {viewWidth, viewHeight},
+                                          reflectionCut, packet.mirror)
+            : passes::reflection::Trace{};
+        const bool reflecting = trace.active;
+        const bool reflectionHistoryValid = trace.usable;
         if (reflecting)
             detail::enableReflections(frame, effects.screenReflections, packet.mirror.moving);
         // A follower or a resting view reads the field as submitted. Do not update the TLAS,
@@ -3796,17 +3802,9 @@ struct Pipeline::Impl {
         });
         view(clusters::Lists::CAMERA);
         if (reflecting) {
-            const auto& source = reflect.source(outputSlot);
-            auto cfg = detail::reflectionConstants(source, reflectionHistoryValid,
-                                                   effects.reflections, effects.screenReflections,
-                                                   reflect.frame(outputSlot, reflectionCut),
-                                                   {packet.temporal.width, packet.temporal.height,
-                                                    viewWidth, viewHeight});
-            cfg.march.w = float(ReflectionPass::levels(viewWidth, viewHeight));
-            if (wetted)
-                detail::reflectWet(cfg);
-            cfg.currentEye = {packet.camera.eye, packet.camera.orthographic() ? 1.f : 0.f};
-            cfg.currentForward = {packet.camera.forward, accumulate ? 1.f : 0.f};
+            const auto& previous = reflect.history(outputSlot);
+            auto cfg = trace.constants(previous, packet.camera, effects.screenReflections, {packet.temporal.width, packet.temporal.height},
+                                       ReflectionPass::levels(viewWidth, viewHeight), accumulate, wetted);
             // `after` says that the depth of all of them is there.
             const auto capture = [&](const auto& visible, bool mirror = false, bool after = false) {
                 // What the plane cuts must not leave its depth, or it hides the reflection behind it.
@@ -3836,7 +3834,7 @@ struct Pipeline::Impl {
                     throw std::logic_error("Missing reflection plane target");
                 detail::mirrorTrace(cfg, packet.mirror, frame,
                                     effects.reflections);
-                mirrored = detail::mirrorConstants(frame, packet.mirror, source, reflectionCut);
+                mirrored = detail::mirrorConstants(frame, packet.mirror, previous.source, reflectionCut);
             }
             const auto address =
                 reflect.upload(outputSlot, flightIndex, cfg, frame,
@@ -4611,12 +4609,8 @@ struct Pipeline::Impl {
                 mapping.abandon();
             throw;
         }
-        if (reflect.ready() && profile.screenReflections) {
-            // The next trace prefilters this history only if it can use it.
-            const bool shaded = effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
-            reflect.source(outputSlot).store(packet.camera, frame.reserved[1].x, {viewWidth, viewHeight},
-                                             !shaded || !reflecting, packet.mirror);
-        }
+        if (preparedTrace)
+            trace.submitted(reflect.history(outputSlot));
         skin.committed();
         if (poseView.owns(skinning.count))
             skins.committed();

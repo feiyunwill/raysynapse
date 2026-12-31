@@ -10,6 +10,57 @@ namespace gpu = engine::gpu;
 namespace fs = std::filesystem;
 using Technique = gpu::ReflectionTechnique;
 
+// Throw after trace recording but before queue submission. The next
+// accepted image must use the same march dither as the direct path.
+void retry(const gpu::Config& config, const fs::path& output, unsigned samples) {
+    struct Refused {};
+    struct Panel final : gpu::LastPass {
+        bool refuse = false;
+        void draw(const Frame&) override {
+            if (refuse)
+                throw Refused{};
+        }
+    } panel;
+    auto scene = gpu::test::markerOverFloor();
+    // Above 0.2 the shader rotates four rays per pixel on every accepted frame.
+    scene.materials[0].roughness = .28f;
+    const auto prefix = "reflection-" + std::to_string(samples) + "-";
+    for (bool reject : {false, true}) {
+        gpu::Pipeline pipeline(scene, config, {.shadowResolution = 128, .sceneSamples = samples,
+                                               .photometric = true, .screenReflections = true,
+                                               .reflectionTechnique = Technique::screen});
+        auto view = gpu::test::camera(config);
+        view.shot = 7;
+        view.jitter = false;
+        const gpu::Lighting light{.clear = {0, 0, 0, 1}, .ambient = glm::vec3(0), .radiance = glm::vec3(0)};
+        gpu::Effects effects{.indirect = 0, .reflections = 1, .shadows = false};
+        effects.screenReflections.quality = gpu::ReflectionQuality::low;
+        effects.lastPass = &panel;
+        const auto draw = [&] {
+            pipeline.draw(view, light, effects);
+            if (pipeline.reflectionState().technique != Technique::screen)
+                throw std::runtime_error("Missing reflection on retry");
+        };
+        draw();
+        draw();
+        if (reject) {
+            panel.refuse = true;
+            try {
+                draw();
+                throw std::runtime_error("Expected a refused reflection");
+            } catch (const Refused&) {
+                panel.refuse = false;
+            }
+        }
+        draw();
+        pipeline.capture(output / (prefix + (reject ? "retry.png" : "direct.png")));
+        if (!reject) {
+            draw();
+            pipeline.capture(output / (prefix + "next.png"));
+        }
+    }
+}
+
 void check(const gpu::Config& config, const fs::path& output, unsigned samples) {
     auto scene = gpu::test::markerOverFloor();
     auto& marker = scene.nodes[1].local;
@@ -80,8 +131,10 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples) 
 
 int main(int argc, char** argv) try {
     const auto config = engine::gpu::test::captureConfig(argc, argv);
-    for (const auto samples : {1u, 4u})
+    for (const auto samples : {1u, 4u}) {
         check(config, argv[2], samples);
+        retry(config, argv[2], samples);
+    }
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "Screen reflections: %s\n", e.what());

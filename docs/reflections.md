@@ -113,11 +113,11 @@ Each window or render target reserves about 26.5 MiB at 1920 × 1080. Changing s
 
 ### Read the result
 
-After each view, read `reflectionState()` or the starter's `rendering.reflectionTechnique` and `rendering.reflectionProbe`. A mirrored view reports `planar` and a zero-based `plane` index. With no mirror the index is `UINT32_MAX`. The shared tier reports `screen`, even when a pixel falls back to the room or sky. Use `q.reflectionTechnique = engine::gpu::ReflectionTechnique::screen;` to force this path. With the effect disabled the technique is `off`. A rejected request leaves the previous state intact.
+After each view, read `reflectionState()` or the starter's `rendering.reflectionTechnique` and `rendering.reflectionProbe`. A mirrored view reports `planar` and a zero-based `plane` index. Without a mirror, `plane` is `UINT32_MAX`. The shared tier reports `screen` even for room or sky fallback. Force it with `q.reflectionTechnique = engine::gpu::ReflectionTechnique::screen;`. Disabled views report `off`. Rejected requests preserve the previous state.
 
 ### One frame late
 
-Screen reflections lag motion by one frame. A cut, resize or history reset shows the environment for one frame.
+Screen reflections use the previous frame. Cuts, resizes and history resets show the environment for one frame. If a callback throws before submission, [retry the same view](progress.md#retain-the-reflection-sample-on-a-refused-view).
 
 ### Fog
 

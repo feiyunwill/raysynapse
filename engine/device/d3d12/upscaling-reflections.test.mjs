@@ -41,7 +41,7 @@ test('sharp reflection descriptors are rebound once per generation after the las
     assert.match(views, /history0 = sharp \? sharp : surface\(owner, HISTORY0, target\)/);
     assert.match(views, /history1 = sharp \? sharp : surface\(owner, HISTORY1, target\)/);
     assert.match(views, /reflect.views\(context, slot, \*history0, \*history1/);
-    assert.match(body(reflect, 'void views('), /sources.at\(slot\) = \{\}/);
+    assert.match(body(reflect, 'void views('), /histories.at\(slot\).source = \{\}/);
     assert.match(body(transport, 'bool restoreStock('), /reflectionViews\(slot, size.width, size.height\)/);
     assert.throws(() => generations(prepare.replace('!p.context.finished(p.viewFence(slot))', 'false')));
     assert.throws(() => generations(prepare.replace('view.reflectionHistory = nullptr;', '')));
@@ -56,9 +56,9 @@ function historyLifetime(text) {
     const encode = text.indexOf('unsent.upscaleTicket = upPart->encode(');
     assert.ok(previous >= 0 && previous < readable && readable < trace && trace < restored && restored < scratch && scratch < encode,
               'previous sharp history is consumed before glass scratch and current FSR output');
-    const transmission = body(text, 'if (needColour)');
+    const transmission = body(text, 'if (copies.first)');
     assert.match(transmission, /transition\(list, \*upPart->result\(\), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, READ\)/);
-    assert.match(transmission, /travels \? \(fsr \? upPart->result\(\) : surface/);
+    assert.match(transmission, /travel = reflecting && lobeProgram >= 0\s+\? \(fsr \? upPart->result\(\) : surface/);
     assert.match(transmission, /fsr \? upPart->resultView\(\) : rtv\(HISTORY0 \+ historyWrite\)/);
     assert.match(transmission, /transition\(list, \*upPart->result\(\), READ, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE\)/);
 }
@@ -69,8 +69,10 @@ test('reflection trace and temporary opaque motion close the sharp image state b
     assert.match(trace, /transition\(list, history, ps, READABLE\)/);
     assert.match(trace, /for \(auto\* image : \{&hdr, &motion, &history\}\)\s*transition\(list, \*image, READABLE, ps\)/);
     const copy = body(glass, 'void record(');
-    assert.match(copy, /transition\(list, \*travel, READ, DRAW\)/);
-    assert.match(copy, /transition\(list, \*travel, DRAW, READ\)/);
+    assert.match(copy, /sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE/);
+    assert.match(copy, /writing = D3D12_RESOURCE_STATE_RENDER_TARGET/);
+    assert.match(copy, /transition\(list, \*travel, sampled, writing\)/);
+    assert.match(copy, /transition\(list, \*travel, writing, sampled\)/);
     assert.throws(() => historyLifetime(record.replace('transition(list, previousReflection, READ, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)', '')));
     assert.throws(() => historyLifetime(record.replace('fsr ? upPart->resultView() : rtv(HISTORY0 + historyWrite)', 'rtv(HISTORY0 + historyWrite)')));
 });
@@ -107,24 +109,29 @@ test('reflection masks reuse the composite snapshot and restore native states', 
     assert.match(make, /CreateRenderTargetView\(next->snapshot\.Get\(\), nullptr, next->rtvs\.cpu\(2\)\)/);
     assert.match(body(bridge, 'void reflectionMask('), /maskDraw\(list, shared->reflectionMaskProgram\.Get\(\), 10, frame/);
     assert.match(body(bridge, 'void reflectionSnapshot('), /maskDraw\(list, shared->reflectionSnapshotProgram\.Get\(\), 13, frame,[^;]+true\)/);
-    assert.match(record, /const bool compositeMasks = fsr && \(needColour \|\| smoke\.any\(\) \|\| cloudy\);/);
-    assert.match(record, /if \(compositeMasks \|\| \(fsr && reflecting\)\)/);
+    assert.match(record, /maskPlan = passes::bridge::masks\(fsr, needColour, cloudy, smoke.any\(\), reflecting,/);
+    const masks = read('../passes/upscale-bridge.hpp');
+    assert.match(masks, /snapshot\(reconstruct && \(compare \|\| save\)\)/);
+    assert.match(masks, /!biasHint && \(copies \|\| cloudy \|\| smoke\), !biasHint && reflecting/);
     assert.throws(() => closedStates(body(bridge, 'void reflectionSnapshot(').replace('D3D12_RESOURCE_STATE_RENDER_TARGET, compute', 'writable, compute'), initial));
 });
 
 test('cold, cut and renderer-reset frames cannot sample the previous reflection snapshot', () => {
     assert.match(record, /reflectionCut = packet.effectCut \|\| \(fsr && packet.view.reset\)/);
-    assert.match(record, /reflectionHistoryValid = reflecting && reflect.source\(outputSlot\).usable\(reflectionCut, \{viewWidth, viewHeight\}\)/);
-    assert.match(record, /reflectionConstants\(source, reflectionHistoryValid/);
-    assert.match(record, /reflect.frame\(outputSlot, reflectionCut\)/);
-    assert.match(record, /mirrorConstants\(frame, packet.mirror, source, reflectionCut\)/);
-    assert.match(body(record, 'if (fsr && reflectionHistoryValid)'), /upPart->reflectionMask\(list, base\)/);
+    const plan = read('../passes/reflection.hpp');
+    assert.match(plan, /attempt.usable = attempt.active && previous.source.usable\(cut, output\)/);
+    assert.match(plan, /attempt.index = cut \? 0u : previous.frame/);
+    assert.match(plan, /reflectionConstants\(previous.source, usable,/);
+    assert.match(record, /reflectionHistoryValid = trace.usable/);
+    assert.match(record, /mirrorConstants\(frame, packet.mirror, previous.source, reflectionCut\)/);
+    assert.match(record, /maskPlan.begin\(reflectionHistoryValid, opened && pictured,\s*\[&\] \{ upPart->reflectionMask\(list, base\)/);
     const mask = record.indexOf('upPart->reflectionMask('), opaque = record.indexOf('solids.end()');
     const snapshot = record.indexOf('upPart->snapshot('), compare = record.indexOf('upPart->composite(');
     const store = record.indexOf('upPart->reflectionSnapshot('), encode = record.indexOf('upPart->encode(');
     assert.ok(opaque < mask && mask < snapshot && snapshot < compare && compare < store && store < encode);
-    assert.match(record, /if \(fsr && reflecting\) upPart->reflectionSnapshot\(list, base\)/);
-    assert.ok(record.indexOf('context.submit(list)') < record.indexOf('reflect.source(outputSlot).store('));
+    assert.match(record, /maskPlan.finish\([^;]*upPart->composite\(list, base\); \},\s*\[&\] \{ upPart->reflectionSnapshot\(list, base\)/);
+    const submit = record.indexOf('context.submit(list)');
+    assert.ok(submit > encode && submit < record.indexOf('trace.submitted(reflect.history(outputSlot))'));
 });
 
 test('sharp glass aliases survive scene-table replacement and keep ordinary histories on fallback', () => {
@@ -145,8 +152,10 @@ test('sharp RGB keeps pre-exposure and only previous-history tracing removes its
     const callbacks = read('../shaders/upscaling/fsr31-callbacks.slang');
     assert.match(compose, /color.rgb\/=frame.reserved\[1\].w/);
     assert.doesNotMatch(compose, /color.rgb\/=frame.reserved\[1\].x/);
-    assert.match(record, /c.deltaPreExposure = frame.reserved\[1\].x \/ upscale->gain/);
-    assert.match(record, /reflect.source\(outputSlot\).store\(packet.camera, frame.reserved\[1\].x/);
+    assert.match(read('../passes/temporal.hpp'), /c.deltaPreExposure = current.gain \/ previous.gain/);
+    assert.match(record, /currentSample = passes::temporal::Sample::from\([^;]*frame.reserved\[1\].x\)/);
+    assert.match(record, /passes::reflection::prepare\(reflect.history\(outputSlot\), detail::reflectionStrength\(effects\),\s*packet.camera, frame.reserved\[1\].x/);
+    assert.match(read('../passes/reflection.hpp'), /attempt.next.source.store\(camera, gain, output, !attempt.active, mirror\)/);
     assert.match(read('../reflections.hpp'), /source.gain > 0 \? 1 \/ source.gain : 0/);
     assert.match(trace, /sum.rgb\/sum.a\*reflection.eye.w/);
     assert.match(callbacks, /outResult.Store\(p,float4\(color,axialDepth\)\)/);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "../../passes/temporal.hpp"
+#include "../../passes/reflection.hpp"
 #include "../../transport.hpp"
 #include "../../passes/upscale-bridge.hpp"
 #include <cstdio>
@@ -10,6 +11,38 @@ using namespace engine::gpu::passes::temporal;
 void check(bool good, const char* message) {
     if (!good)
         throw std::runtime_error(message);
+}
+
+void reflections() {
+    using namespace engine::gpu;
+    passes::reflection::History state;
+    Effects settings{.reflections = 1};
+    const engine::render::Perspective eye{};
+    const glm::uvec2 size{307, 209};
+    const auto attempt = [&](bool cut, float gain, glm::uvec2 extent) {
+        return passes::reflection::prepare(state, detail::reflectionStrength(settings), eye, gain, extent, cut, {});
+    };
+    auto first = attempt(false, 2, size);
+    check(first.active && !first.usable && first.index == 0, "Cold trace read history");
+    first.submitted(state);
+    const auto discarded = attempt(false, 3, size);
+    const auto retry = attempt(false, 4, size);
+    const auto trace = retry.constants(state, eye, settings.screenReflections, {192, 128}, 6, true);
+    check(discarded.index == 1 && retry.usable && trace.forward.w == 1 && trace.eye.w == .5f &&
+              trace.viewport == glm::uvec4(192, 128, 307, 209), "Refused trace advanced history");
+    retry.submitted(state);
+    check(state.frame == 2 && state.source.gain == 4, "Missing accepted reflection");
+    const auto cut = attempt(true, 5, size);
+    check(!cut.usable && !cut.index && !attempt(false, 6, {308, 209}).usable, "Stale reflection after cut or resize");
+    check(attempt(false, 6, size).index == 2, "Unsubmitted cut rewound history");
+    cut.submitted(state);
+    settings.measurement = Measurement::illuminance;
+    auto meter = attempt(false, 7, size);
+    check(!meter.active && !meter.usable, "Measurement read reflected colour");
+    meter.submitted(state);
+    settings.measurement = Measurement::none;
+    const auto resumed = attempt(false, 8, size);
+    check(!resumed.usable && resumed.index == 1, "Measurement consumed a reflection sample");
 }
 
 void sampling() {
@@ -243,6 +276,7 @@ void coverage() {
 } // namespace
 
 int main() {
+    reflections();
     sampling();
     publication();
     filters();

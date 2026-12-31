@@ -216,6 +216,13 @@ struct ReflectionSource {
     }
 };
 
+// Per output slot. The march rotates its samples using the number of
+// accepted traces since the last cut, independently of camera jitter.
+struct ReflectionHistory {
+    ReflectionSource source;
+    std::uint32_t frame = 0;
+};
+
 // Constants of shaders/reflections.slang. 256 bytes, std140 compatible.
 struct ReflectionConstants {
     glm::mat4 source{1};   // World to the previous unjittered clip space.

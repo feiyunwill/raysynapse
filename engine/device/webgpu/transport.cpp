@@ -1,3 +1,4 @@
+#include "../passes/reflection.hpp"
 #include "../passes/submission.hpp"
 #include "../transport.hpp"
 #include "../passes/weather.hpp"
@@ -3041,12 +3042,17 @@ struct Pipeline::Impl final : MapScene {
             cameraInputs(), contact ? &contactPlan : nullptr, contactCapacity);
         mx::Recording cameraWork(cameraOrder, mixed, contactBinding());
         const bool reflectionCut = packet.effectCut || (fsr && packet.view.reset);
-        const bool reflections = reflect.ready() && profile.screenReflections && effects.reflections > 0 &&
-                                 effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
-        const bool reflectionHistoryValid = reflections && images.reflect.source.usable(reflectionCut, {viewWidth, viewHeight});
+        const bool preparedTrace = reflect.ready() && profile.screenReflections;
+        const auto trace = preparedTrace
+            ? passes::reflection::prepare(images.reflect.previous, detail::reflectionStrength(effects),
+                                          packet.camera, uniforms.reserved[1].x, {viewWidth, viewHeight},
+                                          reflectionCut, packet.mirror)
+            : passes::reflection::Trace{};
+        const bool reflections = trace.active;
+        const bool reflectionHistoryValid = trace.usable;
         if (reflections) {
             if (packet.mirror.index != UINT32_MAX) {
-                const auto mirrored = detail::mirrorConstants(uniforms, packet.mirror, images.reflect.source,
+                const auto mirrored = detail::mirrorConstants(uniforms, packet.mirror, images.reflect.previous.source,
                                                                reflectionCut);
                 queue.WriteBuffer(mirrorFrame, 0, &mirrored, sizeof(mirrored));
             }
@@ -3519,17 +3525,9 @@ struct Pipeline::Impl final : MapScene {
                 cameraWork.stored(cameraInputs(), complete ? mx::Producer::reflection : mx::Producer::partial);
                 depthFirst |= cameraWork.hasDepth();
             }
-            if (reflectionCut)
-                reflection.frame = 0;
-            auto c = detail::reflectionConstants(reflection.source, reflectionHistoryValid, effects.reflections, effects.screenReflections,
-                                                 reflection.frame++,
-                                                 {packet.temporal.width, packet.temporal.height,
-                                                  viewWidth, viewHeight});
-            c.march.w = float(webgpu::ReflectionPass::levels(viewWidth, viewHeight));
-            if (wetted)
-                detail::reflectWet(c);
-            c.currentEye = {packet.camera.eye, packet.camera.orthographic() ? 1.f : 0.f};
-            c.currentForward = {packet.camera.forward, accumulate ? 1.f : 0.f};
+            auto c = trace.constants(reflection.previous, packet.camera, effects.screenReflections,
+                                     {packet.temporal.width, packet.temporal.height},
+                                     webgpu::ReflectionPass::levels(viewWidth, viewHeight), accumulate, wetted);
             if (packet.mirror.index != UINT32_MAX)
                 detail::mirrorTrace(c, packet.mirror, uniforms, effects.reflections);
             reflect.reflect(queue, encoder, reflection, c, images.write, packet.temporal.width, packet.temporal.height);
@@ -4054,12 +4052,8 @@ struct Pipeline::Impl final : MapScene {
             hiding.submitted();
         submission.submitted();
         drawn = true;
-        if (reflect.ready() && profile.screenReflections) {
-            // The next trace prefilters this history only if it can use it.
-            const bool shaded = effects.measurement != Measurement::illuminance && !effects.finish.inspectsSurface();
-            reflection.source.store(packet.camera, uniforms.reserved[1].x, {viewWidth, viewHeight},
-                                    !shaded || !reflections, packet.mirror);
-        }
+        if (preparedTrace)
+            trace.submitted(reflection.previous);
         if (layer.parts && !layer.missing)
             layersMade.insert(wanted);
         layer = {};

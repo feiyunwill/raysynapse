@@ -43,8 +43,7 @@ class ReflectionPass {
         Pool pool;
         VkDescriptorSet request{};
         std::array<VkDescriptorSet, 2> trace{};
-        detail::ReflectionSource source, pending;
-        uint32_t frame = 0, pendingFrame = 0;
+        detail::ReflectionHistory accepted, pending;
         bool usable = false;
     };
 

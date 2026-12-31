@@ -128,8 +128,7 @@ class ReflectionPass {
         stride = STRIDE + (mirror ? sizeof(detail::Constants) : 0);
         constants = context.buffer(UINT64(slots) * FRAME_COUNT * stride, D3D12_RESOURCE_STATE_GENERIC_READ,
                                    D3D12_HEAP_TYPE_UPLOAD, L"Reflection constants");
-        sources.resize(slots);
-        frames.resize(slots);
+        histories.resize(slots);
     }
     [[nodiscard]] bool ready() const { return root != nullptr; }
 
@@ -191,16 +190,9 @@ class ReflectionPass {
                                          heap.cpu(base + 7));
             uav(gpu, output, 0, heap.cpu(base + 8));
         }
-        sources.at(slot) = {};
+        histories.at(slot).source = {};
     }
-    detail::ReflectionSource& source(UINT slot) { return sources.at(slot); }
-    // Frames this view has drawn since its last host cut, which shifts the step dither. The frame
-    // after a cut dithers as a new view's first frame does.
-    std::uint32_t frame(UINT slot, bool cut) {
-        if (cut)
-            frames.at(slot) = 0;
-        return frames.at(slot)++;
-    }
+    detail::ReflectionHistory& history(UINT slot) { return histories.at(slot); }
 
     // This frame's constants for a view's flight. The returned address stays valid until the
     // flight is reused.
@@ -362,8 +354,7 @@ class ReflectionPass {
     Resource constants;
     UINT perSlot = 0;
     UINT64 stride = 0;
-    std::vector<detail::ReflectionSource> sources;
-    std::vector<std::uint32_t> frames;
+    std::vector<detail::ReflectionHistory> histories;
 };
 
 inline UINT64 MirrorTargets::prepare(Context& context, UINT w, UINT h, UINT samples, bool reverse,

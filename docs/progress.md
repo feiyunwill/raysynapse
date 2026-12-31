@@ -2,6 +2,12 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Retain the reflection sample on a refused view
+
+31 December 2026. Rendering P1.5, P4.1 and P4.2. The D3D12 screen trace consumed a sample when a final callback threw before submission. The retry matched the following frame instead of the direct draw. At `bfb39b69` on an RTX 4090, a roughness of 0.28 exposed 2,662 changed pixels at 1× and 2,611 at 4×. The original polished floor at 0.08 did not distinguish those frames. Vulkan kept the intended sample.
+
+Run the `reflections` profile in [the hardware comparison](../tests/vulkan-run.mjs). Each API must match the retry to the direct frame exactly while the next accepted frame must change. The [shared trace](../engine/device/passes/reflection.hpp) publishes the sample index and exposure with the accepted camera.
+
 ## Validate the depth producer before lighting
 
 31 December 2026. Rendering P3.1, P3.4 and P4.1. A camera with light points could request loaded depth without recording the pass that supplies it. The [camera recorder](../engine/device/passes/mixed.hpp) now checks the attachment identities at the store and at each early read. It refuses to draw opaque materials until the requested readers have finished. Run `ctest -R engine-mixed-schedule-tests` for fresh, reused and stale depth. At `bfb39b69` on an RTX 4090, D3D12 and Vulkan matched all 24 `hidden` pairs exactly and all 32 `light-points` pairs within one 8-bit value. Chromium WebGPU matched 16 culling on/off pairs at 1× and 4× including newly visible objects. The 134 point-light frames without contacts loaded stored depth. These checks cover ordering and recovery. They do not measure frame cost.

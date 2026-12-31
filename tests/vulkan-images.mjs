@@ -1072,6 +1072,9 @@ function reflections(load) {
     const off = get('off'), warm = get('warm'), disabled = get('disabled'), resize = small('resize');
     compare(off, get('cold'), 0);
     compare(warm, get('rejected'), 0);
+    const direct = get('direct');
+    if (!compare(direct, get('next'), 255)) throw new Error('Reflection control did not advance its sample pattern');
+    compare(direct, get('retry'), 0);
     compare(disabled, get('restart'), 0);
     compare(resize, small('released'), 0);
     compare(resize, small('recreated'), 0);
