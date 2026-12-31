@@ -117,8 +117,9 @@ test('reflection masks reuse the composite snapshot and restore native states', 
 });
 
 test('cold, cut and renderer-reset frames cannot sample the previous reflection snapshot', () => {
-    assert.match(record, /reflectionCut = packet.effectCut \|\| \(fsr && packet.view.reset\)/);
+    assert.match(record, /reflectionCut = passes::reflection::cut\(packet.effectCut, fsr, packet.view.reset\)/);
     const plan = read('../passes/reflection.hpp');
+    assert.match(plan, /return effectCut \|\| [^;]*\(fsr && \([^;]*reset\)\)/);
     assert.match(plan, /attempt.usable = attempt.active && previous.source.usable\(cut, output\)/);
     assert.match(plan, /attempt.index = cut \? 0u : previous.frame/);
     assert.match(plan, /reflectionConstants\(previous.source, usable,/);

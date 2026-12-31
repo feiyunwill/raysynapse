@@ -27,7 +27,8 @@ function graphOwnership(source) {
   assert.doesNotMatch(programs, /\b(?:Inputs|Allocation|Set|Bindings|ResourceAllocator)\b/, 'shared programs must not own view data');
   assert.match(view, /SharedPrograms shared;/);
   assert.match(view, /std::unique_ptr<Set> set;/);
-  assert.match(view, /unsigned previous = 0;/);
+  assert.match(body(view, 'struct Set'), /reconstruction::Schedule schedule;/, 'each view keeps its own history');
+  assert.doesNotMatch(programs, /\b(?:Schedule|Recording)\b/, 'shared programs must not own a history');
   assert.match(view, /shared->programs\[/);
 }
 {

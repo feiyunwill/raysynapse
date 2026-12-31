@@ -1,0 +1,26 @@
+// A source test that no regular run names can go stale without a sign. Every test file of the repository must match
+// a pattern in the Makefile, the lint list, a package script or a workflow.
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {readFileSync, readdirSync} from 'node:fs';
+import {matchesGlob, resolve} from 'node:path';
+import test from 'node:test';
+
+const root = resolve(import.meta.dirname, '..');
+const text = file => readFileSync(resolve(root, file), 'utf8');
+const named = source => new Set(source.match(/[\w.*/-]+\.test\.mjs/g) ?? []);
+const missing = (files, patterns) => files.filter(file => !patterns.some(pattern => matchesGlob(file, pattern)));
+
+test('every test file belongs to a regular run', t => {
+  let files;
+  try {
+    files = execFileSync('git', ['ls-files', '*.test.mjs'], {cwd: root, encoding: 'utf8'}).trim().split(/\r?\n/).filter(Boolean);
+  } catch {
+    return t.skip('This copy of the source has no Git history');
+  }
+  assert.ok(files.length > 100);
+  const workflows = readdirSync(resolve(root, '.github/workflows')).map(name => '.github/workflows/' + name);
+  const patterns = [...named(['Makefile', 'tools/lint.mjs', 'package.json', ...workflows].map(text).join('\n'))];
+  assert.deepEqual(missing(files, patterns), []);
+  assert.deepEqual(missing(['engine/device/new.test.mjs'], patterns), ['engine/device/new.test.mjs']);
+});

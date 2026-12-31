@@ -14,6 +14,7 @@ const vendorBridge = read('d3d12/upscale/vendor-part.cpp');
 const webBridge = read('webgpu/upscale-part.cpp');
 const nativeTransport = clean(read('d3d12/transport.cpp'));
 const webTransport = clean(read('webgpu/transport.cpp'));
+const bridgePlan = clean(read('passes/upscale-bridge.hpp'));
 
 function body(source, signature) {
   const start = source.indexOf(signature);
@@ -112,8 +113,12 @@ test('clouds borrow the snapshot only after the preceding reflections were compa
   const w = ['upPart->reflectionMask(encoder,', 'upPart->clouds(encoder,', 'upPart->snapshot(encoder,', 'upPart->reflectionSnapshot(encoder,'];
   ordered(nativeTransport, ...d); ordered(webTransport, ...w);
   assert.throws(() => ordered(webTransport.replace(w[0], '').replace(w[1], w[1] + w[0]), ...w));
-  for (const [text, reflecting] of [[nativeTransport, 'reflecting'], [webTransport, 'reflections']])
-    assert.ok(text.includes(`if (compositeMasks || (fsr && ${reflecting})) `), 'reflections keep their receiver depth without a compositor');
+  // Both transports give their facts to one shared plan, which keeps the receiver depth for a
+  // reflection also when nothing else needs the snapshot.
+  assert.match(nativeTransport, /passes::bridge::masks\(fsr, needColour, cloudy, smoke\.any\(\), reflecting,/);
+  assert.match(webTransport, /passes::bridge::masks\(fsr, needColour, cloudy, smoky, reflections\)/);
+  assert.match(bridgePlan, /snapshot\(reconstruct && \(compare \|\| save\)\)/, 'reflections keep their receiver depth without a compositor');
+  assert.match(bridgePlan, /if \(history\)\s*read\(\);\s*if \(sky\)\s*drift\(\);\s*if \(snapshot\)\s*copy\(\);/);
 });
 
 test('both transports run cloud masks after opaque+sky and before snapshot/over/composite', () => {
@@ -123,7 +128,10 @@ test('both transports run cloud masks after opaque+sky and before snapshot/over/
   const dOver = nativeTransport.indexOf('openSky.over(context, list,');
   const dComp = nativeTransport.indexOf('upPart->composite(list, base)');
   assert.ok(dPrep > 0 && dPrep < dClouds && dClouds < dSnap && dSnap < dOver && dOver < dComp, 'd3d12 cloud pass order');
-  assert.match(nativeTransport, /if \(fsr && opened && pictured && upPart->clouds\(list, flightIndex, packet\.view\.reset\)\)\s*\{[^}]*rebind\(\);/);
+  for (const text of [nativeTransport, webTransport])
+    assert.match(text, /maskPlan\.begin\(reflectionHistoryValid, opened && pictured,/);
+  assert.match(nativeTransport, /if \(upPart->clouds\(list, flightIndex, packet\.view\.reset\)\) resumeCamera\(\);/);
+  assert.match(nativeTransport, /const auto resumeCamera = \[&\] \{\s*rebind\(\);/);
 
   const wPrep = webTransport.indexOf('upPart->prepareClouds(openSky->cloudInputs())');
   const wClouds = webTransport.indexOf('upPart->clouds(encoder, packet.view.reset)');
