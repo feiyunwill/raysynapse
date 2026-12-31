@@ -154,6 +154,56 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
     sky = {};
     draw("disabled");
 }
+
+// A closed layer of cloud seen from above. The left half of the land below
+// scatters light and draws in its own pass, the right half does not. The
+// clouds must cover both.
+void aboveClouds(const gpu::Config& config, const fs::path& output) {
+    auto scene = gpu::test::receiverAndBlocker();
+    for (auto& material : scene.materials)
+        material.base = {.05f, .3f, .05f, 1};
+    scene.materials[0].lobes.scatter = 1;
+    for (unsigned i = 0; i < 2; ++i)
+        scene.nodes[i].local = {{2000, 0, 0, 0}, {0, 0, -4000, 0}, {0, 1, 0, 0}, {i ? 2000 : -2000, 0, 0, 1}};
+    scene.updateWorld();
+    gpu::Pipeline pipeline(scene, config,
+                           {.shadowResolution = 128,
+                            .photometric = true,
+                            .virtualGeometry = 0,
+                            .occlusionCulling = false,
+                            .openSky = true,
+                            .outputPass = true,
+                            .lobes = true,
+                            .scatterBlur = true});
+    auto view = gpu::test::camera(config);
+    view.camera.eye = {0, 1500, 0};
+    view.camera.forward = glm::normalize(glm::vec3(0, -1, -.25f));
+    view.camera.nearClip = 1;
+    view.camera.farClip = 10000;
+    view.cut = true;
+    const gpu::Lighting light{.clear = {0, 0, 0, 1}, .ambient = glm::vec3(.02f), .radiance = glm::vec3(0)};
+    gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
+    effects.openSky = {.tier = Tier::low, .sun = {.6f, .8f, .5f}, .stars = 0};
+    const auto draw = [&](const char* name) {
+        const auto start = std::chrono::steady_clock::now();
+        for (;;) {
+            pipeline.draw(view, light, effects);
+            const auto& state = pipeline.openSkyState();
+            if (state.tier != Tier::low || !state.reason.empty() || pipeline.scatterMode() != gpu::ScatterMode::blur)
+                throw std::runtime_error("Unexpected sky or scatter mode above the clouds");
+            if (!state.cloudsComing)
+                break;
+            if (std::chrono::steady_clock::now() - start > std::chrono::seconds(90))
+                throw std::runtime_error("Cloud programs above the clouds not ready");
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        }
+        pipeline.capture(output / ("open-sky-above-" + std::string(name) + ".png"));
+    };
+    draw("clear");
+    gpu::test::settleClearAir(pipeline, view, light, effects);
+    effects.openSky.clouds = {.cover = 1, .heaps = 0, .height = 100, .thickness = 300, .density = 4};
+    draw("clouds");
+}
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -161,6 +211,8 @@ int main(int argc, char** argv) try {
     const auto config = gpu::test::captureConfig(argc - int(clearOnly), argv);
     for (const auto samples : {1u, 4u})
         check(config, argv[2], samples, clearOnly);
+    if (!clearOnly)
+        aboveClouds(config, argv[2]);
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "Open sky test failed. %s\n", e.what());

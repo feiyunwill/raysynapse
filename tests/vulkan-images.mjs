@@ -171,6 +171,21 @@ function openSky(load, clearOnly, switched = false) {
     if (count(clear, (r, g, b) => b > r + 10) < 8000)
       throw new Error(`${clear.path} clear sky did not recover after the cloud cut`);
   }
+  if (clearOnly) return;
+  // Dark green land from 1.5 km up, then the same view with a closed white
+  // layer below the camera. Scattering land fills the left half.
+  const land = load('open-sky-above-clear'), layer = load('open-sky-above-clouds');
+  for (const [first, name] of [[16, 'scattering'], [land.width / 2 + 16, 'plain']]) {
+    const end = first + land.width / 2 - 32;
+    let covered = 0, total = 0;
+    for (let y = 16; y < land.height - 16; ++y)
+      for (let x = first; x < end; ++x, ++total) {
+        const i = 4 * (y * land.width + x);
+        if (layer.data[i] - land.data[i] > 25) ++covered;
+      }
+    if (covered < .9 * total)
+      throw new Error(`${layer.path} clouds cover only ${covered} of ${total} pixels of ${name} land`);
+  }
 }
 
 // For this camera the orange blocker projects to 4440 pixels and moves 11.4 pixels right.

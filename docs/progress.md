@@ -13,6 +13,8 @@ The 768 MiB of a render target group are divided in the order of the targets, so
 
 **Skin in the camera depth.** With the skin blur on, Vulkan left those surfaces out of the early camera depth. Contact and ray-traced shadows, light points and ambient occlusion then read whatever lay behind them. The depth pass now holds them. In the `scatter` profile the [test](../engine/device/vulkan/scatter-tests.cpp) puts a card without a shadow in the map in front of a scattering sheet. Only the contact shadow can darken the sheet. A [source test](../tools/scene-order.test.mjs) keeps skin in the depth pass.
 
+**Clouds over skin.** Without FSR, Vulkan drew marched clouds before skin, so skin showed through a cloud in front of it. In the `open-sky` profile the [test](../engine/device/vulkan/open-sky-tests.cpp) looks down on land below a closed layer. Half of the land scatters light, and the clouds must cover both halves. The same source test keeps the order of skin, upscaler masks and clouds on all three adapters.
+
 ## Prove that a replaced path is gone
 
 31 December 2026. Rendering. The [evidence check](engineering/qualification-check.md) no longer accepts a transition on its own word. The deletion proof names the removed text and its file, and the checker reads both from Git before and after the removal and on the candidate. It refuses the original base as a mixed revision and needs a handoff in each direction across a removed site. Run `node --test tools/qualification.test.mjs`. The [fixtures](../tools/qualification.test.mjs) cover an unrelated cleanup commit, restored text, text that was never there, a missing direction, an unknown site and an unreadable Git object. The tests need no hardware and no project history. No transition result is recorded here.

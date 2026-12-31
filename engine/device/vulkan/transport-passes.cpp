@@ -2209,12 +2209,6 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     const auto reflected = reflecting ? camera.reflection->reflected() : VK_NULL_HANDLE;
     if (fsr || blur || copy || cloudy) {
         vkCmdEndRenderPass(cmd);
-        const auto clouds = [&] {
-            p.timing.pass("Clouds");
-            opened->over(cmd, sceneSet);
-        };
-        if (cloudy && !fsr)
-            clouds();
         if (blur) {
             p.timing.pass("Subsurface scattering");
             camera.scatter->begin(*p.scatter, cmd);
@@ -2230,8 +2224,10 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                            [&] { upscale->masks(cmd, reflected, reflecting && camera.reflection->reusesHistory()); },
                            [&] { upscale->clouds(cmd, pictured ? opened : nullptr, packet.view.reset || !camera.valid); },
                            [&] { upscale->snapshot(cmd); });
-            if (cloudy)
-                clouds();
+        }
+        if (cloudy) { // They lie over every solid surface, skin included.
+            p.timing.pass("Clouds");
+            opened->over(cmd, sceneSet);
         }
         const auto resume = [&] {
             beginPass(cmd, p.resumeScene, camera.scene.frame, viewport, {}, true);
