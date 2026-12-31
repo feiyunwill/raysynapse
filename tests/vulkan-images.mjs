@@ -759,12 +759,13 @@ function weather(load) {
 // Fog, rain, smoke and the sky each go away alone. The view with all of them has to miss each one.
 function underSky(load) {
   const get = name => load('weather-sky-' + name);
-  const all = get('all'), whole = [0, 0, 384, 256];
-  leavesMark(all, get('fogless'), whole, 4, .2);
-  leavesMark(all, get('dry'), whole, 4, .05);
-  leavesMark(all, get('skyless'), whole, 8, .5);
-  leavesMark(all, get('smokeless'), [262, 150, 310, 200], 8, .3);
-  leavesMark(all, get('held'), whole, 4, .001);
+  // The views without one of them show the moment of `held`, a sixteenth of a second after `all`.
+  const held = get('held'), whole = [0, 0, 384, 256];
+  leavesMark(held, get('fogless'), whole, 4, .2);
+  leavesMark(held, get('dry'), whole, 4, .2);
+  leavesMark(held, get('skyless'), whole, 8, .5);
+  leavesMark(held, get('smokeless'), [262, 150, 310, 200], 8, .3);
+  leavesMark(get('all'), held, whole, 4, .001);
 }
 
 function stormyNight(load) {
