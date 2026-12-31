@@ -83,6 +83,8 @@ Expect particles to rise and bounce. `run` submits to the queue, so submit your 
 | `flowGain` | 0 to 1. Mixes the flow with wind. |
 | `loadShader` at creation | Returns the WGSL source, or a promise of it, for the entry point it is given. Use it to bundle the shaders yourself. |
 
+A zero-step call sorts existing particles for a new camera. At tick zero with no loaded records it does no GPU work. A refused submission leaves the clock and pending collider motion available for retry. Once the queue accepts a simulation step, the batch consumes that motion exactly once.
+
 `batch.reset()` clears the draw and restarts at tick zero. `batch.dispose()` frees the buffers.
 
 ### Direct3D 12

@@ -190,7 +190,8 @@ class ParticleBatch {
     // between ExecuteCommandLists calls. Keep all accesses on this direct queue.
     UINT64 run(const ParticleInput& input = {}) {
         auto params = constants(input);
-        if (!count || !(clock + input.steps))
+        const auto update = particle::batchUpdate(count, clock, input.steps);
+        if (!update.tick)
             return 0;
         auto& frame = begin();
         auto& list = *frame.list.Get();
@@ -228,10 +229,7 @@ class ParticleBatch {
             });
         }
         frame.fence = context.submit(list);
-        clock += input.steps;
-        if (input.steps)
-            pending = false;
-        sorted = true;
+        update.accepted(clock, pending, sorted);
         return frame.fence;
     }
 

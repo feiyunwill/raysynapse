@@ -13,6 +13,7 @@ namespace engine::device::particles {
 
 inline constexpr unsigned MAX_COUNT = 65'536;
 inline constexpr unsigned BLOCK = 128;
+inline constexpr unsigned MAX_TICKS = 1u << 22;
 inline constexpr unsigned MAX_STEPS = 8, DIGITS = 8;
 inline constexpr unsigned SNAPSHOTS = MAX_STEPS + DIGITS - 1;
 enum Flag : unsigned { flow = 1, floorContact = 4, wind = 8 };
@@ -111,6 +112,28 @@ inline void validateRecords(std::span<const Particle> records, unsigned roots) {
     }
 }
 
+// Plan only. Until the queue accepts the batch, a retry must still see
+// the previous tick, sort state and pending collider motion.
+struct BatchUpdate {
+    unsigned tick;
+    bool consumeMotion;
+
+    void accepted(unsigned& clock, bool& pending, bool& sorted) const noexcept {
+        if (!tick)
+            return;
+        clock = tick;
+        if (consumeMotion)
+            pending = false;
+        sorted = true;
+    }
+};
+
+inline constexpr BatchUpdate batchUpdate(unsigned count, unsigned tick, unsigned steps) {
+    if (steps > MAX_STEPS || tick > MAX_TICKS - steps)
+        throw std::invalid_argument("Check particle clock and steps");
+    return {count ? tick + steps : 0, count && steps};
+}
+
 // Native batches own different resource types. A caller supplies the number
 // of readable float4 cells only after checking ownership, aliasing and limits.
 struct BatchState {
@@ -124,7 +147,8 @@ struct BatchState {
 
 template<class Input, class ReadableCells>
 Frame batchFrame(const Input& input, const BatchState& batch, ReadableCells readableCells) {
-    if (input.steps > MAX_STEPS || batch.tick > (1u << 22) - input.steps || input.seed > 0xffffff ||
+    batchUpdate(batch.count, batch.tick, input.steps);
+    if (input.seed > 0xffffff ||
         !std::isfinite(input.rate) || input.rate < 0 || !std::isfinite(input.nearDepth) ||
         input.nearDepth < 0 || !std::isfinite(input.farDepth) ||
         (input.farDepth != 0 && input.farDepth <= input.nearDepth) || !input.vertices ||

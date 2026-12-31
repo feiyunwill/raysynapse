@@ -350,6 +350,11 @@ test('moving poses keep the burst plan, swept tree, queued step and counter layo
   assert.deepEqual(chain, table.slice(0, 180));
   b.run({steps: 0});
   assert.equal(d.commands[0][0][0], 'particleKeys');
+  const submit = d.queue.submit;
+  d.queue.submit = () => { throw Error('refused batch'); };
+  assert.throws(() => b.run({steps: 3}), /refused batch/);
+  assert.equal(b.tick, 1);
+  d.queue.submit = submit;
   b.run({steps: 3});
   const frames = d.commands[1].slice(0, 3).map(x => x[2]);
   assert.deepEqual(frames.map(f => f[47]), [2, 1, 1]);

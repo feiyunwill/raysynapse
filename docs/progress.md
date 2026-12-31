@@ -14,6 +14,10 @@
 
 31 December 2026. Rendering. The [sky schedule test](../engine/device/tests/passes/sky-tests.cpp) runs a clear sky, refuses preparation, retries while cloud programs load and releases the secondary view after both have marched clouds. Run the sky schedule CTest. The main view must keep its own cloud allocations. Native allocation, synchronization and device recovery remain adapter responsibilities.
 
+## Keep the particle clock in step with the queue
+
+31 December 2026. Rendering. The [native batch test](../engine/device/tests/passes/particle-tests.cpp) checks the last valid tick, idle pools and camera-only sorting. The [Vulkan submission test](../engine/device/vulkan/diagnostic-tests.cpp) covers exceptions before and after queue acceptance. The [browser test](../tools/particle-batch.test.mjs) refuses a moving collider submission, retries it and checks the first three snapshots. The schedule generator emits the paused and advancing modes with the dispatch table.
+
 ## Keep installed adapter headers usable
 
 31 December 2026. Adoption P0.1–P0.3. The [architecture test](../tools/architecture.test.mjs) follows an installed Vulkan header through a helper into a private pass. It must reject the public include chain and allow the same dependency in an excluded implementation header. Run `node --test tools/architecture.test.mjs` for the fault and recovery controls. The relocated SDK test still checks the actual installed files.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "particles.hpp"
 #include "graphics.hpp"
+#include "pass-timing.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -228,7 +229,8 @@ void ParticleBatch::load(std::span<const particle::Particle> records) {
 bool ParticleBatch::run(const ParticleInput& input) {
     auto& p = *state;
     auto params = p.frame(input);
-    if (!p.count || !(p.clock + input.steps))
+    const auto update = particle::batchUpdate(p.count, p.clock, input.steps);
+    if (!update.tick)
         return false;
     const auto cmd = p.context.begin();
     p.velocity = input.flow ? input.flow->buffer : nullptr;
@@ -261,11 +263,9 @@ bool ParticleBatch::run(const ParticleInput& input) {
             VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);
-    p.context.submit();
-    p.clock += input.steps;
-    if (input.steps)
-        p.pending = false;
-    p.sorted = true;
+    // A diagnostic can throw after the native queue has accepted the work.
+    trackSubmission(p.context, [&] { p.context.submit(); },
+                    [&](uint64_t, bool) { update.accepted(p.clock, p.pending, p.sorted); }, [] {});
     return true;
 }
 

@@ -15,6 +15,7 @@
 #include "../capture-tool.hpp"
 #include "../lost-device.hpp"
 #include "../output.hpp"
+#include "../particles.hpp"
 #include "../rhi/imports.hpp"
 #include "geometry-memory.hpp"
 #include "instance-upload.hpp"
@@ -61,7 +62,11 @@ void submissionOwnership() {
             if (failure == ordinary)
                 throw SubmitError{};
         };
+        unsigned tick = 4;
+        bool sorted = false, pending = true;
+        const auto update = engine::device::particles::batchUpdate(8, tick, 2);
         const auto accept = [&](std::uint64_t serial, bool returned) {
+            update.accepted(tick, pending, sorted);
             require(queued && returned == (failure == none), "Incorrect acceptance after submission");
             require(lease.submitted({owner, serial}), "Duplicate or invalid ticket");
         };
@@ -76,6 +81,8 @@ void submissionOwnership() {
         } catch (const SubmitError&) {
             caught = ordinary;
         }
+        require(tick == (queued ? 6u : 4u) && pending != queued && sorted == queued,
+                "Particle clock disagreed with the accepted submission");
         require(caught == failure, "Changed or swallowed submission failure");
         if (queued) {
             require(lease.ticket().serial == 42 && !lease.rejected() && !lease.complete({owner, 41}) &&

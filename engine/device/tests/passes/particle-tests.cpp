@@ -54,6 +54,20 @@ void batch(unsigned steps, bool interactions) {
 }
 
 void schedules() {
+    unsigned tick = 0;
+    bool sorted = false, pending = true;
+    require(!fx::batchUpdate(0, 0, 2).tick && !fx::batchUpdate(3, 0, 0).tick, "Idle pool advanced");
+    const auto first = fx::batchUpdate(3, tick, 8);
+    require(first.tick == 8 && first.consumeMotion, "Missing planned motion");
+    first.accepted(tick, pending, sorted);
+    require(tick == 8 && sorted && !pending, "Accepted batch missed its clock or motion");
+    pending = true;
+    sorted = false;
+    fx::batchUpdate(3, tick, 0).accepted(tick, pending, sorted);
+    require(tick == 8 && sorted && pending, "Rekey consumed a collider pose");
+    require(fx::batchUpdate(1, fx::MAX_TICKS - 1, 1).tick == fx::MAX_TICKS, "Last legal tick refused");
+    reject([&] { fx::batchUpdate(1, fx::MAX_TICKS, 1); });
+    reject([&] { fx::batchUpdate(0, 0, 9); });
     for (unsigned steps = 0; steps <= 8; ++steps) {
         batch(steps, false);
         batch(steps, true);

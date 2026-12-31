@@ -27,7 +27,7 @@ std::string particles() {
     kernels(out, particle::entries);
     out << "const interactionEntry = '" << particle::interactionEntry << "';\n"
         << "const frameBytes = " << sizeof(particle::Frame) << ", maxSteps = " << particle::MAX_STEPS
-        << ", digits = " << particle::DIGITS << ", maxCount = " << particle::MAX_COUNT
+        << ", maxTicks = " << particle::MAX_TICKS << ", digits = " << particle::DIGITS << ", maxCount = " << particle::MAX_COUNT
         << ", block = " << particle::BLOCK << ";\n";
     constexpr unsigned count = particle::BLOCK + 1;
     const auto first = [](unsigned steps, bool contact) {
@@ -38,8 +38,14 @@ std::string particles() {
         });
         return kernel;
     };
-    out << "// Camera only, simulation, simulation with interactions.\n"
-        << "const updates = [" << first(0, false) << ", " << first(1, false) << ", " << first(1, true) << "];\n"
+    out << "// Paused and running. Minimum tick, consume motion, ordinary and interaction kernels.\n"
+        << "const updates = [\n";
+    for (unsigned steps = 0; steps <= 1; ++steps) {
+        const auto update = particle::batchUpdate(count, 0, steps);
+        out << "  [" << !update.tick << ", " << update.consumeMotion << ", " << first(steps, false)
+            << ", " << first(steps, true) << "],\n";
+    }
+    out << "];\n"
         << "// Kernel, snapshot offset, single workgroup (otherwise one per block).\n"
         << "const orderPasses = [\n";
     unsigned column = 0;
