@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 #ifdef __EMSCRIPTEN__
+#include <chrono>
+#include <thread>
 #include <webgpu/webgpu_cpp.h>
 #elif !defined(ENGINE_VULKAN)
 #include "../d3d12/context.hpp"
@@ -472,6 +474,9 @@ void exposure(const Output& out) {
         for (unsigned i = 0; i < frames; ++i) {
             view.cut = cut && !i;
             pipeline.draw(view, dark, effects);
+#ifdef __EMSCRIPTEN__
+            std::this_thread::sleep_for(std::chrono::milliseconds(1)); // A browser returns a reading between two frames.
+#endif
         }
         out.save(pipeline, std::string("exposure-change-") + step);
         const auto reading = pipeline.exposure();
