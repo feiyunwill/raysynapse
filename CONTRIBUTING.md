@@ -32,13 +32,57 @@ Fork the repository, create a branch from `main` and keep the change focused. A 
 
 Run commands from the repository root. See the [build guide](docs/build.md#run-the-portable-no-gpu-check) for prerequisites and commands without GNU Make.
 
-For a quick check with Node 24, run `pnpm lint` or `node tools/lint.mjs`. No package install is required. The command checks JavaScript syntax, local Markdown file links and release metadata, including the version on tag builds. It checks tracked files in a checkout and scans the sources directly in an extracted ZIP. Expect file and link counts followed by passing release tests. Fix any reported path or syntax error and rerun the command.
+For a quick check without a graphics card, run `pnpm lint` or `node tools/lint.mjs`. It needs three things:
+
+- Node 24.
+- The packages. Run `pnpm install --frozen-lockfile --ignore-scripts` once.
+- A C++ compiler. Some tests compile code with `cl` on Windows and `c++` elsewhere. On Windows use a Visual Studio developer shell. `CXX` names another compiler that takes the same options.
+
+The command checks JavaScript syntax and local Markdown file links. Then it runs about 500 tests of the architecture, the release metadata, the tools, the starter and the TypeScript package. It checks tracked files in a checkout and scans the sources directly in an extracted ZIP. Expect file and link counts, then `fail 0`. A few tests are skipped when an optional tool such as `slangc` is missing.
 
 | Change | What to check |
 | --- | --- |
 | Code or examples | Run `make check` for the CPU core, first frame and viewer tests. Look for `Opaque draws: 1`. |
 | Assets, animation or materials | Also run `make portable` for the optional CPU modules. |
 | Guides or site | Follow [site setup](website/README.md), run `make site` and preview the page with `make docs`. |
-| Rendering | Test all applicable backends. Check D3D12 and hardware WebGPU with the [viewer](examples/model-viewer/README.md) or an example that exercises your change. Build the matching [Vulkan test](docs/progress.md#bring-up-native-vulkan) separately with `-DENGINE_VULKAN=ON` (legacy alias `-DENGINE_EXPERIMENTAL_VULKAN=ON`). Run `node tests/vulkan-run.mjs --help` to list profiles. For a custom flight shader, use `make docs`. |
+| Rendering | Test all applicable backends. Check D3D12 and hardware WebGPU with the [viewer](examples/model-viewer/README.md) or an example that exercises your change. [Compare the pictures](#compare-pictures-between-the-apis) of all three. For a custom flight shader, use `make docs`. |
+
+### Update the generated files
+
+Change the source, then run the command. The tests fail when a file is old. Never edit these files by hand.
+
+| File | Made from | Command |
+| --- | --- | --- |
+| The tables in [docs/features.md](docs/features.md) | The rows in [features.mjs](tools/features.mjs) and the public options | `node tools/features.mjs --write` |
+| [docs/api](docs/api/index.md) | The public headers | `node tools/digest.mjs` |
+| The options of the TypeScript package and [their page](docs/typescript-api.md) | The same headers | `node packages/raysynapse/generate.mjs`, then `node packages/raysynapse/build.mjs --api` |
+
+### Compare pictures between the APIs
+
+An image profile is a small program that draws one feature. The same source builds for Direct3D 12, Vulkan and a browser. The targets are called `engine-vulkan-<name>` in every build. This needs a graphics card, the packages above, CMake, Ninja, a Vulkan SDK and [slangc](https://github.com/shader-slang/slang/releases) on your PATH. On Windows use a Visual Studio developer shell.
+
+1. **Build the profile twice.** `output` is the example here. Use a separate folder for each API.
+
+   ```sh
+   cmake -S engine -B out/vk -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DENGINE_MATERIAL_MAPS=ON -DENGINE_VULKAN=ON
+   cmake -S engine -B out/dx -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DENGINE_MATERIAL_MAPS=ON -DENGINE_BUILD_DEVICE=ON
+   cmake --build out/vk --target engine-vulkan-output
+   cmake --build out/dx --target engine-vulkan-output
+   ```
+
+2. **Build the browser page.** It holds all profiles, so it takes longer.
+
+   ```sh
+   emcmake cmake -S engine -B out/web -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DENGINE_MATERIAL_MAPS=ON -DENGINE_BUILD_DEVICE=ON -DENGINE_WEB_PROFILES=ON -DENGINE_WEB_EXCEPTIONS=-fwasm-exceptions
+   cmake --build out/web --target engine-web-profiles
+   ```
+
+3. **Draw and compare.** Name a new folder for each run. The browser needs [Playwright](https://playwright.dev/). Set `PLAYWRIGHT_PATH` to its absolute path when it is not installed here.
+
+   ```sh
+   node tests/vulkan-run.mjs out/vk/device out/compare --d3d12 out/dx/device --webgpu out/web/device/profiles --only output
+   ```
+
+Expect one line for each comparison with the largest difference. The folder keeps the pictures, the logs and `results.json`. Leave out `--d3d12` or `--webgpu` if you cannot build it, and say so in the pull request. `node tests/vulkan-run.mjs --help` lists the profiles. To see what your change does while it is off, build the unchanged revision in a second checkout and compare the picture files of both.
 
 For visual changes, compare the same view in motion before and after the change. Use actual captures and identify custom shaders. For each backend, include the GPU, settings, active technique and [fallback](AGENTS.md#build-once-run-everywhere-scale-up). If you lack the hardware, list the untested cases and the commands another contributor can run.

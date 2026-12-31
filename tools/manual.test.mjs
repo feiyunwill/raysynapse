@@ -81,7 +81,7 @@ test('task guides expose cost, limits, compiled code and measurement context', (
 });
 test('the feature matrix accounts for every switch and the actual starter tiers', () => {
   const { current, expected } = update();
-  assert.equal(current,expected);
+  assert.equal(current,expected,'docs/features.md is old. Run node tools/features.mjs --write');
   assert.throws(()=>featureMatrix(rules+'\nRS_OPTION(Pipeline, mystery, false, "unknown")\n'),/Missing feature row/);
   assert.throws(()=>featureMatrix(rules,pipeline.replace('struct Quality {','struct Quality {\n    bool mystery = false;')),/Missing option/);
   assert.throws(()=>featureMatrix(rules,pipeline,read('examples/starter/template/raster.hpp').replace('1024, 80','1024, 81')),/tiers changed/);
