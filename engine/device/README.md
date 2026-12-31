@@ -911,6 +911,8 @@ Compile `classifyMain`, `prefixMain` and `scatterMain` separately. The example b
 2. On [WebGPU](webgpu/visibility.mjs), require `indirect-first-instance`, a storage source and a uniform buffer per simultaneous camera. Pass the validated tables to `update(blocks, profiles, catalogue, masks)` before `dispatch`. The fourth argument is an optional `Uint32Array`. After the first update the catalogue may be null. Use the optional third dispatch argument to select another camera buffer. Submit the previous frame before writing its buffers again.
 3. Bind your geometry and pipeline, then call `bind` for a per-instance vertex slot with stride 32. D3D12 `draw` takes the first command and command count. WebGPU `draw` takes one command index. A measured run can copy the final counters for inspection after GPU completion. Ordinary frames need no readback. Recreate all affected buffers and bindings on a capacity change or device replacement.
 
+The [kernel test](tests/kernels/main.cpp) runs this pass on D3D12 with empty, sparse and full masks and two cameras, and compares every drawn instance and measured count with a CPU reference. It also drives the depth pyramid on D3D12 and Vulkan, and the flow kernels where a D3D12 or Vulkan host stages them. Build the target `engine-vulkan-kernels`, then pass its shader folder and a new output folder.
+
 ## Style particles over their lifetime
 
 Give your draw shader up to 16 keys for size and linear RGBA. Pack your own `fx::LifetimeKey` values with [packParticleCurve](particle-curve.hpp) in C++ or use [the JavaScript packer](webgpu/particles.mjs). Both produce a 528-byte uniform payload. Upload it on edits and bind it in your material. Reuse an existing uniform block if it has enough space.

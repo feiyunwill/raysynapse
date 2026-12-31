@@ -56,6 +56,18 @@ Four steps leave the picture alone by design: the copy of a field, the profiler,
 
 The 768 MiB of a render target group are divided in the order of the targets, so an earlier one never loses its history to a later one. Direct3D 12 used to refuse the first when all of them did not fit. It now follows the same order when a target draws for the first time and the card has less room. The [temporal schedule test](../engine/device/tests/passes/temporal-tests.cpp) gives three equal targets room for two and a half, stops one byte short, rounds allocations up and tries a mirror that does not fit. The caller's quality flags are also copied in one place, and unused helpers are gone. Run both tests with CTest. They need no graphics card. The display change and the new order are not yet checked on hardware.
 
+## Run the kernels that a host dispatches
+
+31 December 2026. Rendering. Three sets of kernels are staged only by a host that asks for them. A new [kernel test](../engine/device/tests/kernels/main.cpp) runs them alone on the graphics card. Build `engine-vulkan-kernels` for each native API. Then run it with its shader folder and a new output folder. It saves a picture of every state.
+
+**Visibility pass, D3D12.** Six tables with no, empty, sparse, full and mixed masks draw with two cameras. Every drawn instance, its level and the counts from `captureCounts` and `results` must equal the public [visibility plan](../engine/device/visibility.hpp). Two cameras in one submission and three frames in flight keep their own lists. Sixteen refusals leave the last view alone, among them `results` without `measure`.
+
+**Depth pyramid, D3D12 and Vulkan.** Each level equals the [CPU reference](../engine/device/occlusion.hpp) bit for bit, with one and four samples. No hidden box is seen by a ray through any sample. A stale token, a shadow caster and an empty depth hide nothing.
+
+**Flow, D3D12 and Vulkan.** The [default kernels](../engine/device/shaders/flow.slang) stay within 2e-7 of a CPU copy over 315 cells. A pause and a second view change nothing, and six bad inputs are refused.
+
+The test passed on both APIs on the RTX 4090. After that run the D3D12 test target got its clear value, which the debug layer had asked for. That edit is compiled, not yet run.
+
 ## Match the Vulkan camera to the other backends
 
 31 December 2026. Rendering. Some Vulkan camera paths drew or failed differently from Direct3D 12 and WebGPU. Rebuild the comparison program of a profile for each native API, then run `node tests/vulkan-run.mjs out/vk/device out/check-camera --d3d12 out/dx/engine/device --only <profile>`. The hardware runs for this change are still open.
