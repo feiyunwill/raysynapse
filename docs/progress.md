@@ -2,6 +2,26 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Bend the picture behind a fire from the pixel centre
+
+31 December 2026. Rendering. With 4 scene samples on Vulkan, thin lines behind a [fire](volumes.md) got jagged edges in its heat haze. The program that joins smoke with the scene runs once per sample there. Vulkan then gives it the place of the sample and Direct3D 12 the centre of the pixel, so on Vulkan every bent pixel also moved by up to 0.4 pixels. The [program](../engine/device/shaders/volume-draw.slang) starts from the centre now. Direct3D 12 draws the same pictures as before. The largest difference between the backends was 66/255 and is 1/255.
+
+The image profiles now also compare fire, haze and sparks in a render target at 1 and 4 samples, an open sky with fog, rain and smoke at once, and a night storm with stars and lightning at 4 samples.
+
+## Write bloom and light points once
+
+31 December 2026. Rendering. The steps, sizes and choices of an effect were shared, but each backend created and recorded the effect with its own copy of the code. [Bloom](../engine/device/passes/bloom.hpp) and [light points](../engine/device/passes/light-points.hpp) are now one source each for Direct3D 12, Vulkan and WebGPU, over a small [interface](../engine/device/rhi/effects.hpp) that every backend implements. Six copies are gone. No setting, state or picture changes.
+
+On an RTX 4090 every picture that existed before is unchanged on Direct3D 12 and Vulkan in the image profiles that use these parts. The browser stays within 1/255 of Vulkan in the profiles of these two effects.
+
+- **Bindings of a view.** Direct3D 12 and Vulkan described the depth image of a view again in every frame. All three now do it when the image changes.
+- **Reused handles on Vulkan.** Vulkan can give the handle of a freed image to the next one. Each image and buffer has a number of its own now, so a table never keeps the old one.
+- **Frames in flight on Vulkan.** Bloom replaced its images without a wait for earlier frames that still read them. The replacement waits now.
+
+**One plan for a view.** Which programs draw, when the scene is copied for glass, where light points and contact shadows keep their data, and what the air of a view holds were decided by each backend. The [view plan](../engine/device/passes/view-plan.hpp) decides it now, and Direct3D 12 and the browser record nothing before the plan stands. Two differences between the backends are gone. A host shader that looks behind its surface no longer makes a second scene copy on Direct3D 12 and in a browser when no lobe program draws. Vulkan records contact and traced shadows before light points, as the others do.
+
+The [stand-in for a graphics card](../engine/device/tests/passes/recorded.hpp) runs an effect without a device. It refuses a missing order between dispatches, a read of something unwritten, and an image or a table that goes away while submitted work can use it.
+
 ## Report a refused culling test in the same view
 
 31 December 2026. Rendering. An independent review of the shared passes found two rules that did not hold in every case.
@@ -31,11 +51,13 @@ The profile [`light-points`](../engine/device/vulkan/light-points-tests.cpp) now
 
 ## Wait for the program that reads light points
 
-31 December 2026. Rendering. In a browser, light points under FSR differed from Vulkan by up to 4/255 along the lower rim of a wall, in 246 to 252 pixels of a picture. The browser had not read the points at all. The camera program that reads them compiles in the background, and the fuller one that draws meanwhile looks for probes at every pixel. `Config::repeatable` promises tools that no pixel depends on timing. An ordinary view kept that promise since it compiles on the spot, and an upscaled view did not, since 28 December. Such a view now keeps its last picture until its own programs are ready. Ordinary play still draws the fuller program.
+31 December 2026. Rendering. In a browser, light points under FSR differed from Vulkan by up to 4/255 along the lower rim of a wall, in 246 to 252 pixels of a picture. The browser had not read the points at all. The camera program that reads them compiles in the background, and the fuller one that draws meanwhile looks for probes at every pixel. `Config::repeatable` promises tools that no pixel depends on timing. An ordinary view kept that promise since it compiles on the spot, and an upscaled view did not, since 28 December. Such a view now compiles its own programs on the spot too. Ordinary play still draws the fuller program.
 
 The difference at the rim is that of light points from a search at every pixel, at the smaller size that is drawn for upscaling. Vulkan and Direct3D 12 show it as well. On an RTX 4090 all 24 pictures of `upscale-lighting` are now within 1/255 of Vulkan. The [picture check](../tests/vulkan-images.mjs) requires at least 2,000 pixels between light points and every pixel. The browser had none before and has 11,517 now. Vulkan has 11,318.
 
-**Waiting ends.** Before its first picture an upscaled view reports `preparing` and counts no view, and the profile fails on a frame that does neither. When the driver refuses each short program, tried by hand in the page, the fuller one draws and nothing waits. The profile takes about 70 seconds in a browser instead of 30, because every program has to compile first, for 2 to 3 seconds each.
+**Waiting is not enough.** The first repair kept the last picture until the programs were ready. A view that waits starts its history again, so in the browser `upscale-effects` then drew its third frame without ambient occlusion and with a harder mirror image. Ten of its 24 pictures differed from Vulkan by up to 229/255. The view now compiles them on the spot, and all 24 are within 1/255 of Vulkan. Programs that compile in the background of a running game keep their occlusion. A view drawn six seconds later has it.
+
+**Waiting ends.** Before its first picture an upscaled view reports `preparing` and counts no view, and the profile fails on a frame that does neither. When the driver refuses each short program, tried by hand in the page, the fuller one draws and nothing waits. The profile takes about a minute in a browser instead of 30 seconds, because every program has to compile first.
 
 ## Ask again for refused scene samples by one rule
 
