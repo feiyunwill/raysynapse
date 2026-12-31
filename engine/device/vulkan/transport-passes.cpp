@@ -2121,22 +2121,6 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             drawDepth(false);
             cameraWork.stored(cameraInputs(), mx::Producer::fill);
         }
-        if (pointBytes) {
-            p.timing.pass("Light points");
-            steps(fo::points);
-            cameraWork.sample(cameraInputs(), mx::Reader::points, [&] {
-                auto& effect = *p.effectContext;
-                const auto& z = camera.scene.depth;
-                EffectContext::Recorder recorder(cmd);
-                p.points.record(effect, recorder, view, unsigned(p.samples), {effect.source(z)}, {effect.source(*lights), true},
-                                pointFrame, passes::lighting::draws(pointPlan));
-            });
-            if (mixed.ambient == mx::Occlusion::current) {
-                p.timing.pass("Ambient occlusion");
-                steps(fo::ambient);
-                cameraWork.sample(cameraInputs(), mx::Reader::ambient, [&] { camera.field.encode(*p.occlusion, cmd, viewport); });
-            }
-        }
 #ifdef ENGINE_STUDIO_BENCHMARK
         if (p.studio && (rayBytes || contactBytes))
             p.studio->mark(cmd, StudioTimer::shade);
@@ -2155,6 +2139,22 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         if (p.studio && (rayBytes || contactBytes))
             p.studio->mark(cmd, StudioTimer::shaded);
 #endif
+        if (pointBytes) {
+            p.timing.pass("Light points");
+            steps(fo::points);
+            cameraWork.sample(cameraInputs(), mx::Reader::points, [&] {
+                auto& effect = *p.effectContext;
+                const auto& z = camera.scene.depth;
+                EffectContext::Recorder recorder(cmd);
+                p.points.record(effect, recorder, view, unsigned(p.samples), {effect.source(z)}, {effect.source(*lights), true},
+                                pointFrame, passes::lighting::draws(pointPlan));
+            });
+            if (mixed.ambient == mx::Occlusion::current) {
+                p.timing.pass("Ambient occlusion");
+                steps(fo::ambient);
+                cameraWork.sample(cameraInputs(), mx::Reader::ambient, [&] { camera.field.encode(*p.occlusion, cmd, viewport); });
+            }
+        }
     }
     const bool matchingCoverage = mr::separateDepth(
         p.context.setDepthWrite && p.holes && !test && !picks, inspect, effects.jointFiltering);
