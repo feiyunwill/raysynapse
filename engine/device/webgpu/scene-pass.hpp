@@ -384,6 +384,9 @@ class ScenePass {
     // Mirrors ordinary Prepared readiness; starts only the requested biased
     // version. Versions keeps its existing whole-program fallback rule.
     [[nodiscard]] bool cameraReady(const Prepared& program) const;
+    // The same for a version that leaves parts out. While the browser compiles it, the whole program would draw and
+    // look for probe light at every pixel. With Config::repeatable the view keeps its last picture instead.
+    [[nodiscard]] bool versionReady(const Prepared& program, bool repeatable) const;
     [[nodiscard]] bool cameraPending() const;
     // The depth cutout program has an inline variant instead of a staged file.
     void upscaleDepthSource(const wgpu::ShaderModule& source);

@@ -53,7 +53,7 @@ Note: Low-level uniform packing (`Uniforms`, `HudQuad`) remains in `engine/devic
 - `bool gpuCulling = false` — Forward Device::render only.
 - `bool preferLowPower = false` — Windows adapter preference only.
 - `bool forceUncompressedTextures = false` — Transcode universal UASTC textures to uncompressed RGBA8/sRGB8 even when the device supports block compression. Default false (off means off).
-- `bool repeatable = false` — Pipeline on the web only, for tools that compare frames bit by bit. Compile each program when a frame first needs it, so that no pixel depends on timing. Leave it off in a game: a shader that the graphics driver refuses on the spot takes the graphics card away.
+- `bool repeatable = false` — Pipeline on the web only, for tools that compare frames bit by bit. Compile each program when a frame first needs it, so that no pixel depends on timing. Off, a fuller program, which looks for probe light at every pixel, draws until the leaner one is ready. Leave it off in a game: a shader that the graphics driver refuses on the spot takes the graphics card away.
 - `VendorUpscaling vendorUpscaling{}`
 - `const VulkanSurface* vulkanSurface = nullptr` — Native Vulkan builds only (ENGINE_VULKAN). Borrowed during construction. Leave empty for offscreen or a Windows HWND. Keep the host window alive through device teardown.
 

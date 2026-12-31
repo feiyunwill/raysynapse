@@ -2,6 +2,14 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Wait for the program that reads light points
+
+31 December 2026. Rendering. In a browser, light points under FSR differed from Vulkan by up to 4/255 along the lower rim of a wall, in 246 to 252 pixels of a picture. The browser had not read the points at all. The camera program that reads them compiles in the background, and the fuller one that draws meanwhile looks for probes at every pixel. `Config::repeatable` promises tools that no pixel depends on timing. An ordinary view kept that promise since it compiles on the spot, and an upscaled view did not, since 28 December. Such a view now keeps its last picture until its own programs are ready. Ordinary play still draws the fuller program.
+
+The difference at the rim is that of light points from a search at every pixel, at the smaller size that is drawn for upscaling. Vulkan and Direct3D 12 show it as well. On an RTX 4090 all 24 pictures of `upscale-lighting` are now within 1/255 of Vulkan. The [picture check](../tests/vulkan-images.mjs) requires at least 2,000 pixels between light points and every pixel. The browser had none before and has 11,517 now. Vulkan has 11,318.
+
+**Waiting ends.** Before its first picture an upscaled view reports `preparing` and counts no view, and the profile fails on a frame that does neither. When the driver refuses each short program, tried by hand in the page, the fuller one draws and nothing waits. The profile takes about 70 seconds in a browser instead of 30, because every program has to compile first, for 2 to 3 seconds each.
+
 ## Ask again for refused scene samples by one rule
 
 31 December 2026. Rendering. With upscaling on, a camera with four scene samples changes to one. When the graphics card refuses the new images, the last picture stays. Each backend had its own rule for the next try. Direct3D 12 did not try again after the window became smaller, so the picture stood still until the player changed the upscaling mode. A browser did not try again after Off and the same mode between two frames. One [memory](../engine/device/passes/temporal.hpp) now decides on all three. Another request, size, set of render targets or view profile is a new try, and a refused camera asks for nothing in between. Vulkan no longer waits for the queue in those frames.

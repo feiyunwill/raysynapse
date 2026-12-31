@@ -643,6 +643,18 @@ bool ScenePass::cameraReady(const Prepared& program) const {
     return !upscaleCameras->checks->pending && upscaleCameras->checks->failure.empty() && chosen.ready();
 }
 
+bool ScenePass::versionReady(const Prepared& program, bool repeatable) const {
+    if (cameraReady(program))
+        return true;
+    if (repeatable && upscaleCamera) {
+        // After a refusal the whole program draws for good.
+        const auto& chosen = cameraProgram(program);
+        if (chosen && cameraRefused(chosen).empty() && upscaleCameras->checks->failure.empty())
+            upscaleCameras->pendingFrame = true;
+    }
+    return false;
+}
+
 Prepared ScenePass::pipeline(const Program& program, bool transparent, bool bothSides, bool lines,
                              bool counted, const Prepared* after, bool begin) const {
     auto result = single(program, transparent, bothSides, lines, counted, after, begin);

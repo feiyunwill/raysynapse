@@ -3276,7 +3276,7 @@ struct Pipeline::Impl final : MapScene {
                 return nullptr;
             const bool depth = hostDepth(run, shader); // Starts both compilers at once.
             const auto* const shade = packet.upscalePrepared
-                ? host.front->ready(frontParts, sidesOf(run), soon, [this](const Prepared& p) { return cameraReady(p); })
+                ? host.front->ready(frontParts, sidesOf(run), soon, [this](const Prepared& p) { return versionReady(p, repeatable); })
                 : host.front->ready(frontParts, sidesOf(run), soon);
             return depth ? shade : nullptr;
         };
@@ -3454,7 +3454,7 @@ struct Pipeline::Impl final : MapScene {
         const auto plain = [&](auto& states, const Sides& general, std::span<const unsigned> ids) -> const Sides& {
             if (!states.lean) return general;
             return packet.upscalePrepared
-                ? states.lean->pick(parts, sidesOf(ids), soon, [this](const Prepared& p) { return cameraReady(p); })
+                ? states.lean->pick(parts, sidesOf(ids), soon, [this](const Prepared& p) { return versionReady(p, repeatable); })
                 : states.lean->pick(parts, sidesOf(ids), soon);
         };
         // Asked for only where it draws, so that nothing compiles in vain.
@@ -3548,7 +3548,7 @@ struct Pipeline::Impl final : MapScene {
                                  const auto* const after = !depthFirst || glass ? nullptr
                                      : own ? hostFirst(ids, shader)
                                      : packet.upscalePrepared
-                                         ? host.front->ready(frontParts, sidesOf(ids), soon, [this](const Prepared& p) { return cameraReady(p); })
+                                         ? host.front->ready(frontParts, sidesOf(ids), soon, [this](const Prepared& p) { return versionReady(p, repeatable); })
                                          : host.front->ready(frontParts, sidesOf(ids), soon);
                                  const Sides *const solid = after ? after : &host.opaque,
                                              *const cut = after && camera.holes && !cutouts && !own ? after : &host.opaque;
@@ -3577,7 +3577,7 @@ struct Pipeline::Impl final : MapScene {
                          return;
                      }
                      const Sides* const front = !depthFirst ? nullptr : packet.upscalePrepared
-                         ? &camera.front->pick(frontParts, sidesOf(run), soon, [this](const Prepared& p) { return cameraReady(p); })
+                         ? &camera.front->pick(frontParts, sidesOf(run), soon, [this](const Prepared& p) { return versionReady(p, repeatable); })
                          : &camera.front->pick(frontParts, sidesOf(run), soon);
                      detail::drawOpaque(
                          run, cutOut, depthFirst && camera.holes && !cutouts ? *front : solid(run), cutouts,

@@ -962,6 +962,14 @@ function upscaleAir(load) {
   }
 }
 
+// Light points round the light of the probes by a code or more in at least 7,700 pixels of the native pictures. Two
+// programs that look for probes at every pixel differ in a last bit at most.
+function readsPoints(points, pixel) {
+  let other = 0;
+  for (let i = 0; i < points.data.length; i += 4) other += !points.data.subarray(i, i + 3).equals(pixel.data.subarray(i, i + 3));
+  if (other < 2000) throw new Error(`${points.path} read the probes at every pixel, ${other} pixels differ`);
+}
+
 function upscaleLighting(load) {
   function shade(off, on) {
     // The projected blocker spans x=179 to 227. Measure only the wall.
@@ -1004,6 +1012,7 @@ function upscaleLighting(load) {
       if (image.data[i] - image.data[i + 2] < 35)
         throw new Error(`${image.path} missing warm bounce on the left`);
     }
+    readsPoints(get('trace'), get('pixel'));
   }
 }
 
@@ -1054,6 +1063,7 @@ function lightPoints(load) {
       if (image.data[i] - image.data[i + 2] < 35)
         throw new Error(`${image.path} missing warm bounce on the left`);
     }
+    readsPoints(get('trace'), get('pixel'));
     if (samples === 1) {
       const cut = get('cut', 641, 360), hold = get('hold', 641, 360);
       for (const image of [cut, hold]) {
