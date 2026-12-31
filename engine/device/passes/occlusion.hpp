@@ -3,10 +3,30 @@
 
 #include "../light-points.hpp"
 #include "../rhi/types.hpp"
+#include "lighting.hpp"
 #include <array>
 #include <utility>
 
 namespace engine::gpu::passes::occlusion {
+
+// What the camera of a view reads. Horizons at light points go into the light buffer. Everything else goes
+// through a field with a value for each pixel, which keeps its history for the next frame.
+enum class Source : std::uint8_t { none, points, field };
+struct Choice {
+    Source source = Source::none;
+    bool rays = false;  // The field filters rays that start at light points.
+    bool early = false; // Such a field may run before the camera when it has no history. A mirror waits.
+    // The accepted view reads its points directly. It gives its field back with the history.
+    [[nodiscard]] bool retires() const { return source == Source::points; }
+};
+[[nodiscard]] inline Choice choose(const lighting::Points& points, const AmbientOcclusion& settings,
+                                   bool available, bool mirrored) {
+    if (!available || !settings.enabled)
+        return {};
+    if (lighting::draws(points).horizon)
+        return {.source = Source::points};
+    return {.source = Source::field, .rays = points.traced, .early = points.traced && !mirrored};
+}
 
 struct Buffer {
     std::uint64_t object, bytes;

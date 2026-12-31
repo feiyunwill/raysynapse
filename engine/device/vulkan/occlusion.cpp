@@ -75,25 +75,20 @@ void Occlusion::Camera::prepare(const Occlusion& programs, Context& ctx, const r
     const auto width = unsigned(view.screen.x), height = unsigned(view.screen.y);
     // The shared fallback uses the high horizon tier when there are no probe trees.
     const auto settings = detail::supportedOcclusion(effects.ambientOcclusion, probes != nullptr);
-    const bool raysAtPoints = atPoints.traced;
-    directPoints = passes::lighting::draws(atPoints).horizon;
-    if (directPoints) {
-        // The horizon kernels wrote this camera's points directly into its
-        // light buffer. No pixel field is retained across the path change.
-        frame.occlusion = detail::pointOcclusion(settings.strength, firstByte / 4, width, height);
+    choice = passes::occlusion::choose(atPoints, settings, true, mirror);
+    if (choice.source != passes::occlusion::Source::field) {
+        // The horizon kernels wrote this camera's points into its light buffer.
+        if (choice.source == passes::occlusion::Source::points)
+            frame.occlusion = detail::pointOcclusion(settings.strength, firstByte / 4, width, height);
         bindBuffer(d, scene, 13, storage, programs.empty);
         work = {};
         return;
     }
-    const passes::occlusion::Layout size(width, height, raysAtPoints);
+    const passes::occlusion::Layout size(width, height, choice.rays);
     work = {size, track, settings, cut, view.reset,
             detail::occlusionCamera(view.inverseVP, glm::vec3(view.eyeTime)),
-            view.sampling == render::Sampling::temporal, !mirror};
+            view.sampling == render::Sampling::temporal, choice.early};
     const auto& step = work.step;
-    if (!step.run) {
-        bindBuffer(d, scene, 13, storage, programs.empty);
-        return;
-    }
     const auto lens = work.lens(frame, reverse, lampMoved, firstByte, probes ? probes->size : 0);
     const auto raw = std::max(size.scratch, scratch.size);
     const auto bytes = size.field;
@@ -135,6 +130,7 @@ void Occlusion::Camera::prepare(const Occlusion& programs, Context& ctx, const r
         }
         size.check(inspect(next.scratch), inspect(next.fields[0]), inspect(next.fields[1]));
         next.work = work;
+        next.choice = choice;
         next.track.frames = track.frames;
         *this = std::move(next);
     } else if (scratch.size < raw) {
@@ -177,7 +173,7 @@ void Occlusion::Camera::encode(const Occlusion& programs, VkCommandBuffer cmd, V
 }
 
 void Occlusion::Camera::submitted() {
-    if (directPoints)
+    if (choice.retires())
         *this = Camera{};
     else
         work.submitted(track);

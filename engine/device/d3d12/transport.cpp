@@ -3067,10 +3067,9 @@ struct Pipeline::Impl {
                                               packet.temporal.height, reverse, unsigned(contactBegin / 4));
         lastContact = contact;
         lastContactLamps = contactPlan.count - unsigned(contactPlan.sun);
-        // Traced points keep a history. Only a fresh field can run before the camera pass.
-        const bool raysAtPoints = pointWork.traced;
-        const bool shadeAtPoints = passes::lighting::draws(pointWork).horizon;
-        if (shadeAtPoints) {
+        using Occluder = passes::occlusion::Source;
+        const auto occluder = passes::occlusion::choose(pointWork, occlude, occlusion.ready(), packet.mirror.index != UINT32_MAX);
+        if (occluder.source == Occluder::points) {
             // This path never binds a field. Retire the drained pair on acceptance.
             if (occlusion.bytes(outputSlot))
                 context.drain();
@@ -3080,8 +3079,7 @@ struct Pipeline::Impl {
             frame.occlusion = occlusion.prepare(
                 context, outputSlot, packet.temporal.width, packet.temporal.height, occlude,
                 packet.effectCut || (offscreen && !views->drawn[packet.target]), packet.view.reset,
-                detail::occlusionCamera(packet.view.inverseVP, glm::vec3(packet.view.eyeTime)), accumulate, raysAtPoints,
-                raysAtPoints && packet.mirror.index == UINT32_MAX);
+                detail::occlusionCamera(packet.view.inverseVP, glm::vec3(packet.view.eyeTime)), accumulate, occluder);
         const auto sceneImage = [&](UINT attachment) {
             return reinterpret_cast<std::uintptr_t>(surface(*raster, attachment, offscreen).Get());
         };
@@ -3102,7 +3100,7 @@ struct Pipeline::Impl {
         const mx::Camera mixed(
             {.slot = outputSlot, .samples = samples, .raster = {packet.temporal.width, packet.temporal.height},
              .output = {viewWidth, viewHeight}, .reverse = reverse, .points = points, .traced = tracing,
-             .occlusion = !shadeAtPoints && occlusion.ready() && occlusion.running(), .current = occlusion.current(),
+             .occlusion = occluder.source == Occluder::field && occlusion.running(), .current = occlusion.current(),
              .upscale = fsr, .spatial = spatial, .linear = linear},
             cameraInputs(), contact ? &contactPlan : nullptr, contactCapacity);
         mx::Recording cameraWork(cameraOrder, mixed, contactBinding());
@@ -3134,7 +3132,7 @@ struct Pipeline::Impl {
                                    : DiffuseTechnique::off;
         bool queryContact = false;
 #ifndef RAYSYNAPSE_EXPERIMENTAL_PANEL_GI
-        queryContact = technique == DiffuseTechnique::hardwareProbes && raysAtPoints;
+        queryContact = technique == DiffuseTechnique::hardwareProbes && occluder.rays;
 #endif
         if (queryContact)
             occlusion.prepareContact(context, shaderDirectory, airName);
@@ -3389,7 +3387,7 @@ struct Pipeline::Impl {
         // Any buffer serves while the field is off: the shader reads it only with a strength.
         D3D12_GPU_VIRTUAL_ADDRESS cameraField = 0;
         if (states.occlusionField) {
-            cameraField = occlusion.ready() && frame.occlusion.x > 0 && !shadeAtPoints && !occlusion.current()
+            cameraField = occluder.source == Occluder::field && frame.occlusion.x > 0 && !occlusion.current()
                               ? occlusion.field(outputSlot)
                               : localData->GetGPUVirtualAddress();
             list.SetGraphicsRootShaderResourceView(states.occlusionField, cameraField);
@@ -4525,7 +4523,7 @@ struct Pipeline::Impl {
             submittedScene();
             passes::deform::submitted(posing, offscreen != nullptr, skin, poseOwner);
             // A vendor prefix alone does not advance this camera or its motion.
-            if (shadeAtPoints)
+            if (occluder.retires())
                 occlusion.release(outputSlot);
             else if (occlusion.ready())
                 occlusion.submitted(outputSlot);

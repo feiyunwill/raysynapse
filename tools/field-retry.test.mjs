@@ -138,7 +138,7 @@ test('WebGPU commits the field and the reserved snapshot exactly once after full
 
 test('WebGPU rejects late media failures before mutating another view', () => {
   assert.match(source, /void checkEdits\(\) const {\s*historySubmission\.check\([^;]+;\s*field\.submission\.check\(/);
-  assert.match(record, /const bool occluding = !shadeAtPoints && occlusion\.ready\(\) && occlusion\.running\(\);/);
+  assert.match(record, /const bool occluding = occluder\.source == Occluder::field && occlusion\.running\(\);/);
   assert.match(record, /const bool media = opened \|\| falling \|\| fog\.ready\(\) \|\| \(packet\.volumes && !packet\.volumes->empty\(\)\)/);
   assert.match(record, /field\.submission\.observe\(gpu, send\);\s*else\s*historySubmission\.observe\(gpu, send\)/);
   assert.match(source, /Pipeline::requireHistory\(\) const \{\s*impl_->checkEdits\(\);/);

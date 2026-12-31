@@ -23,7 +23,7 @@ class Occlusion {
     class Camera {
         detail::OcclusionTrack track;
         passes::occlusion::Work work;
-        bool directPoints{};
+        passes::occlusion::Choice choice;
         Buffer uniforms, scratch;
         std::array<Buffer, 2> fields;
         Pool pool;

@@ -74,14 +74,15 @@ class OcclusionPass {
 
     // Only scratch can grow at the same size, preserving both fields and their shading groups.
     glm::vec4 prepare(unsigned slot, unsigned width, unsigned height, const gpu::AmbientOcclusion& settings, bool cut,
-                      bool reset, const gpu::detail::OcclusionCamera& camera, bool accumulate, bool raysAtPoints, bool earlyPoints) {
+                      bool reset, const gpu::detail::OcclusionCamera& camera, bool accumulate,
+                      const gpu::passes::occlusion::Choice& choice) {
         auto& view = views.at(slot);
         allocation.check("Failed to allocate ambient occlusion buffers. Recreate the pipeline");
-        if (!settings.enabled) {
+        if (choice.source != gpu::passes::occlusion::Source::field) {
             work = {};
             return glm::vec4(0);
         }
-        const gpu::passes::occlusion::Layout size(width, height, raysAtPoints);
+        const gpu::passes::occlusion::Layout size(width, height, choice.rays);
         const auto allocate = [&](uint64_t bytes, bool) {
             const wgpu::BufferDescriptor desc{.label = "Ambient occlusion", .usage = wgpu::BufferUsage::Storage,
                                               .size = bytes};
@@ -98,7 +99,7 @@ class OcclusionPass {
             if (resize)
                 view.shading = {};
         }
-        work = {size, view.track, settings, cut, reset, camera, accumulate, earlyPoints};
+        work = {size, view.track, settings, cut, reset, camera, accumulate, choice.early};
         return work.constant();
     }
     [[nodiscard]] bool current() const { return work.step.current; }

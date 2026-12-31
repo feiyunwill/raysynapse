@@ -331,6 +331,36 @@ void occlusionStorage() {
     require(reserve({1024, 768, true}) && !storage.track.valid, "Resize retry reused stale history");
 }
 
+void occlusionChoice() {
+    using ao::Source;
+    AmbientOcclusion horizons{.enabled = true}, rays{.enabled = true, .quality = OcclusionQuality::traced};
+    const li::Points none, probes{.selected = {.probes = true}}, shade{.selected = {.probes = true, .occlusion = true}},
+        traced{.selected = {.occlusion = true}, .traced = true};
+    const auto is = [](const ao::Choice& c, Source source, bool atPoints, bool early) {
+        return c.source == source && c.rays == atPoints && c.early == early && c.retires() == (source == Source::points);
+    };
+    for (bool mirrored : {false, true}) {
+        require(is(ao::choose(none, horizons, true, mirrored), Source::field, false, false) &&
+                    is(ao::choose(probes, rays, true, mirrored), Source::field, false, false),
+                "A view without occlusion at its points lost the pixel field");
+        require(is(ao::choose(shade, horizons, true, mirrored), Source::points, false, false),
+                "Horizons at light points kept a pixel field");
+        // Traced points need the history of the field, so they never give it back.
+        require(is(ao::choose(traced, rays, true, mirrored), Source::field, true, !mirrored),
+                "Rays at light points lost their field, or a mirror ran them early");
+    }
+    require(is(ao::choose(none, rays, false, false), Source::none, false, false), "Missing programs chose occlusion");
+    horizons.enabled = false;
+    require(is(ao::choose(none, horizons, true, false), Source::none, false, false), "Disabled occlusion ran");
+
+    // An accepted view without a field drops the history, so the next one starts afresh.
+    detail::OcclusionTrack track{.settings = rays, .width = 65, .height = 35, .valid = true};
+    const auto keeps = [&] { return ao::Work({65, 35, false}, track, rays, false, false, {}, false, false).step.history; };
+    require(keeps(), "Two equal views lost their history");
+    ao::Work{}.submitted(track);
+    require(!keeps(), "A field came back with the motion of a view that had none");
+}
+
 void occlusion() {
     detail::OcclusionTrack track;
     const detail::OcclusionCamera camera{{}, {0, 0, -1}};
@@ -397,6 +427,7 @@ int main() try {
     depthCoverage();
     lightPoints();
     occlusionStorage();
+    occlusionChoice();
     occlusion();
     std::cout << "Shadow pages, light uploads, probes, light points, occlusion and fallback checks passed\n";
 } catch (const std::exception& issue) {

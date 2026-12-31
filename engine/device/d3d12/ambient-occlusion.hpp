@@ -84,13 +84,14 @@ class OcclusionPass {
 
     // Replacing buffers drains the GPU. Only scratch can grow at the same size, preserving both fields.
     glm::vec4 prepare(Context& context, UINT slot, UINT width, UINT height, const AmbientOcclusion& settings,
-                      bool cut, bool reset, const detail::OcclusionCamera& camera, bool accumulate, bool raysAtPoints, bool earlyPoints) {
+                      bool cut, bool reset, const detail::OcclusionCamera& camera, bool accumulate,
+                      const passes::occlusion::Choice& choice) {
         auto& view = views.at(slot);
-        if (!settings.enabled) {
+        if (choice.source != passes::occlusion::Source::field) {
             work = {};
             return glm::vec4(0);
         }
-        const passes::occlusion::Layout size(width, height, raysAtPoints);
+        const passes::occlusion::Layout size(width, height, choice.rays);
         const auto allocate = [&](UINT64 bytes, bool field) {
             if (!field && view.raw)
                 context.drain();
@@ -102,7 +103,7 @@ class OcclusionPass {
             return passes::occlusion::Buffer{reinterpret_cast<std::uintptr_t>(buffer.Get()),
                                               buffer ? buffer->GetDesc().Width : 0};
         }, [](const Resource&) {}); // The drained resources retire by reference count.
-        work = {size, view.track, settings, cut, reset, camera, accumulate, earlyPoints};
+        work = {size, view.track, settings, cut, reset, camera, accumulate, choice.early};
         return work.constant();
     }
     // The field the camera pass reads, valid after prepare returned a nonzero strength.

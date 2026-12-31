@@ -2971,19 +2971,17 @@ struct Pipeline::Impl final : MapScene {
                                         1.f, exposure.frames(), kept);
         }
         const bool accumulate = packet.view.sampling == render::Sampling::temporal;
-        // Traced points keep a history. Only a fresh field can run before the camera pass.
-        const bool raysAtPoints = pointWork.traced;
-        const bool shadeAtPoints = passes::lighting::draws(pointWork).horizon;
-        if (shadeAtPoints) {
+        using Occluder = passes::occlusion::Source;
+        const auto occluder = passes::occlusion::choose(pointWork, occlude, occlusion.ready(), packet.mirror.index != UINT32_MAX);
+        if (occluder.source == Occluder::points) {
             uniforms.occlusion = detail::pointOcclusion(occlude.strength, unsigned(pointsBegin / 4),
                                                         packet.temporal.width, packet.temporal.height);
         } else if (occlusion.ready())
             uniforms.occlusion = occlusion.prepare(
                 outputSlot, packet.temporal.width, packet.temporal.height, occlude,
                 packet.effectCut || (target && !display.rendered[packet.target]), packet.view.reset,
-                detail::occlusionCamera(packet.view.inverseVP, glm::vec3(packet.view.eyeTime)), accumulate, raysAtPoints,
-                raysAtPoints && packet.mirror.index == UINT32_MAX);
-        const bool occluding = !shadeAtPoints && occlusion.ready() && occlusion.running();
+                detail::occlusionCamera(packet.view.inverseVP, glm::vec3(packet.view.eyeTime)), accumulate, occluder);
+        const bool occluding = occluder.source == Occluder::field && occlusion.running();
         const auto imageId = [](const wgpu::Texture& t) { return reinterpret_cast<std::uintptr_t>(t.Get()); };
         const auto cameraInputs = [&] {
             return mx::Inputs{imageId(images.depth.texture), imageId(images.hdr.texture), imageId(images.motion.texture),
@@ -3980,7 +3978,7 @@ struct Pipeline::Impl final : MapScene {
             submittedScene();
             passes::deform::submitted(posing, target != nullptr, skin, poseOwner);
             // Unseen prefixes do not advance the camera's motion or field history.
-            if (shadeAtPoints)
+            if (occluder.retires())
                 occlusion.release(outputSlot);
             else if (occlusion.ready())
                 occlusion.submitted(outputSlot);
