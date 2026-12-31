@@ -183,10 +183,42 @@ template<class Record>
            (!current.empty() && std::memcmp(current.data(), previous.data(), current.size() * sizeof(Record)) != 0);
 }
 
-inline constexpr std::string_view noLight = "This view has no shadow that rays could draw";
-inline constexpr std::string_view building = "The trees of the scene are being built";
-inline constexpr const char* noMemory = "The graphics card has too little free memory for rays";
+inline constexpr std::string_view noDevice = "This graphics card cannot trace rays";
+inline constexpr std::string_view noBrowser = "A browser cannot trace rays yet";
 inline constexpr std::string_view noPages = "Rays need shadow pages. Set Quality::sunCascades or Quality::shadowPages";
+inline constexpr std::string_view noProgram = "Rays need the centre filter. Turn off Quality::directionalRefinement";
+inline constexpr std::string_view noLight = "This view has no shadow that rays could draw";
+inline constexpr const char* noMemory = "The graphics card has too little free memory for rays";
+inline constexpr std::string_view noBinding = "The picture is too large for the buffers that rays may bind";
+inline constexpr std::string_view noCaster = "No object in this scene casts a shadow that rays can draw";
+inline constexpr std::string_view building = "The trees of the scene are being built";
+
+// What a view needs before rays draw its shadows. An adapter that stops early leaves the rest as it is.
+struct Needs {
+    bool device = true;  // The card, its driver and this build have ray queries.
+    bool pages = true;   // The pipeline has shadow pages.
+    bool program = true; // Its camera programs read what the rays wrote.
+    bool light = true;   // detail::raysShown found a light.
+    bool memory = true;  // Nothing was refused, or the pause after that is over.
+    bool binding = true; // layout() found room.
+    bool caster = true;  // An object is there for rays to hit.
+    bool built = true;   // So are the trees of all of them.
+    std::string_view limit{}; // What a device lacks for the only casters, in its own words. Vulkan has such limits.
+};
+
+// Why rays do not draw. The first that applies counts, in the same order on every API: what no frame changes, then what
+// the view asks for, then what passes with time.
+[[nodiscard]] constexpr std::string_view obstacle(const Needs& view) {
+    return !view.device    ? noDevice
+           : !view.pages   ? noPages
+           : !view.program ? noProgram
+           : !view.light   ? noLight
+           : !view.memory  ? std::string_view(noMemory)
+           : !view.binding ? noBinding
+           : !view.caster  ? (view.limit.empty() ? noCaster : view.limit)
+           : !view.built   ? building
+                           : std::string_view{};
+}
 
 // Scene construction can proceed while shadow maps are still active.
 // Report a query only when at least one selected light survives filtering.

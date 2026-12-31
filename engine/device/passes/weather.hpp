@@ -130,6 +130,11 @@ struct Inputs {
     float gain = 1, scale = 1, skyScale = 1;
 };
 
+// The light from around that air, fog and smoke scatter. `environment` is the mean of the picture or sky.
+[[nodiscard]] inline glm::vec3 around(glm::vec3 ambient, glm::vec3 environment, float scale) {
+    return ambient + environment * scale;
+}
+
 struct Camera {
     detail::WeatherWork work{};
     glm::vec3 ambient{0};
@@ -161,7 +166,7 @@ inline Camera prepare(const render::OpenSky& sky, const Fog& fog, const Inputs& 
     }
     out.clear = in.opened && in.lit;
     out.fogged = in.froxels && passes::fog::active(fog, in.lit, work.misty);
-    out.ambient = in.ambient + in.environment * in.scale;
+    out.ambient = passes::weather::around(in.ambient, in.environment, in.scale);
     work.medium.air.more.w = out.fogged ? fog.distance : 0.f;
     work.medium.ambient += glm::vec4(out.ambient, 0);
     if (work.drops.count) {

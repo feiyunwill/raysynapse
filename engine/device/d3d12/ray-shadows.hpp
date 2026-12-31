@@ -395,6 +395,7 @@ class RayScene {
         bool ready = false;  // The trees of all casters are there when this frame traces.
         bool mapped = false; // Some casters are in the shadow maps alone, so those count as well.
         bool full = false;   // The trees would take more than half of the memory that is free, or found none.
+        bool empty = false;  // Rays have nothing to hit.
     };
     // After every edit, with the size of the scene before it.
     void edited(const render::SceneEdit& change, std::size_t vertices, std::size_t indices, const render::Scene& scene) {
@@ -497,7 +498,8 @@ class RayScene {
         if (missing)
             if (const std::optional<std::uint64_t> free = memory(); free && whole * 64 + (std::min)(missing, BUDGET) * 160 > *free / 2)
                 result.full = true, wanted.clear();
-        result.ready = missing <= BUDGET && !result.full;
+        result.empty = objects.empty();
+        result.ready = missing <= BUDGET && !result.full && !result.empty;
         try {
             reserve(context, scene, geometry, result.ready);
         } catch (const DeviceLost&) {

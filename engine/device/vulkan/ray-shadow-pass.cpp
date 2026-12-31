@@ -166,13 +166,9 @@ struct RayShadowPass::State {
 };
 
 RayShadowPass::RayShadowPass(Context& ctx, const Config& config, const Quality& q, bool hardware) {
-    if (!hardware)
-        fallback = "Vulkan ray queries and acceleration structures are unavailable";
-    else if (!q.shadowPages)
-        fallback = passes::rays::noPages;
-    else if (q.directionalRefinement || q.differentialMotion || q.jointFiltering)
-        fallback = "Vulkan ray shadows need centre pages without differential motion or joint filtering";
-    else
+    needs = {.device = hardware, .pages = q.shadowPages != 0,
+             .program = !(q.directionalRefinement || q.differentialMotion || q.jointFiltering)};
+    if (passes::rays::obstacle(needs).empty())
         state = std::make_unique<State>(ctx, config, q);
 }
 RayShadowPass::~RayShadowPass() = default;
@@ -190,25 +186,24 @@ VkDeviceSize RayShadowPass::prepare(const Geometry& geometry, std::span<const re
     prepared = false;
     if (!effects.rayShadows.enabled)
         return 0;
-    last.reason = fallback;
+    auto view = needs;
+    const auto refused = [&] {
+        last.reason = passes::rays::obstacle(view);
+        return VkDeviceSize(0);
+    };
     if (!state)
-        return 0;
+        return refused();
     const auto shown = detail::raysShown(effects, frame, pages);
-    last.reason = passes::rays::noLight;
-    if (!shown.any())
-        return 0;
+    if (view.light = shown.any(); !view.light)
+        return refused();
     auto& p = *state;
-    if (const auto* wait = p.memory.next(passes::rays::noMemory)) {
-        last.reason = wait;
-        return 0;
-    }
+    if (view.memory = !p.memory.next(); !view.memory)
+        return refused();
     const auto [width, height] = extent;
     const auto limit = p.context.properties.limits.maxStorageBufferRange;
     const auto batch = passes::rays::layout(width, height, p.samples, first, limit);
-    if (!batch) {
-        last.reason = "Ray shadow buffers exceed Vulkan maxStorageBufferRange";
-        return 0;
-    }
+    if (view.binding = batch.has_value(); !view.binding)
+        return refused();
     if (lights.size_bytes() > first)
         throw std::logic_error("Vulkan ray shadows overlap the light list");
     if (!p.checked) {
@@ -220,13 +215,12 @@ VkDeviceSize RayShadowPass::prepare(const Geometry& geometry, std::span<const re
     prepared = true;
     if (casting.full)
         p.memory.refuse();
-    if (!casting.ready) {
-        last.reason = casting.reason.empty() ? passes::rays::building : casting.reason;
-        return 0;
-    }
+    view.memory = !casting.full, view.caster = !casting.empty, view.built = casting.ready, view.limit = casting.limit;
+    if (!casting.ready)
+        return refused();
     p.holes = !casting.cuts.empty();
     const auto end = batch->coverage.offset + batch->coverage.size;
-    const bool fits = p.memory.reserve<OutOfMemory>([&] {
+    view.memory = p.memory.reserve<OutOfMemory>([&] {
         if (p.holes) {
             if (!p.masks || p.masks->copies.size() != geometry.maps.size())
                 p.masks = std::make_unique<Masks>(p.context, p.directory, p.bindings, uint32_t(geometry.maps.size()));
@@ -236,10 +230,8 @@ VkDeviceSize RayShadowPass::prepare(const Geometry& geometry, std::span<const re
             p.work = Buffer(p.context, batch->scratch, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Buffer::Placement::local);
         reserveLight(end);
     });
-    if (!fits) {
-        last.reason = passes::rays::noMemory;
-        return 0;
-    }
+    if (!view.memory)
+        return refused();
     unsigned count{};
     const auto ray = detail::rayView(frame, effects, shown, lights, pages, width, height, reverse, first / 4,
                                      casting.mapped, count);

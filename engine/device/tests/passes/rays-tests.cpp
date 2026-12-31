@@ -239,7 +239,37 @@ void casters() {
 }
 } // namespace
 
+// One reason for each need, from the first need to the last. A later one never hides an earlier one.
+void reasons() {
+    require(rays::obstacle({}).empty(), "A view with everything has a reason not to trace");
+    struct Row {
+        bool rays::Needs::* need;
+        std::string_view reason;
+    };
+    const std::array rows{Row{&rays::Needs::device, rays::noDevice},   Row{&rays::Needs::pages, rays::noPages},
+                          Row{&rays::Needs::program, rays::noProgram}, Row{&rays::Needs::light, rays::noLight},
+                          Row{&rays::Needs::memory, rays::noMemory},   Row{&rays::Needs::binding, rays::noBinding},
+                          Row{&rays::Needs::caster, rays::noCaster},   Row{&rays::Needs::built, rays::building}};
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        rays::Needs alone, rest;
+        alone.*rows[i].need = false;
+        for (std::size_t j = i; j < rows.size(); ++j)
+            rest.*rows[j].need = false;
+        require(!rows[i].reason.empty() && rays::obstacle(alone) == rows[i].reason, "A need has another reason");
+        require(rays::obstacle(rest) == rows[i].reason, "A later need hides an earlier one");
+        const auto shown = rays::shadows(true, rays::obstacle(alone), true, 2);
+        require(!shown.drawn && shown.reason == rows[i].reason && rays::contact(true, shown), "Contact shadows stay without rays");
+        for (std::size_t j = 0; j < i; ++j)
+            require(rows[j].reason != rows[i].reason, "Two needs share a reason");
+    }
+    constexpr std::string_view native = "This device cannot index pictures";
+    require(rays::obstacle({.caster = false, .limit = native}) == native, "A limit of the device was lost");
+    require(rays::obstacle({.limit = native}).empty() && rays::obstacle({.memory = false, .caster = false, .limit = native}) == rays::noMemory,
+            "A limit counts only where no other object casts");
+}
+
 int main() try {
+    reasons();
     transport();
     hierarchy();
     builds();

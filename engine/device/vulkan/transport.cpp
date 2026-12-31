@@ -141,8 +141,6 @@ struct Pipeline::Impl {
         }
         if (const auto* reason = detail::cullingObstacle(quality, scene, config.shaderDirectory))
             cullingFallback = reason;
-        else if (quality.differentialMotion)
-            cullingFallback = "Quality::differentialMotion";
         quality.occlusionCulling = cullingFallback.empty();
         moving = detail::movingShaders(config.shaderDirectory, quality);
         if (quality.virtualGeometry) {

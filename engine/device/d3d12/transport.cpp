@@ -2980,13 +2980,10 @@ struct Pipeline::Impl {
         if (rayBatch)
             rayPlan = detail::rayView(frame, effects, traced, packet.lightWords, packet.shadowWords, packet.temporal.width,
                                       packet.temporal.height, reverse, unsigned(contactBegin / 4), casting.mapped, lamps);
-        const std::string_view obstacle =
-            !rayShadows.created() ? "This graphics card cannot trace rays, or Quality::rayShadows is off"
-            : !states.paged ? passes::rays::noPages
-            : casting.full ? passes::rays::noMemory
-            : traced.any() && !casting.ready ? passes::rays::building
-            : traced.any() && !rayBatch ? "Ray shadow coverage exceeds DXR buffer limits"
-                                         : std::string_view{};
+        const auto obstacle = passes::rays::obstacle(
+            {.device = rayShadows.created(), .pages = shadowDepth != nullptr, .program = states.paged.has_value(),
+             .light = traced.any(), .memory = !casting.full, .binding = rayBatch || !casting.ready,
+             .caster = !casting.empty, .built = casting.ready});
         lastRays = passes::rays::shadows(effects.rayShadows.enabled, obstacle, traced.sun, lamps);
         const bool tracing = lastRays.drawn;
         const bool contact = passes::rays::contact(touching.any(), lastRays);

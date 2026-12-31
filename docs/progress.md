@@ -18,6 +18,20 @@ The [visibility schedule test](../engine/device/tests/passes/visibility-tests.cp
 
 The [order test](../engine/device/tests/passes/frame-order-tests.cpp) reads the three adapters. A report has to stand before its call, and the reports have to keep the rules. It then moves every step behind each one that needs it, 42 places on Direct3D 12, 37 in the browser and 45 on Vulkan, and each has to be refused. Run CTest for `engine-frame-order-tests`. It needs no graphics card. Builds with tests, or with `ENGINE_CHECK_FRAME_ORDER`, also check the steps of each view as it records. Other builds compile the reports to nothing.
 
+## Share the smaller rules of a view
+
+31 December 2026. Rendering. An audit found rules that each API kept as its own copy. They now stand once under [`engine/device/passes`](../engine/device/passes), and the three adapters call them.
+
+- **Histories.** [One rule](../engine/device/passes/view-constants.hpp) says which histories a view may read. A cut of an effect restarts fog and ambient occlusion. A view that was not drawn also restarts occlusion. The colour history needs a view that drew the same kind of picture.
+- **Depth first.** [One plan](../engine/device/passes/material.hpp) decides which reflecting surfaces draw their depth before they shade. Direct3D 12 and WebGPU follow it. Vulkan has no such pass. There every solid surface shades in the capture, which costs more in a scene with few mirrors. The picture is the same.
+- **Counting surfaces.** `Finish::layers` needs no copy of the scene. Direct3D 12 and WebGPU made one when a surface looked behind itself or skin had its blur. They no longer do. The reported mode was the same on all three before.
+- **Target memory.** Vulkan charged the copy of the scene against the 768 MiB for a set of targets. The [guide](display.md#limits) never counted it, and WebGPU did not either. Vulkan now accepts the same sets.
+- **Why culling is off.** `Quality::differentialMotion` is now a shared reason. Vulkan and WebGPU had added it by hand. A game does not meet it, because a pipeline with that setting refuses shadow pages, which culling needs.
+- **Smoke and fog.** Vulkan takes the light around them from the same function as the weather.
+- **Why rays do not draw.** [One list](../engine/device/passes/rays.hpp) holds the reasons and their order. Direct3D 12 had traced an empty scene and said that rays drew. That also turned contact shadows off. It now says that no object casts, and the maps and contact shadows draw, as on Vulkan.
+
+The CPU tests for [histories and memory](../engine/device/tests/passes/temporal-tests.cpp), [the capture](../engine/device/tests/passes/transparency-tests.cpp), [the copy](../engine/device/tests/passes/mixed-tests.cpp), [the light](../engine/device/tests/passes/weather-tests.cpp) and [the reasons](../engine/device/tests/passes/rays-tests.cpp) each refuse the rule when one condition is taken out. The `behind` and `scatter` profiles gained a picture of the counted surfaces.
+
 ## Name the shadow technique that was drawn
 
 31 December 2026. Rendering. The three ray profiles now print the technique behind each picture with rays, with shadow maps and with rays again. A resize also prints the new size and the bytes of the acceleration structures, which must stay. Rays through `Quality::tracing` are chosen at construction, so that profile draws its maps in a second pipeline. The `upscaling` profile asks for DLSS and the AMD runtime. Without them it prints the reason, and the picture must equal the one from the portable FSR 3.1.

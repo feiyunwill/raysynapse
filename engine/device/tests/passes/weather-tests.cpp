@@ -315,8 +315,17 @@ void abandonedAtmosphere() {
 
 } // namespace
 
+// Fog and smoke without a weather plan, as Vulkan has them, scatter the same light as the plan's own.
+void aroundLight() {
+    const glm::vec3 ambient{.1f, .2f, .3f}, environment{1, 2, 4};
+    const auto plan = weather::prepare({}, {}, {.ambient = ambient, .environment = environment, .scale = .5f}, {});
+    check(plan.ambient == weather::around(ambient, environment, .5f) && plan.ambient == glm::vec3(.6f, 1.2f, 2.3f), "light from around");
+    check(weather::around(ambient, environment, 0) == ambient, "a dark environment still lit the air");
+}
+
 int main() {
     try {
+        aroundLight();
         history();
         abandonedFog();
         abandonedAtmosphere();

@@ -3,6 +3,7 @@
 #include "pages.hpp"
 #include "../fog.hpp"
 #include "../passes/volume.hpp"
+#include "../passes/weather.hpp"
 
 namespace engine::gpu::vk {
 namespace {
@@ -508,7 +509,7 @@ void VolumePass::prepare(const VolumeWork& work, const detail::Constants& consta
     const bool shown = passes::volume::shown(effects);
     work.plan->frame(p.gas,
                      detail::volumeScene(constants, camera, {extent.width, extent.height}, unsigned(p.samples),
-                                         light.ambient + p.distant * effects.environmentScale, fogged, shown,
+                                         passes::weather::around(light.ambient, p.distant, effects.environmentScale), fogged, shown,
                                          work.plan->reduced()),
                      work.lamps);
     p.schedule.prepare(p.gas, p.regions.size(), work.lamps.size());

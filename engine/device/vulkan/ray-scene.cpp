@@ -329,13 +329,13 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
     auto& ctx = p.context;
     p.begin();
     if (!ctx.rayQueries)
-        return {.reason = "Vulkan ray queries are unavailable"};
+        return {.empty = true};
     const auto& scene = geometry.source;
     if (casters.size() != scene.draws.size() || instances.size() != scene.draws.size() ||
         (!choices.empty() && choices.size() != scene.draws.size()))
         throw std::invalid_argument("Vulkan ray casters and instances must follow the scene draws");
     if (scene.vertices.empty() || scene.indices.empty())
-        return {.reason = "No shadow-casting triangles"};
+        return {.empty = true};
     const auto vertices = address(ctx, geometry.vertices);
     const auto indices = address(ctx, geometry.indices);
     const auto maximum = uint32_t(scene.vertices.size() - 1);
@@ -374,7 +374,7 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
             throw std::invalid_argument("Invalid Vulkan ray-query index range");
         if (cut && !cutoutObstacle.empty()) {
             result.mapped = true;
-            result.reason = cutoutObstacle;
+            result.limit = cutoutObstacle;
             continue;
         }
         const bool animated = id >= scene.deform.firstDraw;
@@ -412,8 +412,7 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
         }
     }
     if (p.visible.empty()) {
-        if (result.reason.empty())
-            result.reason = "No eligible ray casters";
+        result.empty = true;
         return result;
     }
     if (bytes)
@@ -421,18 +420,16 @@ RayScene::Look RayScene::prepare(const Geometry& geometry, std::span<const rende
     if (partial) {
         std::erase_if(p.builds, [](const Build& job) { return job.update; });
         p.plan = passes::rays::Builds(p.builds.size(), false, passes::rays::Reader::none);
-        result.reason = "Building Vulkan ray-query trees";
     } else {
         p.objects();
         result.ready = p.trace = true;
-        result.reason = {};
         result.cuts = p.cuts;
     }
     p.schedule();
     return result;
 } catch (const OutOfMemory&) {
     state->clear();
-    return {.full = true, .reason = passes::rays::noMemory};
+    return {.full = true};
 }
 
 void RayScene::reserveHits(const Geometry& geometry) {
@@ -589,7 +586,7 @@ RayScene::RayScene(Context&) {}
 RayScene::~RayScene() = default;
 RayScene::Look RayScene::prepare(const Geometry&, std::span<const render::Instance>, const RayInputs&,
                                  std::span<const uint8_t>, const Effects&, unsigned, std::string_view) {
-    return {.reason = "Vulkan headers lack KHR ray queries"};
+    return {.empty = true};
 }
 void RayScene::bind(VkDescriptorSet, unsigned) const {}
 void RayScene::reserveHits(const Geometry&) {}

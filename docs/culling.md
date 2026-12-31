@@ -116,7 +116,7 @@ For contributors, [visibility recording](../engine/device/passes/visibility.hpp)
 - **Whole objects only.** One wall mesh around a whole city is never hidden. Cut large models into parts, or let [virtual geometry](virtual-geometry.md) test their pieces.
 - **Small objects draw without a test.** Below 128 triangles the test costs more than the object.
 - **The camera only.** Shadow pages and mirrors draw every object in their view.
-- **Some settings turn it off for the whole pipeline.** `reason` names the one: no photometric raster, no shadow pages, ray tracing, `directionalRefinement`, `jointFiltering`, `sampleCutouts`, `Scene::thin`, more than 65,536 draws, and in a browser `differentialMotion`.
+- **Some settings turn it off for the whole pipeline.** `reason` names the one: no photometric raster, no shadow pages, ray tracing, `directionalRefinement`, `sampleCutouts`, `Scene::thin` or more than 65,536 draws. `jointFiltering` and `differentialMotion` cannot be combined with shadow pages, so they rule it out too.
 - **Glass and other blended surfaces** hide nothing and always draw.
 
 **Forward draws**

@@ -24,7 +24,8 @@ class RayScene {
     static_assert(sizeof(Cut) == 16);
     struct Look {
         bool ready{}, mapped{}, full{};
-        std::string_view reason{};
+        bool empty{};             // Rays have nothing to hit.
+        std::string_view limit{}; // Why cutouts cast from the maps alone on this device.
         std::span<const Cut> cuts{};
     };
     explicit RayScene(Context&);

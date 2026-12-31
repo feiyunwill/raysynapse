@@ -120,7 +120,8 @@ bool FogPass::Camera::prepare(FogPass& pass, Context& ctx, const render::Perspec
     const glm::uvec2 size{extent.width, extent.height};
     auto plan = passes::fog::prepare(fog, camera,
         {memory, grid, frames, write, scatter[0].buffer != VK_NULL_HANDLE, stored},
-        {size, pass.tile, pass.slices, gain, cut, light.ambient + pass.distant * effects.environmentScale,
+        {size, pass.tile, pass.slices, gain, cut,
+         passes::weather::around(light.ambient, pass.distant, effects.environmentScale),
          weather ? weather->bits() : 0});
     const auto bytes = plan.bytes;
     const auto reserve = [&](VkDeviceSize length) {

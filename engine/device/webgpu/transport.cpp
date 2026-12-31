@@ -803,7 +803,7 @@ struct Pipeline::Impl final : MapScene {
         // Every object in view draws until the browser has compiled these.
         const auto* hides = detail::cullingObstacle(quality, scene, cfg.shaderDirectory);
         if (!hides)
-            hides = quality.differentialMotion ? "Quality::differentialMotion" : webgpu::HiddenPass::fit(limits);
+            hides = webgpu::HiddenPass::fit(limits);
         if (hides) {
             cullingReason = hides;
         } else {
@@ -4468,7 +4468,7 @@ passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& li
         .points = impl_->lastPoints,
         .contact = impl_->lastContact,
         .lamps = impl_->lastContactLamps,
-        .rays = passes::rays::shadows(effects.rayShadows.enabled, "A browser cannot trace rays yet", false, 0),
+        .rays = passes::rays::shadows(effects.rayShadows.enabled, passes::rays::noBrowser, false, 0),
         .scatter = impl_->lastScatter,
         .layer = shown,
         .volumeScale = impl_->smoke.jobs.empty() ? std::nullopt : std::optional{impl_->smoke.layerScale},

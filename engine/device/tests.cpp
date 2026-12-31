@@ -1275,6 +1275,22 @@ void cameraVersions() {
         const auto has = [](const char* text, std::string_view needle) {
             return text && std::string_view(text).find(needle) != std::string_view::npos;
         };
+        // Every API gives the same reason for the objects that it cannot test.
+        q.occlusionCulling = true;
+        const auto hidden = [&](auto change) {
+            auto other = q;
+            change(other);
+            return engine::gpu::detail::cullingObstacle(other, empty, dir);
+        };
+        for (const auto& [set, name] : {std::pair{&engine::gpu::Quality::directionalRefinement, "Quality::directionalRefinement"},
+                                        std::pair{&engine::gpu::Quality::jointFiltering, "Quality::jointFiltering"},
+                                        std::pair{&engine::gpu::Quality::differentialMotion, "Quality::differentialMotion"},
+                                        std::pair{&engine::gpu::Quality::sampleCutouts, "Quality::sampleCutouts"}})
+            require(has(hidden([&](auto& other) { other.*set = true; }), name), "A setting in the way of culling must be named");
+        require(has(hidden([](auto& other) { other.shadowPages = 0, other.differentialMotion = true; }), "Quality::shadowPages"),
+                "Missing shadow pages come first");
+        require(has(hidden([](auto&) {}), "engine_stage_occlusion_culling"), "Missing culling shaders must be named");
+        q.occlusionCulling = false;
 #ifdef __EMSCRIPTEN__
         require(has(engine::gpu::detail::geometryObstacle(q, empty, dir), "engine_stage_virtual_geometry"),
                 "Missing cluster shaders must be refused upfront");

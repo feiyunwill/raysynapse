@@ -341,6 +341,7 @@ const char* detail::cullingObstacle(const Quality& quality, const render::Scene&
     const std::array others{
         std::pair{quality.directionalRefinement, "Quality::directionalRefinement"},
         std::pair{quality.jointFiltering, "Quality::jointFiltering"},
+        std::pair{quality.differentialMotion, "Quality::differentialMotion"},
         std::pair{quality.sampleCutouts, "Quality::sampleCutouts"},
         std::pair{!scene.thin.empty(), "Scene::thin"},
     };

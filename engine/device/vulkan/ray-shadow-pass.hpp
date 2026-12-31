@@ -2,6 +2,7 @@
 #pragma once
 
 #include "ray-scene.hpp"
+#include "../passes/rays.hpp"
 #include <functional>
 
 namespace engine::gpu::vk {
@@ -29,7 +30,7 @@ class RayShadowPass {
   private:
     struct State;
     std::unique_ptr<State> state;
-    std::string_view fallback;
+    passes::rays::Needs needs; // What no frame changes.
     RayShadowState last{};
     bool prepared{};
 };
