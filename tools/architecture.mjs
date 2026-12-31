@@ -99,6 +99,10 @@ const publishes = new RegExp('\\b(?:' + [...published].join('|') + ')(?:\\s*\\.\
 const native = /\b(?:Vk[A-Z]\w*|VK_\w+|D3D12\w*|ID3D12\w+|(?:I?DXGI|WGPU)\w+|wgpu|vk(?=\s*::)|(?:(?:MAIN_THREAD|MAIN_THREAD_ASYNC)_)?EM_(?:ASM(?:_\w+)?|(?:ASYNC_)?JS(?:_DEPS)?))\b|(?:\.|->)\s*(?:setBindGroup|dispatchWorkgroups|beginRenderPass|beginComputePass)\s*\(/;
 // The optional modules beside the device may use the page or the window, never the graphics card.
 const graphics = /\b(?:Vk[A-Z]\w*|vk(?:Cmd|Create|Destroy|Allocate|Free|Queue|Get|Map|Bind|Begin|End|Update|Reset|Wait)\w*|I?D3D12\w*|I?DXGI\w+|WGPU\w+|wgpu[A-Z]\w*)\b|\bnavigator\s*\.\s*gpu\b/;
+// What a build targets. Shared layers get a capability or an argument instead, so that one source serves all three APIs.
+const platform = /\b(?:ENGINE_(?:EXPERIMENTAL_)?(?:VULKAN|D3D12|WEBGPU|WEB)(?:_\w+)?|__EMSCRIPTEN\w*__|_WIN(?:32|64)|__(?:ANDROID|linux|APPLE|unix)__)(?!\w)/;
+// Commands that every API has are written once.
+const sharedWay = ', or record it through engine/device/rhi/compute.hpp or rhi/effects.hpp';
 // Names of options, not of commands.
 const pasted = new Set([device + 'raster-options.hpp', device + 'raster-rules.hpp']);
 const sdk = /^(?:vulkan\/|webgpu\/|emscripten\/|d3d12|dxgi|windows\.h)/i;
@@ -300,6 +304,8 @@ function sourceEdges(files, report, observe, passOwners, inventory, installed) {
       report('ARC-05', file, 'move ' + graphics.exec(bare)[0] + ' behind a native adapter of the device');
     if ((backends.includes(here) || allowed[here]) && !script.test(file) && /##/.test(bare) && !pasted.has(file))
       report('ARC-05', file, 'write native names out instead of pasting tokens');
+    if (layers.includes(here) && platform.test(bare))
+      report('ARC-02', file, 'take a capability or an argument from the adapter instead of testing ' + platform.exec(bare)[0]);
     const refs = [];
     edges.set(file, refs);
     if (script.test(file)) {
@@ -344,7 +350,8 @@ function sourceEdges(files, report, observe, passOwners, inventory, installed) {
       body = withoutBorrowedHandles(body);
     }
     const hit = native.exec(body.replace(/"(?:\\.|[^"\\\n])*"/g, ''))?.[0] ?? Object.values(nativeOperations(file, body))[0];
-    if (hit && allowed[here]) report('ARC-05', file, 'move ' + hit + ' behind a native adapter');
+    if (hit && allowed[here]) report('ARC-05', file, 'move ' + hit + ' behind a native adapter' +
+      (here === 'passes' || here === 'policy' ? sharedWay : ''));
     if (hit && !allowed[here]) helpers.set(file, hit);
   }
   for (const file of pending) report('ARC-05', file, 'remove the stale native operation registration');

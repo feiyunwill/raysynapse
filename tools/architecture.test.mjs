@@ -96,6 +96,37 @@ test('ARC-02/05: a new stock operation reuses a command without adapter changes'
   assert.deepEqual(guard([...operation, shared], [], [owner], native), []);
 });
 
+test('ARC-02: shared passes, graph and hardware interface do not ask which API or platform is built', () => {
+  const check = (file, text) => guard([[file, text]], [], file === owner[0] ? [owner] : []).join('\n');
+  for (const folder of ['passes/light.cpp', 'graph/order.hpp', 'rhi/list.hpp']) {
+    const file = 'engine/device/' + folder;
+    for (const [macro, text] of [
+      ['ENGINE_VULKAN', '#ifdef ENGINE_VULKAN\nint groups = 8;\n#endif'],
+      ['ENGINE_VULKAN', '#if DEBUG && \\\n  defined(ENGINE_VULKAN)\n#endif'],
+      ['ENGINE_EXPERIMENTAL_VULKAN', '#if 0\n#elif ENGINE_EXPERIMENTAL_VULKAN\n#endif'],
+      ['ENGINE_WEB_PROFILES', '#ifndef ENGINE_WEB_PROFILES\n#endif'],
+      ['__EMSCRIPTEN__', '#ifndef __EMSCRIPTEN__\n#endif'],
+      ['_WIN32', '#if defined(_WIN32)\n#endif'],
+      ['__linux__', '#ifdef __linux__\n#endif'],
+      ['ENGINE_VULKAN', 'inline constexpr bool native = ENGINE_VULKAN;'],
+    ]) assert.match(check(file, text), new RegExp('^ARC-02 ' + file + ': .*instead of testing ' + macro + '$', 'm'), text);
+    // Switches of tests, comments and text name no API that is built.
+    assert.equal(check(file, '#ifdef ENGINE_CHECK_FRAME_ORDER\n#endif\n#ifdef RHI_TEST_FAILURES\n#endif\n' +
+      '// ENGINE_VULKAN\nconst char* text = "_WIN32"; int ENGINE_WEBBING = 0;'), '');
+  }
+  assert.equal(check('engine/device/vulkan/list.hpp', '#ifdef ENGINE_VULKAN\n#endif'), '');
+});
+
+test('ARC-05: a native command in shared code is told the shared way', () => {
+  for (const command of ['vkCmdDispatch(cmd, 1, 1, 1)', 'list->Dispatch(1, 1, 1)', 'pass.DispatchWorkgroups(1)']) {
+    const issue = guard([[owner[0], 'void light() { ' + command + '; }']], [], [owner]).join('\n');
+    assert.match(issue, /ARC-05.*move (?:vkCmd)?Dispatch\w* behind a native adapter/);
+    for (const [path] of issue.matchAll(/(?:engine\/device\/)?rhi\/\w+\.hpp/g))
+      assert.ok(files.has(path.startsWith('engine/') ? path : 'engine/device/' + path), path);
+    assert.match(issue, /rhi\/compute\.hpp.*rhi\/effects\.hpp/);
+  }
+});
+
 test('ARC-05: native classification follows the operation, count, scope and adapter source', () => {
   const path = 'engine/device/d3d12/encode.hpp';
   const native = { [path]: { 'Light::record': 'Dispatch SetPipelineState' } };
