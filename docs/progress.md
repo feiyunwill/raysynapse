@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Prove that a replaced path is gone
+
+31 December 2026. Rendering. The [evidence check](engineering/qualification-check.md) no longer accepts a transition on its own word. The deletion proof names the removed text and its file, and the checker reads both from Git before and after the removal and on the candidate. It refuses the original base as a mixed revision and needs a handoff in each direction across a removed site. Run `node --test tools/qualification.test.mjs`. The [fixtures](../tools/qualification.test.mjs) cover an unrelated cleanup commit, restored text, text that was never there, a missing direction, an unknown site and an unreadable Git object. The tests need no hardware and no project history. No transition result is recorded here.
+
 ## Keep depth coverage and mask limits consistent
 
 31 December 2026. Rendering. The [lighting](../engine/device/tests/passes/lighting-tests.cpp) and [mixed pass](../engine/device/tests/passes/mixed-tests.cpp) tests cover unavailable depth, shader readiness, separate window and target histories, mask alignment and one-byte shortages. Run the two schedule tests with CTest. Vulkan and WebGPU retain the sun before falling back to ordinary shadow maps. The installed light-point header contains the shared selection data. Private command scheduling stays in the renderer.

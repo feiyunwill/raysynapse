@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {hash} from 'node:crypto';
-import {mkdtempDisposableSync, readFileSync, writeFileSync} from 'node:fs';
+import {mkdtempDisposableSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -11,12 +11,16 @@ import {verify} from './qualification.mjs';
 const base = '1'.repeat(40), candidate = '4'.repeat(40), adapter = 'NVIDIA GeForce RTX 4090';
 const sha256 = value => hash('sha256', value);
 const input = sha256('scene');
+const site = {path:'engine/old.cpp', text:'copies.submitted(ticket);'};
+const code = 'void finish() {\n  ' + site.text + '\n}\n';
 const at = seconds => new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString();
 
 function fixture(t, history = [base, '2'.repeat(40), '3'.repeat(40), candidate]) {
   const [original, mixed, removed, accepted] = history;
   const temp = mkdtempDisposableSync(join(tmpdir(), 'qualification-'));
   t.after(() => temp.remove());
+  // The old file per revision. It loses the text on removal and is deleted later.
+  const old = {[original]:code, [mixed]:code, [removed + '^']:code, [removed]:'void finish();\n'};
   const file = name => join(temp.path, name);
   function save(path, data) {
     const bytes = JSON.stringify(data);
@@ -48,10 +52,12 @@ function fixture(t, history = [base, '2'.repeat(40), '3'.repeat(40), candidate])
       const artifacts = {};
       if (cell.review) artifacts.clip = save('clip', name);
       if (kind === 'transition')
-        artifacts.deletion = save('deletion', {id, sha, candidate:accepted, removed, absent:true, command:'check'});
+        artifacts.deletion = save('deletion', {id, sha, candidate:accepted, removed, absent:true, command:'check',
+          sites:[site]});
       if (kind === 'exercise') artifacts.patch = save('patch', name);
       const raw = {...row, sequence:cell.sequence, software:false, metrics:{error:0}, reason:'capability',
-        isolated:true, unchanged:true, base:accepted, patch:artifacts.patch?.sha256};
+        isolated:true, unchanged:true, base:accepted, patch:artifacts.patch?.sha256,
+        edges:['old-to-new', 'new-to-old'].map(direction => ({direction, ...site}))};
       if (cell.timing) Object.assign(raw, {warmup:60, cpuMs:Array(360).fill(4), gpuMs:Array(360).fill(16.67),
         payloadBytes:1000});
       artifacts.raw = save(name + '.json', raw);
@@ -69,13 +75,19 @@ function fixture(t, history = [base, '2'.repeat(40), '3'.repeat(40), candidate])
     const doc = JSON.parse(readFileSync(file(path)));
     change(doc);
     artifacts[name] = save(path, doc);
+    // Review the edit too, so a stale review cannot hide a missing check.
+    if (name !== 'review' && artifacts.review) edit(id, 'review', review => {
+      review.hashes[name] = artifacts[name].sha256;
+      review.raw = artifacts.raw.sha256;
+    }, trial);
   };
   const run = () => {
     save('matrix.json', matrix);
     save('results.json', results);
-    return verify(file('matrix.json'), file('results.json'), {candidate:accepted, digest, ancestor:(a,b) => a < b});
+    return verify(file('matrix.json'), file('results.json'), {candidate:accepted, digest,
+      ancestor:(a,b) => a <= b, source:(revision, path) => path === site.path ? old[revision] ?? null : null});
   };
-  return {file,save,digest,run,matrix,results,records,edit};
+  return {file,save,digest,run,matrix,results,records,edit,old};
 }
 
 test('complete hardware, transition and independent exercise evidence passes', async t => {
@@ -210,6 +222,54 @@ for (const [id, file, changes, message] of [
   });
 }
 
+const mixed = '2'.repeat(40), removed = '3'.repeat(40);
+for (const [name, revision, content] of [
+  ['an unrelated cleanup commit', removed, code],
+  ['text restored on the candidate', candidate, code],
+  ['text never present at the tested revision', mixed, 'void finish();\n'],
+  ['a file missing at the tested revision', mixed, null],
+  ['text already gone before the removal', removed + '^', null]
+]) {
+  test('rejects ' + name + ' as deletion proof', async t => {
+    const {run, old} = fixture(t);
+    old[revision] = content;
+    await assert.rejects(run, error => error.message.includes(site.path + ' at ' + revision));
+  });
+}
+
+test('rejects the base as a mixed revision', async t => {
+  const {run} = fixture(t, [base, base, removed, candidate]);
+  await assert.rejects(run,/mixed trial 1: .*after the base/);
+});
+
+test('deletion proof names exact text in repository files', async t => {
+  const {run, edit} = fixture(t);
+  const {path, text} = site;
+  for (const sites of [undefined, [], {...site}, [null], [{path}], [{text}], [site, {path, text:' \n'.repeat(20)}],
+    [{path, text:'}'}], [{path, text:'}        // end'}], ...['../old.cpp', 'engine/../engine/old.cpp', './engine/old.cpp',
+      '/engine/old.cpp', 'engine//old.cpp', 'engine/', 'engine\\old.cpp',
+      import.meta.dirname.replaceAll('\\', '/')].map(path => [{path, text}])]) {
+    edit('mixed','deletion', proof => { proof.sites = sites; });
+    await assert.rejects(run,/at least one removed site|removed site needs/, JSON.stringify(sites));
+  }
+});
+
+test('a transition crosses its removed sites in both directions', async t => {
+  const {run, edit} = fixture(t);
+  const [forward, back] = ['old-to-new', 'new-to-old'].map(direction => ({direction, ...site}));
+  for (const [edges, message] of [
+    [undefined, /both directions/], [[], /both directions/], [[forward], /both directions/],
+    [[back, back], /both directions/], [[forward, {...back, direction:'old-to-old'}], /both directions/],
+    [[forward, {...back, text:'copies.finished(ticket);'}], /unknown removed site/],
+    [[{...forward, path:'engine/new.cpp'}, back], /unknown removed site/],
+    [[forward, back, {...site, direction:'old-to-old'}], /unknown removed site/],
+    [[forward, back, null], /unknown removed site/]
+  ]) {
+    edit('mixed','raw', raw => { raw.edges = edges; });
+    await assert.rejects(run, message, JSON.stringify(edges));
+  }
+});
+
 test('required artifacts are present, hashed, and reviewed together', async t => {
   const {run, records, save} = fixture(t);
   const {artifacts} = records[0], {review, clip} = artifacts;
@@ -231,20 +291,34 @@ test('CLI checks transition and removal commits in Git order', t => {
   const env = {...process.env};
   for (const name of Object.keys(env)) if (/^GIT_/i.test(name)) delete env[name];
   const options = {cwd:temp.path, env, encoding:'utf8', input:''};
-  const git = (...args) => execFileSync('git', ['-c','user.name=Test','-c','user.email=test@example.org',
-    '-c','commit.gpgsign=false',...args], options).trim();
+  const feed = (input, ...args) => execFileSync('git', ['-c','user.name=Test','-c','user.email=test@example.org',
+    '-c','commit.gpgsign=false',...args], {...options, input}).trim();
+  const git = (...args) => feed('', ...args);
   git('init','--quiet','--object-format=sha1');
-  const tree = git('mktree');
+  const blob = content => feed(content,'hash-object','-w','--stdin');
+  const tree = id => feed('040000 tree ' + feed('100644 blob ' + id + '\told.cpp\n','mktree') + '\tengine\n','mktree');
+  const stub = blob('void finish();\n');
+  const without = tree(stub), full = tree(blob(code));
+  // The text goes first, then the file. The mixed revision is not the parent of the removal.
   const chain = [];
-  for (let i=0; i<4; i++) chain.push(git('commit-tree',tree,'-m','test ' + i,...(i ? ['-p',chain[i-1]] : [])));
-  const {file,digest,results,save,edit} = fixture(t,chain);
+  for (const [i, files] of [full, full, full, without, git('mktree')].entries())
+    chain.push(git('commit-tree',files,'-m','test ' + i,...(i ? ['-p',chain[i-1]] : [])));
+  const [original, between, , gone, accepted] = chain;
+  const {file,digest,results,save,edit} = fixture(t,[original, between, gone, accepted]);
   const cli = () => {
     save('results.json',results);
     return spawnSync(process.execPath, [join(import.meta.dirname,'qualification.mjs'),
-      file('matrix.json'), file('results.json'), '--digest',digest, '--candidate',chain[3]], options);
+      file('matrix.json'), file('results.json'), '--digest',digest, '--candidate',accepted], options);
   };
   const good = cli();
   assert.equal(good.status,0,good.stderr);
-  edit('mixed','deletion', proof => {proof.removed = git('commit-tree',tree,'-p',chain[1],'-m','unmerged');});
+  const remove = commit => edit('mixed','deletion', proof => { proof.removed = commit; });
+  remove(git('commit-tree',without,'-p',between,'-m','unmerged'));
   assert.match(cli().stderr,/lineage/);
+  remove(chain[2]);
+  assert.match(cli().stderr,new RegExp('old.cpp at ' + chain[2]));
+  // An unreadable object is an error. It never counts as a deleted file.
+  remove(gone);
+  rmSync(join(temp.path,'.git','objects',stub.slice(0,2),stub.slice(2)),{force:true});
+  assert.match(cli().stderr,/cannot read/);
 });

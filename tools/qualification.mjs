@@ -140,7 +140,45 @@ function ancestor(earlier, later) {
   return spawnSync('git', ['merge-base', '--is-ancestor', earlier, later]).status === 0;
 }
 
-async function verifyTrial(cell, row, root, base, candidate, isAncestor) {
+// File contents at a revision, or null without a file there. A Git error is never absence.
+function source(revision, path) {
+  const git = (...args) => {
+    const {status, stdout} = spawnSync('git', ['--literal-pathspecs', ...args],
+      {encoding:'utf8', maxBuffer:2 ** 28});
+    check(status === 0, 'cannot read ' + path + ' at ' + revision);
+    return stdout;
+  };
+  const [, blob] = git('ls-tree', '--full-tree', revision, '--', path).match(/^\d+ blob (\w+)\t/) ?? [];
+  return blob ? git('cat-file', 'blob', blob) : null;
+}
+
+function transition(proof, {edges}, base, candidate, git) {
+  const {sha, removed, sites} = proof;
+  check(sha !== base, 'transition needs a mixed revision after the base');
+  check(proof.candidate === candidate && proof.absent === true && label(proof.command) &&
+    matches(removed, commit) && removed !== sha && git.ancestor(base, sha) &&
+    git.ancestor(sha, removed) && git.ancestor(removed, candidate),
+    'invalid transition or removal lineage, verify the proof and local Git history');
+  check(Array.isArray(sites) && sites.length, 'deletion needs at least one removed site');
+  for (const site of sites) {
+    const {path, text} = site ?? {};
+    check(label(path) && !isAbsolute(path) && !path.includes('\\') &&
+      path.split('/').every(part => !['', '.', '..'].includes(part)) &&
+      label(text) && text.replace(/\s/g, '').length >= 12,
+      'removed site needs a repository path and at least 12 visible characters of its text');
+    for (const [revision, present] of [[sha, true], [removed + '^', true], [removed, false], [candidate, false]])
+      check((git.source(revision, path)?.includes(text) ?? false) === present,
+        'removed text ' + (present ? 'missing from ' : 'still in ') + path + ' at ' + revision);
+  }
+  const directions = ['old-to-new', 'new-to-old'];
+  check(Array.isArray(edges) && directions.every(name => edges.some(edge => edge?.direction === name)),
+    'transition needs edges in both directions');
+  check(edges.every(edge => directions.includes(edge?.direction) &&
+    sites.some(({path, text}) => edge.path === path && edge.text === text)),
+    'transition edge has an unknown removed site or direction');
+}
+
+async function verifyTrial(cell, row, root, base, candidate, git) {
   const {kind, adapter, timing} = cell;
   same(row, cell, route);
   const required = ['raw', ...(cell.artifacts ?? [])];
@@ -160,10 +198,7 @@ async function verifyTrial(cell, row, root, base, candidate, isAncestor) {
   if (kind === 'transition') {
     const proof = docs.get('deletion');
     same(proof, row, ['id', 'sha']);
-    check(proof.candidate === candidate && proof.absent === true && label(proof.command) &&
-      matches(proof.removed, commit) && proof.removed !== row.sha && isAncestor(base, row.sha) &&
-      isAncestor(row.sha, proof.removed) && isAncestor(proof.removed, candidate),
-      'invalid transition or removal lineage, verify the proof and local Git history');
+    transition(proof, raw, base, candidate, git);
   } else {
     check(row.sha === (timing && row.control === 'baseline' ? base : candidate), 'wrong tested revision');
     if (kind === 'exercise') check(raw.base === candidate && raw.isolated === true && raw.unchanged === true &&
@@ -209,7 +244,7 @@ export async function verify(matrixPath, resultsPath, options) {
     check(trials.get(row.id)?.delete(row.trial), 'unexpected or duplicate ' + key);
     const cell = cells.get(row.id);
     try {
-      row.observed = await verifyTrial(cell, row, root, matrix.base, candidate, options.ancestor ?? ancestor);
+      row.observed = await verifyTrial(cell, row, root, matrix.base, candidate, {ancestor, source, ...options});
     } catch (error) {
       throw new Error(key + ': ' + error.message);
     }
