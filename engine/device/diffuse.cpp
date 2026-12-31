@@ -204,7 +204,7 @@ bool rounded(const render::Scene& scene, const render::Draw& draw, vec3 middle, 
 } // namespace
 
 // Collect during ordinary draw classification. Hidden slots cost no extra traversal.
-void Pipeline::Packet::considerDiffuse(unsigned id, const render::DrawStyle& style, const render::Material& material) {
+void detail::ViewPacket::considerDiffuse(unsigned id, const render::DrawStyle& style, const render::Material& material) {
     const auto bright = [](vec3 c) { return glm::dot(glm::max(c, vec3(0)), vec3(.2126f, .7152f, .0722f)); };
     const float glow = style.bounces ? bright(vec3(instances[id].emissive)) : 0;
     // The rays of a probe pass a character. It counts only while it shines. Every surface receives the

@@ -775,6 +775,218 @@ struct CullingState {
     std::uint64_t bytes = 0; // Graphics memory.
 };
 
+namespace detail {
+// What one view draws, and with what. The pipeline fills it, and each adapter reads it while it records the view.
+struct ViewPacket : render::FramePacket<1> {
+    // The local light list and D3D12 page table keep their existing addresses.
+    // Extra storage is reserved only on a camera with diffuseGrid.
+    static constexpr unsigned fieldBegin = render::lights::MAX_BYTES + render::shadows::MAX_BYTES;
+    static constexpr unsigned fieldCount = 2048, fieldLevels = 4;
+    static constexpr unsigned triangleBegin = fieldBegin + fieldCount * fieldLevels * 527 * 4;
+    FieldFrame field{};
+    detail::Mirror mirror;
+    std::vector<unsigned> mirrorDraws;
+    std::vector<render::Bounds> mirrorBounds;
+    bool collectMirror = false;
+    // The draws in view that can show a reflection, in the order of opaque and transparent. The
+    // others only hide them.
+    std::vector<unsigned> receivers, panes;
+    bool captureFront() const { return !receivers.empty() || !panes.empty(); }
+    void collectReceivers(const render::Scene& scene, float limit, bool liveMaps, bool wet) {
+        const auto collect = [&](std::vector<unsigned>& out, std::span<const unsigned> ids) {
+            for (const auto id : ids)
+                if (detail::canReflect(scene, instances[id], id, limit, liveMaps, wet))
+                    out.push_back(id);
+        };
+        collect(receivers, opaque);
+        collect(panes, transparent);
+    }
+    // The host shaders whose surfaces keep their lobes in this view, by Quality::shaders index. See detail::lobedShaders.
+    std::span<const uint8_t> lobedHosts;
+    [[nodiscard]] bool keepsLobes(const render::Material& m) const {
+        return m.shader >= 0 && size_t(m.shader) < lobedHosts.size() && lobedHosts[size_t(m.shader)] && m.lobes.active();
+    }
+    void retainBounds(render::DrawQueue& queue, bool ordered) {
+        if (collectMirror)
+            queue.retain(mirrorBounds, mirrorDraws, ordered);
+        if (!viewBounds.empty())
+            queue.keep(viewBounds);
+    }
+    TemporalState temporal{};
+    bool recoverEdges = false;
+    glm::uvec2 resumeOutput{};
+    upscaling::Choice upscale{};
+    bool upscalePrepared = false;
+    unsigned upscalePhaseCount = 0;
+    float upscaleDetailBias = 0;
+    bool unchangedSurfaces = false;
+    bool accumulate = false;
+    bool resetDetail = false;
+    float memory = 1; // The largest share of colour history. See detail::turningMemory.
+    unsigned target = UINT32_MAX;
+    uint64_t windowFrame = 0; // Views of one window frame share a skinned pose.
+    glm::vec2 clipPlanes{};
+    bool hostCut = false;   // Automatic exposure. See detail::hostCut.
+    bool effectCut = false; // AO, fog and reflections also restart with shared colour history.
+    std::span<const uint32_t> lightWords;
+    bool generalLamps = true; // See render::lights::detail::general. True always draws the right picture.
+    // Whether a surface has had a clear coat or grain. It stays set, so that a surface that
+    // comes and goes does not change the camera program each time.
+    bool coated = false;
+    unsigned shadeOffset = 0; // First word of the body shade behind the lights, 0 for none.
+    unsigned lobeOffset = 0;  // First word of the lobes of such surfaces behind both, 0 for none.
+    unsigned patchOffset = 0;
+    unsigned diffuseOffset = 0, diffuseCells = 0;
+    detail::DiffuseReservation reservation;
+    [[nodiscard]] unsigned diffuseBegin() const { return triangleBegin + reservation.trees; }
+    [[nodiscard]] unsigned pointsBegin() const { return triangleBegin + reservation.bytes(); }
+    std::span<const uint32_t> diffuseUpload;
+    unsigned diffuseDestination = triangleBegin;
+    std::vector<detail::DiffuseCandidate> nearby;
+    detail::DiffuseSet diffuseSet;
+    bool diffuseProbes = false;
+    // Only selected, matching blockers can be visible in the probe TLAS. Empty selects software.
+    std::vector<std::uint8_t> probeMasks;
+    std::vector<detail::ProbeRange> probeRanges;
+    std::span<const render::Draw> diffuseDraws;
+    void considerDiffuse(unsigned id, const render::DrawStyle& style, const render::Material& material);
+    unsigned diffusePass = 0;
+    bool diffuseLimited = false, diffuseReuse = false, diffuseWide = false;
+    bool diffuseLeads = false; // This view decides what the shared store of bounce light holds.
+    unsigned diffuseField = 0; // Passes over the probe field, 0 for the surface grid.
+    unsigned nextFieldEpoch = 0; // Commit a replacement only after submitting its writes.
+    detail::ProbeView nextProbeView;
+    bool missedProbeStart() const {
+        // A missed refill can retry its turn. A missed settle needs a fresh start.
+        return nextFieldEpoch || (diffuseField > 1 && !nextProbeView.refill);
+    }
+    // First of 16 words in lightWords for the light of an open sky, which the graphics card writes there. 0 for none.
+    unsigned distantWord = 0;
+    static constexpr unsigned distantScale = 21; // Words from there to the scale of that light.
+    // The word of flags in the header of bounce light, and the flag for a map of what clouds leave of the sun. The
+    // transport sets it once it has that map. See shaders/cloud-shade.slang.
+    static constexpr unsigned bounceFlags = 10, bounceClouds = 16, bouncePanel = 32, bounceHits = 64;
+    bool lampMoved = false;    // A mesh light moved in the last frames. Traced occlusion forgets faster.
+    bool diffuseMasks = false;
+    bool hasLocalLights() const { return (shadeOffset ? shadeOffset : lobeOffset ? lobeOffset : diffuseOffset ? diffuseOffset : patchOffset ? patchOffset : lightWords.size()) > 4; }
+    bool reconstructSpots = false;
+    bool plainSpots = false;
+    detail::VolumePlan* volumes = nullptr; // Null without Quality::volumes.
+    std::span<const render::lights::Light> lamps;
+    bool layeredLamps = false; // A lamp leaves out a light layer.
+    std::vector<uint8_t> masks;
+    std::vector<render::shadows::State> casters;
+    // Quality::virtualGeometry: what each draw asks for, and the lists of this frame.
+    std::vector<clusters::Choice> choices;
+    detail::BakedDraws* baked = nullptr; // Quality::bakedLight: which of them have values that clusters cannot show.
+    clusters::Lists picked;
+    clusters::Store* store = nullptr; // Null when this frame draws detail levels alone.
+    clusters::Store* feed = nullptr;  // Pages wait there for a frame, whether or not this one draws clusters.
+    render::SkinNeed pose; // Quality::skinning: the vertices that this frame reads.
+    // Quality::rayShadows: the animated draws that rays meet, and the version of each. See detail::rayDraw.
+    std::vector<unsigned> rayBodies;
+    std::vector<std::uint8_t> rayLevels;
+    struct Body { // A draw with DrawStyle::joints.
+        unsigned draw;
+        std::span<const glm::mat4> joints;
+        bool fresh; // It has no earlier pose.
+    };
+    std::vector<Body> bodies; // In the order of the draws.
+    [[nodiscard]] Body* body(unsigned id) {
+        const auto found = std::ranges::lower_bound(bodies, id, {}, &Body::draw);
+        return found != bodies.end() && found->draw == id ? &*found : nullptr;
+    }
+    // Quality::occlusionCulling: the boxes of what is in view, and what this frame tests.
+    std::vector<render::Bounds> viewBounds;
+    mutable hidden::Plan hidden; // It counts its draws while a backend records them.
+    std::span<const uint32_t> shadowWords;
+    std::span<const render::shadows::Update> changes;
+    detail::WeatherWork weather;
+    unsigned firstDynamic = UINT32_MAX;
+    render::BendProfile bend{};
+    render::Perspective camera{}; // The view's camera, for passes that rebuild its rays.
+    detail::VertexMotion motion;
+    std::vector<detail::Outlined> outlined; // Every visible draw with an outline, in scene order.
+    detail::OutlineWork outline;
+    detail::DebugWork debug;
+    // A changed generation has no correspondence, even when it replaces
+    // a surface at the same depth. A whole-view cut already rejects history.
+    void invalidateMotion(unsigned id) {
+        if (auto* const restarted = body(id))
+            restarted->fresh = true;
+        if (temporal.scale != TemporalScale::off && !view.reset)
+            instances[id].previous = glm::mat4(0);
+    }
+    void exclude(unsigned id) {
+        unchangedSurfaces = false;
+        if (motion.moved(id)) {
+            const render::Material plain{};
+            const render::DrawStyle empty{};
+            (void)motion.update(id, plain, empty, true, instances[id]);
+        }
+        if (id < casters.size())
+            casters[id] = {};
+        if (id < choices.size())
+            choices[id] = {};
+        if (id < masks.size())
+            masks[id] = 0;
+    }
+    void classify(unsigned id, bool visible, const render::Material& material, const render::DrawStyle& style,
+                  bool restart) {
+        // A moving surface stays bounded by its padding. prepareShadows stamps it with the time.
+        const bool switched = temporal.scale != TemporalScale::off && motion.switched(id, material.shader);
+        (void)motion.update(id, material, style, restart, instances[id]);
+        // An emitter keeps its own values in these, and never draws with a leaner program.
+        coated = coated || (style.detail.w != 2 && glm::vec3(style.detail) != glm::vec3(0));
+        // Validate every draw, including off-screen casters. A changing
+        // pose, replacement, blend or custom displacement precludes a hold.
+        if (unchangedSurfaces && ((restart && !view.reset) || style.blend || material.shader >= 0 ||
+                                  id >= firstDynamic || material.lobes.active()))
+            unchangedSurfaces = false;
+        if (restart || switched)
+            invalidateMotion(id);
+        if (visible && style.outline)
+            outlined.push_back({id, style.outline, style.padding});
+        if (!casters.empty())
+            casters[id] = {visible, style.castsShadow, style.padding, id >= firstDynamic, 0, style.firstIndex, style.indexCount, style.moves,
+                           style.levels, style.levelShift, style.levelError, style.clusters != render::clusters::NONE};
+        if (!choices.empty()) {
+            // A shader may move clusters when its material says how far.
+            const bool moves = motion.moves(material.shader), told = !moves || (motion.movesClusters(material.shader) && material.displacement > 0);
+            const bool dynamic = id >= firstDynamic, joints = !style.joints.empty();
+            const char* const refused = style.clusters == clusters::NONE ? style.unclustered
+                                        : style.outline                  ? "DrawStyle::outline"
+                                        : style.blend                    ? "DrawStyle::blend"
+                                        : material.wireframe             ? "Material::wireframe"
+                                        : !told                          ? "Its shader moves it by an unknown distance"
+                                        : dynamic && moves               ? "Its shader moves a body that follows joints"
+                                        : dynamic && !joints             ? "DrawStyle::joints is empty"
+                                        : joints && !dynamic             ? "It has DrawStyle::joints and is not in Scene::deform"
+                                        : baked && (*baked)(id)          ? "Scene::baked has values for its vertices"
+                                                                         : nullptr;
+            const clusters::Choice next{refused ? clusters::NONE : style.clusters, (std::max)(style.clusterError, 1e-3f),
+                                        (joints ? clusters::BODY_SHADOW : clusters::SHADOW) * (style.levelError > 0 ? style.levelError : 1.f), moves ? material.displacement : 0.f,
+                                        joints, refused};
+            if (visible && next.mesh != clusters::NONE && joints)
+                bodies.push_back({id, style.joints, restart || switched});
+            if (next != choices[id])
+                unchangedSurfaces = false;
+            choices[id] = next;
+        }
+        if (masks.empty())
+            return;
+        // Keep occlusion and shading independent, even outside both view frusta.
+        if (diffuseMasks) {
+            if (visible)
+                considerDiffuse(id, style, material);
+            masks[id] = visible ? ((style.castsShadow && !style.blend && style.bounces) ? 3 : 4) : 0;
+            return;
+        }
+        masks[id] = visible ? (style.castsShadow ? 1 : 0) | (style.blend ? 0 : 2) : 0;
+    }
+};
+} // namespace detail
+
 class Pipeline final {
   public:
     Pipeline(render::Scene& scene, const Config& config, Quality quality = {});
@@ -1158,217 +1370,12 @@ class Pipeline final {
     RasterProfile upscalePreparedOffRaster{}; // Normalized caller profile, before starting in the one-sample profile.
     struct Impl;
     std::unique_ptr<Impl> impl_;
-    // The local light list and D3D12 page table keep their existing addresses.
-    // Extra storage is reserved only on a camera with diffuseGrid.
-    static constexpr unsigned fieldBegin = render::lights::MAX_BYTES + render::shadows::MAX_BYTES;
-    static constexpr unsigned fieldCount = 2048, fieldLevels = 4;
-    static constexpr unsigned triangleBegin = fieldBegin + fieldCount * fieldLevels * 527 * 4;
+    using Packet = detail::ViewPacket;
+    static constexpr unsigned fieldBegin = Packet::fieldBegin, fieldCount = Packet::fieldCount, fieldLevels = Packet::fieldLevels,
+                              triangleBegin = Packet::triangleBegin;
     static constexpr unsigned diffuseEnd(unsigned draws) {
         return triangleBegin + detail::DiffuseReservation::treeLimit(draws) + detail::DiffuseReservation::gridLimit;
     }
-    struct Packet : render::FramePacket<1> {
-        FieldFrame field{};
-        detail::Mirror mirror;
-        std::vector<unsigned> mirrorDraws;
-        std::vector<render::Bounds> mirrorBounds;
-        bool collectMirror = false;
-        // The draws in view that can show a reflection, in the order of opaque and transparent. The
-        // others only hide them.
-        std::vector<unsigned> receivers, panes;
-        bool captureFront() const { return !receivers.empty() || !panes.empty(); }
-        void collectReceivers(const render::Scene& scene, float limit, bool liveMaps, bool wet) {
-            const auto collect = [&](std::vector<unsigned>& out, std::span<const unsigned> ids) {
-                for (const auto id : ids)
-                    if (detail::canReflect(scene, instances[id], id, limit, liveMaps, wet))
-                        out.push_back(id);
-            };
-            collect(receivers, opaque);
-            collect(panes, transparent);
-        }
-        // The host shaders whose surfaces keep their lobes in this view, by Quality::shaders index. See detail::lobedShaders.
-        std::span<const uint8_t> lobedHosts;
-        [[nodiscard]] bool keepsLobes(const render::Material& m) const {
-            return m.shader >= 0 && size_t(m.shader) < lobedHosts.size() && lobedHosts[size_t(m.shader)] && m.lobes.active();
-        }
-        void retainBounds(render::DrawQueue& queue, bool ordered) {
-            if (collectMirror)
-                queue.retain(mirrorBounds, mirrorDraws, ordered);
-            if (!viewBounds.empty())
-                queue.keep(viewBounds);
-        }
-        TemporalState temporal{};
-        bool recoverEdges = false;
-        glm::uvec2 resumeOutput{};
-        upscaling::Choice upscale{};
-        bool upscalePrepared = false;
-        unsigned upscalePhaseCount = 0;
-        float upscaleDetailBias = 0;
-        bool unchangedSurfaces = false;
-        bool accumulate = false;
-        bool resetDetail = false;
-        float memory = 1; // The largest share of colour history. See detail::turningMemory.
-        unsigned target = UINT32_MAX;
-        uint64_t windowFrame = 0; // Views of one window frame share a skinned pose.
-        glm::vec2 clipPlanes{};
-        bool hostCut = false;   // Automatic exposure. See detail::hostCut.
-        bool effectCut = false; // AO, fog and reflections also restart with shared colour history.
-        std::span<const uint32_t> lightWords;
-        bool generalLamps = true; // See render::lights::detail::general. True always draws the right picture.
-        // Whether a surface has had a clear coat or grain. It stays set, so that a surface that
-        // comes and goes does not change the camera program each time.
-        bool coated = false;
-        unsigned shadeOffset = 0; // First word of the body shade behind the lights, 0 for none.
-        unsigned lobeOffset = 0;  // First word of the lobes of such surfaces behind both, 0 for none.
-        unsigned patchOffset = 0;
-        unsigned diffuseOffset = 0, diffuseCells = 0;
-        detail::DiffuseReservation reservation;
-        [[nodiscard]] unsigned diffuseBegin() const { return triangleBegin + reservation.trees; }
-        [[nodiscard]] unsigned pointsBegin() const { return triangleBegin + reservation.bytes(); }
-        std::span<const uint32_t> diffuseUpload;
-        unsigned diffuseDestination = triangleBegin;
-        std::vector<detail::DiffuseCandidate> nearby;
-        detail::DiffuseSet diffuseSet;
-        bool diffuseProbes = false;
-        // Only selected, matching blockers can be visible in the probe TLAS. Empty selects software.
-        std::vector<std::uint8_t> probeMasks;
-        std::vector<detail::ProbeRange> probeRanges;
-        std::span<const render::Draw> diffuseDraws;
-        void considerDiffuse(unsigned id, const render::DrawStyle& style, const render::Material& material);
-        unsigned diffusePass = 0;
-        bool diffuseLimited = false, diffuseReuse = false, diffuseWide = false;
-        bool diffuseLeads = false; // This view decides what the shared store of bounce light holds.
-        unsigned diffuseField = 0; // Passes over the probe field, 0 for the surface grid.
-        unsigned nextFieldEpoch = 0; // Commit a replacement only after submitting its writes.
-        detail::ProbeView nextProbeView;
-        bool missedProbeStart() const {
-            // A missed refill can retry its turn. A missed settle needs a fresh start.
-            return nextFieldEpoch || (diffuseField > 1 && !nextProbeView.refill);
-        }
-        // First of 16 words in lightWords for the light of an open sky, which the graphics card writes there. 0 for none.
-        unsigned distantWord = 0;
-        static constexpr unsigned distantScale = 21; // Words from there to the scale of that light.
-        // The word of flags in the header of bounce light, and the flag for a map of what clouds leave of the sun. The
-        // transport sets it once it has that map. See shaders/cloud-shade.slang.
-        static constexpr unsigned bounceFlags = 10, bounceClouds = 16, bouncePanel = 32, bounceHits = 64;
-        bool lampMoved = false;    // A mesh light moved in the last frames. Traced occlusion forgets faster.
-        bool diffuseMasks = false;
-        bool hasLocalLights() const { return (shadeOffset ? shadeOffset : lobeOffset ? lobeOffset : diffuseOffset ? diffuseOffset : patchOffset ? patchOffset : lightWords.size()) > 4; }
-        bool reconstructSpots = false;
-        bool plainSpots = false;
-        detail::VolumePlan* volumes = nullptr; // Null without Quality::volumes.
-        std::span<const render::lights::Light> lamps;
-        bool layeredLamps = false; // A lamp leaves out a light layer.
-        std::vector<uint8_t> masks;
-        std::vector<render::shadows::State> casters;
-        // Quality::virtualGeometry: what each draw asks for, and the lists of this frame.
-        std::vector<clusters::Choice> choices;
-        detail::BakedDraws* baked = nullptr; // Quality::bakedLight: which of them have values that clusters cannot show.
-        clusters::Lists picked;
-        clusters::Store* store = nullptr; // Null when this frame draws detail levels alone.
-        clusters::Store* feed = nullptr;  // Pages wait there for a frame, whether or not this one draws clusters.
-        render::SkinNeed pose; // Quality::skinning: the vertices that this frame reads.
-        // Quality::rayShadows: the animated draws that rays meet, and the version of each. See detail::rayDraw.
-        std::vector<unsigned> rayBodies;
-        std::vector<std::uint8_t> rayLevels;
-        struct Body { // A draw with DrawStyle::joints.
-            unsigned draw;
-            std::span<const glm::mat4> joints;
-            bool fresh; // It has no earlier pose.
-        };
-        std::vector<Body> bodies; // In the order of the draws.
-        [[nodiscard]] Body* body(unsigned id) {
-            const auto found = std::ranges::lower_bound(bodies, id, {}, &Body::draw);
-            return found != bodies.end() && found->draw == id ? &*found : nullptr;
-        }
-        // Quality::occlusionCulling: the boxes of what is in view, and what this frame tests.
-        std::vector<render::Bounds> viewBounds;
-        mutable hidden::Plan hidden; // It counts its draws while a backend records them.
-        std::span<const uint32_t> shadowWords;
-        std::span<const render::shadows::Update> changes;
-        detail::WeatherWork weather;
-        unsigned firstDynamic = UINT32_MAX;
-        render::BendProfile bend{};
-        render::Perspective camera{}; // The view's camera, for passes that rebuild its rays.
-        detail::VertexMotion motion;
-        std::vector<detail::Outlined> outlined; // Every visible draw with an outline, in scene order.
-        detail::OutlineWork outline;
-        detail::DebugWork debug;
-        // A changed generation has no correspondence, even when it replaces
-        // a surface at the same depth. A whole-view cut already rejects history.
-        void invalidateMotion(unsigned id) {
-            if (auto* const restarted = body(id))
-                restarted->fresh = true;
-            if (temporal.scale != TemporalScale::off && !view.reset)
-                instances[id].previous = glm::mat4(0);
-        }
-        void exclude(unsigned id) {
-            unchangedSurfaces = false;
-            if (motion.moved(id)) {
-                const render::Material plain{};
-                const render::DrawStyle empty{};
-                (void)motion.update(id, plain, empty, true, instances[id]);
-            }
-            if (id < casters.size())
-                casters[id] = {};
-            if (id < choices.size())
-                choices[id] = {};
-            if (id < masks.size())
-                masks[id] = 0;
-        }
-        void classify(unsigned id, bool visible, const render::Material& material, const render::DrawStyle& style,
-                      bool restart) {
-            // A moving surface stays bounded by its padding. prepareShadows stamps it with the time.
-            const bool switched = temporal.scale != TemporalScale::off && motion.switched(id, material.shader);
-            (void)motion.update(id, material, style, restart, instances[id]);
-            // An emitter keeps its own values in these, and never draws with a leaner program.
-            coated = coated || (style.detail.w != 2 && glm::vec3(style.detail) != glm::vec3(0));
-            // Validate every draw, including off-screen casters. A changing
-            // pose, replacement, blend or custom displacement precludes a hold.
-            if (unchangedSurfaces && ((restart && !view.reset) || style.blend || material.shader >= 0 ||
-                                      id >= firstDynamic || material.lobes.active()))
-                unchangedSurfaces = false;
-            if (restart || switched)
-                invalidateMotion(id);
-            if (visible && style.outline)
-                outlined.push_back({id, style.outline, style.padding});
-            if (!casters.empty())
-                casters[id] = {visible, style.castsShadow, style.padding, id >= firstDynamic, 0, style.firstIndex, style.indexCount, style.moves,
-                               style.levels, style.levelShift, style.levelError, style.clusters != render::clusters::NONE};
-            if (!choices.empty()) {
-                // A shader may move clusters when its material says how far.
-                const bool moves = motion.moves(material.shader), told = !moves || (motion.movesClusters(material.shader) && material.displacement > 0);
-                const bool dynamic = id >= firstDynamic, joints = !style.joints.empty();
-                const char* const refused = style.clusters == clusters::NONE ? style.unclustered
-                                            : style.outline                  ? "DrawStyle::outline"
-                                            : style.blend                    ? "DrawStyle::blend"
-                                            : material.wireframe             ? "Material::wireframe"
-                                            : !told                          ? "Its shader moves it by an unknown distance"
-                                            : dynamic && moves               ? "Its shader moves a body that follows joints"
-                                            : dynamic && !joints             ? "DrawStyle::joints is empty"
-                                            : joints && !dynamic             ? "It has DrawStyle::joints and is not in Scene::deform"
-                                            : baked && (*baked)(id)          ? "Scene::baked has values for its vertices"
-                                                                             : nullptr;
-                const clusters::Choice next{refused ? clusters::NONE : style.clusters, (std::max)(style.clusterError, 1e-3f),
-                                            (joints ? clusters::BODY_SHADOW : clusters::SHADOW) * (style.levelError > 0 ? style.levelError : 1.f), moves ? material.displacement : 0.f,
-                                            joints, refused};
-                if (visible && next.mesh != clusters::NONE && joints)
-                    bodies.push_back({id, style.joints, restart || switched});
-                if (next != choices[id])
-                    unchangedSurfaces = false;
-                choices[id] = next;
-            }
-            if (masks.empty())
-                return;
-            // Keep occlusion and shading independent, even outside both view frusta.
-            if (diffuseMasks) {
-                if (visible)
-                    considerDiffuse(id, style, material);
-                masks[id] = visible ? ((style.castsShadow && !style.blend && style.bounces) ? 3 : 4) : 0;
-                return;
-            }
-            masks[id] = visible ? (style.castsShadow ? 1 : 0) | (style.blend ? 0 : 2) : 0;
-        }
-    };
     render::Renderer<1, Packet> renderer;
     unsigned width, height;
     RasterProfile activeRaster;
