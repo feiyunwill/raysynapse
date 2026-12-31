@@ -3388,17 +3388,14 @@ struct Pipeline::Impl final : MapScene {
                 if (!packet.captureFront())
                     return;
                 if (canDepth) {
-                    // Surfaces that cannot reflect write their depth alone. The others run a program that
-                    // ends before the light. Where their triangles are large, their depth goes first too, so
-                    // that only the pixels in front run it.
-                    receivers.ahead.assign(scene.draws.size(), 0);
-                    depthDraws(cmds, packet.opaque, true, &receivers.ahead);
-                    receivers.split(packet.opaque, packet.receivers);
-                    const bool twice = tiled || ahead || detail::depthPays(receivers.behind, triangleDraws, packet.temporal.width,
-                                                                           packet.temporal.height, detail::SURFACE_PAYS);
-                    if (!ahead)
+                    const auto depthPlan = mr::Front::prepare(
+                        receivers, packet.opaque, packet.receivers, triangleDraws, scene.draws.size(),
+                        {packet.temporal.width, packet.temporal.height}, ahead, tiled,
+                        [&](auto& marks) { depthDraws(cmds, packet.opaque, true, &marks); });
+                    const bool twice = depthPlan.first;
+                    if (depthPlan.fill)
                         depthDraws(cmds, receivers.depth, true);
-                    if (twice && !ahead)
+                    if (depthPlan.fill && twice)
                         depthDraws(cmds, receivers.behind, true);
                     capture(cmds, receivers.whole);
                     const auto wanted = detail::surfaceParts(parts);
@@ -3462,7 +3459,7 @@ struct Pipeline::Impl final : MapScene {
         }
         // Glass shows a copy of the solid scene, and so do the surfaces of host shaders that look behind them.
         const auto copies = mx::copies(scene, packet.opaque, packet.transparent, seeing, route,
-                                       !effects.disableLobes, bool(images.colour));
+                                       !effects.disableLobes, bool(images.colour), inspect);
         late.begin();
         const bool sees = copies.distance;
         const bool needColour = copies.first;
@@ -3607,7 +3604,7 @@ struct Pipeline::Impl final : MapScene {
                  materialPass.opaque(meshBinding(), opaqueDraws, late, needColour, blurs, opaqueRun);
                  if (!thin.remainders.empty())
                      draw(cmds, thin.remainders, solid(thin.remainders), nullptr, opaqueStats, false, thin.background, &splitIndices);
-                 if (!thin.features.empty() && packet.temporal.scale == TemporalScale::off && !fsr) {
+                 if (!thin.features.empty() && !thinOverlay) {
                      cmds.SetVertexBuffer(bakedLight ? BAKED + 1 : BAKED, widths);
                      draw(cmds, thin.features, camera.support, nullptr, opaqueStats, false, thin.foreground,
                           &splitIndices);

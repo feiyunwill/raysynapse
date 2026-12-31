@@ -143,8 +143,10 @@ struct Copies {
 };
 [[nodiscard]] inline Copies copies(const render::Scene& scene, std::span<const unsigned> opaque,
                                    std::span<const unsigned> blended, std::span<const std::uint8_t> seeing,
-                                   const detail::LobeRoute& route, bool lobes, bool reserved) {
+                                   const detail::LobeRoute& route, bool lobes, bool reserved, bool inspect = false) {
     Copies work;
+    if (inspect) // Finish::layers counts surfaces. Nothing in that view shows what lies behind.
+        return work;
     work.blendedDistance = detail::anySeeing(blended, scene, seeing);
     work.distance = work.blendedDistance || detail::anySeeing(opaque, scene, seeing);
     work.blendedGlass = lobes && (reserved || work.distance) && detail::anyTransmissive(blended, scene, route);

@@ -2884,6 +2884,8 @@ The trace needs the position, normal and roughness of the surface in front at ea
 3. **Surfaces without a depth program,** such as those of a shader that says `discard`. They draw whole, also when they do not reflect, because they can hide a mirror.
 4. **Blended surfaces that can reflect.** They stand in front of the solid ones, as before.
 
+[`mr::Front`](../../engine/device/passes/material.hpp) holds this choice for WebGPU and Direct3D 12. Vulkan shades every solid surface in its capture.
+
 The camera pass then starts with this depth and does not draw it again. It draws its own when a blended surface can reflect, when thin features are drawn apart, or when a mirrored view shares the attachment.
 
 `DrawStyle::reflects` travels as the sign of `Instance::emissive.w`. A surface that opts out writes an empty pixel where it is drawn whole, and the camera pass does not read the traced image for it. Two surfaces at exactly the same depth are the one case where the picture can differ from a capture in one pass: the last drawn one wins, as in every pass that follows its own depth.

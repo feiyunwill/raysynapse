@@ -343,27 +343,6 @@ template<class Fits>
                ? ScatterMode::edge
                : ScatterMode::none;
 }
-// What the reflection pass draws of the opaque surfaces. `ahead` marks those with a program for depth
-// alone. Of these the ones that reflect nothing are `depth`, and the ones that can reflect are `behind`:
-// they shade behind their own depth or write it while they shade. The rest goes `whole`, also what
-// reflects nothing, because its program writes the depth that hides a mirror.
-struct ReceiverDraws {
-    std::vector<std::uint8_t> ahead; // By draw.
-    std::vector<unsigned> whole, depth, behind;
-    // `receivers` is in the order of `opaque`.
-    void split(std::span<const unsigned> opaque, std::span<const unsigned> receivers) {
-        whole.clear();
-        depth.clear();
-        behind.clear();
-        auto next = receivers.begin();
-        for (const auto id : opaque) {
-            const bool receives = next != receivers.end() && *next == id;
-            if (receives)
-                ++next;
-            (!ahead[id] ? whole : receives ? behind : depth).push_back(id);
-        }
-    }
-};
 void reverseDepth(Constants& frame, glm::vec2 planes);
 // Whether a view wants contact shadows, and which lights with shadows it has that they can add to.
 inline ContactLights contactShown(const Effects& effects, const Constants& frame, std::span<const uint32_t> pages) {
@@ -769,23 +748,6 @@ inline unsigned cameraParts(const Constants& frame, const std::span<const uint32
 // What the whole program of a browser holds beside PART_ALL, for a pipeline with an open sky or with weather. It draws
 // while the browser compiles a shorter one, and always where there is none: surfaces that blend, cut-outs with samples.
 inline unsigned wholeAir(bool openSky, bool weather) { return (weather ? PART_WEATHER : 0u) | (openSky || weather ? PART_AIR : 0u); }
-
-// Whether drawing the depth of solid surfaces before their colour costs less than it saves: their
-// triangles go through twice, and in return no hidden pixel is shaded. The two were even at about
-// one triangle a pixel on an RTX 4090 with D3D12.
-// In the browser nothing tests depth before the program otherwise, so there it pays for longer.
-inline bool depthPays(std::span<const unsigned> ids, std::span<const render::Draw> draws, size_t width, size_t height,
-                      float perPixel = .75f) {
-    size_t triangles = 0;
-    for (const auto id : ids)
-        triangles += draws[id].indexCount / 3;
-    return float(triangles) < perPixel * float(width * height);
-}
-
-// The same choice for the reflection pass, whose short program costs less. On an RTX 4090 the depth first
-// gained 0.5 ms of 11 where many surfaces with several textures overlap at one triangle a pixel, and lost
-// up to 0.1 ms where they do not.
-constexpr float SURFACE_PAYS = 2;
 
 // Which draws a program with an alpha test has to draw: those with a cutoff and, while a view opens
 // Effects::cutaways, those with DrawStyle::cutaway.

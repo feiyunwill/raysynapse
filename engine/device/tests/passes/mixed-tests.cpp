@@ -260,6 +260,8 @@ void readers() {
     require(one.first && one.distance && !one.again(true, false) && one.again(true, true), "Opaque reader copy");
     require(two.first && two.again(true, false) && !two.again(false, false), "Glass saw stale opaque color");
     require(blend.blendedDistance && blend.first && !blend.again(false, false), "Blended reader copy");
+    const auto counted = mx::copies(scene, reader, glass, seeing, {}, true, true, true);
+    require(!counted.first && !counted.distance && !counted.again(true, true), "A view that counts surfaces copied the scene");
 }
 
 void handoff() {

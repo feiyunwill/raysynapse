@@ -34,11 +34,12 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples) 
                             .photometric = true,
                             .reversedDepth = samples == 4,
                             .occlusionCulling = false,
+                            .layerInspection = true,
                             .shaders = {"window_view"}});
     std::printf("Host scene lookups %ux on %s\n", samples, pipeline.adapter().c_str());
     const auto view = gpu::test::camera(config);
     const gpu::Lighting light{.clear = {0, 0, 0, 1}, .ambient = glm::vec3(0), .radiance = glm::vec3(0)};
-    const gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
+    gpu::Effects effects{.indirect = 0, .reflections = 0, .shadows = false};
     const auto draw = [&](const char* name, float mode, float shift = 0) {
         scene.materials[2].parameters = {mode, 0, 0, shift};
         scene.updateWorld();
@@ -53,6 +54,10 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples) 
     draw("along", 2);
     draw("distance", 3);
     draw("moved", 3, .5f);
+    // Counting the surfaces needs no copy of the scene, so the window draws with the rest.
+    effects.finish.debug = gpu::Finish::layers;
+    draw("layers", 0);
+    effects.finish = {};
     scene.materials[1].base = {0, 0, 1, 1};
     draw("blue", 1);
     scene.materials[1].base = {0, 1, 0, 1};

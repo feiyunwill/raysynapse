@@ -1581,8 +1581,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         lobes ? detail::LobeRoute(int(p.solids.hosts.size()), p.lobedHosts) : detail::LobeRoute{};
     const auto behind = [&](const render::Material& m) { return detail::seesBehind(p.seeing, m.shader); };
     const auto glass = [&](const render::Material& m) { return lobes && detail::transmissive(m, route); };
-    const auto copies = p.copy && !inspect ? mx::copies(source, opaque, packet.transparent, p.seeing, route, lobes, lobes)
-                                           : mx::Copies{};
+    const auto copies = p.copy ? mx::copies(source, opaque, packet.transparent, p.seeing, route, lobes, lobes, inspect)
+                               : mx::Copies{};
     const bool copy = copies.first;
     // A view without visible glass or a behind-reading surface needs no
     // scene pyramid. Keep it once requested, including across material edits.
@@ -1598,7 +1598,7 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
         });
     };
     p.scattering = detail::selectScatter(source, opaque, packet.transparent, route, effects, lobes,
-                                         !inspect && p.scatter && lobes && geometry.lobes->packed, scatterFits);
+                                         p.scatter && lobes && geometry.lobes->packed, scatterFits);
     const bool blur = p.scattering == ScatterMode::blur;
     if (blur) {
         if (!camera.scatter)
@@ -2071,8 +2071,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     };
     const bool early = mixed.prepass;
     const bool reuseEarlyDepth = test && !picks && !p.trace && p.depthLoadPass.value != VK_NULL_HANDLE;
-    const bool reuseOpaqueDepth = reuseEarlyDepth && !early && !inspect && !effects.jointFiltering &&
-                                  p.afterDepth.value != VK_NULL_HANDLE;
+    const bool reuseOpaqueDepth = mr::separateDepth(
+        reuseEarlyDepth && !early && p.afterDepth.value != VK_NULL_HANDLE, inspect, effects.jointFiltering);
     // Vulkan keeps separate depth buffers for the cluster walk and the
     // object test. Each builds its own pyramid before consuming it.
     const passes::visibility::Recovery recovery{picks && picks->again(), test != nullptr, false,
@@ -2139,7 +2139,8 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
             p.studio->mark(cmd, StudioTimer::shaded);
 #endif
     }
-    const bool matchingCoverage = p.context.setDepthWrite && p.holes && !test && !picks && !inspect && !effects.jointFiltering;
+    const bool matchingCoverage = mr::separateDepth(
+        p.context.setDepthWrite && p.holes && !test && !picks, inspect, effects.jointFiltering);
     const auto opaqueDepth = cameraWork.opaque(cameraInputs(), contactBinding(),
                                                copy || smoke || blur || cloudy, matchingCoverage);
     if (opaqueDepth.load == graph::Load::load)

@@ -459,6 +459,8 @@ function scattering(load) {
     compare(get('stock'), get('off'), 0);
     compare(edge, get('fallback'), 0);
     compare(blur, get('restored'), 0);
+    compare(blur, get('light'), 0);
+    if (get('layers').data.equals(blur.data)) throw new Error('The layers view shows light');
     const movedEdge = get('moved-edge'), movedStock = get('moved-stock');
     if (samples === 1) compare(edge, get('independent'), 2);
     // The projected shadow is centred at x=171. The wall scatters red
@@ -509,6 +511,9 @@ function behind(load) {
       checkPixel(image, 96, 128, red, 'look within the left half');
     }
     checkPixel(get('blue'), 160, 128, blue, 'live colour copy');
+    const layers = get('layers');
+    checkPixel(layers, 20, 128, [42, 50, 82, 255], 'wall beside the window');
+    checkPixel(layers, 160, 128, [54, 80, 144, 255], 'window in front of the wall');
     const distance = get('distance'), moved = get('moved');
     // Moving the window 64 pixels to the right uncovers the original wall.
     // The sample at y=128 lies half a pixel below the eye axis. Behind::depth

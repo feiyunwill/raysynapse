@@ -27,6 +27,7 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
                            {.shadowResolution = 512,
                             .sceneSamples = samples,
                             .photometric = true,
+                            .layerInspection = true,
                             .lobes = true,
                             .scatterBlur = !independent});
     const auto prefix = "scatter-" + std::to_string(samples) + "-";
@@ -69,6 +70,12 @@ void check(const gpu::Config& config, const fs::path& output, unsigned samples, 
     draw("fallback", Mode::edge);
     effects.disableLobes = true;
     draw("off", Mode::none);
+    effects.disableLobes = false;
+    effects.scatterBlur = true;
+    effects.finish.debug = gpu::Finish::layers;
+    draw("layers", Mode::edge); // There is no light to blur.
+    effects.finish = {};
+    draw("light", Mode::blur);
 }
 
 struct CameraOnly : render::ScenePolicy {

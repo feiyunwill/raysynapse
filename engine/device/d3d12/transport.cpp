@@ -2838,11 +2838,13 @@ struct Pipeline::Impl {
         constexpr bool revisit = false;
 #endif
         const bool linear = finishing.linear(mapping.ready(), revisit);
+        // Thin draws come over the resolved picture. Without a resolve that enlarges they belong to the opaque pass.
+        const bool thinOverlay = po::foreground(!thin.features.empty(), packet.temporal.scale != TemporalScale::off, fsr);
         // Which program draws a surface, with and without its lobes.
         const detail::LobeRoute route = effects.disableLobes ? detail::LobeRoute{} : detail::LobeRoute{lobeProgram, lobedHosts};
         // Glass shows a copy of the solid scene, and so do the surfaces of host shaders that look behind them.
-        const auto copies = mx::copies(scene, packet.opaque, packet.transparent, seeing, route,
-                                       !effects.disableLobes, lobeProgram >= 0);
+        const auto copies = mx::copies(scene, packet.opaque, packet.transparent, seeing, route, !effects.disableLobes,
+                                       lobeProgram >= 0, effects.finish.debug == Finish::layers);
         late.begin();
         const bool needColour = copies.first;
         if (needColour)
@@ -3758,19 +3760,16 @@ struct Pipeline::Impl {
             list.SetGraphicsRootConstantBufferView(FRAME, address + 256);
             start(HDR, 0, glm::vec4(0), cameraWork.hasDepth());
             if (packet.captureFront()) {
-                // Surfaces that cannot reflect write their depth alone. The others run a program. Where their
-                // triangles are large, their depth goes first too, so that only the pixels in front run it.
-                receivers.ahead.assign(scene.draws.size(), 0);
-                depthFirst(packet.opaque, true, false, &receivers.ahead);
-                receivers.split(packet.opaque, packet.receivers);
-                if (!cameraWork.hasDepth())
+                const auto depthPlan = mr::Front::prepare(
+                    receivers, packet.opaque, packet.receivers, triangleDraws, scene.draws.size(),
+                    {packet.temporal.width, packet.temporal.height}, cameraWork.hasDepth(), false,
+                    [&](auto& ahead) { depthFirst(packet.opaque, true, false, &ahead); });
+                if (depthPlan.fill)
                     depthFirst(receivers.depth, true);
                 capture(receivers.whole);
-                const bool twice = detail::depthPays(receivers.behind, triangleDraws, packet.temporal.width,
-                                                     packet.temporal.height, detail::SURFACE_PAYS);
-                if (twice && !cameraWork.hasDepth())
+                if (depthPlan.fill && depthPlan.first)
                     depthFirst(receivers.behind, true);
-                capture(receivers.behind, false, twice || cameraWork.hasDepth());
+                capture(receivers.behind, false, depthPlan.first);
                 capture(packet.panes);
             }
             finish(HDR);
@@ -3820,7 +3819,7 @@ struct Pipeline::Impl {
         const auto& solid = inspect ? states.layers.value() : stock ? stock->opaque : states.opaque;
         const bool early = stock || std::ranges::any_of(states.hosts, [](const auto& host) { return host.cutDepth.has_value(); });
         const bool whole = cameraWork.hasDepth() || mixed.prepass || recovery.active() ||
-                           (early && !inspect && !effects.jointFiltering &&
+                           (mr::separateDepth(early, inspect, effects.jointFiltering) &&
                             detail::depthPays(opaqueDraws, triangleDraws, packet.temporal.width, packet.temporal.height));
         const bool cutFirst = stock && cutsFirst && !inspect;
         const std::optional<TransportStates::Sides> holes =
@@ -3968,7 +3967,7 @@ struct Pipeline::Impl {
         };
         if (!thin.remainders.empty())
             splitDraw(thin.remainders, solid, thin.background);
-        if (!thin.features.empty() && packet.temporal.scale == TemporalScale::off && !fsr) {
+        if (!thin.features.empty() && !thinOverlay) {
             list.IASetVertexBuffers(1, 1, &widthView);
             splitDraw(thin.features, *states.thin, thin.foreground);
         }
@@ -4264,7 +4263,7 @@ struct Pipeline::Impl {
              std::uint32_t(finishing.hdr ? HDR_FORMAT : OUTPUT_FORMAT), finishing.hdr, finishing.hdr ? hdrScale() : 0.f},
             delivery.presents(), delivery.bind(reinterpret_cast<std::uintptr_t>(&feedback)),
             linear ? reinterpret_cast<std::uintptr_t>(&mapping.image(outputSlot)) : 0,
-            {po::foreground(!thin.features.empty(), packet.temporal.scale != TemporalScale::off, fsr),
+            {thinOverlay,
              raining, defocused, delivery.linear});
         transition(list, target, idle, DRAWING);
         const auto shown = offscreen ? offscreen->rtvs.cpu(TargetView::COLOR) : rtvs.cpu(index);

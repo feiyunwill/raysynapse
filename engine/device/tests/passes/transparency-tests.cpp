@@ -292,6 +292,59 @@ void materialPasses() {
         ++calls;
     });
     require(calls == 1, "Native batch was split");
+
+    // Without a copy nothing waits for one. Finish::layers draws every surface where it stands.
+    mx::Recording counted(queue, view, {});
+    mr::Surfaces plain(counted, live.mesh, data.scene, 4, data.route, data.seeing);
+    late.begin();
+    draws.clear();
+    (void)counted.opaque(live.images, {}, true);
+    plain.opaque(live, ids, late, false, false, shade);
+    require(draws == std::vector<unsigned>(std::begin(ids), std::end(ids)) && late.glass.empty() && late.readers.empty() &&
+                late.skin.empty(),
+            "A view without a copy held a surface back");
+    (void)tx::Sequence({}, late);
+}
+
+// The layers view reports the soft edge on every API, because its picture has no light to blur.
+void layersView() {
+    Scene s;
+    static constexpr unsigned ids[]{0, 3, 1, 4, 5, 6, 2};
+    engine::gpu::Effects effects;
+    const auto mode = [&] {
+        return detail::selectScatter(s.scene, ids, {}, s.route, effects, true, true, [] { return true; });
+    };
+    require(mode() == engine::gpu::ScatterMode::blur, "The test has no surface to blur");
+    effects.finish.debug = engine::gpu::Finish::layers;
+    require(mode() == engine::gpu::ScatterMode::edge, "The layers view blurs");
+}
+
+// What the capture for reflections draws ahead of its program.
+void capture() {
+    using engine::render::Draw;
+    const std::vector<Draw> draws(4, Draw{.indexCount = 300});
+    static constexpr unsigned opaque[]{0, 1, 2, 3}, shiny[]{1, 2};
+    detail::ReceiverDraws parts;
+    parts.ahead = {9, 9};
+    const auto mark = [](std::vector<std::uint8_t>& ahead) {
+        require(ahead == std::vector<std::uint8_t>(4, 0), "The marks of the last view stayed");
+        ahead = {1, 1, 0, 1}; // Draw 2 has no program for depth alone.
+    };
+    const auto plan = [&](glm::uvec2 size, bool stored, bool always) {
+        return mr::Front::prepare(parts, opaque, shiny, draws, draws.size(), size, stored, always, mark);
+    };
+    // One draw of 100 triangles can reflect behind its depth. The limit is two triangles a pixel.
+    const auto large = plan({10, 6}, false, false);
+    require(parts.depth == std::vector<unsigned>{0, 3} && parts.behind == std::vector<unsigned>{1} &&
+                parts.whole == std::vector<unsigned>{2},
+            "A surface went to the wrong part of the capture");
+    require(large.fill && large.first, "Large triangles pay for their depth");
+    const auto small = plan({10, 5}, false, false);
+    require(small.fill && !small.first, "Small triangles went through twice");
+    const auto tiled = plan({10, 5}, false, true);
+    require(tiled.fill && tiled.first, "An API that always gains lost its depth");
+    const auto stored = plan({10, 5}, true, false);
+    require(!stored.fill && stored.first, "Depth that is there was drawn again");
 }
 
 void routes() {
@@ -550,6 +603,8 @@ void refusals() {
 
 int main() try {
     materialPasses();
+    layersView();
+    capture();
     reflectionDepth();
     scatterRoutes();
     scatterSchedule();

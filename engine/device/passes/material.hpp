@@ -21,9 +21,30 @@ struct Program {
     bool lobed;
 };
 
+// Whether depth can go ahead of colour. `program` says that the API has the programs for it.
 [[nodiscard]] constexpr bool separateDepth(bool program, bool inspect, bool jointFiltering) {
     return program && !inspect && !jointFiltering;
 }
+
+// How the capture for reflections draws the solid surfaces in front, once separateDepth allows it. Those that cannot
+// reflect write their depth alone. The others run a program that ends before the light. Where their triangles are
+// large, their depth goes first too, so that only the pixels in front run it. An adapter keeps its order of the draws.
+struct Front {
+    bool fill;  // The depth of surfaces that cannot reflect is missing, and so is that of `behind`.
+    bool first; // The depth of the surfaces in `behind` is there before their program runs.
+
+    // `mark` tells which draws have a program for depth alone. `stored` says that all depth is there, and `always`
+    // that this API gains from depth first whatever the size of the triangles.
+    template<class Mark>
+    [[nodiscard]] static Front prepare(detail::ReceiverDraws& parts, Draws opaque, Draws receivers,
+                                       std::span<const render::Draw> draws, std::size_t count, glm::uvec2 size,
+                                       bool stored, bool always, Mark&& mark) {
+        parts.ahead.assign(count, 0);
+        mark(parts.ahead);
+        parts.split(opaque, receivers);
+        return {!stored, stored || always || detail::depthPays(parts.behind, draws, size.x, size.y, detail::SURFACE_PAYS)};
+    }
+};
 
 // Decide the attachment store before recording. Only after partitioning do
 // we know whether every point receiver had a depth-only program.
@@ -90,7 +111,7 @@ class Surfaces {
     template<class Draw>
     void opaque(Binding live, Draws ids, transparency::Lists& late, bool copy, bool blur, Draw&& draw) const {
         runs(live, ids, true, [&](Draws run, Program program) {
-            if (late.holdReader(run, program.shader, scene, lobes, seeing))
+            if (copy && late.holdReader(run, program.shader, scene, lobes, seeing))
                 return;
             if (program.lobed && (copy || blur)) {
                 detail::holdLobes(run, scene, copy ? &late.glass : nullptr,
