@@ -3,7 +3,7 @@
 
 #include <webgpu/webgpu_cpp.h>
 #include <atomic>
-#include <iterator>
+#include <span>
 #include <string>
 #include <string_view>
 #include <memory>
@@ -23,19 +23,16 @@ class SubmissionCheck {
     }
 
     // Limit error scopes to the renderer's operations. Never enclose host code.
+    // Buffers, textures and query sets can run out of memory, and pipelines can also fail inside the browser.
+    template<class Make>
+    void observe(const wgpu::Device& device, Make make) {
+        enclose(device, filters, make);
+    }
+    // Every view ends here, and each scope costs it time. WebGPU has validation errors alone for finishing an
+    // encoder and submitting its commands. Make nothing in `send` that observe() has to watch.
     template<class Send>
-    void observe(const wgpu::Device& device, Send send) {
-        if (!failure)
-            failure = std::make_shared<Failure>();
-        for (auto filter : filters)
-            device.PushErrorScope(filter);
-        try {
-            send();
-        } catch (...) {
-            close(device);
-            throw;
-        }
-        close(device);
+    void submit(const wgpu::Device& device, Send send) {
+        enclose(device, std::span(filters).template last<1>(), send);
     }
 
   private:
@@ -48,8 +45,22 @@ class SubmissionCheck {
     };
     std::shared_ptr<Failure> failure;
 
-    void close(const wgpu::Device& device) {
-        for (unsigned i = 0; i < std::size(filters); ++i)
+    template<class Work>
+    void enclose(const wgpu::Device& device, std::span<const wgpu::ErrorFilter> scopes, Work& work) {
+        if (!failure)
+            failure = std::make_shared<Failure>();
+        for (auto filter : scopes)
+            device.PushErrorScope(filter);
+        try {
+            work();
+        } catch (...) {
+            close(device, scopes.size());
+            throw;
+        }
+        close(device, scopes.size());
+    }
+    void close(const wgpu::Device& device, std::size_t scopes) {
+        for (std::size_t i = 0; i < scopes; ++i)
             device.PopErrorScope(wgpu::CallbackMode::AllowSpontaneous,
                 [first = failure](wgpu::PopErrorScopeStatus status, wgpu::ErrorType type, wgpu::StringView why) {
                     if ((status == wgpu::PopErrorScopeStatus::Success && type == wgpu::ErrorType::NoError) ||

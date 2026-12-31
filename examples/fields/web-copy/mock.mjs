@@ -189,4 +189,15 @@ for (const [i, ErrorType] of [GPUValidationError, GPUOutOfMemoryError, GPUIntern
   assert.equal(mod._checkSubmission(), success);
   mod._drop();
 }
+// A view only finishes and submits commands, which WebGPU answers with validation errors alone.
+assert.equal(mod._update(4), failed);
+assert.equal(filters.length, 0, 'an abandoned view closes its scope');
+checks.splice(0).forEach(check => check.resolve(null));
+assert.equal(mod._update(3), success);
+assert.deepEqual(checks.map(check => check.filter), ['validation']);
+checks.splice(0)[0].resolve(new GPUValidationError('injected'));
+await setImmediate();
+assert.equal(mod._checkSubmission(), failed);
+assert.equal(mod._reportedReason(), 1);
+mod._drop();
 console.log('PASS WebGPU field copy queue, discarded submission, mapping errors and teardown');

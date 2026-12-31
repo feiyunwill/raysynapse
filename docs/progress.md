@@ -2,6 +2,12 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Watch a browser submission with one error scope
+
+31 December 2026. Rendering. Since 30 December the WebGPU renderer watches each submission for a rejection that the browser reports later. It opened three error scopes for that, one for each kind of error. In a scene of about 0.2 ms a frame, a paired comparison on a busy computer found 12% more processor time with the scopes than without them (95% interval 10 to 15%), about 0.02 ms for each submission. In a frame of several milliseconds the share is small.
+
+[WebGPU](https://www.w3.org/TR/webgpu/) reports only validation errors for finishing an encoder and submitting its commands. Running out of memory belongs to buffers, textures and query sets, and internal errors to pipelines. The [submission check](../engine/device/webgpu/submission-check.hpp) now opens one scope around a view and keeps all three around new allocations. The [queue test](../examples/fields/web-copy/mock.mjs) checks which scopes open, that a rejected view is still reported and that an abandoned one closes its scope. The new cost has not been measured.
+
 ## Decide the upscaling technique of a view once
 
 31 December 2026. Rendering. Direct3D 12, WebGPU and Vulkan each chose the upscaling technique of a view with their own copy of the rules, and the copies disagreed. One [policy](../engine/device/passes/temporal.hpp) now decides for all three. A backend supplies allocations, fences and byte counts.

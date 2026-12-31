@@ -3006,7 +3006,7 @@ struct Pipeline::Impl final : MapScene {
                 queue.Submit(1, &begun);
             };
             if (media || occluding)
-                historySubmission.observe(gpu, prefix);
+                historySubmission.submit(gpu, prefix);
             else
                 prefix();
             submittedScene();
@@ -3955,11 +3955,11 @@ struct Pipeline::Impl final : MapScene {
             }
         };
         if (fieldPlan.clearStates || !fieldPlan.steps.empty() || snapshot)
-            field.submission.observe(gpu, send);
+            field.submission.submit(gpu, send);
         else
             // Every full submission publishes a new history, including
             // manual exposure and offscreen views without any effects.
-            historySubmission.observe(gpu, send);
+            historySubmission.submit(gpu, send);
         exposure.submitted(track);
         if (upscaleSubmission.ticket.value) {
             upPart->submitted(upscaleSubmission.ticket);

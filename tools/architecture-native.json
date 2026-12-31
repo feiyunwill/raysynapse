@@ -1134,7 +1134,7 @@
   },
   "engine/device/webgpu/submission-check.hpp": {
     "SubmissionCheck::close": "PopErrorScope",
-    "SubmissionCheck::observe": "PushErrorScope"
+    "SubmissionCheck::enclose": "PushErrorScope"
   },
   "engine/device/webgpu/targets.hpp": {
     "DisplayTarget::destroy": "Destroy*4",

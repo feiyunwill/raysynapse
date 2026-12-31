@@ -22,7 +22,7 @@ struct Device::Impl : MapScene {
         submitted.check("WebGPU rejected a display submission. Recreate the device and its targets");
     }
     void send(const wgpu::CommandEncoder& encoder) {
-        submitted.observe(gpu, [&] { ScenePass::submit(encoder); });
+        submitted.submit(gpu, [&] { ScenePass::submit(encoder); });
     }
     wgpu::BindGroup resources;
     wgpu::PipelineLayout sceneLayout;

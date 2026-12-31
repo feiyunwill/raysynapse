@@ -59,10 +59,11 @@ EMSCRIPTEN_KEEPALIVE int update(unsigned mode) {
     try {
         if (!mode)
             return success;
-        submission.observe(device, [mode] {
-            if (mode == 2)
+        const auto work = [mode] {
+            if (mode == 2 || mode == 4)
                 throw std::runtime_error("abandoned");
-        });
+        };
+        mode < 3 ? submission.observe(device, work) : submission.submit(device, work);
         return success;
     } catch (const std::runtime_error&) {
         return failed;
