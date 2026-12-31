@@ -4,7 +4,7 @@
 
 ## Validate the depth producer before lighting
 
-31 December 2026. Rendering P3.1, P3.4 and P4.1. A camera with light points could request loaded depth without recording the pass that supplies it. The [camera recorder](../engine/device/passes/mixed.hpp) now checks the attachment identities at the store and at each early read. It refuses to draw opaque materials until the requested readers have finished. Run `ctest -R engine-mixed-schedule-tests` for fresh, reused and stale depth. On hardware compare the `hidden` and `light-points` profiles at 1× and 4× and verify the on and off controls after a new surface becomes visible.
+31 December 2026. Rendering P3.1, P3.4 and P4.1. A camera with light points could request loaded depth without recording the pass that supplies it. The [camera recorder](../engine/device/passes/mixed.hpp) now checks the attachment identities at the store and at each early read. It refuses to draw opaque materials until the requested readers have finished. Run `ctest -R engine-mixed-schedule-tests` for fresh, reused and stale depth. At `bfb39b69` on an RTX 4090, D3D12 and Vulkan matched all 24 `hidden` pairs exactly and all 32 `light-points` pairs within one 8-bit value. Chromium WebGPU matched 16 culling on/off pairs at 1× and 4× including newly visible objects. The 134 point-light frames without contacts loaded stored depth. These checks cover ordering and recovery. They do not measure frame cost.
 
 ## Run comparison tools in isolation
 

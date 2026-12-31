@@ -97,12 +97,17 @@ void views() {
     noProducer.sample(images, mx::Reader::ambient, read);
     (void)noProducer.opaque(images, {}, false);
     mx::Recording reused(sequence, fresh, {});
+    reused.stored(images, mx::Producer::visibility);
     reused.stored(images, mx::Producer::reflection);
     require(!reused.needsDepth(), "Repeated a stored reflection pass");
     reused.sample(images, mx::Reader::points, read);
     reused.sample(images, mx::Reader::ambient, read);
     require(reads == 4 && reused.opaque(images, {}, false).load == graph::Load::load,
             "Repeated a reader or lost fresh camera depth");
+    mx::Recording consumed(sequence, fresh, {});
+    consumed.stored(images, mx::Producer::visibility);
+    consumed.sample(images, mx::Reader::points, read);
+    refuse([&] { consumed.stored(images, mx::Producer::partial); });
     auto rays = view;
     rays.points = rays.current = rays.occlusion = false;
     rays.traced = true;
@@ -311,6 +316,34 @@ void handoff() {
     refuse([&] { large(raw); });
     large(safe);
     refuse([] { (void)mx::coverageStart(UINT64_MAX); });
+    // D3D12 and WebGPU issue contacts first. Vulkan runs points and
+    // current occlusion first. Ray shadows replace contacts on native APIs.
+    for (bool trace : {false, true}) {
+        auto combined = view;
+        combined.points = combined.occlusion = combined.current = true;
+        combined.traced = trace;
+        const mx::Camera lit(combined, images, trace ? nullptr : &plan, bytes);
+        for (bool shadowsFirst : {true, false}) {
+            mx::Recording frame(queue, lit, binding);
+            frame.stored(images, mx::Producer::visibility);
+            const auto shadows = [&] {
+                if (trace)
+                    frame.sample(images, mx::Reader::rays, [] {});
+                else
+                    frame.shade(binding, [](const auto&) {});
+            };
+            if (shadowsFirst)
+                shadows();
+            refuse([&] { (void)frame.opaque(images, binding, false); });
+            frame.sample(images, mx::Reader::points, [] {});
+            frame.sample(images, mx::Reader::ambient, [] {});
+            if (!shadowsFirst) {
+                refuse([&] { (void)frame.opaque(images, binding, false); });
+                shadows();
+            }
+            require(frame.opaque(images, binding, false).load == graph::Load::load, "Combined lighting lost depth");
+        }
+    }
     mx::Recording first(queue, camera, binding);
     refuse([&] { (void)first.opaque(images, binding, true); });
     refuse([&] { first.shade(binding, write); });
