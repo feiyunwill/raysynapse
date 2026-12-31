@@ -53,6 +53,8 @@ For [indirect light](../../docs/indirect-light.md), the [lighting plan](passes/l
 
 For [ray-traced shadows](../../docs/ray-traced-shadows.md), set the camera policy with `Quality::tracing`. WebGPU accepts automatic fallback and refuses `Tracing::required` before surface creation. Check `Pipeline::tracing()` for the camera route and `shadowTechnique()` for the actual shadows. A clean SDK installs the common `ray-shadows.hpp` and excludes the private D3D12 header of the same name.
 
+The [camera constants](passes/view-constants.hpp) come from one function. A backend names plain facts of the view in `ViewState`, such as its sample count or whether its history holds a picture. Add a rule for a new word there, not in a backend. The [upscaler route](passes/temporal.hpp) and the [open sky inputs](passes/sky.hpp) follow the same split.
+
 The [camera material pass](passes/material.hpp) checks the camera images and mesh streams before recording depth and opaque draws. It uses the current instances to separate cutouts, keeps glass out of early depth and leaves a host shader without a depth program to its colour pass. The camera can reuse reflection depth only when the two passes cover the same surfaces. Panes, separate thin pieces and materials that read the scene prevent that reuse. D3D12 and WebGPU group consecutive draws by shader. Vulkan selects the material inside its indexed batch.
 
 For [glass and transparent surfaces](../../docs/surfaces.md), keep each scene copy alive until the last material that reads it has finished. The [transparent pass](passes/transparency.hpp) checks the source, mip chain and motion images. It requests a second copy only when later readers need the picture after the first group of draws.

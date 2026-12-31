@@ -84,7 +84,8 @@ test('only optional blended camera variants write a third attachment and keep op
   const draws = body(transport, 'const auto blendedSurfaces =');
   assert.match(body(draws, 'if (fsr)'), /rtv\(HDR\), rtv\(MOTION\), upPart->maskView\(\)/);
   assert.equal((transport.match(/upPart->maskView\(\)/g) ?? []).length, 1);
-  assert.match(transport, /frame\.spare\[0\]\.y = 1/);
+  assert.match(transport, /detail::viewConstants\([^;]*\.fsr = fsr\b/);
+  assert.match(body(read('passes/view-constants.hpp'), 'if (view.fsr)'), /frame\.spare\[0\]\.y = 1/);
 });
 
 test('transmission and gas masks surround their existing draws with conservative gas coverage', () => {

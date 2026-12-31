@@ -35,6 +35,7 @@
 #include "../passes/material.hpp"
 #include "../passes/reflection.hpp"
 #include "../passes/temporal.hpp"
+#include "../passes/view-constants.hpp"
 #include "../passes/sky.hpp"
 #include "../passes/upscale-bridge.hpp"
 #include "../passes/output.hpp"
@@ -1190,21 +1191,20 @@ uint64_t TransportPasses::upscaleBytes(unsigned slot) const noexcept {
     return camera && camera->upscale ? camera->upscale->bytes() : 0;
 }
 
-void TransportPasses::configureTemporal(detail::Constants& frame, unsigned slot,
-                                        const TemporalState& temporal, bool unchangedSurfaces,
-                                        bool accumulate, bool resetDetail, bool recoverEdges) const {
-    if (temporal.scale == TemporalScale::off)
-        return;
+detail::ViewState TransportPasses::viewState(unsigned slot, const TemporalState& temporal, bool enlarged) const {
     const auto& p = *state;
     const auto& camera = slot ? *p.feeds.cameras.at(slot - 1) : *p.window;
-    if (!camera.locks.bytes())
+    if (temporal.scale != TemporalScale::off && !camera.locks.bytes())
         throw std::logic_error("Vulkan temporal resolve requires a prepared history");
-    if (p.thin.enabled && p.samples == VK_SAMPLE_COUNT_1_BIT)
-        frame.reserved[3].w = temporal.splitCoverage ? -1.f : -2.f;
-    const passes::temporal::Feedback historyFilter{camera.supersampled(), temporal.splitCoverage, unchangedSurfaces,
-                                            accumulate, recoverEdges, resetDetail};
-    historyFilter.configure(frame.finishBloom.w, frame.temporal.x, frame.reserved[2], camera.shape.width,
-                     camera.shape.height);
+    return {.samples = unsigned(p.samples),
+            .output = {camera.shape.width, camera.shape.height},
+            .supersampled = camera.supersampled(),
+            .history = camera.valid && camera.enlarged == enlarged,
+            .alternate = p.alternate.has_value(),
+            .thin = p.thin.enabled,
+            .atmosphere = p.atmosphere.view != VK_NULL_HANDLE,
+            .pages = p.pages != nullptr,
+            .reversed = p.reversed};
 }
 
 void TransportPasses::reportTemporal(TemporalState& temporal) const noexcept {
@@ -1537,14 +1537,6 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
     if (packet.view.screen.x != float(viewport.width) || packet.view.screen.y != float(viewport.height))
         throw std::invalid_argument("Prepare the Vulkan frame at the current camera size");
     auto frame = constants;
-    if (!camera.valid || camera.enlarged != bool(upscale))
-        frame.temporal.x = 0;
-    if (fsr) {
-        frame.spare[0].x = scale->bias;
-        frame.spare[0].y = 1.f;
-    }
-    if (p.atmosphere.view)
-        detail::configureAtmosphere(frame, effects);
     auto* opened = p.openSky && effects.openSky.enabled() ? p.openSky.get() : nullptr;
     SkyMedia media{};
     if (opened) {
@@ -1562,13 +1554,6 @@ void TransportPasses::render(const render::FramePacket<1>& packet, const detail:
                                                  .atmosphere = p.atmosphereSky != VK_NULL_HANDLE, .fsr = fsr},
                                                 eye, effects);
     const bool cloudy = opened && pictured && opened->marched();
-    if (p.pages)
-        frame.reserved[2].x = 1; // Enable the page table lookups in shadow-pages.slang.
-    if (p.alternate)
-        frame.reserved[3].w = 1;
-    if (bounce.offset)
-        frame.bounce.w = -float(bounce.grid / 4);
-    frame.scene.x = float(p.samples);
     // Points reuse the probe snapshot after the update. Contact masks
     // survive through the camera pass, so they must follow those points.
     const bool inspect = effects.finish.debug == Finish::layers;

@@ -12,6 +12,10 @@ namespace engine::gpu::passes::deform {
 struct View;
 }
 
+namespace engine::gpu::detail {
+struct ViewState;
+}
+
 namespace engine::gpu::vk {
 class Pages;
 class HostResolve;
@@ -45,8 +49,8 @@ class TransportPasses {
                             UpscaleFormatTier tier, uint64_t budgetBytes, bool snapshot = false);
     void releaseUpscale(unsigned slot);
     [[nodiscard]] uint64_t upscaleBytes(unsigned slot) const noexcept;
-    void configureTemporal(detail::Constants&, unsigned slot, const TemporalState&, bool unchangedSurfaces,
-                           bool accumulate, bool resetDetail, bool recoverEdges) const;
+    // The facts of a camera and its scene pass. `enlarged`: this frame ends with an upscaler.
+    [[nodiscard]] detail::ViewState viewState(unsigned slot, const TemporalState&, bool enlarged) const;
     void reportTemporal(TemporalState&) const noexcept;
     void chargeViewStorage(RasterStorage&) const noexcept;
     [[nodiscard]] std::uint64_t extraTargetBytes(unsigned index) const noexcept;

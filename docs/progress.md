@@ -23,9 +23,14 @@ The 768 MiB of a render target group are divided in the order of the targets, so
 **Outlines of host shaders.** Vulkan outlined the plain mesh. It now marks the shape with the vertex and surface functions of the host shader. In the `outline` profile the [test](../engine/device/vulkan/outline-tests.cpp) moves one card with a shader and cuts a hole into another. The outline must follow both.
 
 **Memory for occlusion culling.** A refused allocation ended the Vulkan frame with an exception. The view now draws every object, says why, and asks again after 300 frames or a scene edit. Direct3D 12 follows the [same rule](../engine/device/passes/visibility.hpp). The [visibility schedule test](../engine/device/tests/passes/visibility-tests.cpp) refuses the lists and counts the wait. The [diagnostic test](../engine/device/vulkan/diagnostic-tests.cpp) checks that a lost device and other errors still leave the frame. Neither test fills a real graphics card.
+
 ## Decide shadow casters, occlusion, fog and smoke once
 
 31 December 2026. Rendering. Four choices that each API made for itself now have one shared rule. The [ray tests](../engine/device/tests/passes/rays-tests.cpp) check who casts a ray-traced shadow: rays, the shadow maps or nobody. A draw with a flat or infinite transform keeps its shadow in the maps, now also on D3D12. The [lighting tests](../engine/device/tests/passes/lighting-tests.cpp) check when light points can use the camera depth, and whether occlusion comes from those points or from a field with its history. A cutout without a depth program counts only while a view draws it. The [weather](../engine/device/tests/passes/weather-tests.cpp) and [smoke](../engine/device/tests/passes/volume-tests.cpp) tests cover a light meter, inspected surfaces and mist without fog. Vulkan publishes the steps of its smoke through the same pending work as the other APIs. Run the four schedule tests with CTest. They need no graphics card. The changed paths still need a run on hardware.
+
+## Fill the camera constants in one place
+
+31 December 2026. Rendering. D3D12, Vulkan and WebGPU filled the [camera constants](../engine/device/passes/view-constants.hpp) with three copies of the same rules. One function now applies them in a fixed order and a backend supplies facts. The [sky](../engine/device/passes/sky.hpp) and [temporal](../engine/device/passes/temporal.hpp) passes also hold the open sky inputs, the test for a visible sky and the choice between FSR, the spatial filter and the stock resolve. Vulkan now takes the precise shadow depth for hair that the other two already used. The picture should not change elsewhere. A WebGPU target that never drew starts without history, as on D3D12 and Vulkan. The [device test](../engine/device/tests.cpp) fails when any one of 13 rules is dropped or moved. Run it with the sky and temporal schedule tests. Hardware comparisons on the three backends are still open.
 
 ## Prove that a replaced path is gone
 
@@ -4890,6 +4895,7 @@ One character on uneven ground of 20,000 triangles takes 0.004 ms, fifty take 0.
 **Memory.** 33 MB for a default world after its first steps, of which most is room for 16,384 touching pairs. 14 MB with 2,000 bodies and 4 MB with 500.
 
 **Limits.** A tower of ten boxes that may never rest sways by up to 14 cm at its top. It stands. Fast bodies can skip a trigger. A page has no threads, because the site sends no isolation headers.
+
 ## Input in the TypeScript package
 
 25 December 2026 · `raysynapse/input` · MacBook Air M5, Chromium and Playwright WebKit
@@ -5701,6 +5707,7 @@ A camera that rolls 6 degrees to each side was as far from its reference as a pi
 **What did not change.** The other runs of the temporal check give the same results. Fog, reflections and baked light draw the same pictures as before, bit for bit. Materials stay within one code. Shade and bounce light differ from the old build as much as the old build differs from itself.
 
 **Limits.** A camera that jumps by the same step again within eight frames looks like physics at a low rate and keeps its history. The renderer still checks every pixel against its old depth. A jump that the game does not declare does not move automatic exposure at once.
+
 ## Light a place full of detailed models
 
 24 December 2026 · [Indirect light](indirect-light.md#light-a-place-full-of-detailed-models), `Quality::diffuseDraws`, `DrawStyle::bounces` · D3D12 and Chromium WebGPU on an RTX 4090
@@ -6271,6 +6278,7 @@ With the setting off, 23 settings of the test scene, 150 frames of the starter a
 **Found beside it.** In the `sun` and `pages` modes of `kit-check` the moving strip leaves a trail of 3 codes where the limit is 2. It came with [the smoother outlines](#smooth-the-outlines-at-low), and the shader before that leaves none. This change does not touch it.
 
 **Not checked.** Apple and AMD GPUs.
+
 ## A face and a car on a MacBook Air
 
 24 December 2026 · Shading P4.2, stage 5 · [Salt Flats](../examples/worlds/flats.md) on the live site · MacBook Air M5, 32 GB, macOS 26.6, mains power, 60 Hz, Chrome for Testing 161 · the fix on D3D12 and Chromium WebGPU, RTX 4090
@@ -7208,6 +7216,7 @@ The first row is a new check with a limit of 0.5%. The averages that the check u
 | Lanes share the rays, now | 0.488 ms | 0.638 ms |
 
 The MacBook Air was not timed. There the probe update is a larger part of the frame, so look at the 95th percentile while something moves.
+
 ## Rest the page behind an open world
 
 23 December 2026 · The Drowned Choir, Blue Meridian and Heliopause on the landing page · WebGPU · MacBook Air M5 and RTX 4090, Chromium · no change under `engine/`

@@ -10,6 +10,7 @@
 #include "../passes/lighting.hpp"
 #include "../passes/material.hpp"
 #include "../passes/temporal.hpp"
+#include "../passes/view-constants.hpp"
 #include "../passes/sky.hpp"
 #include "../passes/upscale-bridge.hpp"
 #include "../passes/output.hpp"
@@ -2857,22 +2858,15 @@ struct Pipeline::Impl final : MapScene {
             });
             exposed.exposure = exposure.begin(track, outputSlot, lights.exposure, packet.hostCut, automatic);
         }
-        auto uniforms = detail::constants(packet, exposed, effects, sun.resolution, skin.firstDraw());
-        if (fsr) { uniforms.spare[0].x = packet.upscaleDetailBias; uniforms.spare[0].y = 1; }
-        uniforms.temporal.x = std::min(uniforms.temporal.x, packet.memory);
-        if (defocused)
-            uniforms.optics.y = 0; // The resolve then draws the motion streaks alone.
-        if (packet.temporal.scale != TemporalScale::off) {
-            const passes::temporal::Feedback historyFilter{images.temporal.supersampled, packet.temporal.splitCoverage,
-                packet.unchangedSurfaces, packet.accumulate, packet.recoverEdges, packet.resetDetail};
-            historyFilter.configure(uniforms.finishBloom.w, uniforms.temporal.x, uniforms.reserved[2], viewWidth, viewHeight);
-        }
-        uniforms.direction.w = float(packet.shadeOffset);
-        uniforms.scene.x = float(camera.samples);
-        if (packet.patchOffset)
-            uniforms.bounce.w = -float(packet.patchOffset);
-        if (packet.diffuseOffset)
-            uniforms.bounce.w = -float(packet.diffuseBegin() / 4);
+        const bool opened = openSky && effects.openSky.enabled();
+        auto uniforms = detail::viewConstants(packet, exposed, effects,
+            {.shadowResolution = sun.resolution, .firstDraw = skin.firstDraw(), .samples = camera.samples,
+             .output = {viewWidth, viewHeight}, .fsr = fsr, .defocused = defocused, .supersampled = images.temporal.supersampled,
+             .history = !target || display.rendered[packet.target], .photometric = localData != nullptr,
+             .environment = hasEnvironment || opened,
+             .strands = localData && lobeProgram >= 0 && detail::anyHair(scene, detail::LobeRoute{lobeProgram, lobedHosts}),
+             .alternate = alternate.has_value(), .thin = widths != nullptr, .atmosphere = atmosphere.view != nullptr,
+             .pages = pageTable != nullptr, .reversed = reverse});
         checkEdits();
         checkMaps();
         // Reject CPU tail revisions and unsupported packing before acquiring.
@@ -2911,29 +2905,14 @@ struct Pipeline::Impl final : MapScene {
             reserveLight(std::max(viewEnd, pointsBegin + bounceWork.scratch()));
         }
         Submission submission(*this);
-        const bool opened = openSky && effects.openSky.enabled();
         passes::weather::Recording weatherRecording(opened ? openSky.get() : nullptr, falling.get());
         if (localData) {
-            detail::configurePhotometry(uniforms, effects, hasEnvironment || opened, packet.hasLocalLights(),
-                                        packet.reconstructSpots, lobeProgram >= 0 && detail::anyHair(scene, detail::LobeRoute{lobeProgram, lobedHosts}));
-            if (packet.plainSpots)
-                uniforms.reserved[0].x = 2;
             if (opened) {
                 const glm::uvec2 pixels{packet.temporal.width, packet.temporal.height};
-                auto drawn = uniforms; // With the direction of depth that draws.
-                if (reverse)
-                    detail::reverseDepth(drawn, packet.clipPlanes);
                 openSky->plan(outputSlot, effects.openSky, packet.camera,
-                             passes::sky::inputs(drawn, exposed, effects, packet.camera, pixels, packet.effectCut, camera.samples));
+                             passes::sky::inputs(uniforms, exposed, effects, packet.camera, pixels, packet.effectCut, camera.samples));
                 uniforms.reserved[0].w = passes::sky::atlasScale(effects, openSky->scale());
             }
-            uniforms.radiance.w = detail::layerWord(lights, packet.layeredLamps);
-            if (alternate)
-                uniforms.reserved[3].w = 1;
-            else if (widths && camera.samples == 1 && packet.temporal.scale != TemporalScale::off)
-                uniforms.reserved[3].w = packet.temporal.splitCoverage ? -1.f : -2.f;
-            if (atmosphere.view)
-                detail::configureAtmosphere(uniforms, effects);
             lightUpload.record(pointsBegin, [&](auto words, size_t, rhi::ByteRange output) {
                 queue.WriteBuffer(localData, output.offset, words.data(), words.size_bytes());
             });
@@ -2942,17 +2921,13 @@ struct Pipeline::Impl final : MapScene {
                                 skinning.count || packet.bend.count);
         for (const auto& range : streams.skin)
             queue.WriteBuffer(vertices, range.offset, range.bytes.data(), range.bytes.size());
-        if (reverse)
-            detail::reverseDepth(uniforms, packet.clipPlanes);
-        // contactView reads uniforms.vp, so it must follow reverseDepth.
+        // contactView reads uniforms.vp, which holds the depth direction that draws.
         const auto contactPlan = contact ? detail::contactView(uniforms, effects, touching, packet.lightWords, packet.shadowWords,
                                                                packet.temporal.width, packet.temporal.height, reverse,
                                                                unsigned(contactBegin / 4))
                                          : detail::ContactPlan{};
         lastContact = contact;
         lastContactLamps = contactPlan.count - unsigned(contactPlan.sun);
-        if (pageTable)
-            uniforms.reserved[2].x = 1;
         detail::OutputFrame finalPass{};
         // The history holds the picture already unless a display effect, the sky, a caller's program or
         // thin draws over it change what is shown.

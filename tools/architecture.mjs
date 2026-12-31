@@ -50,6 +50,7 @@ const owners = new Map([
   ['engine/device/passes/transparency.hpp', 'Transparency'],
   ['engine/device/passes/reconstruction.hpp', 'Reconstruction'],
   ['engine/device/passes/temporal.hpp', 'Temporal history'],
+  ['engine/device/passes/view-constants.hpp', 'Camera constants'],
   ['engine/device/passes/output.hpp', 'Output'],
   ['engine/device/passes/bloom.hpp', 'Bloom'],
   ['engine/device/passes/upscale-bridge.hpp', 'Upscaling inputs'],

@@ -9,6 +9,7 @@
 #include "../passes/lighting.hpp"
 #include "../passes/material.hpp"
 #include "../passes/temporal.hpp"
+#include "../passes/view-constants.hpp"
 #include "../passes/sky.hpp"
 #include "../passes/upscale-bridge.hpp"
 #include "../passes/output.hpp"
@@ -2911,52 +2912,22 @@ struct Pipeline::Impl {
         }
         if (overlays.debug && finishing.hdr)
             debugShapes.enableHdr(context);
-        auto frame = detail::constants(packet, exposed, effects, resolution, skin.firstDraw());
-        if (fsr) {
-            frame.spare[0].x = packet.upscaleDetailBias;
-            frame.spare[0].y = 1;
-        }
-        if (defocused)
-            frame.optics.y = 0; // The resolve then draws the motion streaks alone.
-        frame.temporal.x = std::min(frame.temporal.x, packet.memory);
-        if (packet.temporal.scale != TemporalScale::off) {
-            const passes::temporal::Feedback historyFilter{detailPair.enhanced, packet.temporal.splitCoverage,
-                packet.unchangedSurfaces, packet.accumulate, packet.recoverEdges, packet.resetDetail};
-            historyFilter.configure(frame.finishBloom.w, frame.temporal.x, frame.reserved[2], viewWidth, viewHeight);
-        }
-        frame.direction.w = float(packet.shadeOffset);
-        frame.scene.x = float(raster->profile.sceneSamples);
-        if (packet.patchOffset)
-            frame.bounce.w = -float(packet.patchOffset);
-        if (packet.diffuseOffset)
-            frame.bounce.w = -float(packet.diffuseBegin() / 4);
         const bool opened = openSky.ready() && effects.openSky.enabled();
-        if (localData)
-            detail::configurePhotometry(frame, effects, hasEnvironment || opened, packet.hasLocalLights(),
-                                        packet.reconstructSpots, lobeProgram >= 0 && detail::anyHair(scene, detail::LobeRoute{lobeProgram, lobedHosts}));
+        auto frame = detail::viewConstants(packet, exposed, effects,
+            {.shadowResolution = resolution, .firstDraw = skin.firstDraw(), .samples = raster->profile.sceneSamples,
+             .output = {viewWidth, viewHeight}, .fsr = fsr, .defocused = defocused, .supersampled = detailPair.enhanced,
+             .history = !offscreen || views->drawn[packet.target], .photometric = localData != nullptr,
+             .environment = hasEnvironment || opened,
+             .strands = localData && lobeProgram >= 0 && detail::anyHair(scene, detail::LobeRoute{lobeProgram, lobedHosts}),
+             .alternate = states.alternate.has_value(), .thin = widths != nullptr, .atmosphere = atmosphere != nullptr,
+             .pages = shadowDepth != nullptr, .reversed = reverse});
         if (opened) {
             const glm::uvec2 size{packet.temporal.width, packet.temporal.height};
-            auto drawn = frame; // With the direction of depth that draws.
-            if (reverse)
-                detail::reverseDepth(drawn, packet.clipPlanes);
             unsent.opened = true;
             openSky.plan(context, outputSlot, effects.openSky, packet.camera,
-                         passes::sky::inputs(drawn, exposed, effects, packet.camera, size, packet.effectCut, raster->profile.sceneSamples));
+                         passes::sky::inputs(frame, exposed, effects, packet.camera, size, packet.effectCut, raster->profile.sceneSamples));
             frame.reserved[0].w = passes::sky::atlasScale(effects, openSky.scale());
         }
-        if (packet.plainSpots)
-            frame.reserved[0].x = 2;
-        frame.radiance.w = detail::layerWord(lights, packet.layeredLamps);
-        if (states.alternate)
-            frame.reserved[3].w = 1;
-        else if (widths && raster->profile.sceneSamples == 1 && packet.temporal.scale != TemporalScale::off)
-            frame.reserved[3].w = packet.temporal.splitCoverage ? -1.f : -2.f;
-        if (atmosphere)
-            detail::configureAtmosphere(frame, effects);
-        if (reverse)
-            detail::reverseDepth(frame, packet.clipPlanes);
-        if (shadowDepth)
-            frame.reserved[2].x = 1;
         detail::OutputFrame finalPass{};
         if (linear) {
             finalPass = finishing.frame(frame, exposure.pre, exposure.scale, packet.hostCut, outputSlot,
@@ -2986,11 +2957,6 @@ struct Pipeline::Impl {
         auto& pageStage = flight ? flight->shadows : shadowUpload[cursor];
         if (shadowDepth && !pageStage)
             pageStage = pageUpload();
-        if (offscreen) {
-            // A fresh target has no history, whatever the caller's renderer remembers.
-            if (!views->drawn[packet.target])
-                frame.temporal.x = 0;
-        }
         const bool accumulate = packet.view.sampling == render::Sampling::temporal;
         const auto occlude = detail::supportedOcclusion(effects.ambientOcclusion, packet.diffuseField != 0);
         const UINT samples = raster->profile.sceneSamples;

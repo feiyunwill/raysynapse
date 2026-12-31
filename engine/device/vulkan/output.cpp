@@ -312,7 +312,6 @@ bool OutputPass::prepare(unsigned slot, const Effects& effects, detail::Constant
         camera->blur->prepare(detail::focusFrame(color.extent.width, color.extent.height, lens.focusDistance,
                                                  lens.defocus, lens.maxBlurPixels),
                               p.context.device, write, feedback);
-        frame.optics.y = 0; // Keep shutter streaks in resolve, defer defocus to the layers.
     }
     if (p.pyramid && !camera->glow) {
         if (!p.down)

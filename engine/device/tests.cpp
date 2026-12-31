@@ -1,4 +1,5 @@
 #include "transport.hpp"
+#include "passes/view-constants.hpp"
 #include "raster-options.hpp"
 #include "diffuse-cache.hpp"
 #include "diffuse-material.hpp"
@@ -2530,6 +2531,129 @@ void options() {
                 "Preserve screen projection and motion");
 }
 
+// The parts of a pipeline packet that the constants of a view read.
+struct ViewPacket : engine::render::FramePacket<1> {
+    engine::gpu::TemporalState temporal{};
+    float memory = 1, upscaleDetailBias = -.75f;
+    bool unchangedSurfaces = false, accumulate = false, recoverEdges = false, resetDetail = false;
+    bool local = false, reconstructSpots = false, plainSpots = false, layeredLamps = false;
+    unsigned shadeOffset = 0, patchOffset = 0, diffuseOffset = 0;
+    glm::vec2 clipPlanes{.5f, 100};
+    [[nodiscard]] unsigned diffuseBegin() const { return 4096; }
+    [[nodiscard]] bool hasLocalLights() const { return local; }
+};
+
+void viewConstants() {
+    using namespace engine;
+    using gpu::detail::ViewState;
+    const render::Perspective camera{.eye = {3, 20, 1}, .forward = {0, 0, -1}, .fovY = 1, .aspect = 2, .nearClip = .5f, .farClip = 100};
+    const gpu::Lighting light{.direction = {0, 1, 0}};
+    gpu::Effects effects;
+    effects.finish = {.defocus = 4, .shutter = .25f};
+    effects.environmentScale = .5f;
+    effects.seaLevel = 5;
+    ViewPacket packet;
+    packet.shadowVP[0] = gpu::lightView(light, effects).viewProjection;
+    packet.view.viewProjection = camera.projection() * camera.view();
+    packet.view.eyeTime = glm::vec4(camera.eye, 0);
+    packet.view.sampling = render::Sampling::temporal;
+    packet.view.reset = false;
+    packet.instances.resize(2);
+    const auto same = [](const gpu::detail::Constants& a, const gpu::detail::Constants& b) { return !std::memcmp(&a, &b, sizeof(a)); };
+    const auto from = [&](auto change) {
+        ViewState view{.shadowResolution = 512, .firstDraw = 2, .output = {640, 480}};
+        change(view);
+        return gpu::detail::viewConstants(packet, light, effects, view);
+    };
+    const auto plain = [&] { return from([](ViewState&) {}); };
+
+    const auto stock = gpu::detail::constants(packet, light, effects, 512, 2);
+    require(stock.temporal.x > .5f && stock.optics.y == 4 && same(plain(), stock), "A plain view keeps the shared constants");
+    packet.shadeOffset = 77;
+    require(from([](ViewState& view) { view.samples = 4; }).scene.x == 4 && plain().scene.x == 1 && plain().direction.w == 77,
+            "Sample count and shade offset");
+    packet.shadeOffset = 0;
+
+    packet.memory = .5f;
+    require(plain().temporal.x == .5f, "A turning camera shortens its history");
+    packet.memory = 1;
+    require(plain().temporal.x == stock.temporal.x, "The memory limit lengthened a history");
+    require(from([](ViewState& view) { view.history = false; }).temporal.x == 0, "A view without a picture read its history");
+
+    require(from([](ViewState& view) { view.fsr = true; }).spare[0] == glm::vec4(-.75f, 1, 0, 0) && plain().spare[0] == glm::vec4(0),
+            "Only FSR takes the detail bias and the mask");
+    const auto layered = from([](ViewState& view) { view.defocused = true; });
+    require(layered.optics == glm::vec4(stock.optics.x, 0, .25f, stock.optics.w), "Focus layers leave the shutter to the resolve");
+
+    packet.patchOffset = 300;
+    require(plain().bounce.w == -300, "Supplied rectangles lost their offset");
+    packet.diffuseOffset = 500;
+    require(plain().bounce.w == -1024, "The grid of bounced light must win over rectangles");
+    packet.patchOffset = 0;
+    require(plain().bounce.w == -1024, "The grid of bounced light lost its offset");
+    packet.diffuseOffset = 0;
+
+    // The history filter has its own modes and size, and only where a resolve runs.
+    const auto fine = [](ViewState& view) { view.supersampled = true; };
+    packet.resetDetail = true;
+    require(same(from(fine), stock), "A view without a resolve changed or restarted its filter");
+    packet.temporal.scale = gpu::TemporalScale::percent50;
+    require(plain().temporal.x == 0, "A detail restart kept its history");
+    packet.resetDetail = false;
+    require(plain().temporal.x == stock.temporal.x && plain().finishBloom.w == stock.finishBloom.w + 4 &&
+                plain().reserved[2] == glm::vec4(0, 0, 640, 480) && from(fine).finishBloom.w == stock.finishBloom.w + 12,
+            "Resolve mode and size");
+    packet.recoverEdges = true;
+    require(plain().finishBloom.w == stock.finishBloom.w + 8, "Edge recovery");
+    packet.recoverEdges = false;
+    packet.accumulate = true;
+    require(from(fine).finishBloom.w == stock.finishBloom.w + 28, "Accumulated detail");
+    packet.accumulate = false;
+    packet.temporal.splitCoverage = packet.unchangedSurfaces = true;
+    require(from(fine).finishBloom.w == stock.finishBloom.w + 20, "Unchanged split coverage");
+
+    // Thin draws need one sample and a resolve. Separate coverage wins over them.
+    const auto thin = [](ViewState& view) { view.thin = true; };
+    const auto lit = [](ViewState& view) { view.photometric = true; };
+    require(from(thin).reserved[3].w == -1 && plain().reserved[3].w == 0, "Split thin coverage");
+    packet.temporal.splitCoverage = packet.unchangedSurfaces = false;
+    require(from(thin).reserved[3].w == -2, "Whole thin coverage");
+    require(from([&](ViewState& view) { thin(view), lit(view); }).reserved[3].w == -2, "Photometry erased the coverage word");
+    require(from([&](ViewState& view) { thin(view), view.samples = 4; }).reserved[3].w == 0, "Four samples cover thin draws themselves");
+    require(from([&](ViewState& view) { thin(view), view.alternate = true; }).reserved[3].w == 1, "Separate coverage lost to thin draws");
+    packet.temporal.scale = gpu::TemporalScale::off;
+    require(from(thin).reserved[3].w == 0, "Thin draws without a resolve changed coverage");
+
+    packet.local = packet.reconstructSpots = packet.plainSpots = packet.layeredLamps = true;
+    require(same(plain(), stock), "A view without photometry took its words");
+    require(from(lit).reserved[0].x == 2 && from(lit).reserved[3].z == 1 && from(lit).radiance.w == 1 &&
+                from(lit).reserved[1].x == stock.ambientExposure.w,
+            "Local lights, reconstructed spots and light layers");
+    packet.plainSpots = packet.reconstructSpots = packet.layeredLamps = false;
+    require(from(lit).reserved[0].x == 1 && from(lit).reserved[3].z == 0 && from(lit).radiance.w == 0, "General spots");
+    packet.local = false;
+    require(from(lit).reserved[0].x == 0, "A view without lamps lit them");
+    require(from(lit).reserved[3].x == 0 && from([&](ViewState& view) { lit(view), view.strands = true; }).reserved[3].x == 1,
+            "Hair needs the precise depth of its shadows");
+    require(from(lit).reserved[0].w == 0 && from([&](ViewState& view) { lit(view), view.environment = true; }).reserved[0].w == .5f,
+            "Light of the environment");
+
+    // The atmosphere takes the words that a resolve leaves free.
+    const auto air = [](ViewState& view) { view.photometric = view.atmosphere = view.pages = true; };
+    const float steps = float(effects.atmosphereSteps);
+    require(from(air).reserved[2] == glm::vec4(1, 1, 15, steps) && from(air).fog == stock.fog, "Atmosphere without a resolve");
+    require(from(lit).reserved[2] == glm::vec4(0), "Pages or atmosphere drew while off");
+    packet.temporal.scale = gpu::TemporalScale::native;
+    const auto resolved = from(air);
+    require(resolved.reserved[2] == glm::vec4(1, 1, 640, 480) && resolved.fog.z == 15 && resolved.fog.w == steps,
+            "The atmosphere took the size of the resolve");
+
+    auto expected = resolved;
+    gpu::detail::reverseDepth(expected, packet.clipPlanes);
+    const auto reversed = from([&](ViewState& view) { air(view), view.reversed = true; });
+    require(same(reversed, expected) && reversed.vp[2].z != resolved.vp[2].z, "Reversed depth changes the drawn matrix alone");
+}
+
 void submission() {
     using namespace engine;
     render::FramePacket<> frame;
@@ -3822,6 +3946,7 @@ int main() try {
     depthOrder();
     options();
     submission();
+    viewConstants();
     forwardLighting();
     finish();
     displayCurves();

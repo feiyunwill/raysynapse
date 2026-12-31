@@ -4,6 +4,7 @@
 #include "../passes/rays.hpp"
 #include "../passes/deform.hpp"
 #include "../passes/temporal.hpp"
+#include "../passes/view-constants.hpp"
 #include "transport-passes.hpp"
 #include "device-watch.hpp"
 #include "raster-switch.hpp"
@@ -482,7 +483,7 @@ passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& li
     const auto route = passes::temporal::route(
         packet.upscale.active, packet.upscalePrepared, false, [] { return false; },
         [&] { return packet.upscale.render != packet.upscale.output; });
-    const vk::UpscaleFrame scale{route == passes::mixed::Resolve::upscale, packet.upscaleDetailBias, packet.upscalePhaseCount, packet.clipPlanes};
+    const vk::UpscaleFrame scale{route == passes::mixed::Resolve::upscale, packet.upscalePhaseCount, packet.clipPlanes};
     const bool enlarged = route != passes::mixed::Resolve::stock;
     const bool hasExtension =
         impl_->extension && (!packet.field.inputs.empty() || packet.field.copy.tag || effects.resolve.enabled);
@@ -506,29 +507,18 @@ passes::Submission Pipeline::encodeView(const Packet& packet, const Lighting& li
             .rayShadowsEnabled = effects.rayShadows.enabled});
     auto exposed = light;
     exposed.exposure = impl_->passes->beginExposure(slot, light.exposure, packet.hostCut, effects);
-    auto frame =
-        detail::constants(packet, exposed, effects, activeRaster.shadowResolution, g.skin.firstDraw());
-    frame.temporal.x = std::min(frame.temporal.x, packet.memory);
-    frame.scene.x = float(activeRaster.sceneSamples);
-    frame.direction.w = float(packet.shadeOffset);
-    // Supplied rectangles follow the local light records, in words.
-    if (packet.patchOffset)
-        frame.bounce.w = -float(packet.patchOffset);
-    if (photometric) {
-        const detail::LobeRoute route(int(impl_->quality.shaders.size()), lobedHosts);
-        detail::configurePhotometry(frame, effects,
-                                    impl_->quality.environment != nullptr ||
-                                        (impl_->quality.openSky && effects.openSky.enabled()),
-                                    packet.hasLocalLights(), packet.reconstructSpots,
-                                    impl_->quality.lobes && detail::anyHair(g.source, route));
-        if (packet.plainSpots)
-            frame.reserved[0].x = 2;
-        frame.radiance.w = detail::layerWord(light, packet.layeredLamps);
-    }
-    if (reversedDepth)
-        detail::reverseDepth(frame, packet.clipPlanes);
-    impl_->passes->configureTemporal(frame, slot, packet.temporal, packet.unchangedSurfaces,
-                                     packet.accumulate, packet.resetDetail, packet.recoverEdges);
+    auto view = impl_->passes->viewState(slot, packet.temporal, enlarged);
+    view.shadowResolution = activeRaster.shadowResolution;
+    view.firstDraw = g.skin.firstDraw();
+    view.fsr = scale.fsr;
+    view.defocused = impl_->quality.outputPass &&
+                     detail::focusTechnique(detail::defocuses(effects), focusReserved) == FocusTechnique::layered;
+    view.photometric = photometric;
+    view.environment = impl_->quality.environment != nullptr ||
+                       (impl_->quality.openSky && effects.openSky.enabled());
+    view.strands = photometric && impl_->quality.lobes &&
+                   detail::anyHair(g.source, detail::LobeRoute{int(impl_->quality.shaders.size()), lobedHosts});
+    const auto frame = detail::viewConstants(packet, exposed, effects, view);
     if (!flightPlan.stagePending)
         g.flush();
     if (g.deformation)
