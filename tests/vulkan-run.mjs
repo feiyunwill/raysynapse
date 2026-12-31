@@ -10,7 +10,7 @@ import {FailedCheck, runChecks} from './vulkan-checks.mjs';
 const profiles = ['compare', 'pipeline', 'state', 'pages', 'sky', 'open-sky', 'output', 'deformation', 'occlusion',
   'streaming', 'temporal', 'upscaling', 'upscale-samples', 'upscale-effects', 'debug', 'outline', 'baked', 'diffuse', 'reflections', 'hidden', 'planar', 'upscale-planar',
   'light-points', 'fog', 'volumes', 'upscale-volumes', 'thin', 'material', 'terrain', 'upscale-materials', 'lobes', 'scatter', 'behind',
-  'field', 'graph', 'weather', 'sprites', 'indirect', 'clusters', 'upscale-clusters', 'upscale-lighting', 'upscale-display', 'upscale-air'];
+  'field', 'graph', 'weather', 'sprites', 'order', 'indirect', 'clusters', 'upscale-clusters', 'upscale-lighting', 'upscale-display', 'upscale-air'];
 // Hardware checks are explicit. With --software they require the unsupported fallback.
 const rayProfiles = ['ray-shadows', 'ray-transport', 'upscale-rays'];
 const selectable = [...profiles, ...rayProfiles];

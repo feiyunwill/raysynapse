@@ -584,6 +584,112 @@ function sprites(load) {
   for (const [x, y] of [[60, 40], [150, 100]]) checkPixel(off, x, y, black, 'no particles');
 }
 
+// The order of one frame. The host surface shows the wall behind it in other channels, so glass before both
+// tells an early copy of the picture from the right one.
+function order(folder, load) {
+  const get = (name, ...extent) => load('order-' + name, ...extent), one = sdr(1), glass = sdr(.96);
+  const red = [one, 0, 0, 255], green = [0, one, 0, 255], blue = [0, 0, one, 255], black = [0, 0, 0, 255];
+  const mostly = (image, x, y, channel, what) => {
+    const seen = [...image.data.subarray(4 * (y * image.width + x), 4 * (y * image.width + x) + 3)];
+    if (Math.abs(seen[channel] - glass) > 2 || seen.some((v, c) => c !== channel && v > 2))
+      throw new Error(`${image.path} expected ${what} at (${x},${y}), got ${seen}`);
+  };
+  const zero = get('zero-copies'), single = get('one-copy'), two = get('two-copies'), before = get('opaque-before-glass');
+  for (const image of [zero, single, two, before]) {
+    checkPixel(image, 30, 200, red, 'wall');
+    checkPixel(image, 60, 60, blue, 'cutout');
+    checkPixel(image, 104, 60, red, 'hole of the cutout');
+  }
+  checkPixel(zero, 240, 128, red, 'wall without the host surface');
+  for (const image of [single, two]) checkPixel(image, 192, 128, green, 'host surface');
+  checkPixel(single, 320, 128, red, 'wall without glass');
+  mostly(two, 270, 128, 1, 'the host surface through glass');
+  mostly(two, 320, 128, 0, 'the wall through glass');
+  mostly(before, 270, 128, 0, 'the wall through glass');
+  compare(zero, get('zero-again'), 0);
+  compare(two, get('two-again'), 0);
+
+  toggled(['on', 'off', 'again'].map(name => get('depth-recovery-' + name)), [150, 80, 180, 160], 4, .05);
+
+  const reversed = get('depth-reversed'), standard = get('depth-standard');
+  compare(reversed, standard, 1);
+  // The blue card goes through the wall. Only its near half shows.
+  for (const image of [reversed, standard]) {
+    checkPixel(image, 50, 60, red, 'wall before the far half');
+    checkPixel(image, 75, 60, red, 'wall before the far half');
+    mostly(image, 270, 128, 1, 'the host surface through glass');
+  }
+
+  const [first, still, moved, held, back] = ['first', 'still', 'moved', 'held', 'back'].map(name => get('pages-refresh-' + name));
+  compare(first, still, 0);
+  compare(moved, held, 0);
+  toggled([first, moved, back], [70, 90, 130, 150], 30, .15);
+  for (let y = 0; y < 256; ++y)
+    if (!first.data.subarray(4 * (384 * y + 200), 4 * 384 * (y + 1)).equals(moved.data.subarray(4 * (384 * y + 200), 4 * 384 * (y + 1))))
+      throw new Error(`${moved.path} moved the shadow on the other page in row ${y}`);
+
+  // Layers in the order of the mesh, with their distance towards the first camera.
+  const layers = [[[1, 0, 0], .3], [[0, 1, 0], -.3], [[0, 0, 1], .1], [[1, 1, 1], -.1]];
+  const blend = list => [...list.reduce((under, [colour]) => under.map((v, c) => .5 * v + .5 * colour[c]), [0, 0, 0]).map(sdr), 255];
+  const farFirst = side => layers.toSorted((a, b) => side * (a[1] - b[1]));
+  const front = get('draw-order-front'), behind = get('draw-order-back');
+  for (const [x, y] of [[192, 128], [140, 90], [250, 170]]) {
+    checkPixel(front, x, y, blend(farFirst(1)), 'layers from the front');
+    checkPixel(behind, x, y, blend(farFirst(-1)), 'layers from behind');
+    checkPixel(get('draw-order-unsorted'), x, y, blend(layers), 'layers as authored');
+  }
+  compare(front, get('draw-order-front-again'), 0);
+
+  for (const samples of [1, 4]) {
+    const [both, cutout, strip, again] = ['both', 'cutout', 'strip', 'again'].map(name => get(`thin-cutout-${samples}-${name}`));
+    compare(both, again, 0);
+    for (const image of [both, cutout]) {
+      checkPixel(image, 60, 60, blue, 'cutout');
+      checkPixel(image, 104, 60, black, 'hole of the cutout');
+    }
+    // Drawn twice, the strip would have more than its own width of light.
+    for (const image of [both, strip]) for (const y of [90, 128, 160]) wireEnergy(image, 150, y, .375);
+    checkPixel(strip, 60, 60, black, 'no cutout');
+    checkPixel(cutout, 150, 128, black, 'no strip');
+  }
+
+  const [off, on, after, without] = ['off', 'on', 'again', 'without'].map(name => get('external-last-pass-' + name));
+  toggled([on, off, after], [8, 8, 48, 32], 100);
+  checkPixel(on, 28, 20, [0, 255, 255, 255], 'mark of the host');
+  compare(off, without, 0);
+  compare(off, two, 0);
+  if (existsSync(join(folder, 'order-external-last-pass-refused.png'))) throw new Error('A refused frame was shown');
+
+  const grey = name => get('exposure-change-' + name).data[4 * (128 * 384 + 192)];
+  const [calm, step, part, settled] = ['calm', 'step', 'part', 'settled'].map(grey);
+  if (step < calm + 60 || part >= step || part <= settled || Math.abs(settled - calm) > 2)
+    throw new Error(`Exposure expected a bright step that settles, got ${[calm, step, part, settled]}`);
+
+  // A cut starts like a new pipeline does. Without the cut the last camera is still in the picture.
+  const cut = get('temporal-cut-cut'), kept = get('temporal-cut-kept');
+  compare(cut, get('temporal-cut-fresh'), 0);
+  let trail = 0;
+  for (let i = 0; i < cut.data.length; i += 4) if ([0, 1, 2].some(c => Math.abs(cut.data[i + c] - kept.data[i + c]) > 4)) ++trail;
+  if (trail < 100) throw new Error(`${kept.path} shows only ${trail} pixels of the earlier camera`);
+
+  for (const turn of [0, 1, 2]) {
+    const [loaded, smaller, restored] = [['loaded'], ['smaller', 320, 224], ['restored']]
+      .map(([name, ...extent]) => get(`resize-reload-${turn}-${name}`, ...extent));
+    checkPixel(loaded, 30, 200, red, 'wall');
+    checkPixel(smaller, 20, 175, red, 'wall');
+    checkPixel(restored, 30, 200, red, 'wall');
+    if (turn) for (const name of ['loaded', 'restored']) compare(get(`resize-reload-0-${name}`), get(`resize-reload-${turn}-${name}`), 0);
+  }
+
+  const linear = code => (code /= 255) <= .04045 ? code / 12.92 : ((code + .055) / 1.055) ** 2.4;
+  const brown = [...[200, 100, 50].map(code => sdr(linear(code))), 255], image = get('unsupported-format-plain');
+  checkPixel(image, 30, 200, brown, 'ordinary image');
+  compare(image, get('unsupported-format-again'), 0);
+  if (existsSync(join(folder, 'order-unsupported-format-foreign.png'))) throw new Error('A refused image was drawn');
+  // Only a build with the transcoder has this picture.
+  if (existsSync(join(folder, 'order-unsupported-format-converted.png'))) compare(image, get('unsupported-format-converted'), 2);
+}
+
 function weather(load) {
   for (const samples of [1, 4]) {
     const get = (name, ...extent) => load(`weather-${samples}-${name}`, ...extent);
@@ -2107,6 +2213,7 @@ function check(folder) {
     temporal(load, existsSync(join(folder, 'temporal-recover-start.png')),
       existsSync(join(folder, 'temporal-native-surface-start.png')));
   if (existsSync(join(folder, 'sprites-on.png'))) sprites(load);
+  if (existsSync(join(folder, 'order-zero-copies.png'))) order(folder, load);
   if (existsSync(join(folder, 'upscale-forward-off.png'))) upscaling(load);
   if (existsSync(join(folder, 'upscale-effects-forward-ambient-off.png'))) upscaleEffects(load);
   if (existsSync(join(folder, 'outline-1-off.png'))) outline(load);

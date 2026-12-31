@@ -2,6 +2,12 @@
 
 [Roadmap](roadmap.md) · [Acceptance tests](qualification.md)
 
+## Check the order of a frame in one scene
+
+31 December 2026. Rendering. The `order` profile draws a solid wall, a cutout, a thin strip, glass, a surface of a host that reads the picture behind it and a last pass of the host. Its [eleven cases](../engine/device/vulkan/order-tests.cpp) cover the copies of the picture, early depth, both depth directions, the refresh of one shadow page, blending order from two cameras, thin and cutout draws, a refused last pass, exposure, a camera cut, resize and reload, and an image format the card lacks. Add `--case NAME` to run one of them. Each prints its passes, histories or draws. The [image check](../tests/vulkan-images.mjs) computes the expected colours itself. Glass in front of the host surface shows it only when the picture is copied a second time. On the RTX 4090 the largest difference between Vulkan and Direct3D 12 is 1/255 in 51 pictures.
+
+A window that shrinks to an odd size still differs. Direct3D 12 keeps its larger copy of the picture and Vulkan makes a new one, so the smaller levels that glass reads are averaged in another way. From 384 × 256 to 307 × 209 an edge behind glass differs by up to 65/255 in four columns of pixels. The profile therefore shrinks to 320 × 224, and this difference stays open.
+
 ## Show each technique on, off and on again
 
 31 December 2026. Rendering. The native comparison programs now draw a technique, the same view without it and the technique once more. This covers culling, the forward view, the HUD, fields, depth tests, clouds, water, cascades, shadow refresh, glass, colour, bloom, both focus blurs, exposure, mesh levels, solid, cutout and blended surfaces, thin geometry, skinning, temporal filtering, captures and timing. [The image check](../tests/vulkan-images.mjs) fails when too few pixels change without the technique, and when the last picture differs from the first. A new `sprites` profile draws the [particle batch](../engine/device/vulkan/sprite-tests.cpp) by itself. Bending belongs to the construction of a pipeline, so its off picture comes from a new one.
