@@ -176,10 +176,8 @@ std::vector<char> captureBytes(const gpu::Pipeline& pipeline, const fs::path& sc
 // Supplemental in-process A/B check: occlusion culling (FIRST+SECOND depth reuse)
 // combined with non-partial-depth tile point-light ambient occlusion.
 void checkDepthPoints(const gpu::Config& config, const fs::path& output, unsigned samples) {
-    if (!hasAmbientOcclusionShaders(config.shaderDirectory, samples)) {
-        std::printf("hidden-depth-points-%ux: skipped (ambient occlusion shaders not staged)\n", samples);
-        return;
-    }
+    if (!hasAmbientOcclusionShaders(config.shaderDirectory, samples))
+        throw std::runtime_error("Missing ambient occlusion shaders for hidden depth and points. Rebuild engine-vulkan-hidden.");
     const TempFile scratch{output / (".hidden-depth-points-" + std::to_string(samples) + ".png")};
     struct Shots {
         std::vector<char> warm, move, hold, clear, restored, unshaded;

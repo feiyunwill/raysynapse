@@ -4,7 +4,7 @@
 
 ## Run comparison tools in isolation
 
-31 December 2026. Rendering P2.2, P3.1 and P3.4. The material, outline and volume tests create camera targets. Each executable stages its own HUD shaders. To check for a missing program, run one profile with only its declared files. A shared shader folder can conceal a missing dependency. The [particle test](../tools/particle-batch/main.cpp) requests Direct3D validation through the same device options as the renderer. Build it with the [native checks](engineering/how-it-works.md) and run `ctest --test-dir out/particle-batch -V`.
+31 December 2026. Rendering P2.2, P3.1 and P3.4. The material, outline and volume tests create camera targets. Each executable stages its own HUD shaders. To check for a missing program, run one profile with only its declared files. A shared shader folder can conceal a missing dependency. The hidden-object test stages ambient occlusion for its depth and point-light comparison. Missing shaders fail the test and name the target to rebuild. The [particle test](../tools/particle-batch/main.cpp) requests Direct3D validation through the same device options as the renderer. Build it with the [native checks](engineering/how-it-works.md) and run `ctest --test-dir out/particle-batch -V`.
 
 ## Retry a surface shader build
 
