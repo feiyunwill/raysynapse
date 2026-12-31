@@ -2982,6 +2982,90 @@ struct Pipeline::Impl final : MapScene {
                 uniforms, viewWidth, viewHeight, !thin.radialCoverage && !effects.continuousLighting);
             queue.WriteBuffer(images.frames[1 - images.write], 0, &foreground, sizeof(foreground));
         }
+        const auto airPlan = passes::weather::prepare(
+            effects.openSky, effects.fog,
+            {.weather = falling ? &packet.weather : nullptr,
+             .opened = opened, .froxels = fog.ready(),
+             .lit = passes::fog::lit(effects),
+             .carried = opened ? openSky->carried() : glm::vec2(0), .ambient = exposed.ambient,
+             .environment = hasEnvironment ? fogSky : glm::vec3(0),
+             .lightning = opened ? openSky->lightning() : glm::vec3(0),
+             .gain = uniforms.reserved[1].x, .scale = effects.environmentScale, .skyScale = uniforms.reserved[0].w},
+            skyAround);
+        const bool misty = airPlan.work.misty, wetted = airPlan.work.ground;
+        const bool fogged = airPlan.fogged;
+        const glm::uvec2 viewSize{packet.temporal.width, packet.temporal.height};
+        const auto airs = airPlan.layout(fogged ? fog.froxelBytes(viewSize) : 0, opened && openSky->cloudy());
+        smoke.jobs.clear();
+        if (packet.volumes && !packet.volumes->empty()) {
+            const bool shown = passes::volume::shown(effects);
+            const bool throughAir = passes::weather::affectsSmoke(fogged, airs.bits);
+            packet.volumes->frame(smoke,
+                                  detail::volumeScene(uniforms, packet.camera, viewSize, camera.samples, airPlan.ambient,
+                                                      throughAir, shown, packet.volumes->reduced()),
+                                  packet.lamps);
+            if (!volumes.reserve(queue, smoke, *packet.volumes, packet.lamps.size())) {
+                smoke.jobs.clear();
+                packet.volumes->shrink("The browser has no graphics memory left for more cells");
+            }
+        }
+        const bool pictured = passes::sky::pictured({.opened = opened, .panorama = sky.ready(), .atmosphere = atmosphereSky.ready(), .fsr = fsr},
+                                                    packet.camera, effects);
+        const auto opaqueDraws = thin.partition(packet.opaque, inspect, scene);
+        if (opened != skyLit) {
+            skyLit = opened;
+            bindScene();
+        }
+        const bool picking = packet.store && packet.picked.active();
+        passes::visibility::Occlusion hiddenWork;
+        bool culling = packet.hidden.active();
+        if (culling && !covers(outputSlot, viewSize, packet.hidden.boxes.size(), packet.hidden.words())) {
+            packet.hidden.refuse(uncovered[outputSlot].why); // Every object draws.
+            culling = false;
+        }
+        // Draw every object, for a view without lists of its own.
+        const auto leave = [&] {
+            collected.now.leave();
+            packet.hidden.enter(hidden::NONE);
+        };
+        leave();
+        pyramid::Seen seen;
+        const bool looks = (picking || culling) && farthest.reserve(outputSlot, viewSize) == webgpu::Fit::yes;
+        if (picking || culling)
+            seen = farthest.begin(queue, outputSlot, viewSize, reverse, uniforms.vp, packet.view.reset, looks);
+        showing = {};
+        if (hiding.ready())
+            hiding.collect();
+        if (culling) {
+            hiding.begin(queue, outputSlot, packet.hidden, uniforms.vp, viewSize, reverse, seen,
+                         farthest.texels(outputSlot), hiddenWork, visibilityWriter);
+            showing = {&packet.hidden, hiding.listed(), hiding.counted(), hiding.arguments()};
+        }
+        collected.bins = picking ? unsigned(packet.picked.parts[clusters::PICTURE].bins.size()) : 0;
+        if (picking) {
+            auto& all = *clusterFrame;
+            passes::visibility::views(all.views, uniforms.vp, viewSize, packet.changes, [&] { return packet.shadowWords.front(); });
+            const auto plain = packet.picked.plain(packet.ranges.empty() ? scene.draws : packet.ranges, packet.opaque);
+            if (picks.begin(queue, outputSlot, *packet.store, packet.picked, plain, all, viewSize, camera.samples, reverse, seen, farthest.texels(outputSlot), looks, instances, clusterWalk))
+                bindCollected(picks.drawnClusters(), picks.words(), picks.triangles(), picks.arguments());
+        } else if (packet.feed) {
+            picks.feed(queue, *packet.feed);
+        }
+        // Clusters may stand behind something. A view without such ones, or without any, has one round of them.
+        const passes::visibility::Recovery recovery{picking && picks.again(), culling};
+        // What the next draws of the camera take from the clusters.
+        const auto view = [&](clusters::Current::Rounds rounds) {
+            if (picking)
+                collected.now.enter(packet.picked, clusters::Lists::CAMERA, scene.draws.size(), recovery.picked(rounds));
+            packet.hidden.enter(recovery.hiddenRound(clusters::Lists::CAMERA, rounds));
+        };
+        if (resolvePlan != po::Resolve::stock) {
+            if (resolvePlan == po::Resolve::field)
+                field.schedule.check(fieldPlan, field.bindings());
+            const auto postFrame = po::resolveFrame(uniforms, exposed.ambient, effects.resolve, packet.field, field.program);
+            queue.WriteBuffer(resolvePlan == po::Resolve::field ? field.uniforms : extension.uniforms,
+                              0, &postFrame, sizeof(postFrame));
+        }
         webgpu::PassTimer::Submission timed(timing);
         auto encoder = gpu.CreateCommandEncoder();
         fo::Order<fo::webgpu> steps;
@@ -3012,23 +3096,6 @@ struct Pipeline::Impl final : MapScene {
             return false;
         };
         if (fsr) upPart->beginMasks(encoder);
-        const auto airPlan = passes::weather::prepare(
-            effects.openSky, effects.fog,
-            {.weather = falling ? &packet.weather : nullptr,
-             .opened = opened, .froxels = fog.ready(),
-             .lit = passes::fog::lit(effects),
-             .carried = opened ? openSky->carried() : glm::vec2(0), .ambient = exposed.ambient,
-             .environment = hasEnvironment ? fogSky : glm::vec3(0),
-             .lightning = opened ? openSky->lightning() : glm::vec3(0),
-             .gain = uniforms.reserved[1].x, .scale = effects.environmentScale, .skyScale = uniforms.reserved[0].w},
-            skyAround);
-        const bool misty = airPlan.work.misty, wetted = airPlan.work.ground;
-        const bool fogged = airPlan.fogged;
-        const glm::uvec2 viewSize{packet.temporal.width, packet.temporal.height};
-        if (opened != skyLit) {
-            skyLit = opened;
-            bindScene();
-        }
         if (opened) {
             steps(fo::sky);
             openSky->encode(queue, encoder);
@@ -3043,7 +3110,6 @@ struct Pipeline::Impl final : MapScene {
             }
         }
         const auto shade = opened ? openSky->shadow() : wgpu::Buffer{}; // Of clouds on everything.
-        const auto airs = airPlan.layout(fogged ? fog.froxelBytes(viewSize) : 0, bool(shade));
         if (noClouds) {
             if (shade && packet.diffuseOffset) {
                 const auto word = packet.diffuseOffset + packet.bounceFlags;
@@ -3058,19 +3124,6 @@ struct Pipeline::Impl final : MapScene {
             }
         }
         webgpu::VolumePass::Inputs gas;
-        smoke.jobs.clear();
-        if (packet.volumes && !packet.volumes->empty()) {
-            const bool shown = passes::volume::shown(effects);
-            const bool throughAir = passes::weather::affectsSmoke(fogged, airs.bits);
-            packet.volumes->frame(smoke,
-                                  detail::volumeScene(uniforms, packet.camera, viewSize, camera.samples, airPlan.ambient,
-                                                      throughAir, shown, packet.volumes->reduced()),
-                                  packet.lamps);
-            if (!volumes.reserve(queue, smoke, *packet.volumes, packet.lamps.size())) {
-                smoke.jobs.clear();
-                packet.volumes->shrink("The browser has no graphics memory left for more cells");
-            }
-        }
         if (!smoke.jobs.empty()) {
             gas = {.frame = frame, .lights = localData, .pageTable = pageTable, .sunMap = sun.normals.view, .pageCompare = pageCompare};
             if (pageTable) {
@@ -3083,57 +3136,6 @@ struct Pipeline::Impl final : MapScene {
             volumes.step(queue, encoder, smoke, *packet.volumes, gas, gasWork);
             if (opened)
                 volumes.around(encoder, smoke, openSky->shares(), webgpu::OpenSkyPart::EVERYWHERE);
-        }
-        const glm::uvec2 pixels{packet.temporal.width, packet.temporal.height};
-        const bool picking = packet.store && packet.picked.active();
-        passes::visibility::Occlusion hiddenWork;
-        bool culling = packet.hidden.active();
-        if (culling && !covers(outputSlot, pixels, packet.hidden.boxes.size(), packet.hidden.words())) {
-            packet.hidden.refuse(uncovered[outputSlot].why); // Every object draws.
-            culling = false;
-        }
-        // Draw every object, for a view without lists of its own.
-        const auto leave = [&] {
-            collected.now.leave();
-            packet.hidden.enter(hidden::NONE);
-        };
-        leave();
-        pyramid::Seen seen;
-        const bool looks = (picking || culling) && farthest.reserve(outputSlot, pixels) == webgpu::Fit::yes;
-        if (picking || culling)
-            seen = farthest.begin(queue, outputSlot, pixels, reverse, uniforms.vp, packet.view.reset, looks);
-        showing = {};
-        if (hiding.ready())
-            hiding.collect();
-        if (culling) {
-            hiding.begin(queue, outputSlot, packet.hidden, uniforms.vp, pixels, reverse, seen,
-                         farthest.texels(outputSlot), hiddenWork, visibilityWriter);
-            showing = {&packet.hidden, hiding.listed(), hiding.counted(), hiding.arguments()};
-        }
-        collected.bins = picking ? unsigned(packet.picked.parts[clusters::PICTURE].bins.size()) : 0;
-        if (picking) {
-            auto& all = *clusterFrame;
-            passes::visibility::views(all.views, uniforms.vp, pixels, packet.changes, [&] { return packet.shadowWords.front(); });
-            const auto plain = packet.picked.plain(packet.ranges.empty() ? scene.draws : packet.ranges, packet.opaque);
-            if (picks.begin(queue, outputSlot, *packet.store, packet.picked, plain, all, pixels, camera.samples, reverse, seen, farthest.texels(outputSlot), looks, instances, clusterWalk))
-                bindCollected(picks.drawnClusters(), picks.words(), picks.triangles(), picks.arguments());
-        } else if (packet.feed) {
-            picks.feed(queue, *packet.feed);
-        }
-        // Clusters may stand behind something. A view without such ones, or without any, has one round of them.
-        const passes::visibility::Recovery recovery{picking && picks.again(), culling};
-        // What the next draws of the camera take from the clusters.
-        const auto view = [&](clusters::Current::Rounds rounds) {
-            if (picking)
-                collected.now.enter(packet.picked, clusters::Lists::CAMERA, scene.draws.size(), recovery.picked(rounds));
-            packet.hidden.enter(recovery.hiddenRound(clusters::Lists::CAMERA, rounds));
-        };
-        if (resolvePlan != po::Resolve::stock) {
-            if (resolvePlan == po::Resolve::field)
-                field.schedule.check(fieldPlan, field.bindings());
-            const auto postFrame = po::resolveFrame(uniforms, exposed.ambient, effects.resolve, packet.field, field.program);
-            queue.WriteBuffer(resolvePlan == po::Resolve::field ? field.uniforms : extension.uniforms,
-                              0, &postFrame, sizeof(postFrame));
         }
         steps(fo::bounce);
         const auto snapshotBytes = solveDiffuse(encoder, bounceWork, !packet.diffuseOffset || packet.diffuseReuse);
@@ -3233,8 +3235,6 @@ struct Pipeline::Impl final : MapScene {
             openSky->farAir(queue, encoder, air.buffer(), airs);
         steps(fo::smokeLight);
         volumes.shine(encoder, smoke, gas);
-        const bool pictured = passes::sky::pictured({.opened = opened, .panorama = sky.ready(), .atmosphere = atmosphereSky.ready(), .fsr = fsr},
-                                                    packet.camera, effects);
         const auto drawSky = [&](auto& cmds, bool mirrored) {
             if (opened)
                 openSky->draw(cmds, camera.samples, reverse, mirrored);
@@ -3267,7 +3267,6 @@ struct Pipeline::Impl final : MapScene {
             return drawn;
         };
         const auto& cutouts = inspect ? maskedLayers : masked;
-        const auto opaqueDraws = thin.partition(packet.opaque, inspect, scene);
         const bool canDepth = mr::separateDepth(bool(camera.depth), inspect, effects.jointFiltering);
         // A tile-based GPU always gains. Elsewhere a view full of triangles draws once.
         const std::span<const render::Draw> triangleDraws = packet.ranges.empty() ? scene.draws : packet.ranges;

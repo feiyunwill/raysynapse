@@ -3078,6 +3078,37 @@ struct Pipeline::Impl {
         if (effectContext)
             effectContext->begin(flightIndex);
         const glm::uvec2 pixels{packet.temporal.width, packet.temporal.height};
+        const auto airPlan = passes::weather::prepare(
+            effects.openSky, effects.fog,
+            {.weather = falling.ready() ? &packet.weather : nullptr,
+             .opened = opened, .froxels = fog.ready(),
+             .lit = passes::fog::lit(effects),
+             .carried = opened ? openSky.carried() : glm::vec2(0), .ambient = exposed.ambient,
+             .environment = hasEnvironment ? fogSky : glm::vec3(0),
+             .lightning = opened ? openSky.lightning() : glm::vec3(0),
+             .gain = frame.reserved[1].x, .scale = effects.environmentScale, .skyScale = frame.reserved[0].w},
+            skyAround);
+        const bool misty = airPlan.work.misty, wetted = airPlan.work.ground;
+        const bool fogged = airPlan.fogged;
+        const auto airs = airPlan.layout(fogged ? fog.froxelBytes(pixels) : 0, opened && openSky.cloudy());
+        smoke.jobs.clear();
+        if (packet.volumes && !packet.volumes->empty()) {
+            const bool shown = passes::volume::shown(effects);
+            const bool throughAir = passes::weather::affectsSmoke(fogged, airs.bits);
+            packet.volumes->frame(smoke,
+                                  detail::volumeScene(frame, packet.camera, pixels, samples, airPlan.ambient,
+                                                      throughAir, shown, packet.volumes->reduced()),
+                                  packet.lamps);
+            if (!volumes.reserve(context, smoke, packet.lamps.size())) {
+                smoke.jobs.clear();
+                packet.volumes->shrink("The graphics card has no memory left for more cells");
+            }
+        }
+        const bool pictured = passes::sky::pictured({.opened = opened, .panorama = sky.ready(), .atmosphere = atmosphereSky.ready(), .fsr = fsr},
+                                                    packet.camera, effects);
+        const bool inspect = effects.finish.debug == Finish::layers;
+        const auto opaqueDraws = thin.partition(packet.opaque, inspect, scene);
+        const std::span<const render::Draw> triangleDraws = packet.ranges.empty() ? scene.draws : packet.ranges;
         const bool picking = packet.store && packet.picked.active();
         auto* const feed = picking ? packet.store : packet.feed;
         passes::visibility::Occlusion hiddenWork;
@@ -3176,21 +3207,7 @@ struct Pipeline::Impl {
             }
             transition(list, *localData.Get(), D3D12_RESOURCE_STATE_COPY_DEST, READ);
         }
-        const auto airPlan = passes::weather::prepare(
-            effects.openSky, effects.fog,
-            {.weather = falling.ready() ? &packet.weather : nullptr,
-             .opened = opened, .froxels = fog.ready(),
-             .lit = passes::fog::lit(effects),
-             .carried = opened ? openSky.carried() : glm::vec2(0), .ambient = exposed.ambient,
-             .environment = hasEnvironment ? fogSky : glm::vec3(0),
-             .lightning = opened ? openSky.lightning() : glm::vec3(0),
-             .gain = frame.reserved[1].x, .scale = effects.environmentScale, .skyScale = frame.reserved[0].w},
-            skyAround);
-        const bool misty = airPlan.work.misty, wetted = airPlan.work.ground;
-        const bool fogged = airPlan.fogged;
         auto* const shade = opened ? openSky.shadow() : nullptr; // Of clouds on everything.
-        const glm::uvec2 airSize{packet.temporal.width, packet.temporal.height};
-        const auto airs = airPlan.layout(fogged ? fog.froxelBytes(airSize) : 0, shade != nullptr);
         VolumePass::Inputs gas;
         passes::volume::Pending gasWork;
         passes::fog::Pending fogWork;
@@ -3198,19 +3215,6 @@ struct Pipeline::Impl {
             gasWork.submitted();
             fogWork.submitted();
         };
-        smoke.jobs.clear();
-        if (packet.volumes && !packet.volumes->empty()) {
-            const bool shown = passes::volume::shown(effects);
-            const bool throughAir = passes::weather::affectsSmoke(fogged, airs.bits);
-            packet.volumes->frame(smoke,
-                                  detail::volumeScene(frame, packet.camera, airSize, samples, airPlan.ambient,
-                                                      throughAir, shown, packet.volumes->reduced()),
-                                  packet.lamps);
-            if (!volumes.reserve(context, smoke, packet.lamps.size())) {
-                smoke.jobs.clear();
-                packet.volumes->shrink("The graphics card has no memory left for more cells");
-            }
-        }
         if (!smoke.jobs.empty()) {
             gas.frame = slot.upload->GetGPUVirtualAddress();
             gas.lights = localData.Get();
@@ -3613,7 +3617,7 @@ struct Pipeline::Impl {
             if (fogged) {
                 const TimedPass pass(list, "Fog");
                 steps(fo::fog);
-                fogVolume(list, packet, effects, airPlan, frame, active, base, outputSlot, airSize, offscreen, airs.bits, fogWork);
+                fogVolume(list, packet, effects, airPlan, frame, active, base, outputSlot, pixels, offscreen, airs.bits, fogWork);
             }
             if (airPlan.clear)
                 openSky.farAir(context, list, air.buffer(), airs, &slot);
@@ -3628,8 +3632,6 @@ struct Pipeline::Impl {
         }
         if (airPlan.clear) // The far air brought its own heap.
             rebind();
-        const bool pictured = passes::sky::pictured({.opened = opened, .panorama = sky.ready(), .atmosphere = atmosphereSky.ready(), .fsr = fsr},
-                                                    packet.camera, effects);
         // `constants`: those of the view that the targets belong to.
         const auto drawSky = [&](D3D12_GPU_VIRTUAL_ADDRESS constants, bool mirrored) {
             if (opened) {
@@ -3645,9 +3647,6 @@ struct Pipeline::Impl {
         timer.mark(list, StudioTimestamps::SCENE_START);
 #endif
         viewport(list, packet.temporal.width, packet.temporal.height);
-        const bool inspect = effects.finish.debug == Finish::layers;
-        const auto opaqueDraws = thin.partition(packet.opaque, inspect, scene);
-        const std::span<const render::Draw> triangleDraws = packet.ranges.empty() ? scene.draws : packet.ranges;
         // Give the graphics root its tables again after a compute pass with a heap of its own.
         const auto restore = [&](bool reflections) {
             list.SetDescriptorHeaps(1, heaps);
