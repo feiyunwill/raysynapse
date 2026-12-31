@@ -80,7 +80,7 @@ The 768 MiB of a render target group are divided in the order of the targets, so
 
 **Flow, D3D12 and Vulkan.** The [default kernels](../engine/device/shaders/flow.slang) stay within 2e-7 of a CPU copy over 315 cells. A pause and a second view change nothing, and six bad inputs are refused.
 
-The test passed on both APIs on the RTX 4090. After that run the D3D12 test target got its clear value, which the debug layer had asked for. That edit is compiled, not yet run.
+The test passed on both APIs on the RTX 4090. The debug layer had asked for a clear value on the D3D12 test target. With it the test passes again on both, without a message from that layer.
 
 ## Match the Vulkan camera to the other backends
 
