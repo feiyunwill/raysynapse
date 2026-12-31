@@ -100,6 +100,14 @@ test('capture local modules, their implementations and named include paths once'
   }
   writeFileSync(file, '#define EXTRA "first"\n#undef EXTRA\n#define EXTRA "color.slang"\n#include EXTRA');
   assert.equal(gather(file).dynamic, true);
+  const config = join(project, 'config.slang');
+  writeFileSync(file, '#include "config.slang"\n#ifndef EXTRA\n#define EXTRA "color.slang"\n#endif\n#include EXTRA');
+  writeFileSync(config, '#define SOMETHING_ELSE 1');
+  assert.equal(gather(file).dynamic, false);
+  for (const directive of ['#define EXTRA "warm.slang"', '#undef EXTRA']) {
+    writeFileSync(config, directive);
+    assert.equal(gather(file).dynamic, true);
+  }
 });
 
 test('Slang resolves snapshot imports and named includes, and computed paths never reuse old output', async t => {
@@ -135,6 +143,15 @@ test('Slang resolves snapshot imports and named includes, and computed paths nev
   writeFileSync(header, 'float extra() { return 0.125; }');
   assert.match(await refresh(), /1 surface shader/);
   assert.notEqual(JSON.parse(readFileSync(pack)).text, current.text);
+  assert.equal(readdirSync(cache).length, 2);
+
+  writeFileSync(join(project, 'config.slang'), '#define EXTRA "warm.slang"\n');
+  writeFileSync(file, 'import palette;\n#include "config.slang"\n#ifndef EXTRA\n#define EXTRA "color.slang"\n#endif\n#include EXTRA\n' + surface);
+  const warm = join(project, 'warm.slang');
+  writeFileSync(warm, 'float extra() { return 0.25; }');
+  const configured = await build();
+  writeFileSync(warm, 'float extra() { return 0.75; }');
+  assert.notEqual((await build()).text, configured.text);
   assert.equal(readdirSync(cache).length, 2);
 });
 

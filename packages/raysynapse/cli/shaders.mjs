@@ -22,7 +22,7 @@ const defines = (text, type, name) => new RegExp(`${type}\\s+${name}\\s*\\(`).te
 
 // Preserve offsets for rewriting. A comment can separate the directive and
 // its operand, and double slashes inside a quoted or angle path are legal.
-function references(text) {
+function references(text, definitions) {
   const code = text.replace(/"(?:\\.|[^"\\\n])*"|<[^<>\n]+>|\/\*[\s\S]*?\*\/|\/\/.*/g,
     token => token.startsWith('/') ? token.replace(/[^\n]/g, ' ') : token);
   const macros = new Map(), paths = new Set();
@@ -31,7 +31,8 @@ function references(text) {
     const end = match.index + match[0].trimEnd().length;
     // Rewrite the definition, never replace a conditional use by a constant.
     // Leave redefinitions and computed names for the real preprocessor.
-    macros.set(name, literal && !macros.has(name) ? { name: literal[1], start: end - literal[0].length, end } : undefined);
+    if (definitions) definitions.set(name, (definitions.get(name) ?? 0) + 1);
+    macros.set(name, literal && !macros.has(name) ? { name: literal[1], macro: name, start: end - literal[0].length, end } : undefined);
   }
   const tokens = /"(?:\\.|[^"\\\n])*"|(?:#[ \t]*(include)\b[ \t]*|\b(import|__include)\b\s*)("[^"\n]+"|<[^>\n]+>|[\w.]+|\S)/g;
   for (const match of code.matchAll(tokens)) {
@@ -53,19 +54,24 @@ function references(text) {
 /** Follow known local dependencies. Let Slang handle other module lookups and computed names. */
 export function gather(file) {
   const files = new Map(), queue = [resolve(file)];
+  const definitions = new Map(), used = new Set();
   let strange = false, dynamic = false;
   for (const at of queue) {
     if (files.has(at)) continue;
     const text = read(at);
     files.set(at, text);
-    for (const { name, module } of references(text)) {
+    for (const { name, module, macro } of references(text, definitions)) {
       if (!name) { dynamic = true; continue; }
+      if (macro) used.add(macro);
       const near = resolve(dirname(at), name);
       if (existsSync(near)) queue.push(near);
       else if (module) dynamic = true;
       else strange = true;
     }
   }
+  // A config header can override an importing file's #ifndef default.
+  // Only names actually used as include paths affect the cache decision.
+  for (const name of used) if (definitions.get(name) !== 1) dynamic = true;
   return { files: [...files.keys()], raw: [...files.values()].join('\n'), strange: strange || dynamic, dynamic, contents: files };
 }
 
