@@ -32,9 +32,7 @@
 
 namespace engine::gpu::upscaling::fsr31 {
 
-inline constexpr std::string_view version="3.1.6";
-// Host bounds only; device texture/buffer limits and memory decide eligibility.
-inline constexpr unsigned maximumRenderEdge=16384, minimumRenderEdge=64;
+inline constexpr std::string_view version="3.1.6"; // Reported to the game.
 // AMD internal/ffx_fsr3upscaler.cpp:1059–1065, not a zero clear.
 inline constexpr std::array<float,4> resetFrameInfo{-1,1,0,0};
 

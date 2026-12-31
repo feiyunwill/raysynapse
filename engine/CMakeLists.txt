@@ -240,6 +240,9 @@ if(BUILD_TESTING)
     target_sources(engine-output-schedule-tests PRIVATE device/output.cpp)
     target_sources(engine-temporal-schedule-tests PRIVATE device/temporal.cpp)
     target_sources(engine-reconstruction-schedule-tests PRIVATE device/upscaling/plan.cpp)
+    add_executable(engine-upscale-policy-tests device/upscaling/plan.cpp device/upscaling/policy.cpp
+                   device/tests/passes/upscale-policy-tests.cpp)
+    target_link_libraries(engine-upscale-policy-tests PRIVATE engine::render)
     add_executable(engine-visibility-schedule-tests device/tests/passes/visibility-tests.cpp)
     target_link_libraries(engine-visibility-schedule-tests PRIVATE engine::render)
     add_executable(engine-stream-schedule-tests device/tests/passes/stream-tests.cpp)
@@ -265,7 +268,7 @@ if(BUILD_TESTING)
                           engine-sky-schedule-tests engine-volume-schedule-tests engine-weather-schedule-tests
                           engine-mixed-schedule-tests engine-lighting-schedule-tests engine-rays-schedule-tests
                           engine-transparency-schedule-tests engine-temporal-schedule-tests engine-reconstruction-schedule-tests
-                          engine-output-schedule-tests)
+                          engine-output-schedule-tests engine-upscale-policy-tests)
         target_compile_features(${test} PRIVATE cxx_std_23)
         if(EMSCRIPTEN)
             target_compile_options(${test} PRIVATE -fexceptions)

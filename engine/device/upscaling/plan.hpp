@@ -69,14 +69,19 @@ struct LimitFailure {
                                                  const Limits& limits, bool prepared = true,
                                                  bool compositeSnapshot = true);
 
-// These map to existing TemporalScale at the later Pipeline seam, without
-// including pipeline.hpp here. Ordered native, 67%, 50%; no new temporal method.
+// The scene sizes of the temporal technique, in the order of TemporalScale from
+// native on. Pipeline draws at these sizes, and support reports the same ones.
 enum class TemporalSize { native, percent67, percent50 };
 struct TemporalPath {
     bool prepared = false, compatible = false, history = false;
     UpscaleReason reason = UpscaleReason::historyUnavailable;
 };
 [[nodiscard]] Extent temporalSize(Extent output, TemporalSize scale);
+// The size that choose() tries first for a mode.
+[[nodiscard]] TemporalSize temporalFor(UpscaleMode mode);
+[[nodiscard]] UpscaleAvailability temporalSupport(Extent output, UpscaleReason reason = UpscaleReason::none);
+// All modes of a technique that this backend, build or setup does not offer.
+void decline(UpscaleAvailability& technique, UpscaleReason reason, std::string detail = {});
 
 struct PlanInput {
     std::optional<Upscale> request{};

@@ -1,5 +1,5 @@
 # Optional FSR programs. Defining the group compiles nothing: a host must stage it.
-target_sources(engine-device PRIVATE upscaling/plan.cpp)
+target_sources(engine-device PRIVATE upscaling/plan.cpp upscaling/policy.cpp)
 if(EMSCRIPTEN)
     # Separate archive objects keep the implementation out of an unprepared game.
     target_sources(engine-device PRIVATE webgpu/upscaling.cpp webgpu/upscale-part.cpp webgpu/upscale-load.cpp)

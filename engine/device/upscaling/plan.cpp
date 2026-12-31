@@ -18,6 +18,7 @@
 // THE SOFTWARE.
 
 #include "plan.hpp"
+#include "fsr31.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -209,7 +210,7 @@ UpscaleAvailability portableSupport(Extent output, UpscaleFormatTier tier, const
     validateOutput(output);
     UpscaleAvailability a;
     a.provider = UpscaleActive::fsr31;
-    a.providerVersion = "3.1.6";
+    a.providerVersion = fsr31::version;
     if (!prepared)
         return a;
     if (tier != UpscaleFormatTier::none)
@@ -250,9 +251,34 @@ Extent temporalSize(Extent output, TemporalSize scale) {
     case TemporalSize::percent50: percent = 50; break;
     default: throw std::invalid_argument("Upscale.temporalSize is invalid");
     }
-    // pipeline.hpp:222–227 rounds existing temporal dimensions UP, unlike FSR.
+    // Rounded up like detail::temporalViewport, unlike FSR.
     return {unsigned((std::uint64_t(output.width) * percent + 99) / 100),
             unsigned((std::uint64_t(output.height) * percent + 99) / 100)};
+}
+
+TemporalSize temporalFor(UpscaleMode mode) {
+    const auto index = modeIndex(mode);
+    return index <= modeIndex(UpscaleMode::native)     ? TemporalSize::native
+           : index <= modeIndex(UpscaleMode::balanced) ? TemporalSize::percent67
+                                                       : TemporalSize::percent50;
+}
+UpscaleAvailability temporalSupport(Extent output, UpscaleReason reason) {
+    UpscaleAvailability a;
+    a.provider = UpscaleActive::temporal;
+    a.available = reason == UpscaleReason::none;
+    a.reason = reason;
+    for (unsigned i = 0; i < a.modes.size(); ++i) {
+        const auto size = temporalSize(output, temporalFor(static_cast<UpscaleMode>(i)));
+        a.modes[i] = {a.available, reason, size.width, size.height, 0};
+    }
+    return a;
+}
+void decline(UpscaleAvailability& technique, UpscaleReason reason, std::string detail) {
+    technique.available = false;
+    technique.reason = reason;
+    technique.detail = std::move(detail);
+    for (auto& mode : technique.modes)
+        mode.reason = reason;
 }
 
 Choice choose(const PlanInput& in, const UpscaleSupport& support) {
@@ -351,9 +377,8 @@ Choice choose(const PlanInput& in, const UpscaleSupport& support) {
     // Small fixed list, with reduced alternatives before native. Native is not
     // attempted for a reduced wish: memory refusal must not silently increase
     // scene shading to full size. The last spatial route always keeps `asked`.
-    std::array<unsigned, 3> order = wish.mode == UpscaleMode::native ? std::array{0u, 1u, 2u} :
-                                   (wish.mode == UpscaleMode::quality || wish.mode == UpscaleMode::balanced) ?
-                                   std::array{1u, 2u, 3u} : std::array{2u, 1u, 3u};
+    const auto first = unsigned(temporalFor(wish.mode));
+    const auto order = first ? std::array{first, 3 - first, 3u} : std::array{0u, 1u, 2u};
     UpscaleReason temporalRefusal = UpscaleReason::historyUnavailable;
     bool rejectedTemporalSize = false;
     if (in.allowTemporal && in.temporalSampling && in.jitterEnabled) {

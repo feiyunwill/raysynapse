@@ -5,6 +5,8 @@
 #include "../output.hpp"
 #include "../upscaling/fsr31.hpp"
 #include "../upscaling/plan.hpp"
+#include "../upscaling/view.hpp"
+#include "visibility.hpp"
 
 namespace engine::gpu {
 enum class TemporalHistory;
@@ -123,6 +125,125 @@ template<class Vendor, class Spatial>
     default: return Resolve::stock;
     }
 }
+
+// What one view needs from an implementation to change its technique. An implementation allocates, binds, waits
+// and counts bytes. UpscalePolicy below makes every decision.
+class UpscaleHost {
+  public:
+    // `preparing` goes on in the background, and the view may draw something else meanwhile. `hold` waits for work
+    // that is already submitted. Another picture would use the same images again and move that moment, so the view
+    // keeps its last one.
+    struct Answer {
+        enum class State { ready, preparing, hold, refused } state = State::ready;
+        UpscaleReason reason = UpscaleReason::none;
+        std::string detail;
+        bool passing = false; // Holds for this picture only, so nothing is remembered.
+    };
+    // What this build and device offer.
+    struct Offer {
+        UpscaleFormatTier tier = UpscaleFormatTier::none;
+        upscaling::Limits limits{};
+        bool linked = true; // Built-in super resolution is part of this build.
+        UpscaleReason temporal = UpscaleReason::none; // Why the view cannot keep a finer history.
+        TemporalHistory history{}; // Of the view profile, as `restores`.
+        bool restores = false;     // Off keeps a finer history too.
+        std::uint64_t historyLimit = 0, unit = 1; // Bytes of one buffer at most, and the rounding of an allocation.
+    };
+    struct Memory {
+        std::uint64_t live = 0; // Of all views: stock pictures, finer histories, parts and what is still being released.
+        std::uint64_t own = 0;  // The share of this view.
+        std::uint64_t released = 0; // Of `own`, what goes before its replacement is made.
+    };
+    // What the view could draw with now.
+    struct Live {
+        bool pictures = false, fields = false; // Both stock pictures, and the finer history beside them.
+        bool unmade = false;                   // The finer history of Off waits for its first use.
+        bool filter = false;                   // Spatial enlargement.
+        upscaling::Extent upscaled{};          // The scene size of complete super resolution images with their programs.
+        bool partPending = false, filterPending = false, cameraPending = false, restoring = false;
+        bool busy = false; // Submitted work still uses what a new history replaces.
+        std::optional<std::uint64_t> share{}; // Bytes of one buffer, where a group of views divided its memory before.
+    };
+    struct Wanted {
+        bool pictures = false;
+        std::uint64_t field = 0; // Bytes of one buffer of the finer history. Zero makes none.
+    };
+
+    virtual ~UpscaleHost() = default;
+    // Everything refused is forgotten. Keep accepted bindings and drop what failed. `failed`: built-in super
+    // resolution was refused.
+    virtual void edited(bool failed) = 0;
+    // Makes the part of this view where it is missing.
+    [[nodiscard]] virtual Offer open() = 0;
+    // A vendor's own programs replace the entries that say they are unavailable.
+    virtual void vendors(UpscaleSupport&, bool /*edited*/, bool /*fresh*/) {}
+    // Binds replaced scene pictures and refuses what failed in the background. True when the pictures are new.
+    [[nodiscard]] virtual bool refresh(bool off) = 0;
+    [[nodiscard]] virtual Memory memory() = 0;
+    [[nodiscard]] virtual std::optional<std::uint64_t> headroom() = 0; // The device can still allocate this much.
+    // Super resolution at the sizes of the choice. A vendor may answer with its own.
+    [[nodiscard]] virtual Answer attempt(upscaling::Choice&, const upscaling::PlanInput&) = 0;
+    // Once for each view that attempts none: programs can compile ahead.
+    virtual void background(bool /*off*/, std::uint64_t /*available*/) {}
+    [[nodiscard]] virtual Live live() = 0;
+    [[nodiscard]] virtual std::uint64_t pictureBytes() = 0; // Of both stock pictures, when they are missing.
+    [[nodiscard]] virtual Answer accept() { return {}; } // Of a history that is being made in the background.
+    [[nodiscard]] virtual Answer restore(const Wanted&) = 0;
+    [[nodiscard]] virtual Answer filter(const upscaling::Choice&) { return {}; }
+    virtual void release() = 0; // Super resolution images. Spatial bindings and programs stay.
+    virtual void settled(const upscaling::Choice&) {}
+    [[nodiscard]] virtual std::uint64_t bytes() = 0; // Live allocations of this view, for the game.
+};
+
+// Chooses the technique of one view: what the game is offered, which refusals stand and until when, which memory
+// counts, what is tried in which order, what draws instead and what is reported.
+class UpscalePolicy {
+    struct Refusal {
+        UpscaleReason reason = UpscaleReason::none;
+        std::string detail;
+        explicit operator bool() const noexcept { return reason != UpscaleReason::none; }
+    };
+    std::optional<Upscale> request;
+    unsigned edits = 0; // upscaling::View::edits, as this view last saw them.
+    upscaling::Extent size{};
+    bool snapshot = false, stock = false, gone = false, bare = false, restores = false;
+    TemporalHistory tier{}; // As `restores`, of the view profile that this view last saw.
+    UpscaleSupport support{};
+    std::array<Refusal, 3> refused{}; // DLSS, AMD's runtime and built-in FSR, as in PlanInput::refused.
+    Refusal history, enlarging; // The stock history and spatial enlargement.
+    UpscaleHost::Wanted asked{};
+    visibility::MemoryWait wait;
+
+    using Answer = UpscaleHost::Answer;
+    [[nodiscard]] bool anyRefused() const noexcept;
+    void forget() noexcept;
+    void rest(Answer&);
+    void publish(UpscaleSupport&) const;
+    [[nodiscard]] Answer restore(UpscaleHost&, const UpscaleHost::Offer&, std::optional<std::uint64_t> headroom,
+                                 bool fields, bool needed);
+
+  public:
+    // Without photometric light no technique applies and nothing is prepared.
+    [[nodiscard]] static upscaling::Choice plain(upscaling::PlanInput, UpscaleState&);
+    // Once for each view, before its scene chooses a viewport.
+    [[nodiscard]] upscaling::Choice prepare(upscaling::PlanInput, upscaling::View&, UpscaleHost&);
+
+    // An offered technique failed. Only an edit, another size or another kind of picture asks for it again.
+    void refuse(unsigned technique, UpscaleReason, std::string detail);
+    void refuseAll(UpscaleReason, const std::string& detail); // A program that all of them share.
+    [[nodiscard]] bool refuses(unsigned technique) const { return bool(refused.at(technique)); }
+    // The program behind a vendor's technique, known once a view uses it.
+    void provided(unsigned technique, UpscaleActive, std::string version);
+    // Super resolution took the finer history of this view. Off makes it again.
+    void gaveUp() noexcept { gone = true; }
+    [[nodiscard]] bool missesHistory() const noexcept { return gone; }
+    [[nodiscard]] bool stockOnly() const noexcept { return stock; } // For route().
+
+    // Room for super resolution. What this view gives up first does not count, so its own size alone decides.
+    [[nodiscard]] static std::uint64_t replacementRoom(const UpscaleHost::Memory&, std::optional<std::uint64_t> headroom);
+    // Room for the stock history, beside all that stays.
+    [[nodiscard]] static std::uint64_t historyRoom(const UpscaleHost::Memory&, std::optional<std::uint64_t> headroom);
+};
 
 struct Sample {
     std::array<float, 2> jitter{};
