@@ -226,6 +226,50 @@ for (const [backend, ext, options] of [
   });
 }
 
+// The string literals that a backend can build a program name from. Upscaling packers list files and load none.
+const literals = (backend, ext) => {
+  const device = new URL('../engine/device/', import.meta.url), found = new Set();
+  for (const file of readdirSync(device, { recursive: true }).map(name => name.replaceAll('\\', '/'))) {
+    const top = file.split('/')[0];
+    if (!/\.(cpp|hpp|mjs)$/.test(file) || /tests?\b/.test(file) || top.startsWith('pack-') ||
+      (['d3d12', 'vulkan', 'webgpu'].includes(top) && top !== backend)) continue;
+    for (const [, , text] of readFileSync(new URL(file, device), 'utf8').replace(/^\s*\/\/.*$/gm, '').matchAll(/(["'`])((?:(?!\1)[^\\\n]|\\.)*)\1/g))
+      if (/^[\w-]+$/.test(text) || (text.endsWith('.' + ext) && /^[\w-]*\.\w+$/.test(text))) found.add(text.replace('.' + ext, ''));
+  }
+  return found.add('1').add('4'); // Sample counts are written as numbers.
+};
+const spells = (parts, name) => {
+  const reached = [true];
+  for (let end = 1; end <= name.length; ++end)
+    reached[end] = reached.some((ok, start) => ok && start < end && parts.has(name.slice(start, end)));
+  return reached[name.length];
+};
+
+// A program that no loader can name still costs every build and every game its bytes.
+for (const [backend, ext, options] of [
+  ['d3d12', 'dxil', ['-DRAYSYNAPSE_EXPERIMENTAL_GRID_SCHEDULE=ON', '-DRAYSYNAPSE_EXPERIMENTAL_ADAPTIVE_RESOLVE=ON']],
+  ['vulkan', 'spv', ['-DENGINE_VULKAN=ON']],
+  ['webgpu', 'wgsl', ['-DBROWSER=ON']],
+]) {
+  test(`${backend} can load every stock program that the build makes, and the build makes every one it names`, { skip: !cmake && 'needs CMake' }, () => {
+    const folder = mkdtempSync(join(tmpdir(), `raysynapse-programs-${backend}-`));
+    try {
+      configure(folder, ...options);
+      const made = new Set(readdirSync(join(folder, 'package/programs'), { recursive: true })
+        .filter(file => file.endsWith('.' + ext)).map(file => basename(file, '.' + ext)));
+      assert(made.size > 400, `${made.size} programs`);
+      const parts = literals(backend, ext);
+      assert.deepEqual([...made].filter(name => !spells(parts, name)).sort(), [], 'built, staged and never loaded');
+      // A game compiles its own resolve and field.
+      const named = [...parts].filter(name => /^[a-z][\w-]*-(ps|vs)$/.test(name) && !/^(custom-resolve|field-resolve)4?-ps$/.test(name));
+      assert(named.length > 20, `${named.length} names`);
+      assert.deepEqual(named.filter(name => ![...made].some(program => program.endsWith(name))).sort(), [], 'loaded and never built');
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+}
+
 test('Atmosphere linear output resolves stage only when both output and atmosphere are staged, in any order', { skip: !cmake && 'needs CMake' }, () => {
   const physical = ['output-meter', 'output-adapt', 'output-vs', 'output-ps',
     'physical-linear-resolve-ps', 'physical-linear-resolve4-ps', 'physical-temporal-linear-resolve-ps', 'physical-temporal-linear-resolve4-ps'];

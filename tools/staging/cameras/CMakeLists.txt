@@ -11,6 +11,7 @@ option(NPM "")
 option(UPSCALE_PROBE "Compare camera files from source and a relocated fixture" OFF)
 if(BROWSER)
     set(EMSCRIPTEN 1)
+    unset(WIN32) # A Windows host sets it, the browser toolchain does not.
 else()
     set(WIN32 1)
 endif()
